@@ -52,6 +52,8 @@ function route(overrides: Record<string, Handler> = {}) {
     for (const k of keys) if (path === k) return overrides[k](method, body)
     if (path.startsWith('/v1/categories?kind=expense'))
       return { items: [{ id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null }] }
+    if (path.startsWith('/v1/categories?kind=budget'))
+      return { items: [{ id: 'bud1', kind: 'budget', name: '日常', parent_id: null, status: 'active', merged_into: null }] }
     if (path.startsWith('/v1/categories?kind=tag')) return { items: [] }
     if (path.startsWith('/v1/accounts')) return { items: [] }
     if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
@@ -117,6 +119,31 @@ describe('DraftCard', () => {
     expect(w.text()).not.toContain('事件不是草稿')
     expect(w.find('[role="alert"]').exists()).toBe(false)
     expect(w.emitted('changed')).toBeTruthy()
+  })
+
+  it('conflict 但仍是草稿：顯示錯誤、卡片保留、不發出 changed', async () => {
+    route({
+      '/v1/events/e1/confirm': () => {
+        throw new ApiError(409, 'conflict', '修改目標已被作廢，請重新提出修改')
+      },
+      '/v1/events/e1': () => expenseEvent('draft'),
+    })
+    const w = await mountCard()
+    await w.findAll('button').find((b) => b.text() === '確認入帳')!.trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('修改目標已被作廢')
+    expect(w.text()).toContain('待確認')
+    expect(w.emitted('changed')).toBeFalsy()
+  })
+
+  it('指定預算時顯示「預算：名稱」，沒有指定就沒有預算標籤', async () => {
+    const e = expenseEvent()
+    ;(e.payload.finance.expenses[0] as any).budget_override_id = 'bud1'
+    route({ '/v1/events/e1': () => e, '/v1/events/e3': () => expenseEvent() })
+    const w = await mountCard()
+    expect(w.text()).toContain('預算：日常')
+    const w2 = await mountCard('e3')
+    expect(w2.text()).not.toContain('預算：')
   })
 
   it('修改提案顯示 "NT$350 → NT$380"，作廢顯示刪除線', async () => {

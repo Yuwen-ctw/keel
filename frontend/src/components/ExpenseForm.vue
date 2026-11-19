@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import Button from './Button.vue'
 import { categoryLabel, type Category } from '../lib/catalog'
 
@@ -37,7 +37,8 @@ const form = reactive({
 })
 const localErrors = ref<Record<string, string>>({})
 
-const options = props.categories.filter((c) => c.status !== 'archived' || c.id === props.expense.category_id)
+const options = computed(() => props.categories.filter((c) => c.status !== 'archived' || c.id === form.category_id))
+const tagOptions = computed(() => props.tags.filter((t) => t.status !== 'archived' || form.tag_ids.includes(t.id)))
 
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]
@@ -97,9 +98,9 @@ function submit() {
       </select>
       <span v-if="err('category_id')" class="err" role="alert">{{ err('category_id') }}</span>
     </label>
-    <fieldset v-if="tags.length" class="field tags">
+    <fieldset v-if="tagOptions.length" class="field tags">
       <legend class="lbl">標籤</legend>
-      <label v-for="t in tags" :key="t.id" class="tag">
+      <label v-for="t in tagOptions" :key="t.id" class="tag">
         <input v-model="form.tag_ids" type="checkbox" :value="t.id" />
         <span>{{ t.name }}</span>
       </label>

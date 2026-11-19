@@ -57,8 +57,17 @@ async function batchConfirm() {
       await api('POST', `/v1/events/${id}/confirm`)
       remove(id)
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'conflict') remove(id)
-      else failures.value[id] = e instanceof Error ? e.message : '確認失敗'
+      if (e instanceof ApiError && e.code === 'conflict') {
+        // 重新讀取：已不是草稿才視為完成，否則（如修改目標已作廢）保留並顯示原因
+        let status = 'draft'
+        try {
+          status = (await api<{ status: string }>('GET', `/v1/events/${id}`)).status
+        } catch {
+          // 讀不到就當作仍是草稿
+        }
+        if (status !== 'draft') remove(id)
+        else failures.value[id] = e.message
+      } else failures.value[id] = e instanceof Error ? e.message : '確認失敗'
     }
   }
   running.value = false
@@ -89,7 +98,7 @@ async function batchConfirm() {
           <input v-model="selected" type="checkbox" data-select :value="it.id" :aria-label="'選取草稿'" />
         </label>
         <div class="card">
-          <DraftCard :event-id="it.id" @changed="remove(it.id)" />
+          <DraftCard :event-id="it.id" @changed="(e) => e.status !== 'draft' && remove(it.id)" />
           <p v-if="failures[it.id]" class="fail" role="alert">{{ failures[it.id] }}</p>
         </div>
       </li>

@@ -20,6 +20,7 @@ export interface Account {
 let cache: {
   expense: ReturnType<typeof useResource<Category[]>>
   tag: ReturnType<typeof useResource<Category[]>>
+  budget: ReturnType<typeof useResource<Category[]>>
   accounts: ReturnType<typeof useResource<Account[]>>
 } | null = null
 
@@ -28,9 +29,11 @@ export function useCatalog() {
     cache = {
       expense: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=expense')).items),
       tag: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=tag')).items),
+      budget: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=budget')).items),
       accounts: useResource(async () => (await api<{ items: Account[] }>('GET', '/v1/accounts')).items),
     }
   }
+  else for (const r of [cache.expense, cache.tag, cache.budget, cache.accounts]) if (r.error.value) void r.reload()
   return cache
 }
 

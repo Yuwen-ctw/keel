@@ -31,6 +31,31 @@ describe('ReviewView', () => {
     resetCatalog()
   })
 
+  it('修改儲存後卡片仍留在列表；conflict 且仍是草稿的批次項目保留並顯示原因', async () => {
+    apiMock.mockImplementation(async (method: string, path: string) => {
+      if (path.startsWith('/v1/events?status=draft')) return { items: [ev('a'), ev('b')], next: '' }
+      if (path.startsWith('/v1/categories')) return { items: [{ id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null }] }
+      if (path.startsWith('/v1/accounts')) return { items: [] }
+      if (path.startsWith('/v1/events/summary')) return { count: 2, expense_total: '200' }
+      if (method === 'POST' && path === '/v1/events/b/confirm') throw new ApiError(409, 'conflict', '修改目標已被作廢，請重新提出修改')
+      const m = /^\/v1\/events\/(\w+)$/.exec(path)
+      if (m) return ev(m[1])
+      throw new Error('unexpected ' + path)
+    })
+    const w = mount(ReviewView, { attachTo: document.body })
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === '修改')!.trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(w.findAll('[data-testid="draft-slot"]')).toHaveLength(2)
+    await w.findAll('input[data-select]')[1].setValue(true)
+    await w.findAll('button').find((b) => b.text().includes('批次確認'))!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('修改目標已被作廢')
+    expect(w.findAll('[data-testid="draft-slot"]')).toHaveLength(2)
+  })
+
   it('勾選兩筆批次確認；失敗的留在列表並顯示原因', async () => {
     const confirms: string[] = []
     apiMock.mockImplementation(async (method: string, path: string) => {

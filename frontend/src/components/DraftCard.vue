@@ -12,7 +12,7 @@ import Sheet from './Sheet.vue'
 import ExpenseForm, { type ExpenseLine } from './ExpenseForm.vue'
 
 const props = defineProps<{ eventId: string }>()
-const emit = defineEmits<{ changed: [id: string] }>()
+const emit = defineEmits<{ changed: [e: { id: string; status: string }] }>()
 
 interface Amendment {
   target: string
@@ -42,6 +42,7 @@ interface EventDoc {
 
 const catalog = useCatalog()
 const expenseCats = computed(() => catalog.expense.data.value ?? [])
+const budgetCats = computed(() => catalog.budget.data.value ?? [])
 const tagCats = computed(() => catalog.tag.data.value ?? [])
 const accounts = computed(() => catalog.accounts.data.value ?? [])
 
@@ -49,7 +50,7 @@ const ev = ref<EventDoc | null>(null)
 const failed = ref(false)
 const busy = ref(false)
 
-async function load(): Promise<void> {
+async function load(): Promise<boolean> {
   const id = props.eventId
   try {
     const res = await api<EventDoc>('GET', `/v1/events/${id}`)
@@ -57,8 +58,10 @@ async function load(): Promise<void> {
       ev.value = res
       failed.value = false
     }
+    return true
   } catch {
     if (id === props.eventId && !ev.value) failed.value = true
+    return false
   }
 }
 watch(() => props.eventId, load, { immediate: true })
@@ -154,21 +157,28 @@ const otherLines = computed<string[]>(() => {
 async function sync(next: 'confirmed' | 'discarded'): Promise<void> {
   if (ev.value) ev.value = { ...ev.value, status: next }
   await refreshDraftSummary()
-  emit('changed', props.eventId)
+  emit('changed', { id: props.eventId, status: next })
 }
+
+const actionError = ref('')
 
 async function act(path: 'confirm' | 'discard'): Promise<void> {
   if (busy.value) return
   busy.value = true
+  actionError.value = ''
   try {
     await api('POST', `/v1/events/${props.eventId}/${path}`)
     await sync(path === 'confirm' ? 'confirmed' : 'discarded')
   } catch (e) {
     if (e instanceof ApiError && e.code === 'conflict') {
-      // 已經不是草稿：重新讀取並顯示目前狀態
-      await load()
-      await refreshDraftSummary()
-      emit('changed', props.eventId)
+      // conflict 不一定代表已不是草稿（例如修改目標已被作廢）：重新讀取確認
+      const ok = await load()
+      if (ok && ev.value && ev.value.status !== 'draft') {
+        await refreshDraftSummary()
+        emit('changed', { id: props.eventId, status: ev.value.status })
+      } else {
+        actionError.value = e.message
+      }
     } else {
       showError(e)
     }
@@ -214,7 +224,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
     editing.value = false
     await load()
     await refreshDraftSummary()
-    emit('changed', props.eventId)
+    emit('changed', { id: props.eventId, status: ev.value?.status ?? 'draft' })
   } catch (e) {
     if (e instanceof ApiError) {
       const m = /expenses\[(\d+)\]\.(\w+)$/.exec(e.field ?? '')
@@ -262,7 +272,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
           <div class="chips">
             <span class="chip">{{ categoryLabel(expenseCats, x.category_id) }}</span>
             <span v-for="t in x.tag_ids" :key="t" class="chip">{{ tagName(t) }}</span>
-            <span v-if="x.budget_override_id" class="chip">指定預算</span>
+            <span v-if="x.budget_override_id" class="chip">預算：{{ categoryLabel(budgetCats, String(x.budget_override_id)) }}</span>
           </div>
           <p v-if="x.note" class="note">{{ x.note }}</p>
         </div>
@@ -270,6 +280,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
       </template>
 
+      <p v-if="actionError" class="err" role="alert">{{ actionError }}</p>
       <div v-if="ev.status === 'draft'" class="actions">
         <Button :disabled="busy" @click="act('confirm')">確認入帳</Button>
         <Button variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
@@ -380,6 +391,11 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
   font-size: 14px;
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+.err {
+  margin-top: 10px;
+  color: var(--danger);
+  font-size: 13px;
 }
 .muted {
   color: var(--text-muted);
