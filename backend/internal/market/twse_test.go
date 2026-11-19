@@ -1,0 +1,54 @@
+package market
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func twseServer(body string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/exchangeReport/STOCK_DAY_ALL" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(body))
+	}))
+}
+
+func TestTWSE_ParsesROCDateAndFiltersSymbols(t *testing.T) {
+	srv := twseServer(`[{"Date":"1151118","Code":"006208","ClosingPrice":"212.00"},{"Date":"1151118","Code":"2330","ClosingPrice":"1000.00"}]`)
+	defer srv.Close()
+	got, err := TWSE{BaseURL: srv.URL}.DailyClose(context.Background(), []string{"006208"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("len=%d", len(got))
+	}
+	p := got[0]
+	if p.Market != "TW" || p.Symbol != "006208" || p.Date != "2026-11-18" || p.Close.String() != "212" || p.Source != "twse" {
+		t.Fatalf("got %+v", p)
+	}
+}
+
+func TestTWSE_SkipsBlankAndDashPrices(t *testing.T) {
+	srv := twseServer(`[{"Date":"1151118","Code":"006208","ClosingPrice":""},{"Date":"1151118","Code":"2330","ClosingPrice":"--"}]`)
+	defer srv.Close()
+	got, err := TWSE{BaseURL: srv.URL}.DailyClose(context.Background(), []string{"006208", "2330"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestTWSE_MalformedJSONIsError(t *testing.T) {
+	srv := twseServer(`{not json`)
+	defer srv.Close()
+	if _, err := (TWSE{BaseURL: srv.URL}).DailyClose(context.Background(), []string{"006208"}); err == nil {
+		t.Fatal("expected error")
+	}
+}
