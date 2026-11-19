@@ -26,6 +26,11 @@ CREATE POLICY recurring_templates_owner_read ON core.recurring_templates
     FOR SELECT TO keel_owner
     USING (true);
 
+-- 同一範本的同一期只會有一筆事件（source_ref = '<template_id>:<next_on>'），
+-- 即使 next_on 被整份取代的 Update 改回已產生過的日期也不會重複。
+CREATE UNIQUE INDEX events_recurring_ref_uniq ON core.events (user_id, source_ref)
+    WHERE source_type = 'recurring';
+
 -- +goose StatementBegin
 CREATE FUNCTION core.recurring_due(p_today date)
 RETURNS TABLE (user_id uuid, template_id uuid)
@@ -50,4 +55,5 @@ GRANT SELECT, INSERT, UPDATE ON core.recurring_templates TO keel_app;
 
 -- +goose Down
 DROP FUNCTION core.recurring_due(date);
+DROP INDEX core.events_recurring_ref_uniq;
 DROP TABLE core.recurring_templates;

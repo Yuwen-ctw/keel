@@ -171,7 +171,7 @@ func TestGenerateDue_CreatesDraftAndAdvances(t *testing.T) {
 	tpl := f.create(u, rent(f.expenseCategory(u), "2026-11-05"))
 
 	res := f.generate("2026-11-05")
-	testdb.Require(t, res == recurring.GenerateResult{Created: 1}, "result = %+v", res)
+	testdb.Require(t, same(res, recurring.GenerateResult{Created: 1}), "result = %+v", res)
 	ds := f.drafts(u)
 	testdb.Require(t, len(ds) == 1, "drafts = %d, want 1", len(ds))
 	d := ds[0]
@@ -188,7 +188,7 @@ func TestGenerateDue_NotYetDue(t *testing.T) {
 	u := testdb.NewUser(t, f.pool)
 	tpl := f.create(u, rent(f.expenseCategory(u), "2026-11-05"))
 	res := f.generate("2026-11-04")
-	testdb.Require(t, res == recurring.GenerateResult{}, "result = %+v", res)
+	testdb.Require(t, same(res, recurring.GenerateResult{}), "result = %+v", res)
 	testdb.Require(t, len(f.drafts(u)) == 0, "drafts created before due")
 	testdb.Require(t, f.template(u, tpl.ID).NextOn == "2026-11-05", "next_on changed")
 }
@@ -198,7 +198,7 @@ func TestGenerateDue_CatchesUpMissedPeriods(t *testing.T) {
 	u := testdb.NewUser(t, f.pool)
 	tpl := f.create(u, rent(f.expenseCategory(u), "2026-08-05"))
 	res := f.generate("2026-11-19")
-	testdb.Require(t, res == recurring.GenerateResult{Created: 4}, "result = %+v", res)
+	testdb.Require(t, same(res, recurring.GenerateResult{Created: 4}), "result = %+v", res)
 	got := map[string]bool{}
 	for _, d := range f.drafts(u) {
 		got[d.OccurredOn] = true
@@ -216,10 +216,10 @@ func TestGenerateDue_CatchUpCappedAt12(t *testing.T) {
 	u := testdb.NewUser(t, f.pool)
 	tpl := f.create(u, rent(f.expenseCategory(u), "2024-01-05"))
 	res := f.generate("2026-11-19")
-	testdb.Require(t, res == recurring.GenerateResult{Created: 12}, "result = %+v", res)
+	testdb.Require(t, same(res, recurring.GenerateResult{Created: 12}), "result = %+v", res)
 	testdb.Require(t, f.template(u, tpl.ID).NextOn == "2025-01-05", "next_on = %s", f.template(u, tpl.ID).NextOn)
 	res = f.generate("2026-11-19")
-	testdb.Require(t, res == recurring.GenerateResult{Created: 12}, "second run = %+v", res)
+	testdb.Require(t, same(res, recurring.GenerateResult{Created: 12}), "second run = %+v", res)
 	testdb.Require(t, len(f.drafts(u)) == 24, "drafts = %d", len(f.drafts(u)))
 }
 
@@ -229,7 +229,7 @@ func TestGenerateDue_TwiceSameDayIsIdempotent(t *testing.T) {
 	f.create(u, rent(f.expenseCategory(u), "2026-11-05"))
 	f.generate("2026-11-05")
 	res := f.generate("2026-11-05")
-	testdb.Require(t, res == recurring.GenerateResult{}, "second run = %+v", res)
+	testdb.Require(t, same(res, recurring.GenerateResult{}), "second run = %+v", res)
 	testdb.Require(t, len(f.drafts(u)) == 1, "drafts = %d, want 1", len(f.drafts(u)))
 }
 
@@ -297,7 +297,7 @@ func TestGenerateDue_DraftBelongsToTemplateOwner(t *testing.T) {
 	ta := f.create(a, rent(f.expenseCategory(a), "2026-11-05"))
 	tb := f.create(b, rent(f.expenseCategory(b), "2026-11-01"))
 	res := f.generate("2026-11-05")
-	testdb.Require(t, res == recurring.GenerateResult{Created: 2}, "result = %+v", res)
+	testdb.Require(t, same(res, recurring.GenerateResult{Created: 2}), "result = %+v", res)
 	da, dB := f.drafts(a), f.drafts(b)
 	testdb.Require(t, len(da) == 1 && strings.HasPrefix(da[0].Source.Ref, ta.ID.String()), "A drafts = %+v", da)
 	testdb.Require(t, len(dB) == 1 && strings.HasPrefix(dB[0].Source.Ref, tb.ID.String()), "B drafts = %+v", dB)
@@ -310,7 +310,7 @@ func TestGenerateDue_PausedSkipped(t *testing.T) {
 	tpl.Status = "paused"
 	created := f.create(u, tpl)
 	res := f.generate("2026-11-30")
-	testdb.Require(t, res == recurring.GenerateResult{}, "result = %+v", res)
+	testdb.Require(t, same(res, recurring.GenerateResult{}), "result = %+v", res)
 	testdb.Require(t, len(f.drafts(u)) == 0, "paused template produced drafts")
 	testdb.Require(t, f.template(u, created.ID).NextOn == "2026-11-05", "next_on changed")
 }
@@ -325,7 +325,9 @@ func TestGenerateDue_OneFailureDoesNotBlockOthers(t *testing.T) {
 	testdb.Require(t, err == nil, "archive: %v", err)
 
 	res := f.generate("2026-11-05")
-	testdb.Require(t, res == recurring.GenerateResult{Created: 1, Failed: 1}, "result = %+v", res)
+	testdb.Require(t, res.Created == 1 && res.Failed == 1, "result = %+v", res)
+	testdb.Require(t, len(res.Failures) == 1 && res.Failures[0] == recurring.Failure{TemplateID: ta.ID, Code: "invalid"},
+		"failures = %+v", res.Failures)
 	testdb.Require(t, len(f.allEvents(a)) == 0, "A got events despite failure")
 	testdb.Require(t, len(f.drafts(b)) == 1, "B drafts = %d", len(f.drafts(b)))
 	testdb.Require(t, f.template(a, ta.ID).NextOn == "2026-11-05", "A next_on changed")
@@ -442,4 +444,77 @@ func TestHTTP_RecurringRoutes(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad id: %d %s", rec.Code, rec.Body)
 	rec = do("alice", "POST", "/v1/recurring", `{"name":""}`)
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "invalid create: %d %s", rec.Code, rec.Body)
+}
+
+// same 比較筆數，且沒有任何失敗明細。
+func same(got, want recurring.GenerateResult) bool {
+	return got.Created == want.Created && got.Failed == want.Failed && len(got.Failures) == len(want.Failures)
+}
+
+func (f *fixture) draftsOn(uid, tplID uuid.UUID, on string) int {
+	f.t.Helper()
+	n := 0
+	for _, e := range f.allEvents(uid) {
+		if e.Source.Type == "recurring" && e.Source.Ref == tplID.String()+":"+on {
+			n++
+		}
+	}
+	return n
+}
+
+// 使用者讀到 next_on=11-05 後，排程已產生 11-05 並推進到 12-05；
+// 使用者再以舊的 next_on 整份取代（只改名稱），下一次執行不得再產生第二筆 11-05。
+func TestGenerateDue_StaleNextOnUpdateDoesNotDuplicate(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	cat := f.expenseCategory(u)
+	tpl := f.create(u, rent(cat, "2026-11-05"))
+	stale := tpl
+
+	res := f.generate("2026-11-05")
+	testdb.Require(t, same(res, recurring.GenerateResult{Created: 1}), "first run = %+v", res)
+
+	stale.Name = "房租（改名）"
+	_, err := f.svc.Update(context.Background(), u, tpl.ID, stale)
+	testdb.Require(t, err == nil, "stale update: %v", err)
+	testdb.Require(t, f.template(u, tpl.ID).NextOn == "2026-11-05", "stale next_on not stored")
+
+	res = f.generate("2026-11-05")
+	testdb.Require(t, same(res, recurring.GenerateResult{}), "second run = %+v", res)
+	testdb.Require(t, f.draftsOn(u, tpl.ID, "2026-11-05") == 1, "drafts for 11-05 = %d, want 1", f.draftsOn(u, tpl.ID, "2026-11-05"))
+	testdb.Require(t, f.template(u, tpl.ID).NextOn == "2026-12-05", "next_on = %s", f.template(u, tpl.ID).NextOn)
+
+	// 補產生途中遇到已產生的期別：跳過該期、其餘照常產生。
+	stale.NextOn = "2026-10-05"
+	_, err = f.svc.Update(context.Background(), u, tpl.ID, stale)
+	testdb.Require(t, err == nil, "stale update 2: %v", err)
+	res = f.generate("2026-11-05")
+	testdb.Require(t, same(res, recurring.GenerateResult{Created: 1}), "third run = %+v", res)
+	testdb.Require(t, f.draftsOn(u, tpl.ID, "2026-10-05") == 1 && f.draftsOn(u, tpl.ID, "2026-11-05") == 1, "drafts per period wrong")
+	testdb.Require(t, f.template(u, tpl.ID).NextOn == "2026-12-05", "next_on = %s", f.template(u, tpl.ID).NextOn)
+}
+
+func TestEvents_RecurringRefUniqueInDatabase(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	ctx := context.Background()
+	insert := `INSERT INTO core.events (user_id, kind, status, occurred_on, source_type, source_ref)
+		VALUES ($1, 'general', 'draft', '2026-11-05', $2, 'tpl:2026-11-05')`
+	err := db.WithUserTx(ctx, f.pool, u, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, insert, u, "recurring"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, insert, u, "recurring")
+		return err
+	})
+	testdb.Require(t, pgCode(err) == "23505", "duplicate recurring ref: want 23505, got %v", err)
+	// 其他來源不受此限制。
+	err = db.WithUserTx(ctx, f.pool, u, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, insert, u, "manual"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, insert, u, "manual")
+		return err
+	})
+	testdb.Require(t, err == nil, "manual duplicate ref: %v", err)
 }

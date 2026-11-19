@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/core/events"
@@ -36,8 +37,16 @@ type Service struct {
 }
 
 type GenerateResult struct {
-	Created int // 產生的草稿筆數
-	Failed  int // 失敗（已 rollback）的範本數
+	Created  int       // 產生的草稿筆數
+	Failed   int       // 失敗（已 rollback）的範本數
+	Failures []Failure // 每個失敗範本一筆；只有 ID 與錯誤代碼，不含內容
+}
+
+// Failure 是單一範本產生失敗的摘要。Code 為 apperr 的代碼（例如 invalid）、
+// PostgreSQL 的 SQLSTATE，或其他錯誤時的 "error"。
+type Failure struct {
+	TemplateID uuid.UUID
+	Code       string
 }
 
 const (
@@ -106,8 +115,11 @@ func draftInput(t Template, on string) events.CreateInput {
 }
 
 // checkPayload 以事件服務實際建立一次草稿（最後 rollback）來驗證 payload。
+// 不帶 source_ref，避免與該期已產生的草稿撞到唯一索引。
 func (s *Service) checkPayload(ctx context.Context, uid uuid.UUID, t Template) error {
-	return s.Events.CheckDraft(ctx, uid, draftInput(t, t.NextOn))
+	in := draftInput(t, t.NextOn)
+	in.Source.Ref = ""
+	return s.Events.CheckDraft(ctx, uid, in)
 }
 
 func (s *Service) Create(ctx context.Context, uid uuid.UUID, t Template) (Template, error) {
@@ -222,6 +234,7 @@ func (s *Service) GenerateDue(ctx context.Context, today string) (GenerateResult
 				return res, ctx.Err()
 			}
 			res.Failed++
+			res.Failures = append(res.Failures, Failure{TemplateID: d.templateID, Code: ErrorCode(err)})
 			continue
 		}
 		res.Created += n
@@ -244,10 +257,13 @@ func (s *Service) generateOne(ctx context.Context, uid, id uuid.UUID, today stri
 		}
 		next := t.NextOn
 		for i := 0; i < maxCatchUp && t.Status == "active" && next <= today; i++ {
-			if _, err := s.Events.CreateDraftTx(ctx, tx, uid, draftInput(t, next)); err != nil {
+			ok, err := s.createPeriod(ctx, tx, uid, t, next)
+			if err != nil {
 				return err
 			}
-			created++
+			if ok {
+				created++
+			}
 			next = NextOn(t.DayOfMonth, t.EveryMonths, next)
 		}
 		if next == t.NextOn {
@@ -260,4 +276,38 @@ func (s *Service) generateOne(ctx context.Context, uid, id uuid.UUID, today stri
 		return 0, err
 	}
 	return created, nil
+}
+
+// recurringRefIndex 是 core.events 上 (user_id, source_ref) WHERE source_type='recurring' 的唯一索引。
+const recurringRefIndex = "events_recurring_ref_uniq"
+
+// createPeriod 在 savepoint 中建立 on 這一期的草稿。該期已產生過（唯一索引衝突）時
+// 回傳 false 且不視為錯誤，外層交易仍可繼續使用。
+func (s *Service) createPeriod(ctx context.Context, tx pgx.Tx, uid uuid.UUID, t Template, on string) (bool, error) {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	if _, err := s.Events.CreateDraftTx(ctx, sp, uid, draftInput(t, on)); err != nil {
+		_ = sp.Rollback(ctx)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "23505" && pe.ConstraintName == recurringRefIndex {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, sp.Commit(ctx)
+}
+
+// ErrorCode 把錯誤轉成可記錄的代碼（apperr code、SQLSTATE 或 "error"），不含任何內容。
+func ErrorCode(err error) string {
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		return ae.Code
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Code
+	}
+	return "error"
 }

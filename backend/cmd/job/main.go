@@ -37,15 +37,29 @@ func main() {
 	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
 	svc := &recurring.Service{Pool: pool, Events: ev}
 	res, err := svc.GenerateDue(ctx, *today)
-	// 日誌只記錄筆數，不記錄範本或草稿內容。
+	// 日誌只記錄筆數、範本 ID 與錯誤代碼，不記錄範本或草稿內容。
 	log.Printf("recurring: today=%s created=%d failed=%d", *today, res.Created, res.Failed)
+	for _, f := range res.Failures {
+		log.Printf("recurring: failed template_id=%s code=%s", f.TemplateID, f.Code)
+	}
 	if err != nil {
-		log.Printf("recurring: 執行失敗")
-		pool.Close()
-		os.Exit(1)
+		log.Printf("recurring: 執行失敗 code=%s", recurring.ErrorCode(err))
 	}
-	if res.Failed > 0 {
-		pool.Close()
-		os.Exit(1)
+	code := exitCode(res, err)
+	pool.Close()
+	os.Exit(code)
+}
+
+// exitCode 決定 job 的結束代碼：執行本身出錯，或有 invalid 以外的範本失敗 → 1。
+// invalid（例如範本引用的分類已封存）是使用者資料的問題，只記錄、不讓每天的排程都變成失敗。
+func exitCode(res recurring.GenerateResult, err error) int {
+	if err != nil {
+		return 1
 	}
+	for _, f := range res.Failures {
+		if f.Code != "invalid" {
+			return 1
+		}
+	}
+	return 0
 }
