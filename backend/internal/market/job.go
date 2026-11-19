@@ -21,7 +21,7 @@ type TWSource interface {
 	DailyClose(ctx context.Context, symbols []string) ([]Price, error)
 }
 
-// Failure 記錄單一代號的失敗；Code 為 http_<status>、no_token、parse、db 或 error，不含任何回應內容。
+// Failure 記錄單一代號的失敗；Code 為 http_<status>、no_token、parse、db、missing（回應中沒有此代號）或 error，不含任何回應內容。
 type Failure struct{ Market, Symbol, Code string }
 
 type RunResult struct {
@@ -54,7 +54,7 @@ func errCode(err error) string {
 }
 
 func (j *Job) activeSymbols(ctx context.Context, mk string) ([]string, error) {
-	rows, err := j.Pool.Query(ctx, `SELECT symbol FROM finance.active_symbols($1)`, mk)
+	rows, err := j.Pool.Query(ctx, `SELECT symbol FROM finance.active_symbols($1) ORDER BY symbol`, mk)
 	if err != nil {
 		return nil, err
 	}
@@ -171,5 +171,15 @@ func (j *Job) RunTW(ctx context.Context, today string) (RunResult, error) {
 		return res, nil
 	}
 	res.Written = n
+	// 回應中沒有收盤價的代號（如上櫃標的）記為 missing，不默默略過。
+	got := make(map[string]bool, len(ps))
+	for _, p := range ps {
+		got[p.Symbol] = true
+	}
+	for _, sym := range syms {
+		if !got[sym] {
+			res.Failures = append(res.Failures, Failure{"TW", sym, "missing"})
+		}
+	}
 	return res, nil
 }

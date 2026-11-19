@@ -34,12 +34,18 @@ func (f *fakeFX) FxDaily(_ context.Context, from, to string) ([]market.Rate, err
 	return []market.Rate{{Pair: "USDTWD", Date: to, Rate: d("31.5"), Source: "fake"}}, nil
 }
 
-type fakeTW struct{ got []string }
+type fakeTW struct {
+	got  []string
+	skip map[string]bool // 模擬證交所回應中沒有的代號（如上櫃債券 ETF）
+}
 
 func (f *fakeTW) DailyClose(_ context.Context, syms []string) ([]market.Price, error) {
 	f.got = syms
 	var out []market.Price
 	for _, s := range syms {
+		if f.skip[s] {
+			continue
+		}
 		out = append(out, market.Price{Market: "TW", Symbol: s, Date: "2026-11-18", Close: d("50"), Source: "fake"})
 	}
 	return out, nil
@@ -143,4 +149,19 @@ func TestRunTW_WritesOnlyActiveSymbols(t *testing.T) {
 	testdb.Require(t, slices.Equal(tw.got, []string{"006208"}) && res.Written == 1, "got=%v written=%d", tw.got, res.Written)
 	_, ok, _ := j.Store.LatestPriceDate(context.Background(), "TW", "2330")
 	testdb.Require(t, !ok, "封存標的不應寫入")
+}
+
+// 證交所回應中沒有的代號（如上櫃的 00679B）不可默默略過：記為 missing，讓排程以失敗結束。
+func TestRunTW_MissingSymbolsRecorded(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "TW", "006208", "active")
+	addInstrument(t, pool, "TW", "00679B", "active")
+	addInstrument(t, pool, "TW", "00687B", "active")
+	j, _, _, tw := newJob(pool)
+	tw.skip = map[string]bool{"00679B": true, "00687B": true}
+	res, err := j.RunTW(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	testdb.Require(t, res.Written == 1, "written=%d", res.Written)
+	want := []market.Failure{{Market: "TW", Symbol: "00679B", Code: "missing"}, {Market: "TW", Symbol: "00687B", Code: "missing"}}
+	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
 }
