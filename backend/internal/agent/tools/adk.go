@@ -82,7 +82,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "list_metrics", "列出指標與報表定義（例如儲蓄率），含 ID、類型與計算方式。", tb.ListMetrics)
 	add(b, "evaluate_metric", "計算一個指標或報表定義在期間內的結果，可依月或年分組；草稿另列於 excluded。"+dateHint, tb.EvaluateMetric)
 	add(b, "create_draft", "建立記帳草稿（不會入帳，使用者在介面確認後才入帳）。finance 為"+financeShape+"。回傳的事件含各明細 id。"+dateHint, tb.CreateDraft)
-	add(b, "replace_draft", "以新內容整份替換一筆草稿（只能改草稿；已入帳的紀錄請用 propose_amendment）。finance 格式同 create_draft。"+dateHint, tb.ReplaceDraft)
+	add(b, "replace_draft", "以新內容整份替換一筆草稿（只能改草稿；已入帳的紀錄請用 propose_amendment；週期性排程產生的草稿會保留原類型與來源）。finance 格式同 create_draft。"+dateHint, tb.ReplaceDraft)
 	add(b, "discard_draft", "捨棄一筆草稿（只能捨棄草稿）。", tb.DiscardDraft)
 	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。回傳的提案含各目標目前的值 current。"+dateHint, tb.ProposeAmendment)
 	add(b, "propose_metric_definition", "驗證新的或修改後的指標／報表定義，回傳整理後的內容與目前定義，不會儲存；由使用者在介面確認後儲存。新建時回傳的 id 為全零。"+metricShape, tb.ProposeMetricDefinition)

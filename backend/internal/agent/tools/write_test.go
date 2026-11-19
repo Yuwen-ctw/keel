@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"keel/internal/agent/tools"
 	"keel/internal/core/events"
@@ -14,6 +15,7 @@ import (
 	"keel/internal/finance/categories"
 	"keel/internal/finance/metrics"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
 
@@ -245,4 +247,87 @@ func TestTools_NoWayToConfirm(t *testing.T) {
 	testdb.Require(t, err == nil && len(evs) == 1 && evs[0].Status == "draft" && evs[0].ConfirmedAt == nil, "events %+v %v", evs, err)
 	confirmed, err := f.ev.List(f.ctx, f.uid, events.ListFilter{Status: "confirmed"})
 	testdb.Require(t, err == nil && len(confirmed) == 0, "confirmed %+v", confirmed)
+}
+
+func (f *fixture) tool(name string) runner {
+	f.t.Helper()
+	ts, err := f.tb.ADKTools()
+	testdb.Require(f.t, err == nil, "ADKTools: %v", err)
+	for _, tl := range ts {
+		if tl.Name() == name {
+			return tl.(runner)
+		}
+	}
+	f.t.Fatalf("no tool %s", name)
+	return nil
+}
+
+// 金額以 JSON 數字傳入：經 ADK 已是 float64，只接受可精確表示的整數，其他拒絕；字串原樣保留。
+func TestDraftAmounts_RejectInexactNumbers(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	create := f.tool("create_draft")
+	line := func(amount any) map[string]any {
+		return map[string]any{"expenses": []any{map[string]any{"amount": amount, "category_id": food.String()}}}
+	}
+
+	_, err := create.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": line(350.5)})
+	wantCode(t, err, "invalid")
+	testdb.Require(t, err.(*apperr.Error).Field == "finance.expenses[0].amount" && strings.Contains(err.Error(), "finance.expenses[0].amount"), "error %v", err)
+	_, err = create.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": line(99999999999999.99)})
+	wantCode(t, err, "invalid")
+	testdb.Require(t, f.eventCount() == 0, "events created")
+
+	res, err := create.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": line(350)})
+	testdb.Require(t, err == nil, "integer amount: %v", err)
+	ev, err := f.ev.Get(f.ctx, f.uid, f.tb.Touched[0])
+	testdb.Require(t, err == nil && linesOf(t, ev).Expenses[0].Amount.String() == "350", "stored %s %v (%v)", ev.Payload["finance"], err, res)
+
+	_, err = create.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": line("99999999999999.99")})
+	testdb.Require(t, err == nil, "string amount: %v", err)
+	ev, err = f.ev.Get(f.ctx, f.uid, f.tb.Touched[1])
+	testdb.Require(t, err == nil && linesOf(t, ev).Expenses[0].Amount.String() == "99999999999999.99", "stored %s %v", ev.Payload["finance"], err)
+
+	// 修改提案的 set 同樣檢查。
+	orig := f.record(f.uid, "2026-03-02", `{"expenses":[{"amount":"350","category_id":"`+food.String()+`"}]}`, true)
+	target := linesOf(t, orig).Expenses[0].ID.String()
+	propose := f.tool("propose_amendment")
+	_, err = propose.Run(fakeCtx{}, map[string]any{"occurred_on": "2026-03-10",
+		"amendments": []any{map[string]any{"target": "expense_line", "target_id": target, "action": "update", "set": map[string]any{"amount": 380.5}}}})
+	wantCode(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "amendments[0].set.amount"), "error %v", err)
+	_, err = propose.Run(fakeCtx{}, map[string]any{"occurred_on": "2026-03-10",
+		"amendments": []any{map[string]any{"target": "expense_line", "target_id": target, "action": "update", "set": map[string]any{"amount": 380}}}})
+	testdb.Require(t, err == nil, "integer set: %v", err)
+	am, err := f.ev.Get(f.ctx, f.uid, f.tb.Touched[len(f.tb.Touched)-1])
+	testdb.Require(t, err == nil && strings.Contains(string(linesOf(t, am).Amendments[0].Set["amount"]), "380"), "set %s %v", am.Payload["finance"], err)
+}
+
+// 排程產生的草稿經 replace_draft 修改後，仍保留原類型與週期性來源；修改提案草稿不能替換。
+func TestReplaceDraft_KeepsRecurringSource(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	src := events.Source{Type: "recurring", Ref: uuid.NewString() + ":2026-03-01"}
+	var gen events.Event
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) (err error) {
+		gen, err = f.ev.CreateDraftTx(f.ctx, tx, f.uid, events.CreateInput{Kind: "salary", OccurredOn: "2026-03-01", Source: src,
+			Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"expenses":[{"amount":"100","category_id":"` + food.String() + `"}]}`)}})
+		return err
+	})
+	testdb.Require(t, err == nil, "create recurring: %v", err)
+
+	rep, err := f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: gen.ID.String(), Kind: "general", OccurredOn: "2026-03-01", Finance: expenseLines(food, "120")})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	got, err := f.ev.Get(f.ctx, f.uid, gen.ID)
+	testdb.Require(t, err == nil && got.Source == src && got.Kind == "salary" && rep.Event.Source == src, "source %+v kind %s (%v)", got.Source, got.Kind, err)
+	testdb.Require(t, linesOf(t, got).Expenses[0].Amount.String() == "120", "lines %s", got.Payload["finance"])
+
+	orig := f.record(f.uid, "2026-03-02", `{"expenses":[{"amount":"350","category_id":"`+food.String()+`"}]}`, true)
+	am, err := f.tb.ProposeAmendment(f.ctx, tools.ProposeAmendmentArgs{OccurredOn: "2026-03-10",
+		Amendments: []tools.AmendmentArg{{Target: "expense_line", TargetID: linesOf(t, orig).Expenses[0].ID.String(), Action: "void"}}})
+	testdb.Require(t, err == nil, "propose: %v", err)
+	_, err = f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: am.Event.ID.String(), Kind: "general", OccurredOn: "2026-03-10", Finance: expenseLines(food, "1")})
+	wantCode(t, err, "invalid")
+	got, err = f.ev.Get(f.ctx, f.uid, am.Event.ID)
+	testdb.Require(t, err == nil && got.Kind == "amendment", "amendment replaced: %+v %v", got, err)
 }

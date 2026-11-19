@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 
 	"github.com/google/uuid"
 
@@ -101,7 +103,14 @@ func decodeStrict(field, msg string, in any, v any) error {
 
 // financePayload 驗證 finance 只含 finance.Lines 的欄位，回傳事件 payload。
 func financePayload(in map[string]any) (map[string]json.RawMessage, error) {
-	raw, err := json.Marshal(in)
+	clean, err := decimalStrings("finance", in)
+	if err != nil {
+		return nil, err
+	}
+	if in == nil {
+		clean = nil
+	}
+	raw, err := json.Marshal(clean)
 	if err != nil {
 		return nil, apperr.Invalid("finance", "財務明細格式錯誤")
 	}
@@ -141,12 +150,25 @@ func (tb *Toolbox) CreateDraft(ctx context.Context, args DraftArgs) (DraftResult
 }
 
 // ReplaceDraft 以新內容整份替換草稿；來源改為目前的訊息。非草稿回 conflict。
+// 週期性排程產生的草稿保留原本的類型與來源（type 與 ref），維持與範本期別的對應；
+// 修改提案草稿不能替換（請捨棄後重新提案）。
 func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (DraftResult, error) {
 	id, err := parseID("id", args.ID)
 	if err != nil {
 		return DraftResult{}, err
 	}
-	in, err := draftInput(args.Kind, args.OccurredOn, args.Note, args.Finance, tb.source())
+	cur, err := tb.Events.Get(ctx, tb.UserID, id)
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	if cur.Kind == "amendment" {
+		return DraftResult{}, apperr.Invalid("id", "修改提案草稿不能替換，請捨棄後以 propose_amendment 重新提案")
+	}
+	kind, src := args.Kind, tb.source()
+	if cur.Source.Type == "recurring" {
+		kind, src = cur.Kind, cur.Source
+	}
+	in, err := draftInput(kind, args.OccurredOn, args.Note, args.Finance, src)
 	if err != nil {
 		return DraftResult{}, err
 	}
@@ -188,7 +210,11 @@ func (tb *Toolbox) ProposeAmendment(ctx context.Context, args ProposeAmendmentAr
 		}
 		item := map[string]any{"target": a.Target, "target_id": id, "action": a.Action}
 		if a.Set != nil {
-			item["set"] = a.Set
+			set, err := decimalStrings(fmt.Sprintf("amendments[%d].set", i), a.Set)
+			if err != nil {
+				return DraftResult{}, err
+			}
+			item["set"] = set
 		}
 		list = append(list, item)
 	}
@@ -238,3 +264,48 @@ func (tb *Toolbox) ProposeMetricDefinition(ctx context.Context, args ProposeMetr
 
 const metricShape = "definition 欄位：kind 為 ratio（比率）或 report（報表）、name、year（只限 report）、numerator 與 denominator（ratio 用）、" +
 	"items（report 用，每項含 name 與 terms）。每個 term 為 {sign: 1 或 -1, source: income、expense 或 transfer_in, filter: {category_ids, tag_ids, natures, account_ids}}，ID 為 UUID 字串。"
+
+const msgNumber = "金額、股數、價格、匯率須以十進位字串傳入，例如 \"350.5\""
+
+// maxExactInt 是 float64 能精確表示的整數上限（2^53）。
+const maxExactInt = 1 << 53
+
+// decimalStrings 遞迴檢查模型給的值：genai 解碼參數時數字已是 float64，
+// 只有 |x| < 2^53 的整數能確定沒有失真，轉成整數字串；其他數字一律拒絕（path 為 JSON 路徑）。
+func decimalStrings(path string, v any) (any, error) {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			c, err := decimalStrings(path+"."+k, e)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = c
+		}
+		return out, nil
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			c, err := decimalStrings(fmt.Sprintf("%s[%d]", path, i), e)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = c
+		}
+		return out, nil
+	case float64:
+		if x == math.Trunc(x) && math.Abs(x) < maxExactInt {
+			return strconv.FormatInt(int64(x), 10), nil
+		}
+		return nil, apperr.Invalid(path, msgNumber)
+	case int:
+		return strconv.Itoa(x), nil
+	case int64:
+		return strconv.FormatInt(x, 10), nil
+	case float32, int8, int16, int32, uint, uint8, uint16, uint32, uint64, json.Number:
+		return nil, apperr.Invalid(path, msgNumber)
+	default:
+		return v, nil
+	}
+}
