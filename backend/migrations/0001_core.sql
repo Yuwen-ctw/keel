@@ -25,7 +25,7 @@ $$;
 -- +goose StatementEnd
 
 REVOKE ALL ON FUNCTION core.ensure_user(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION core.ensure_user(text) TO ledger_app;
+GRANT EXECUTE ON FUNCTION core.ensure_user(text) TO keel_app;
 
 CREATE TABLE core.events (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -66,13 +66,13 @@ CREATE POLICY record_changes_isolation ON core.record_changes
     WITH CHECK (user_id = current_setting('app.user_id')::uuid);
 
 -- 權限：不給 DELETE；已入帳資料以 voided_at 作廢。
-GRANT USAGE ON SCHEMA core TO ledger_app;
-GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA core TO ledger_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA core GRANT SELECT, INSERT, UPDATE ON TABLES TO ledger_app;
+GRANT USAGE ON SCHEMA core TO keel_app;
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA core TO keel_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA core GRANT SELECT, INSERT, UPDATE ON TABLES TO keel_app;
 -- users 不是使用者資料表，只能經由 core.ensure_user 存取。
-REVOKE ALL ON core.users FROM ledger_app;
+REVOKE ALL ON core.users FROM keel_app;
 -- 稽核紀錄不可修改。
-REVOKE UPDATE ON core.record_changes FROM ledger_app;
+REVOKE UPDATE ON core.record_changes FROM keel_app;
 
 -- +goose Down
 DROP TABLE core.record_changes;

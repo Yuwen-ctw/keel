@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"ledger/migrations"
+	"keel/migrations"
 )
 
 // Open 建立連線池，並在每條連線註冊 decimal 型別。

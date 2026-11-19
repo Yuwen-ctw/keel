@@ -1,8 +1,8 @@
 // Package testdb 為測試建立隔離的 PostgreSQL 資料庫。
 //
-// 第一次使用時會建立並 migrate 範本資料庫 ledger_template，之後每個測試以
+// 第一次使用時會建立並 migrate 範本資料庫 keel_template，之後每個測試以
 // CREATE DATABASE ... TEMPLATE 複製一份。migration 有變更時，開發者必須手動執行
-// DROP DATABASE ledger_template（範本不會自動更新）。
+// DROP DATABASE keel_template（範本不會自動更新）。
 package testdb
 
 import (
@@ -18,12 +18,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"ledger/internal/platform/db"
+	"keel/internal/platform/db"
 )
 
 const (
 	defaultAdminURL = "postgres://postgres:postgres@localhost:5433/postgres"
-	templateName    = "ledger_template"
+	templateName    = "keel_template"
 	lockID          = 727001
 )
 
@@ -37,7 +37,7 @@ func withCreds(raw, user, pass, dbname string) string {
 	return u.String()
 }
 
-// New 回傳以 ledger_app 連到全新資料庫的連線池。
+// New 回傳以 keel_app 連到全新資料庫的連線池。
 func New(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
@@ -64,9 +64,9 @@ func New(t *testing.T) *pgxpool.Pool {
 	err = admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname=$1)`, templateName).Scan(&exists)
 	Require(t, err == nil, "check template: %v", err)
 	if !exists {
-		_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s OWNER ledger_owner`, templateName))
+		_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s OWNER keel_owner`, templateName))
 		Require(t, err == nil, "create template: %v", err)
-		err = db.Migrate(ctx, withCreds(adminURL, "ledger_owner", "ledger_owner", templateName))
+		err = db.Migrate(ctx, withCreds(adminURL, "keel_owner", "keel_owner", templateName))
 		if err != nil {
 			_, _ = admin.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, templateName))
 		}
@@ -76,7 +76,7 @@ func New(t *testing.T) *pgxpool.Pool {
 	var rnd [6]byte
 	_, _ = rand.Read(rnd[:])
 	name := "test_" + hex.EncodeToString(rnd[:])
-	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s TEMPLATE %s OWNER ledger_owner`, name, templateName))
+	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s TEMPLATE %s OWNER keel_owner`, name, templateName))
 	Require(t, err == nil, "create test db: %v", err)
 	unlock()
 
@@ -89,7 +89,7 @@ func New(t *testing.T) *pgxpool.Pool {
 		_, _ = c.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, name))
 	})
 
-	pool, err := db.Open(ctx, withCreds(adminURL, "ledger_app", "ledger_app", name))
+	pool, err := db.Open(ctx, withCreds(adminURL, "keel_app", "keel_app", name))
 	Require(t, err == nil, "open app pool: %v", err)
 	t.Cleanup(pool.Close)
 	return pool

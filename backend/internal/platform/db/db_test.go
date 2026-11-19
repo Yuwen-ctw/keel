@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"ledger/internal/platform/db"
-	"ledger/internal/platform/testdb"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
 )
 
 const insertEvent = `INSERT INTO core.events(user_id,kind,status,occurred_on)
