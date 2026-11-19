@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../../lib/api'
+import { errorMessage } from '../../lib/notice'
 import { todayTaipei } from '../../lib/dates'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
@@ -50,7 +51,7 @@ async function toggle(t: Template) {
     await api('PUT', `/v1/recurring/${t.id}`, fullBody(t, { status: t.status === 'active' ? 'paused' : 'active' }))
     await list.reload()
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : '發生錯誤，請稍後再試'
+    actionError.value = errorMessage(e)
   }
 }
 
@@ -93,7 +94,7 @@ async function loadEvents() {
     const res = await api<{ items: EventItem[] }>('GET', '/v1/events?status=confirmed&limit=20')
     events.value = res.items.filter((e) => e.kind in KINDS)
   } catch (e) {
-    eventsError.value = e instanceof Error ? e.message : '發生錯誤，請稍後再試'
+    eventsError.value = errorMessage(e)
   } finally {
     eventsLoading.value = false
   }
@@ -120,7 +121,7 @@ async function pickSource() {
     const d = Number(ev.occurred_on.slice(8, 10))
     if (d >= 1 && d <= 31) f.day = d
   } catch (e) {
-    addForm.errors.source = e instanceof Error ? e.message : '發生錯誤，請稍後再試'
+    addForm.errors.source = errorMessage(e)
   }
 }
 watch(sourceId, () => void pickSource())

@@ -7,8 +7,9 @@ import RichText from '../components/RichText.vue'
 import { ApiError, api, upload } from '../lib/api'
 import type { Conversation, Message } from '../lib/chatTypes'
 import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
-import { formatMoney } from '../lib/money'
-import { showError } from '../lib/notice'
+import { bumpEvents } from '../lib/eventRevision'
+import { formatMoney, isZeroMoney } from '../lib/money'
+import { showError, showNotice } from '../lib/notice'
 import { sendMessage, type ChatEvent } from '../lib/sse'
 import ConversationList from './ConversationList.vue'
 
@@ -43,7 +44,11 @@ const canSend = computed(
 )
 const noticeText = computed(() => {
   const s = draftSummary.value
-  return s && s.count > 0 ? `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未入帳` : ''
+  if (!s || s.count <= 0) return ''
+  // 只有收入等非支出草稿時支出合計為 0，不顯示「共 NT$0」
+  return isZeroMoney(s.expense_total)
+    ? `另有 ${s.count} 筆草稿尚未入帳`
+    : `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未入帳`
 })
 
 function nearBottom(el: HTMLElement): boolean {
@@ -108,6 +113,12 @@ async function loadConversation(id: string) {
     next.value = page.next ?? ''
     scrollToBottom(true)
   } catch (e) {
+    if (id !== convId.value) return
+    // 對話不存在或 ID 格式不正確（例如過期的連結）：改接續最近的對話
+    if (e instanceof ApiError && (e.code === 'not_found' || (e.code === 'invalid' && e.field === 'id'))) {
+      void router.replace('/chat')
+      return
+    }
     showError(e)
   }
 }
@@ -171,7 +182,7 @@ async function onFiles(ev: Event) {
   const files = Array.from(el.files ?? [])
   el.value = ''
   const room = MAX_ATTACHMENTS - attachments.value.length
-  if (files.length > room) showError(new Error(`最多附 ${MAX_ATTACHMENTS} 張圖片`))
+  if (files.length > room) showNotice(`最多附 ${MAX_ATTACHMENTS} 張圖片`)
   const startedIn = convId.value
   uploading.value = true
   try {
@@ -209,6 +220,8 @@ function onEvent(e: ChatEvent) {
     case 'done':
       streamingText.value = ''
       upsert(e.message)
+      // 同一事件可能也出現在較早的訊息（AI 取代或捨棄草稿）：讓所有卡片重新讀取
+      bumpEvents([...e.event_ids, ...(e.message.event_ids ?? [])])
       void refreshDraftSummary()
       if (convId.value) refreshTitleLater(convId.value)
       break
@@ -217,6 +230,7 @@ function onEvent(e: ChatEvent) {
       errorText.value = e.error.message
       if (e.message) upsert(e.message)
       else errorEventIds.value = e.event_ids
+      bumpEvents([...e.event_ids, ...(e.message?.event_ids ?? [])])
       void refreshDraftSummary()
       break
   }

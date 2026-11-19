@@ -56,7 +56,7 @@ describe('ReviewView', () => {
     expect(w.findAll('[data-testid="draft-slot"]')).toHaveLength(2)
   })
 
-  it('勾選兩筆批次確認；失敗的留在列表並顯示原因', async () => {
+  it('勾選三筆批次確認；失敗的留在列表並顯示原因（非 ApiError 顯示中文）', async () => {
     const confirms: string[] = []
     apiMock.mockImplementation(async (method: string, path: string) => {
       if (path.startsWith('/v1/events?status=draft')) return { items: [ev('a'), ev('b'), ev('c')], next: '' }
@@ -66,6 +66,7 @@ describe('ReviewView', () => {
       if (method === 'POST' && path.endsWith('/confirm')) {
         confirms.push(path)
         if (path.includes('/b/')) throw new ApiError(400, 'invalid', '預算已超出')
+        if (path.includes('/c/')) throw new TypeError('Failed to fetch')
         return undefined
       }
       const m = /^\/v1\/events\/(\w+)$/.exec(path)
@@ -78,10 +79,14 @@ describe('ReviewView', () => {
     const boxes = w.findAll('input[type="checkbox"][data-select]')
     await boxes[0].setValue(true)
     await boxes[1].setValue(true)
+    await boxes[2].setValue(true)
     await w.findAll('button').find((b) => b.text().includes('批次確認'))!.trigger('click')
     await flushPromises()
-    expect(confirms).toEqual(['/v1/events/a/confirm', '/v1/events/b/confirm'])
+    expect(confirms).toEqual(['/v1/events/a/confirm', '/v1/events/b/confirm', '/v1/events/c/confirm'])
     expect(w.text()).toContain('預算已超出')
+    // 非 ApiError 的英文訊息不外露，改顯示中文
+    expect(w.text()).toContain('連線失敗，請稍後再試')
+    expect(w.text()).not.toContain('Failed to fetch')
     expect(w.findAll('[data-testid="draft-slot"]')).toHaveLength(2)
   })
 })

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api } from '../../lib/api'
+import { errorMessage } from '../../lib/notice'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
 import Button from '../../components/Button.vue'
@@ -47,7 +48,7 @@ async function setStatus(i: Instruction, status: 'active' | 'archived') {
     await api('PATCH', `/v1/instructions/${i.id}`, { status })
     await list.reload()
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : '發生錯誤，請稍後再試'
+    actionError.value = errorMessage(e)
   }
 }
 </script>

@@ -52,6 +52,11 @@ function open() {
   show.value = true
 }
 async function submit() {
+  // 必選欄位先在前端檢查，錯誤顯示在欄位下方
+  form.clear()
+  if (!f.expense) form.errors.expense_category_id = '請選擇消費類型'
+  if (!f.budget) form.errors.budget_id = '請選擇預算'
+  if (!f.expense || !f.budget) return
   const ok = await form.run(() =>
     api('POST', '/v1/budget-rules', { expense_category_id: f.expense, budget_id: f.budget, effective_from: f.from }),
   )

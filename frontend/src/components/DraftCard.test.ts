@@ -54,8 +54,16 @@ function route(overrides: Record<string, Handler> = {}) {
       return { items: [{ id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null }] }
     if (path.startsWith('/v1/categories?kind=budget'))
       return { items: [{ id: 'bud1', kind: 'budget', name: '日常', parent_id: null, status: 'active', merged_into: null }] }
+    if (path.startsWith('/v1/categories?kind=income'))
+      return { items: [{ id: 'inc1', kind: 'income', name: '薪資', parent_id: null, status: 'active', merged_into: null }] }
     if (path.startsWith('/v1/categories?kind=tag')) return { items: [] }
-    if (path.startsWith('/v1/accounts')) return { items: [] }
+    if (path.startsWith('/v1/accounts'))
+      return {
+        items: [
+          { id: 'acc-usd', name: '美股帳戶', currency: 'USD', status: 'active' },
+          { id: 'acc-twd', name: '玉山', currency: 'TWD', status: 'active' },
+        ],
+      }
     if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
     throw new Error('unexpected ' + method + ' ' + path)
   })
@@ -151,6 +159,80 @@ describe('DraftCard', () => {
     const w = await mountCard('e2')
     expect(w.text()).toContain('NT$350 → NT$380')
     expect(w.find('del').exists()).toBe(true)
+  })
+
+  const generic = (id: string, finance: Record<string, unknown>, kind = 'general') => ({
+    id,
+    kind,
+    status: 'draft',
+    occurred_on: '2026-11-19',
+    note: '',
+    source: { type: 'chat', ref: 'c1' },
+    payload: { finance },
+  })
+
+  it('USD 帳戶的餘額、轉移與交易以 US$ 顯示，TWD 帳戶以 NT$ 顯示', async () => {
+    route({
+      '/v1/events/e5': () =>
+        generic('e5', {
+          balances: [{ account_id: 'acc-usd', amount: '1500.25' }],
+          transfers: [{ from_account_id: 'acc-twd', to_account_id: 'acc-usd', amount_from: '32000' }],
+          trades: [{ account_id: 'acc-usd', quantity: '10', price: '98.5' }],
+        }),
+    })
+    const w = await mountCard('e5')
+    expect(w.text()).toContain('餘額 美股帳戶 US$1,500.25')
+    expect(w.text()).toContain('轉移 玉山 → 美股帳戶 NT$32,000')
+    expect(w.text()).toContain('投資交易 10 × US$98.5')
+  })
+
+  it('只有收入的草稿標題為「收入草稿」，混合明細為「草稿」', async () => {
+    route({
+      '/v1/events/e6': () => generic('e6', { incomes: [{ amount: '50000', note: '' }] }),
+      '/v1/events/e7': () =>
+        generic('e7', {
+          incomes: [{ amount: '100' }],
+          expenses: expenseEvent().payload.finance.expenses,
+        }),
+    })
+    const w = await mountCard('e6')
+    expect(w.find('.title').text()).toMatch(/^收入草稿/)
+    const w2 = await mountCard('e7')
+    expect(w2.find('.title').text()).toMatch(/^草稿/)
+  })
+
+  it('修改提案：收入分類用收入分類名稱，帳戶與預算顯示名稱而非 ID', async () => {
+    route({
+      '/v1/events/e8': () =>
+        generic(
+          'e8',
+          {
+            amendments: [
+              {
+                target: 'income_line',
+                target_id: 'x',
+                action: 'update',
+                set: { category_id: 'inc1', account_id: 'acc-usd' },
+                current: { category_id: 'inc1', account_id: 'acc-twd' },
+              },
+              {
+                target: 'expense_line',
+                target_id: 'y',
+                action: 'update',
+                set: { budget_override_id: 'bud1' },
+                current: { budget_override_id: null },
+              },
+            ],
+          },
+          'amendment',
+        ),
+    })
+    const w = await mountCard('e8')
+    expect(w.text()).toContain('分類：薪資 → 薪資')
+    expect(w.text()).toContain('帳戶：玉山 → 美股帳戶')
+    expect(w.text()).toContain('預算：— → 日常')
+    expect(w.text()).not.toContain('acc-usd')
+    expect(w.text()).not.toContain('bud1')
   })
 
   it('捨棄需在 Sheet 內二次確認', async () => {

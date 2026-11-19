@@ -106,7 +106,14 @@ const patch = (body: Record<string, unknown>) => act(() => api('PATCH', `/v1/cat
 const rename = () => patch({ name: form.name })
 const saveNature = () => patch({ nature: form.nature || null })
 const archive = () => act(() => api('PATCH', `/v1/categories/${managing.value!.id}`, { status: 'archived' }), true)
-const merge = () => act(() => api('POST', `/v1/categories/${managing.value!.id}/merge`, { into: form.into }), true)
+const merge = () => {
+  mForm.clear()
+  if (!form.into) {
+    mForm.errors.into = '請選擇合併目標'
+    return
+  }
+  return act(() => api('POST', `/v1/categories/${managing.value!.id}/merge`, { into: form.into }), true)
+}
 const unmerge = () => act(() => api('POST', `/v1/categories/${managing.value!.id}/unmerge`), true)
 </script>
 

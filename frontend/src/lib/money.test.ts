@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatMoney, formatPercent } from './money'
+import { formatMoney, formatPercent, isZeroMoney } from './money'
 
 describe('formatMoney', () => {
   it('去掉尾端 0 並加千分位', () => {
@@ -8,6 +8,7 @@ describe('formatMoney', () => {
   })
   it('負數用減號 − 開頭', () => {
     expect(formatMoney('-1200')).toBe('−NT$1,200')
+    expect(formatMoney('-1200.5000')).toBe('−NT$1,200.5')
   })
   it('零不帶正負號', () => {
     expect(formatMoney('0')).toBe('NT$0')
@@ -24,6 +25,16 @@ describe('formatMoney', () => {
   })
   it('超過浮點數精度的金額不失真', () => {
     expect(formatMoney('12345678901234567.89')).toBe('NT$12,345,678,901,234,567.89')
+  })
+})
+
+describe('isZeroMoney', () => {
+  it('各種寫法的 0 都是 0', () => {
+    expect(isZeroMoney('0')).toBe(true)
+    expect(isZeroMoney('0.00')).toBe(true)
+    expect(isZeroMoney('-0.0')).toBe(true)
+    expect(isZeroMoney('0.01')).toBe(false)
+    expect(isZeroMoney('-5')).toBe(false)
   })
 })
 

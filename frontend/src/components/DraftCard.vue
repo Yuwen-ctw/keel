@@ -6,6 +6,7 @@ import { formatDate } from '../lib/dates'
 import { formatMoney } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
+import { eventRevision } from '../lib/eventRevision'
 import Button from './Button.vue'
 import Card from './Card.vue'
 import Sheet from './Sheet.vue'
@@ -27,7 +28,7 @@ interface Finance {
   budget_entries?: { amount: string; kind: string; note?: string }[]
   transfers?: { from_account_id: string; to_account_id: string; amount_from: string }[]
   balances?: { account_id: string; amount: string }[]
-  trades?: { quantity: string; price: string; note?: string }[]
+  trades?: { account_id: string; quantity: string; price: string; note?: string }[]
   amendments?: Amendment[]
 }
 interface EventDoc {
@@ -42,6 +43,7 @@ interface EventDoc {
 
 const catalog = useCatalog()
 const expenseCats = computed(() => catalog.expense.data.value ?? [])
+const incomeCats = computed(() => catalog.income.data.value ?? [])
 const budgetCats = computed(() => catalog.budget.data.value ?? [])
 const tagCats = computed(() => catalog.tag.data.value ?? [])
 const accounts = computed(() => catalog.accounts.data.value ?? [])
@@ -64,19 +66,36 @@ async function load(): Promise<boolean> {
     return false
   }
 }
-watch(() => props.eventId, load, { immediate: true })
+// 事件 id 改變、或其他訊息取代／捨棄了這個事件（版本號遞增）時重新讀取
+watch([() => props.eventId, () => eventRevision[props.eventId]], load, { immediate: true })
 
 const finance = computed<Finance>(() => ev.value?.payload?.finance ?? {})
 const isAmendment = computed(() => ev.value?.kind === 'amendment')
 const statusText: Record<string, string> = { draft: '待確認', confirmed: '已入帳', discarded: '已捨棄' }
+// 標題依明細種類：只有支出為支出草稿、只有收入為收入草稿，其他或混合為草稿
+function lineTitle(f: Finance): string {
+  const kinds = (['expenses', 'incomes', 'budget_entries', 'transfers', 'balances', 'trades'] as const).filter(
+    (k) => (f[k]?.length ?? 0) > 0,
+  )
+  if (kinds.length === 1 && kinds[0] === 'expenses') return '支出草稿'
+  if (kinds.length === 1 && kinds[0] === 'incomes') return '收入草稿'
+  return '草稿'
+}
 const headTitle = computed(() => {
   const k = ev.value?.kind
-  const base = k === 'amendment' ? '修改提案' : k === 'salary' ? '薪資草稿' : '支出草稿'
+  const base = k === 'amendment' ? '修改提案' : k === 'salary' ? '薪資草稿' : lineTitle(finance.value)
   return `${base} · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
 })
 
 function accountName(id: string): string {
   return accounts.value.find((a) => a.id === id)?.name ?? '帳戶'
+}
+// 帳戶幣別（TWD／USD）；找不到帳戶時以 TWD 顯示
+function accountCurrency(id: string): 'TWD' | 'USD' {
+  return accounts.value.find((a) => a.id === id)?.currency === 'USD' ? 'USD' : 'TWD'
+}
+function acctMoney(amount: string, accountId: string): string {
+  return formatMoney(amount, { currency: accountCurrency(accountId) })
 }
 function tagName(id: string): string {
   return tagCats.value.find((t) => t.id === id)?.name ?? id
@@ -104,13 +123,21 @@ const FIELD_LABEL: Record<string, string> = {
   fee: '手續費',
   tax: '稅',
   kind: '類型',
+  account_id: '帳戶',
+  basket_account_id: '配息帳戶',
+  budget_override_id: '預算',
+  budget_id: '預算',
+  fx_rate: '匯率',
 }
 const MONEY_KEYS = new Set(['amount', 'amount_from', 'amount_to', 'price', 'fee', 'tax'])
 
-function fmtValue(key: string, v: unknown): string {
+function fmtValue(target: string, key: string, v: unknown): string {
   if (v === null || v === undefined || v === '') return '—'
   if (MONEY_KEYS.has(key)) return formatMoney(String(v))
-  if (key === 'category_id') return categoryLabel(expenseCats.value, String(v))
+  if (key === 'category_id')
+    return categoryLabel(target === 'income_line' ? incomeCats.value : expenseCats.value, String(v))
+  if (key === 'account_id' || key === 'basket_account_id') return accountName(String(v))
+  if (key === 'budget_override_id' || key === 'budget_id') return categoryLabel(budgetCats.value, String(v))
   if (key === 'tag_ids' && Array.isArray(v)) return v.map((x) => tagName(String(x))).join('、') || '—'
   return String(v)
 }
@@ -127,7 +154,7 @@ const amendRows = computed<AmendRow[]>(() =>
     if (a.action === 'void') {
       const cur = a.current ?? {}
       const parts = [cur.merchant, cur.item].filter(Boolean).map(String)
-      const amt = cur.amount !== undefined ? fmtValue('amount', cur.amount) : ''
+      const amt = cur.amount !== undefined ? fmtValue(a.target, 'amount', cur.amount) : ''
       return { key: `${i}`, label, voided: true, changes: [[...parts, amt].filter(Boolean).join(' ')] }
     }
     const set = a.set ?? {}
@@ -136,7 +163,7 @@ const amendRows = computed<AmendRow[]>(() =>
       label,
       voided: false,
       changes: Object.keys(set).map(
-        (k) => `${FIELD_LABEL[k] ?? k}：${fmtValue(k, a.current?.[k])} → ${fmtValue(k, set[k])}`,
+        (k) => `${FIELD_LABEL[k] ?? k}：${fmtValue(a.target, k, a.current?.[k])} → ${fmtValue(a.target, k, set[k])}`,
       ),
     }
   }),
@@ -148,9 +175,9 @@ const otherLines = computed<string[]>(() => {
   for (const x of f.incomes ?? []) out.push(`收入 ${formatMoney(x.amount)}${x.note ? ' · ' + x.note : ''}`)
   for (const x of f.budget_entries ?? []) out.push(`預算異動 ${formatMoney(x.amount)}${x.note ? ' · ' + x.note : ''}`)
   for (const x of f.transfers ?? [])
-    out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${formatMoney(x.amount_from)}`)
-  for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${formatMoney(x.amount)}`)
-  for (const x of f.trades ?? []) out.push(`投資交易 ${x.quantity} × ${formatMoney(x.price)}${x.note ? ' · ' + x.note : ''}`)
+    out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
+  for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)
+  for (const x of f.trades ?? []) out.push(`投資交易 ${x.quantity} × ${acctMoney(x.price, x.account_id)}${x.note ? ' · ' + x.note : ''}`)
   return out
 })
 

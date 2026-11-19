@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { refreshDraftSummary } from '../lib/draftSummary'
-import { showError } from '../lib/notice'
+import { errorMessage, showError } from '../lib/notice'
 import Button from '../components/Button.vue'
 import DraftCard from '../components/DraftCard.vue'
 
@@ -67,7 +67,7 @@ async function batchConfirm() {
         }
         if (status !== 'draft') remove(id)
         else failures.value[id] = e.message
-      } else failures.value[id] = e instanceof Error ? e.message : '確認失敗'
+      } else failures.value[id] = errorMessage(e)
     }
   }
   running.value = false

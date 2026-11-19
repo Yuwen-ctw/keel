@@ -40,6 +40,8 @@ export function setUnauthorizedHandler(h: UnauthorizedHandler | null): void {
 
 function handleUnauthorized(): void {
   setToken(null)
+  // 清掉上一位使用者的快取（分類、帳戶、草稿摘要、提示）；延遲載入避免 api ↔ catalog 循環匯入
+  void import('./session').then((m) => m.resetSession())
   if (unauthorizedHandler) {
     unauthorizedHandler()
     return
@@ -71,6 +73,16 @@ async function toError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, message, field)
 }
 
+// 2xx 但內容不是合法 JSON：轉成中文的 ApiError，不讓 JSON.parse 的英文訊息露出
+function parseJSON(res: Response, text: string): unknown {
+  if (!text) return undefined
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new ApiError(res.status, 'bad_response', '伺服器回應格式錯誤')
+  }
+}
+
 async function send(path: string, init: RequestInit): Promise<Response> {
   const res = await fetch('/api' + path, init)
   if (!res.ok) {
@@ -88,8 +100,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
   if (res.status === 204) return undefined as T
-  const text = await res.text()
-  return (text ? JSON.parse(text) : undefined) as T
+  return parseJSON(res, await res.text()) as T
 }
 
 export async function apiBlob(path: string): Promise<Blob> {
@@ -102,8 +113,7 @@ export async function upload(path: string, file: File): Promise<unknown> {
   form.append('file', file)
   // 不設定 Content-Type，讓瀏覽器帶上 multipart boundary
   const res = await send(path, { method: 'POST', headers: authHeaders(), body: form })
-  const text = await res.text()
-  return text ? JSON.parse(text) : undefined
+  return parseJSON(res, await res.text())
 }
 
 // 送出 JSON 並回傳原始 Response（供 SSE 串流讀取）；非 2xx 一樣丟 ApiError

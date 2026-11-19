@@ -19,6 +19,7 @@ export interface Account {
 // App 層快取：第一次使用時才載入，之後共用同一份
 let cache: {
   expense: ReturnType<typeof useResource<Category[]>>
+  income: ReturnType<typeof useResource<Category[]>>
   tag: ReturnType<typeof useResource<Category[]>>
   budget: ReturnType<typeof useResource<Category[]>>
   accounts: ReturnType<typeof useResource<Account[]>>
@@ -28,12 +29,13 @@ export function useCatalog() {
   if (!cache) {
     cache = {
       expense: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=expense')).items),
+      income: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=income')).items),
       tag: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=tag')).items),
       budget: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=budget')).items),
       accounts: useResource(async () => (await api<{ items: Account[] }>('GET', '/v1/accounts')).items),
     }
   }
-  else for (const r of [cache.expense, cache.tag, cache.budget, cache.accounts]) if (r.error.value) void r.reload()
+  else for (const r of [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts]) if (r.error.value) void r.reload()
   return cache
 }
 
@@ -52,5 +54,5 @@ export function categoryLabel(list: Category[] | null, id: string): string {
 // 設定頁異動分類或帳戶後呼叫，讓已載入的快取（草稿卡片的選項）保持最新
 export function reloadCatalog(): void {
   if (!cache) return
-  for (const r of [cache.expense, cache.tag, cache.budget, cache.accounts]) void r.reload()
+  for (const r of [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts]) void r.reload()
 }

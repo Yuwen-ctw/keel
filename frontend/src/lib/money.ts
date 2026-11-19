@@ -34,6 +34,12 @@ export function formatMoney(
   return `${sign}${prefix}${group(int)}${frac ? '.' + frac : ''}`
 }
 
+// 金額字串是否為 0（"0"、"0.00"、"-0" 皆是）；不經過浮點數
+export function isZeroMoney(s: string): boolean {
+  const { int, frac } = parse(s)
+  return int === '0' && frac === ''
+}
+
 // "0.1692" → "16.92%"：把小數點右移兩位，不經過浮點數
 export function formatPercent(s: string | null): string {
   if (s === null) return '—'

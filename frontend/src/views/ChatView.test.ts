@@ -8,14 +8,25 @@ vi.mock('../lib/api', () => ({
   api: (...a: unknown[]) => apiMock(...a),
   apiBlob: vi.fn().mockResolvedValue(new Blob(['x'])),
   upload: vi.fn(),
-  ApiError: class extends Error {},
+  ApiError: class ApiError extends Error {
+    status: number
+    code: string
+    field?: string
+    constructor(status: number, code: string, message: string, field?: string) {
+      super(message)
+      this.status = status
+      this.code = code
+      this.field = field
+    }
+  },
 }))
 const sendMock = vi.fn()
 vi.mock('../lib/sse', () => ({ sendMessage: (...a: unknown[]) => sendMock(...a) }))
 
 import ChatView from './ChatView.vue'
 import { refreshDraftSummary } from '../lib/draftSummary'
-import { upload } from '../lib/api'
+import { ApiError, upload } from '../lib/api'
+import { notice } from '../lib/notice'
 
 let testRouter: ReturnType<typeof createRouter>
 
@@ -30,7 +41,7 @@ const m = (id: string, role: string, content: string, event_ids: string[] = []) 
   created_at: '2026-11-19T10:00:00Z',
 })
 
-async function mountView() {
+async function mountView(path = '/chat/c1') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -40,7 +51,7 @@ async function mountView() {
     ],
   })
   testRouter = router
-  router.push('/chat/c1')
+  router.push(path)
   await router.isReady()
   const w = mount(ChatView, { global: { plugins: [router] }, attachTo: document.body })
   await flushPromises()
@@ -123,6 +134,83 @@ describe('ChatView', () => {
     await refreshDraftSummary()
     const w = await mountView()
     expect(w.text()).toContain('另有 3 筆、共 NT$450 尚未入帳')
+  })
+
+  it('只有非支出草稿（支出合計 0）時不顯示「共 NT$0」', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_total: '0.00' }
+      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
+      return { id: 'c1', title: 't' }
+    })
+    await refreshDraftSummary()
+    const w = await mountView()
+    expect(w.text()).toContain('另有 1 筆草稿尚未入帳')
+    expect(w.text()).not.toContain('NT$0')
+  })
+
+  it('AI 取代或捨棄草稿後，較早訊息中同一事件的卡片重新讀取', async () => {
+    let amount = '120'
+    let status = 'draft'
+    const event = (id: string) => ({
+      id,
+      kind: 'general',
+      status,
+      occurred_on: '2026-11-19',
+      note: '',
+      payload: {
+        finance: {
+          expenses: [{ amount, merchant: '午餐', item: '', note: '', category_id: 'x', tag_ids: [], budget_override_id: null }],
+        },
+      },
+    })
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/conversations/c1/messages'))
+        return { items: [m('m1', 'assistant', '已記錄午餐', ['e1'])], next: '' }
+      if (path === '/v1/conversations/c1') return { id: 'c1', title: 't' }
+      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_total: amount }
+      if (path === '/v1/events/e1') return event('e1')
+      return { items: [] }
+    })
+    let emit!: (e: ChatEvent) => void
+    sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+      emit = on
+      return Promise.resolve()
+    })
+    const w = await mountView()
+    expect(w.findAll('[data-testid="draft-slot"]')[0].text()).toContain('NT$120')
+
+    await send(w, '改成 150')
+    amount = '150'
+    emit({ type: 'user', message: m('m2', 'user', '改成 150') })
+    emit({ type: 'done', message: m('m3', 'assistant', '已改成 150', ['e1']), event_ids: ['e1'] })
+    await flushPromises()
+    const cards = w.findAll('[data-testid="draft-slot"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].text()).toContain('NT$150')
+    expect(cards[0].text()).not.toContain('NT$120')
+
+    await send(w, '不要了')
+    status = 'discarded'
+    emit({ type: 'error', error: { code: 'internal', message: '暫時無法回應' }, event_ids: ['e1'] })
+    await flushPromises()
+    for (const c of w.findAll('[data-testid="draft-slot"]')) expect(c.text()).toContain('已捨棄')
+  })
+
+  it('無效的對話連結：改接續最近的對話，不卡在空白畫面', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/conversations/bad')) throw new ApiError(404, 'not_found', '找不到對話')
+      if (path === '/v1/conversations') return { items: [{ id: 'c1', title: '午餐' }] }
+      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [m('m1', 'user', '午餐 120')], next: '' }
+      if (path === '/v1/conversations/c1') return { id: 'c1', title: '午餐' }
+      return { count: 0, expense_total: '0' }
+    })
+    notice.value = null
+    const w = await mountView('/chat/bad')
+    await flushPromises()
+    expect(testRouter.currentRoute.value.fullPath).toBe('/chat/c1')
+    expect(w.find('h1').text()).toBe('午餐')
+    expect(w.text()).toContain('午餐 120')
+    expect(notice.value).toBeNull()
   })
 
   it('送出中切換對話：中止不顯示錯誤', async () => {

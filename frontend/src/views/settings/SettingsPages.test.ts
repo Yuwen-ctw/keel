@@ -57,6 +57,20 @@ describe('BudgetRulesSettings', () => {
   })
 })
 
+describe('BudgetRulesSettings 必選欄位', () => {
+  it('未選消費類型與預算就送出：欄位下方顯示錯誤，不呼叫 API', async () => {
+    apiMock.mockImplementation(async () => ({ items: [] }))
+    w = mount(BudgetRulesSettings, { attachTo: document.body })
+    await flushPromises()
+    await w.find('[data-testid="add-rule"]').trigger('click')
+    btn('建立').click()
+    await flushPromises()
+    expect(fieldError('消費類型')).toBe('請選擇消費類型')
+    expect(fieldError('預算')).toBe('請選擇預算')
+    expect(writes()).toHaveLength(0)
+  })
+})
+
 describe('InstrumentsSettings', () => {
   it('列出標的並新增、封存', async () => {
     apiMock.mockImplementation(async (m: string, path: string) => {

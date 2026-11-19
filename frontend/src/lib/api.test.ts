@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, api, getToken, setToken, setUnauthorizedHandler, upload } from './api'
+import { useCatalog } from './catalog'
+import { draftSummary } from './draftSummary'
+import { notice, showNotice } from './notice'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -76,6 +79,27 @@ describe('api', () => {
     expect(err.status).toBe(401)
     expect(getToken()).toBeNull()
     expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('401 清掉上一位使用者的快取：分類／帳戶、草稿摘要、全域提示', async () => {
+    setUnauthorizedHandler(vi.fn())
+    fetchMock.mockImplementation(async () => jsonResponse(200, { items: [] }))
+    const before = useCatalog()
+    draftSummary.value = { count: 2, expense_total: '300' }
+    showNotice('舊的錯誤')
+    fetchMock.mockImplementation(async () => jsonResponse(401, { error: { code: 'unauthorized', message: '請先登入' } }))
+    await api('GET', '/v1/ping').catch(() => undefined)
+    await vi.waitFor(() => expect(draftSummary.value).toBeNull())
+    expect(notice.value).toBeNull()
+    fetchMock.mockImplementation(async () => jsonResponse(200, { items: [] }))
+    expect(useCatalog()).not.toBe(before)
+  })
+
+  it('2xx 但內容不是 JSON：丟中文訊息的 ApiError', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>oops</html>', { status: 200 }))
+    const err = (await api('GET', '/v1/ping').catch((e: ApiError) => e)) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.message).toBe('伺服器回應格式錯誤')
   })
 
   it('upload 以 multipart 欄位 file 送出，不手動設定 Content-Type', async () => {

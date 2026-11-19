@@ -2,6 +2,8 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, getToken, setToken } from '../lib/api'
+import { errorMessage } from '../lib/notice'
+import { resetSession } from '../lib/session'
 import Button from '../components/Button.vue'
 
 // 開發模式登入：token 為 dev:<名稱>
@@ -21,10 +23,11 @@ async function submit() {
   setToken('dev:' + n)
   try {
     await api('GET', '/v1/ping')
+    resetSession() // 換人登入：不沿用上一位使用者的快取
     await router.replace('/chat')
   } catch (e) {
     if (getToken()) setToken(null)
-    error.value = e instanceof Error ? e.message : '登入失敗，請稍後再試'
+    error.value = errorMessage(e)
   } finally {
     busy.value = false
   }

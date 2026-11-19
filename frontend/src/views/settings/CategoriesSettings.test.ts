@@ -80,6 +80,16 @@ describe('CategoriesSettings', () => {
     expect(rowOf('伙食').text()).not.toContain('已併入')
   })
 
+  it('未選合併目標就送出：欄位下方顯示「請選擇合併目標」，不呼叫 API', async () => {
+    setup()
+    await flushPromises()
+    await rowOf('餐飲').find('[data-testid="manage"]').trigger('click')
+    btn('合併').click()
+    await flushPromises()
+    expect(fieldError('合併到')).toBe('請選擇合併目標')
+    expect(writes()).toHaveLength(0)
+  })
+
   it('已合併的分類可取消合併', async () => {
     setup()
     expense[2].merged_into = 'p1'
