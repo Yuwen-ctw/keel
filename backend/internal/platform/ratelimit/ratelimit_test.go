@@ -55,18 +55,68 @@ func TestLimiter_EvictsIdleKeys(t *testing.T) {
 }
 
 func TestLimiter_Concurrent(t *testing.T) {
-	l := ratelimit.New(1000, time.Minute, time.Now)
+	c := &clock{t: time.Unix(1000, 0)} // 固定時鐘：不補充權杖，允許次數必須剛好等於容量
+	l := ratelimit.New(100, time.Minute, c.now)
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	allowed := 0
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 200; j++ {
-				l.Allow("x")
+				if ok, _ := l.Allow("x"); ok {
+					mu.Lock()
+					allowed++
+					mu.Unlock()
+				}
 			}
 		}()
 	}
 	wg.Wait()
+	if allowed != 100 {
+		t.Fatalf("allowed = %d, want 100", allowed)
+	}
+}
+
+func TestLimiter_FullDeniesNewKeys(t *testing.T) {
+	c := &clock{t: time.Unix(1000, 0)}
+	l := ratelimit.New(5, time.Minute, c.now).SetMaxKeys(3)
+	for _, k := range []string{"a", "b", "c"} {
+		if ok, _ := l.Allow(k); !ok {
+			t.Fatalf("%s 應允許", k)
+		}
+	}
+	if ok, retry := l.Allow("d"); ok || retry <= 0 {
+		t.Fatalf("滿了應拒絕新 key，got ok=%v retry=%v", ok, retry)
+	}
+	if ok, _ := l.Allow("a"); !ok {
+		t.Fatal("既有 key 仍可使用")
+	}
+	c.add(11 * time.Minute) // 閒置的 key 被清除後，新 key 可進來
+	if ok, _ := l.Allow("d"); !ok {
+		t.Fatal("清除後應可加入新 key")
+	}
+}
+
+func TestClientIP_IPv6SharesSlash64(t *testing.T) {
+	key := func(xff string) string {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("X-Forwarded-For", xff)
+		return ratelimit.ClientIP(r)
+	}
+	if key("2001:db8:0:1::1") != key("2001:db8:0:1:ffff::2") {
+		t.Fatal("同一個 /64 應共用額度")
+	}
+	if key("2001:db8:0:1::1") == key("2001:db8:0:2::1") {
+		t.Fatal("不同 /64 不該共用")
+	}
+	l := ratelimit.New(2, time.Minute, time.Now)
+	l.Allow(key("2001:db8:0:1::1"))
+	l.Allow(key("2001:db8:0:1::2"))
+	if ok, _ := l.Allow(key("2001:db8:0:1::3")); ok {
+		t.Fatal("同 /64 輪換位址不該繞過限制")
+	}
 }
 
 func TestClientIP(t *testing.T) {
@@ -78,7 +128,10 @@ func TestClientIP(t *testing.T) {
 		{"5.6.7.8", "10.0.0.1:1234", "5.6.7.8"},
 		{"1.2.3.4, ", "10.0.0.1:1234", "10.0.0.1"},
 		{"1.2.3.4, garbage", "10.0.0.1:1234", "10.0.0.1"},
-		{" 2001:db8::1 ", "10.0.0.1:1234", "2001:db8::1"},
+		{" 2001:db8::1 ", "10.0.0.1:1234", "2001:db8::"},
+		{"2001:db8:0:1:aaaa::2", "10.0.0.1:1234", "2001:db8:0:1::"},
+		{"::ffff:5.6.7.8", "10.0.0.1:1234", "5.6.7.8"},
+		{"", "[2001:db8::7]:99", "2001:db8::"},
 	}
 	for _, c := range cases {
 		r := httptest.NewRequest("GET", "/", nil)

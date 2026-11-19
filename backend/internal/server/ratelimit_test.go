@@ -1,13 +1,17 @@
 package server_test
 
 import (
+	"bytes"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 
 	"keel/internal/auth"
+	"keel/internal/blob"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
@@ -111,5 +115,41 @@ func TestRateLimit_LooseIPCapAt601(t *testing.T) {
 	}
 	if rec := tokenGet(site, "/api/nope", "dev:alice", "8.8.4.4"); rec.Code == 429 {
 		t.Fatal("其他 IP 不受影響")
+	}
+}
+
+func TestRateLimit_UploadPerUser(t *testing.T) {
+	h := server.New(testdb.New(t), auth.DevVerifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()}))
+	up := func(user string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/v1/attachments", strings.NewReader("x")) // 非 multipart：通過限制後回 400
+		req.Header.Set("Authorization", "Bearer dev:"+user)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := 1; i <= 10; i++ {
+		if rec := up("alice"); rec.Code != 400 {
+			t.Fatalf("第 %d 次 = %d", i, rec.Code)
+		}
+	}
+	rec := up("alice")
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("第 11 次 = %d %s", rec.Code, rec.Body)
+	}
+	if rec := up("bob"); rec.Code == 429 {
+		t.Fatal("不同使用者互不影響")
+	}
+}
+
+func TestRateLimit_429AppearsInAccessLog(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	for i := 0; i < 31; i++ {
+		tokenGet(site, "/api/v1/ping", "garbage", "8.8.8.8")
+	}
+	if !strings.Contains(buf.String(), " 429 ") {
+		t.Fatalf("存取日誌沒有 429: %q", buf.String())
 	}
 }

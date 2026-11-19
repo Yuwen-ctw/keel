@@ -124,3 +124,18 @@ func TestSSE_StreamsIncrementallyThroughFullChain(t *testing.T) {
 	close(g.release)
 	waitFor("event: done")
 }
+
+// 串流結束、handler 回傳後，不得再有任何寫入（心跳 goroutine 已停止）。
+func TestSSE_NoPingAfterStreamEnds(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好"})
+	r := server.NewRouter(f.pool, auth.DevVerifier{})
+	(&chat.Handler{Svc: f.svc.Chat}).Register(r.Authed)
+	(&agent.Handler{Svc: f.svc, HeartbeatInterval: 2 * time.Millisecond}).Register(r.Authed)
+	h := r.Handler()
+	conv := createConv(t, h)
+	rec := post(h, conv, "dev:alice", `{"text":"午餐"}`)
+	testdb.Require(t, rec.Code == 200, "status %d", rec.Code)
+	before := rec.Body.String()
+	time.Sleep(60 * time.Millisecond) // 約 30 個心跳週期
+	testdb.Require(t, rec.Body.String() == before, "串流結束後仍有寫入: %q -> %q", before, rec.Body.String())
+}

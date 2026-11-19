@@ -36,9 +36,11 @@ const (
 )
 
 // heavyPatterns 是會觸發模型或寫入檔案的昂貴路由，另有較嚴格的每人限制。
+const uploadPattern = "POST /v1/attachments"
+
 var heavyPatterns = map[string]bool{
 	"POST /v1/conversations/{id}/messages": true,
-	"POST /v1/attachments":                 true,
+	uploadPattern:                          true,
 }
 
 // Router 以單一 ServeMux 註冊路由；後續任務透過 Public／Authed 掛上自己的路由。
@@ -49,16 +51,19 @@ type Router struct {
 	ipLoose *ratelimit.Limiter // 寬鬆：所有 /api 請求，每 IP
 	user    *ratelimit.Limiter // 已登入：每使用者
 	heavy   *ratelimit.Limiter // 對話送出與上傳：每使用者
+
+	heavyRegistered map[string]bool // 已註冊的昂貴路由，用來在啟動時檢查 heavyPatterns 沒有漏掛
 }
 
 func NewRouter(pool *pgxpool.Pool, v auth.Verifier) *Router {
 	return &Router{
-		mux:     http.NewServeMux(),
-		auth:    auth.Middleware(v, pool),
-		ip:      ratelimit.New(unauthPerIPPerMinute, time.Minute, time.Now),
-		ipLoose: ratelimit.New(anyPerIPPerMinute, time.Minute, time.Now),
-		user:    ratelimit.New(authedPerUserPerMinute, time.Minute, time.Now),
-		heavy:   ratelimit.New(heavyPerUserPerMinute, time.Minute, time.Now),
+		mux:             http.NewServeMux(),
+		auth:            auth.Middleware(v, pool),
+		ip:              ratelimit.New(unauthPerIPPerMinute, time.Minute, time.Now),
+		ipLoose:         ratelimit.New(anyPerIPPerMinute, time.Minute, time.Now),
+		user:            ratelimit.New(authedPerUserPerMinute, time.Minute, time.Now),
+		heavy:           ratelimit.New(heavyPerUserPerMinute, time.Minute, time.Now),
+		heavyRegistered: map[string]bool{},
 	}
 }
 
@@ -69,6 +74,7 @@ func (r *Router) Public(pattern string, h http.Handler) { r.mux.Handle(pattern, 
 func (r *Router) Authed(pattern string, h http.Handler) {
 	if heavyPatterns[pattern] {
 		h = r.limitUser(r.heavy, h)
+		r.heavyRegistered[pattern] = true
 	}
 	r.mux.Handle(pattern, r.auth(r.limitUser(r.user, h)))
 }
@@ -154,9 +160,9 @@ func tooMany(w http.ResponseWriter, retry time.Duration) {
 	httpx.WriteError(w, apperr.RateLimited())
 }
 
-// Handler 回傳完整的 handler：先依 IP 限速，再套用存取日誌；未匹配的路徑或方法回 JSON 404。
+// Handler 回傳完整的 handler：存取日誌在最外層（IP 限速與驗證失敗轉成的 429 也會記錄），再依 IP 限速；未匹配的路徑或方法回 JSON 404。
 func (r *Router) Handler() http.Handler {
-	return r.limitIP(httpx.Logging(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return httpx.Logging(r.limitIP(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if _, pattern := r.mux.Handler(req); pattern == "" {
 			httpx.WriteError(w, apperr.NotFound("找不到此路徑"))
 			return
@@ -207,6 +213,15 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
 	(&metrics.Handler{Svc: &metrics.Service{Pool: pool}}).Register(r.Authed)
+	// 路由樣式改動時，嚴格限制若悄悄失效會是安全漏洞：啟動即失敗。
+	for p := range heavyPatterns {
+		if p == uploadPattern && o.blob == nil {
+			continue // 未設定儲存時不掛附件路由
+		}
+		if !r.heavyRegistered[p] {
+			panic("server: 昂貴路由未註冊，限速不會生效: " + p)
+		}
+	}
 	return r.Handler()
 }
 
