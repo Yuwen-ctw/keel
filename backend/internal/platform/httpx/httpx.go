@@ -1,0 +1,82 @@
+// Package httpx 提供 JSON 回應、錯誤對應、請求解碼與存取日誌。
+package httpx
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"time"
+
+	"keel/internal/platform/apperr"
+)
+
+const maxBodyBytes = 1 << 20
+
+func WriteJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("write json: %v", err)
+	}
+}
+
+type errBody struct {
+	Error errPayload `json:"error"`
+}
+
+type errPayload struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Field   string `json:"field,omitempty"`
+}
+
+var statusByCode = map[string]int{
+	"invalid":      http.StatusBadRequest,
+	"not_found":    http.StatusNotFound,
+	"conflict":     http.StatusConflict,
+	"unauthorized": http.StatusUnauthorized,
+}
+
+// WriteError 將 *apperr.Error 依 code 轉成對應狀態碼；其他錯誤一律回 500。
+func WriteError(w http.ResponseWriter, err error) {
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		if status, ok := statusByCode[ae.Code]; ok {
+			WriteJSON(w, status, errBody{errPayload{ae.Code, ae.Message, ae.Field}})
+			return
+		}
+	}
+	log.Printf("internal error: %v", err)
+	WriteJSON(w, http.StatusInternalServerError, errBody{errPayload{Code: "internal", Message: "系統錯誤"}})
+}
+
+// DecodeJSON 解碼請求本文，拒絕未知欄位，本文上限 1 MiB。
+func DecodeJSON(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return apperr.Invalid("body", "請求內容格式錯誤")
+	}
+	return nil
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// Logging 只記錄方法、路徑樣式、狀態碼與耗時，不記錄請求或回應內容。
+func Logging(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		log.Printf("%s %s %d %s", r.Method, r.Pattern, sw.status, time.Since(start))
+	})
+}

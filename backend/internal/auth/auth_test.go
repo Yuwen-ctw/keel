@@ -1,0 +1,77 @@
+package auth_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"keel/internal/auth"
+	"keel/internal/platform/testdb"
+)
+
+func newHandler(t *testing.T, got *uuid.UUID) http.Handler {
+	pool := testdb.New(t)
+	mw := auth.Middleware(auth.DevVerifier{}, pool)
+	return mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := auth.FromContext(r.Context())
+		if !ok {
+			t.Error("principal missing")
+		}
+		*got = p.UserID
+	}))
+}
+
+func call(h http.Handler, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", "/v1/ping", nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestMiddleware_RejectsMissingToken(t *testing.T) {
+	var id uuid.UUID
+	rec := call(newHandler(t, &id), "")
+	if rec.Code != 401 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var body struct{ Error struct{ Code string } }
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body.Error.Code != "unauthorized" {
+		t.Fatalf("code = %q", body.Error.Code)
+	}
+}
+
+func TestMiddleware_RejectsBadToken(t *testing.T) {
+	var id uuid.UUID
+	if rec := call(newHandler(t, &id), "garbage"); rec.Code != 401 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+}
+
+func TestMiddleware_SameSubjectSameUser(t *testing.T) {
+	var id uuid.UUID
+	h := newHandler(t, &id)
+	call(h, "dev:alice")
+	first := id
+	call(h, "dev:alice")
+	if first == uuid.Nil || first != id {
+		t.Fatalf("ids differ: %v %v", first, id)
+	}
+}
+
+func TestMiddleware_DifferentSubjectsDifferentUsers(t *testing.T) {
+	var id uuid.UUID
+	h := newHandler(t, &id)
+	call(h, "dev:alice")
+	a := id
+	call(h, "dev:bob")
+	if a == id {
+		t.Fatalf("same user for different subjects")
+	}
+}

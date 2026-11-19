@@ -1,0 +1,21 @@
+// Package apperr 定義對外回應的應用程式錯誤。
+package apperr
+
+// Error 是會原樣回給呼叫端的錯誤；Message 為繁體中文。
+type Error struct {
+	Code    string
+	Message string
+	Field   string
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+func NotFound(msg string) *Error { return &Error{Code: "not_found", Message: msg} }
+
+func Invalid(field, msg string) *Error {
+	return &Error{Code: "invalid", Message: msg, Field: field}
+}
+
+func Conflict(msg string) *Error { return &Error{Code: "conflict", Message: msg} }
+
+func Unauthorized() *Error { return &Error{Code: "unauthorized", Message: "未授權"} }
