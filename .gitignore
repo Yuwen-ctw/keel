@@ -4,4 +4,5 @@ backend/bin/
 .superpowers/
 docs/superpowers/plans/
 docs/superpowers/specs/
+*.exe
 記帳檔案說明.md
