@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/auth"
+	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
@@ -48,8 +49,20 @@ func (r *Router) Handler() http.Handler {
 	}))
 }
 
+// Option 調整 New 組裝的相依物件。
+type Option func(*options)
+
+type options struct{ blob blob.Store }
+
+// WithBlob 指定附件的檔案儲存；未指定時不掛附件路由。
+func WithBlob(b blob.Store) Option { return func(o *options) { o.blob = b } }
+
 // New 建立 HTTP handler：/healthz 免驗證，/v1/ 底下全部需要驗證。
-func New(pool *pgxpool.Pool, v auth.Verifier) http.Handler {
+func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
+	var o options
+	for _, f := range opts {
+		f(&o)
+	}
 	r := NewRouter(pool, v)
 	r.Public("GET /healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -61,6 +74,9 @@ func New(pool *pgxpool.Pool, v auth.Verifier) http.Handler {
 	(&categories.Handler{Svc: &categories.Service{Pool: pool}}).Register(r.Authed)
 	(&accounts.Handler{Svc: &accounts.Service{Pool: pool}}).Register(r.Authed)
 	(&chat.Handler{Svc: &chat.Service{Pool: pool}}).Register(r.Authed)
+	if o.blob != nil {
+		(&chat.AttachmentHandler{Svc: &chat.AttachmentService{Pool: pool, Blob: o.blob}}).Register(r.Authed)
+	}
 	(&investments.Handler{Svc: &investments.Service{Pool: pool}}).Register(r.Authed)
 	(&budgetrules.Handler{Svc: &budgetrules.Service{Pool: pool}}).Register(r.Authed)
 	evSvc := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}

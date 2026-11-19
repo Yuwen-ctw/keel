@@ -1,0 +1,113 @@
+package chat_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/textproto"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"keel/internal/auth"
+	"keel/internal/blob"
+	"keel/internal/chat"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+	"keel/internal/server"
+)
+
+var pngBytes = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 'I', 'H', 'D', 'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89}
+
+func attSetup(t *testing.T) (*chat.AttachmentService, uuid.UUID, uuid.UUID) {
+	t.Helper()
+	pool := testdb.New(t)
+	return &chat.AttachmentService{Pool: pool, Blob: blob.Local{Dir: t.TempDir()}}, testdb.NewUser(t, pool), testdb.NewUser(t, pool)
+}
+
+func TestUpload_StoresAndReadsBack(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	ctx := context.Background()
+	a, err := s.Upload(ctx, uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	sum := sha256.Sum256(pngBytes)
+	testdb.Require(t, a.ContentType == "image/png" && a.SHA256 == hex.EncodeToString(sum[:]) && a.SizeBytes == len(pngBytes), "got %+v", a)
+	got, rc, err := s.Open(ctx, uid, a.ID)
+	testdb.Require(t, err == nil, "open: %v", err)
+	defer rc.Close()
+	b, _ := io.ReadAll(rc)
+	testdb.Require(t, bytes.Equal(b, pngBytes) && got.ID == a.ID, "bytes mismatch")
+	loaded, err := s.Load(ctx, uid, []uuid.UUID{a.ID})
+	testdb.Require(t, err == nil && len(loaded) == 1 && bytes.Equal(loaded[0].Data, pngBytes), "load: %v", err)
+}
+
+func TestUpload_RejectsNonImageAndTooLarge(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	ctx := context.Background()
+	_, err := s.Upload(ctx, uid, bytes.NewReader([]byte("just some text")))
+	wantApp(t, err, "invalid", "file")
+	big := append(append([]byte{}, pngBytes...), make([]byte, 10<<20+1-len(pngBytes))...)
+	_, err = s.Upload(ctx, uid, bytes.NewReader(big))
+	wantApp(t, err, "invalid", "file")
+	ok := append(append([]byte{}, pngBytes...), make([]byte, 10<<20-len(pngBytes))...)
+	_, err = s.Upload(ctx, uid, bytes.NewReader(ok))
+	testdb.Require(t, err == nil, "exactly 10MiB should pass: %v", err)
+}
+
+func TestUpload_SniffsContentType(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, auth.DevVerifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()}))
+	post := func(declared string, data []byte) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		hd := textproto.MIMEHeader{}
+		hd.Set("Content-Disposition", `form-data; name="file"; filename="a.png"`)
+		hd.Set("Content-Type", declared)
+		p, _ := mw.CreatePart(hd)
+		p.Write(data)
+		mw.Close()
+		req := httptest.NewRequest("POST", "/v1/attachments", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer dev:alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := post("image/png", []byte("%PDF-1.4\n%fake pdf content"))
+	testdb.Require(t, rec.Code == http.StatusBadRequest, "pdf as png: %d %s", rec.Code, rec.Body)
+	rec = post("text/plain", pngBytes)
+	testdb.Require(t, rec.Code == http.StatusCreated, "png: %d %s", rec.Code, rec.Body)
+}
+
+func TestAttachments_OtherUserNotFound(t *testing.T) {
+	s, a, b := attSetup(t)
+	ctx := context.Background()
+	att, err := s.Upload(ctx, a, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	_, _, err = s.Open(ctx, b, att.ID)
+	wantApp(t, err, "not_found", "")
+	_, err = s.Load(ctx, b, []uuid.UUID{att.ID})
+	wantApp(t, err, "not_found", "")
+}
+
+func TestAttachments_AreInsertOnly(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	_, err := s.Upload(context.Background(), uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	for _, q := range []string{`UPDATE chat.attachments SET sha256 = 'x'`, `DELETE FROM chat.attachments`} {
+		err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+			_, err := tx.Exec(context.Background(), q)
+			return err
+		})
+		var pe *pgconn.PgError
+		testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "%s: want 42501, got %v", q, err)
+	}
+}

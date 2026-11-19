@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"keel/internal/auth"
+	"keel/internal/blob"
 	"keel/internal/platform/db"
 	"keel/internal/server"
 )
@@ -36,9 +37,14 @@ func main() {
 	}
 	defer pool.Close()
 
+	blobDir := os.Getenv("BLOB_DIR")
+	if blobDir == "" {
+		blobDir = "./var/blobs"
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(pool, auth.DevVerifier{}),
+		Handler:           server.New(pool, auth.DevVerifier{}, server.WithBlob(blob.Local{Dir: blobDir})),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	log.Printf("listening on :%s", port)

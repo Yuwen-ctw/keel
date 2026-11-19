@@ -26,6 +26,17 @@ CREATE TABLE chat.messages (
     UNIQUE (conversation_id, seq)
 );
 
+-- 附件只能新增；內容存在 blob，這裡只留中繼資料。
+CREATE TABLE chat.attachments (
+    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id      uuid NOT NULL REFERENCES core.users (id),
+    content_type text NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png', 'image/webp')),
+    size_bytes   int NOT NULL CHECK (size_bytes BETWEEN 1 AND 10485760),
+    sha256       text NOT NULL,
+    storage_key  text NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE chat.user_instructions (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id    uuid NOT NULL REFERENCES core.users (id),
@@ -49,6 +60,12 @@ CREATE POLICY messages_isolation ON chat.messages
     WITH CHECK (user_id = current_setting('app.user_id')::uuid
                 AND EXISTS (SELECT 1 FROM chat.conversations c WHERE c.id = conversation_id));
 
+ALTER TABLE chat.attachments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chat.attachments FORCE ROW LEVEL SECURITY;
+CREATE POLICY attachments_isolation ON chat.attachments
+    USING (user_id = current_setting('app.user_id')::uuid)
+    WITH CHECK (user_id = current_setting('app.user_id')::uuid);
+
 ALTER TABLE chat.user_instructions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chat.user_instructions FORCE ROW LEVEL SECURITY;
 CREATE POLICY user_instructions_isolation ON chat.user_instructions
@@ -58,10 +75,12 @@ CREATE POLICY user_instructions_isolation ON chat.user_instructions
 GRANT USAGE ON SCHEMA chat TO keel_app;
 GRANT SELECT, INSERT, UPDATE ON chat.conversations TO keel_app;
 GRANT SELECT, INSERT ON chat.messages TO keel_app;
+GRANT SELECT, INSERT ON chat.attachments TO keel_app;
 GRANT SELECT, INSERT, UPDATE ON chat.user_instructions TO keel_app;
 
 -- +goose Down
 DROP TABLE chat.user_instructions;
+DROP TABLE chat.attachments;
 DROP TABLE chat.messages;
 DROP TABLE chat.conversations;
 DROP SCHEMA chat;
