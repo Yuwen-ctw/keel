@@ -62,6 +62,9 @@ type CreateInput struct {
 
 type Service struct{ Pool *pgxpool.Pool }
 
+// maxMergeChain 需與 finance.resolve_category 的深度上限一致。
+const maxMergeChain = 10
+
 const cols = `id, kind, name, parent_id, status, merged_into, nature`
 
 func scan(row pgx.Row) (Category, error) {
@@ -251,6 +254,10 @@ func (s *Service) Merge(ctx context.Context, uid, id, into uuid.UUID) (Category,
 		if into == id {
 			return cur, apperr.Invalid("into", "不能合併到自己")
 		}
+		// 以使用者為單位序列化合併，避免並行合併形成循環。
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('category_merge:' || $1::text))`, uid); err != nil {
+			return cur, err
+		}
 		target, err := load(ctx, tx, into, false)
 		if err != nil {
 			if ae, ok := err.(*apperr.Error); ok && ae.Code == "not_found" {
@@ -270,6 +277,31 @@ func (s *Service) Merge(ctx context.Context, uid, id, into uuid.UUID) (Category,
 		}
 		if resolved == id {
 			return cur, apperr.Invalid("into", "合併會形成循環")
+		}
+		var up, down int
+		var cycle bool
+		err = tx.QueryRow(ctx, `
+			WITH RECURSIVE u (id, depth) AS (
+				SELECT id, 0 FROM finance.categories WHERE id = $2
+				UNION ALL
+				SELECT c.merged_into, u.depth + 1 FROM u JOIN finance.categories c ON c.id = u.id
+				WHERE c.merged_into IS NOT NULL AND u.depth < 12
+			), d (id, depth) AS (
+				SELECT id, 0 FROM finance.categories WHERE id = $1
+				UNION ALL
+				SELECT c.id, d.depth + 1 FROM d JOIN finance.categories c ON c.merged_into = d.id
+				WHERE d.depth < 12
+			)
+			SELECT (SELECT max(depth) FROM u), (SELECT max(depth) FROM d), EXISTS (SELECT 1 FROM u WHERE id = $1)`,
+			id, into).Scan(&up, &down, &cycle)
+		if err != nil {
+			return cur, err
+		}
+		if cycle {
+			return cur, apperr.Invalid("into", "合併會形成循環")
+		}
+		if up+1+down > maxMergeChain {
+			return cur, apperr.Invalid("into", "合併鏈過長，最多 10 層")
 		}
 		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET merged_into=$2 WHERE id=$1 RETURNING `+cols, id, into))
 	})

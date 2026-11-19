@@ -182,3 +182,111 @@ func TestCategoryChanges_UpdateDenied(t *testing.T) {
 	var pe *pgconn.PgError
 	testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "want 42501, got %v", err)
 }
+
+func changeActions(t *testing.T, s *categories.Service, uid, id uuid.UUID) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(context.Background(), `SELECT action FROM finance.category_changes WHERE category_id=$1`, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a string
+			if err := rows.Scan(&a); err != nil {
+				return err
+			}
+			out[a]++
+		}
+		return rows.Err()
+	})
+	testdb.Require(t, err == nil, "changes: %v", err)
+	return out
+}
+
+func TestAudit_AllActionsLogged(t *testing.T) {
+	ctx := context.Background()
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	n := categories.NatureBusinessCost
+	_, err := s.SetNature(ctx, uid, a.ID, &n)
+	testdb.Require(t, err == nil, "set_nature: %v", err)
+	_, err = s.Merge(ctx, uid, a.ID, b.ID)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	_, err = s.Unmerge(ctx, uid, a.ID)
+	testdb.Require(t, err == nil, "unmerge: %v", err)
+	_, err = s.Archive(ctx, uid, a.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	got := changeActions(t, s, uid, a.ID)
+	for _, act := range []string{"create", "set_nature", "merge", "unmerge", "archive"} {
+		testdb.Require(t, got[act] == 1, "action %s count=%d, all=%v", act, got[act], got)
+	}
+}
+
+func TestCategoryChanges_OtherUserCannotRead(t *testing.T) {
+	pool := testdb.New(t)
+	s := &categories.Service{Pool: pool}
+	ua, ub := testdb.NewUser(t, pool), testdb.NewUser(t, pool)
+	c := mk(t, s, ua, categories.KindExpense, "A", nil, nil)
+	testdb.Require(t, len(changeActions(t, s, ua, c.ID)) == 1, "owner should see rows")
+	testdb.Require(t, len(changeActions(t, s, ub, c.ID)) == 0, "other user must see 0 rows")
+}
+
+func TestCategoryChanges_DeleteDenied(t *testing.T) {
+	s, uid := setup(t)
+	mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `DELETE FROM finance.category_changes`)
+		return err
+	})
+	var pe *pgconn.PgError
+	testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "want 42501, got %v", err)
+}
+
+func TestMerge_ChainDepthLimit(t *testing.T) {
+	ctx := context.Background()
+	s, uid := setup(t)
+	ids := make([]uuid.UUID, 12)
+	for i := range ids {
+		ids[i] = mk(t, s, uid, categories.KindExpense, "N"+string(rune('a'+i)), nil, nil).ID
+	}
+	// ids[0]->ids[1]->...->ids[10]：10 個連結，剛好在上限。
+	for i := 0; i < 10; i++ {
+		_, err := s.Merge(ctx, uid, ids[i], ids[i+1])
+		testdb.Require(t, err == nil, "merge %d: %v", i, err)
+	}
+	testdb.Require(t, resolve(t, s, uid, ids[0]) == ids[10], "limit chain should resolve")
+	// 在尾端再接一層（11 個連結）必須被拒絕。
+	_, err := s.Merge(ctx, uid, ids[10], ids[11])
+	wantApp(t, err, "invalid", "into")
+	// 在頭端再接一層同樣被拒絕。
+	_, err = s.Merge(ctx, uid, ids[11], ids[0])
+	wantApp(t, err, "invalid", "into")
+}
+
+func TestMerge_ConcurrentOppositeMergesOneWins(t *testing.T) {
+	ctx := context.Background()
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	errs := make(chan error, 2)
+	start := make(chan struct{})
+	go func() { <-start; _, err := s.Merge(ctx, uid, a.ID, b.ID); errs <- err }()
+	go func() { <-start; _, err := s.Merge(ctx, uid, b.ID, a.ID); errs <- err }()
+	close(start)
+	e1, e2 := <-errs, <-errs
+	ok := 0
+	for _, e := range []error{e1, e2} {
+		if e == nil {
+			ok++
+		} else {
+			wantApp(t, e, "invalid", "into")
+		}
+	}
+	testdb.Require(t, ok == 1, "want exactly one success, got %d (%v, %v)", ok, e1, e2)
+	ra, rb := resolve(t, s, uid, a.ID), resolve(t, s, uid, b.ID)
+	testdb.Require(t, ra == rb, "both should resolve to same terminal")
+	testdb.Require(t, ra == a.ID || ra == b.ID, "terminal must be A or B")
+}
