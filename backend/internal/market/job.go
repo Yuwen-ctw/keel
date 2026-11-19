@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,8 +18,9 @@ type FxSource interface {
 	FxDaily(ctx context.Context, from, to string) ([]Rate, error)
 }
 
+// TWSource 回傳有收盤價的資料，以及請求代號中出現在回應裡的代號（含當日無成交者）。
 type TWSource interface {
-	DailyClose(ctx context.Context, symbols []string) ([]Price, error)
+	DailyClose(ctx context.Context, symbols []string) (prices []Price, listed []string, err error)
 }
 
 // Failure 記錄單一代號的失敗；Code 為 http_<status>、no_token、parse、db、missing（回應中沒有此代號）或 error，不含任何回應內容。
@@ -160,7 +162,7 @@ func (j *Job) RunTW(ctx context.Context, today string) (RunResult, error) {
 	if len(syms) == 0 {
 		return res, nil
 	}
-	ps, err := j.TW.DailyClose(ctx, syms)
+	ps, listed, err := j.TW.DailyClose(ctx, syms)
 	if err != nil {
 		res.Failures = append(res.Failures, Failure{"TW", "*", errCode(err)})
 		return res, nil
@@ -171,13 +173,10 @@ func (j *Job) RunTW(ctx context.Context, today string) (RunResult, error) {
 		return res, nil
 	}
 	res.Written = n
-	// 回應中沒有收盤價的代號（如上櫃標的）記為 missing，不默默略過。
-	got := make(map[string]bool, len(ps))
-	for _, p := range ps {
-		got[p.Symbol] = true
-	}
+	// 完全不在回應中的代號（如上櫃標的）記為 missing，不默默略過；
+	// 在回應中但當日無成交的代號沿用前一筆價格，不算失敗。
 	for _, sym := range syms {
-		if !got[sym] {
+		if !slices.Contains(listed, sym) {
 			res.Failures = append(res.Failures, Failure{"TW", sym, "missing"})
 		}
 	}

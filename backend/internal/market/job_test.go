@@ -35,20 +35,26 @@ func (f *fakeFX) FxDaily(_ context.Context, from, to string) ([]market.Rate, err
 }
 
 type fakeTW struct {
-	got  []string
-	skip map[string]bool // 模擬證交所回應中沒有的代號（如上櫃債券 ETF）
+	got     []string
+	skip    map[string]bool // 模擬證交所回應中沒有的代號（如上櫃債券 ETF）
+	noTrade map[string]bool // 模擬回應中有此代號、但收盤價為 "--"（當日無成交）
 }
 
-func (f *fakeTW) DailyClose(_ context.Context, syms []string) ([]market.Price, error) {
+func (f *fakeTW) DailyClose(_ context.Context, syms []string) ([]market.Price, []string, error) {
 	f.got = syms
 	var out []market.Price
+	var listed []string
 	for _, s := range syms {
 		if f.skip[s] {
 			continue
 		}
+		listed = append(listed, s)
+		if f.noTrade[s] {
+			continue
+		}
 		out = append(out, market.Price{Market: "TW", Symbol: s, Date: "2026-11-18", Close: d("50"), Source: "fake"})
 	}
-	return out, nil
+	return out, listed, nil
 }
 
 func addInstrument(t *testing.T, pool *pgxpool.Pool, mk, sym, status string) {
@@ -163,5 +169,21 @@ func TestRunTW_MissingSymbolsRecorded(t *testing.T) {
 	testdb.Require(t, err == nil, "%v", err)
 	testdb.Require(t, res.Written == 1, "written=%d", res.Written)
 	want := []market.Failure{{Market: "TW", Symbol: "00679B", Code: "missing"}, {Market: "TW", Symbol: "00687B", Code: "missing"}}
+	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
+}
+
+// 回應中有此代號但當日無成交（收盤價 "--"）不是缺漏：沿用前一筆價格，不記失敗；完全不在回應中的才記 missing。
+func TestRunTW_NoTradeIsNotMissing(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "TW", "006208", "active")
+	addInstrument(t, pool, "TW", "00692", "active")
+	addInstrument(t, pool, "TW", "00679B", "active")
+	j, _, _, tw := newJob(pool)
+	tw.noTrade = map[string]bool{"00692": true}
+	tw.skip = map[string]bool{"00679B": true}
+	res, err := j.RunTW(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	testdb.Require(t, res.Written == 1, "written=%d", res.Written)
+	want := []market.Failure{{Market: "TW", Symbol: "00679B", Code: "missing"}}
 	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
 }
