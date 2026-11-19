@@ -2,10 +2,12 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/google/uuid"
+	"google.golang.org/genai"
 
 	"keel/internal/auth"
 	"keel/internal/chat"
@@ -15,6 +17,9 @@ import (
 
 // streamErrorMessage 是串流開始後的錯誤訊息；不透露內部錯誤。
 const streamErrorMessage = "AI 服務暫時無法回應，請稍後再試"
+
+// modelRejectedMessage 是模型拒絕這次請求（4xx，例如圖片太大或格式不支援）時的訊息。
+const modelRejectedMessage = "AI 無法處理這則訊息（可能是圖片太大或格式不支援）"
 
 // Handler 以 Server-Sent Events 提供對話回覆。Svc 為 nil 或沒有設定模型時，端點回 internal「AI 服務未設定」。
 type Handler struct{ Svc *Service }
@@ -82,12 +87,32 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err) // 驗證錯誤或使用者訊息保存失敗
 			return
 		}
-		send("error", map[string]any{"error": map[string]string{"code": "internal", "message": streamErrorMessage}})
+		// 中途失敗時仍附上已建立或修改的草稿 ID；有保存「回覆中斷」訊息時一併送出。
+		data := map[string]any{
+			"error":     map[string]string{"code": "internal", "message": streamErrorText(err)},
+			"event_ids": eventIDs(res.AssistantMessage),
+		}
+		if res.AssistantMessage.ID != uuid.Nil {
+			data["message"] = res.AssistantMessage
+		}
+		send("error", data)
 		return
 	}
-	ids := res.AssistantMessage.EventIDs
-	if ids == nil {
-		ids = []uuid.UUID{}
+	send("done", map[string]any{"message": res.AssistantMessage, "event_ids": eventIDs(res.AssistantMessage)})
+}
+
+func eventIDs(m chat.Message) []uuid.UUID {
+	if m.EventIDs == nil {
+		return []uuid.UUID{}
 	}
-	send("done", map[string]any{"message": res.AssistantMessage, "event_ids": ids})
+	return m.EventIDs
+}
+
+// streamErrorText 依錯誤類型選固定訊息，不含錯誤內容：模型拒絕請求（4xx）時提示可能是圖片問題，其他一律為暫時無法回應。
+func streamErrorText(err error) string {
+	var api genai.APIError
+	if errors.As(err, &api) && api.Code >= 400 && api.Code < 500 && api.Code != http.StatusTooManyRequests {
+		return modelRejectedMessage
+	}
+	return streamErrorMessage
 }

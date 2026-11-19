@@ -309,7 +309,8 @@ func TestReply_ValidatesInput(t *testing.T) {
 	testdb.Require(t, len(f.model.Requests) == 0 && len(f.messages(f.conv.ID)) == 0, "model called or messages stored")
 }
 
-// 模型失敗（一開始或工具呼叫之後）→ Reply 回錯誤，只保存使用者訊息（Review Focus #4）。
+// 模型失敗（一開始，或只呼叫了失敗的工具之後）→ Reply 回錯誤，只保存使用者訊息（Review Focus #4）。
+// 已建立草稿後才失敗的情況見 TestReply_FailureAfterDraftLinksDrafts。
 func TestReply_ModelErrorKeepsUserMessageOnly(t *testing.T) {
 	f := setup(t, agenttest.Step{Err: errors.New("model down")})
 	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "你好", nil, func(agent.Delta) {})
@@ -319,14 +320,14 @@ func TestReply_ModelErrorKeepsUserMessageOnly(t *testing.T) {
 
 	food := f.category("伙食")
 	conv := f.newConv(f.uid)
-	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Err: errors.New("model down")}}
-	_, err = f.svc.Reply(f.ctx, f.uid, conv.ID, "記午餐", nil, func(agent.Delta) {})
-	testdb.Require(t, err != nil, "want error mid-way")
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026/11/19")), {Err: errors.New("model down")}}
+	res, err := f.svc.Reply(f.ctx, f.uid, conv.ID, "記午餐", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil && res.AssistantMessage.ID == uuid.Nil, "want error mid-way: %v %+v", err, res.AssistantMessage)
 	ms = f.messages(conv.ID)
 	testdb.Require(t, len(ms) == 1 && ms[0].Role == "user", "messages %+v", ms)
-	// 中途建立的仍只是草稿。
-	drafts, err := f.ev.List(f.ctx, f.uid, events.ListFilter{Status: "draft"})
-	testdb.Require(t, err == nil && len(drafts) == 1, "drafts %d %v", len(drafts), err)
+	// 工具失敗，沒有建立任何草稿。
+	drafts, err := f.ev.List(f.ctx, f.uid, events.ListFilter{})
+	testdb.Require(t, err == nil && len(drafts) == 0, "drafts %d %v", len(drafts), err)
 }
 
 func TestReply_GeneratesTitleOnce(t *testing.T) {
@@ -536,4 +537,43 @@ func TestReply_OverallTimeout(t *testing.T) {
 	start := time.Now()
 	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "你好", nil, func(agent.Delta) {})
 	testdb.Require(t, errors.Is(err, context.DeadlineExceeded) && time.Since(start) < 5*time.Second, "err %v after %s", err, time.Since(start))
+}
+
+// 回覆中途失敗但已建立草稿：保存固定文字的 assistant 訊息連到草稿，不保存模型的部分文字。
+func TestReply_FailureAfterDraftLinksDrafts(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	f.setTitle(f.conv.ID, "午餐")
+	f.model.Steps = []agenttest.Step{
+		{Text: "部分文字", Calls: []genai.FunctionCall{{Name: "create_draft", Args: lunchArgs(food, "2026-11-19")}}},
+		{Err: errors.New("model down")},
+	}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil, "want error")
+	am := res.AssistantMessage
+	testdb.Require(t, am.Role == "assistant" && am.Content == "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。" && len(am.EventIDs) == 1, "assistant %+v", am)
+	ms := f.messages(f.conv.ID)
+	testdb.Require(t, len(ms) == 2 && ms[0].ID == am.ID && ms[0].Content == am.Content && len(ms[0].EventIDs) == 1 && ms[0].EventIDs[0] == am.EventIDs[0], "messages %+v", ms)
+	for _, m := range ms {
+		testdb.Require(t, !strings.Contains(m.Content, "部分文字"), "partial text stored: %+v", m)
+	}
+	ev, err := f.ev.Get(f.ctx, f.uid, am.EventIDs[0])
+	testdb.Require(t, err == nil && ev.Status == "draft", "event %+v %v", ev, err)
+}
+
+// 附件總大小超過 15 MB → invalid，不呼叫模型、不保存訊息。
+func TestReply_AttachmentTotalSizeLimit(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "不該被呼叫"})
+	big := append(append([]byte{}, pngBytes...), make([]byte, 6<<20)...) // 約 6 MiB 的 PNG
+	var ids []uuid.UUID
+	for range 3 {
+		att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(big))
+		testdb.Require(t, err == nil, "upload: %v", err)
+		ids = append(ids, att.ID)
+	}
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這些", ids, func(agent.Delta) {})
+	wantCode(t, err, "invalid", "attachment_ids")
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Message == "附件總大小不得超過 15 MB", "message %v", err)
+	testdb.Require(t, len(f.model.Requests) == 0 && len(f.messages(f.conv.ID)) == 0, "model called or messages stored")
 }

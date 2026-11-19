@@ -10,11 +10,13 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"google.golang.org/genai"
 
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
 	"keel/internal/auth"
 	"keel/internal/chat"
+	"keel/internal/finance/categories"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
@@ -171,4 +173,38 @@ func userID(t *testing.T, f *fixture, h http.Handler) uuid.UUID {
 	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &p) == nil, "ping %s", rec.Body)
 	id, _ := uuid.Parse(p.UserID)
 	return id
+}
+
+// 回覆中途失敗：error 事件帶已建立的草稿 ID 與保存的 assistant 訊息。
+func TestSSE_ErrorEventCarriesEventIDs(t *testing.T) {
+	f, h := devFixture(t)
+	conv := createConv(t, h)
+	uid := userID(t, f, h)
+	food, err := (&categories.Service{Pool: f.pool}).Create(f.ctx, uid, categories.CreateInput{Kind: categories.KindExpense, Name: "伙食"})
+	testdb.Require(t, err == nil, "category: %v", err)
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food.ID, "2026-11-19")), {Err: errors.New("model down")}}
+	rec := post(h, conv, "dev:alice", `{"text":"記午餐"}`)
+	evs := parseSSE(t, rec.Body.String())
+	last := evs[len(evs)-1]
+	testdb.Require(t, last.Name == "error", "last %v", last)
+	ids, ok := last.Data["event_ids"].([]any)
+	testdb.Require(t, ok && len(ids) == 1, "event_ids %v", last.Data)
+	m, ok := last.Data["message"].(map[string]any)
+	testdb.Require(t, ok && m["role"] == "assistant" && m["content"] == "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。", "message %v", last.Data["message"])
+}
+
+// 模型拒絕請求（4xx）時用不同的固定訊息；沒有草稿時 event_ids 為空陣列、沒有 message。
+func TestSSE_ModelRejectsRequest(t *testing.T) {
+	_, h := devFixture(t, agenttest.Step{Err: genai.APIError{Code: 400, Message: "secret detail"}})
+	conv := createConv(t, h)
+	rec := post(h, conv, "dev:alice", `{"text":"午餐"}`)
+	evs := parseSSE(t, rec.Body.String())
+	last := evs[len(evs)-1]
+	testdb.Require(t, last.Name == "error", "last %v", last)
+	e := last.Data["error"].(map[string]any)
+	testdb.Require(t, e["message"] == "AI 無法處理這則訊息（可能是圖片太大或格式不支援）", "error %v", e)
+	ids, ok := last.Data["event_ids"].([]any)
+	testdb.Require(t, ok && len(ids) == 0, "event_ids %v", last.Data)
+	_, has := last.Data["message"]
+	testdb.Require(t, !has && !strings.Contains(rec.Body.String(), "secret"), "body %s", rec.Body)
 }

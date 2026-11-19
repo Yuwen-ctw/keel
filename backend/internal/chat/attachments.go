@@ -23,6 +23,9 @@ import (
 // MaxAttachmentBytes 是單一附件大小上限。
 const MaxAttachmentBytes = 10 << 20
 
+// MaxTotalAttachmentBytes 是同一則訊息所有附件的總大小上限（送給模型的 inline 資料有大小限制）。
+const MaxTotalAttachmentBytes = 15 << 20
+
 var allowedTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true}
 
 type Attachment struct {
@@ -120,10 +123,22 @@ func (s *AttachmentService) Open(ctx context.Context, uid, id uuid.UUID) (Attach
 }
 
 // Load 依傳入順序讀出附件內容；任一不屬於此使用者即回 not_found。
+// 讀取內容前先以中繼資料檢查總大小，超過 MaxTotalAttachmentBytes 回 invalid。
 func (s *AttachmentService) Load(ctx context.Context, uid uuid.UUID, ids []uuid.UUID) ([]LoadedAttachment, error) {
 	atts, keys, err := s.meta(ctx, uid, ids)
 	if err != nil {
 		return nil, err
+	}
+	total := 0
+	for _, id := range ids {
+		a, ok := atts[id]
+		if !ok {
+			return nil, apperr.NotFound("找不到附件")
+		}
+		total += a.SizeBytes
+	}
+	if total > MaxTotalAttachmentBytes {
+		return nil, apperr.Invalid("attachment_ids", "附件總大小不得超過 15 MB")
 	}
 	out := make([]LoadedAttachment, 0, len(ids))
 	for _, id := range ids {

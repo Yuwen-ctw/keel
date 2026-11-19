@@ -47,7 +47,12 @@ const (
 type Delta struct{ Text string }
 
 // ReplyResult 是一次回覆保存的使用者訊息與 assistant 訊息。
+// 回覆失敗（err 不為 nil）但已建立或修改草稿時，AssistantMessage 是保存的「回覆中斷」訊息，
+// 帶有這些草稿的 ID；沒有保存時 AssistantMessage.ID 為 uuid.Nil。
 type ReplyResult struct{ UserMessage, AssistantMessage chat.Message }
+
+// interruptedText 是回覆中途失敗、但已有草稿時保存的 assistant 訊息內容。
+const interruptedText = "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。"
 
 // Service 產生 AI 回覆。使用者身分只來自 Reply 的 uid（登入身分），工具一律綁定該使用者。
 type Service struct {
@@ -71,7 +76,8 @@ type Service struct {
 
 // Reply 保存使用者訊息後呼叫模型，回覆完成才保存 assistant 訊息。
 // emit 以同步方式收到模型的文字片段（只有文字）。
-// 模型或 runner 失敗時只留下使用者訊息並回傳錯誤；工具錯誤由 ADK 以錯誤結果交給模型，不會中止回覆。
+// 模型或 runner 失敗時回傳錯誤，不保存模型的部分文字；若已建立或修改草稿，另保存「回覆中斷」訊息連到草稿（見 ReplyResult）。
+// 工具錯誤由 ADK 以錯誤結果交給模型，不會中止回覆。
 func (s *Service) Reply(ctx context.Context, uid, convID uuid.UUID, text string, attachmentIDs []uuid.UUID, emit func(Delta)) (ReplyResult, error) {
 	return s.ReplyStream(ctx, uid, convID, text, attachmentIDs, nil, emit)
 }
@@ -145,14 +151,26 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	final, err := s.run(rctx, uid, tb, prompt, history, userContent(text, atts), emit)
 	cancel()
+	keep := context.WithoutCancel(ctx)
 	if err != nil {
 		log.Printf("agent reply conversation=%s code=%s duration=%s", convID, errCode(err), time.Since(start).Round(time.Millisecond))
+		// 工具在各自的交易中已提交：回覆失敗時仍以固定文字的 assistant 訊息連到這些草稿，
+		// 讓使用者看得到、重試時不會重複建立。不保存模型的部分文字。
+		if len(tb.Touched) > 0 {
+			serr := db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
+				var err error
+				res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", interruptedText, nil, tb.Touched)
+				return err
+			})
+			if serr != nil {
+				log.Printf("agent reply conversation=%s store_interrupted code=%s", convID, errCode(serr))
+			}
+		}
 		return res, err
 	}
 	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
 
 	// 模型已完成：用戶端此時斷線也要保存 assistant 訊息與它建立的草稿 ID。
-	keep := context.WithoutCancel(ctx)
 	err = db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
 		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Touched)
