@@ -3,6 +3,7 @@ package categories_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -269,24 +270,34 @@ func TestMerge_ChainDepthLimit(t *testing.T) {
 func TestMerge_ConcurrentOppositeMergesOneWins(t *testing.T) {
 	ctx := context.Background()
 	s, uid := setup(t)
-	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
-	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
-	errs := make(chan error, 2)
-	start := make(chan struct{})
-	go func() { <-start; _, err := s.Merge(ctx, uid, a.ID, b.ID); errs <- err }()
-	go func() { <-start; _, err := s.Merge(ctx, uid, b.ID, a.ID); errs <- err }()
-	close(start)
-	e1, e2 := <-errs, <-errs
-	ok := 0
-	for _, e := range []error{e1, e2} {
-		if e == nil {
-			ok++
-		} else {
-			wantApp(t, e, "invalid", "into")
+	// 先建立兩條連線，讓兩個合併真正同時進行（否則第二個交易常要等新連線建立，幾乎不會交錯）。
+	c1, err := s.Pool.Acquire(ctx)
+	testdb.Require(t, err == nil, "acquire: %v", err)
+	c2, err := s.Pool.Acquire(ctx)
+	testdb.Require(t, err == nil, "acquire: %v", err)
+	c1.Release()
+	c2.Release()
+	// 反覆多輪：相反方向的並行合併不可死結（40P01），只能一個成功、另一個回 invalid。
+	for i := range 20 {
+		a := mk(t, s, uid, categories.KindExpense, fmt.Sprintf("A%d", i), nil, nil)
+		b := mk(t, s, uid, categories.KindExpense, fmt.Sprintf("B%d", i), nil, nil)
+		errs := make(chan error, 2)
+		start := make(chan struct{})
+		go func() { <-start; _, err := s.Merge(ctx, uid, a.ID, b.ID); errs <- err }()
+		go func() { <-start; _, err := s.Merge(ctx, uid, b.ID, a.ID); errs <- err }()
+		close(start)
+		e1, e2 := <-errs, <-errs
+		ok := 0
+		for _, e := range []error{e1, e2} {
+			if e == nil {
+				ok++
+			} else {
+				wantApp(t, e, "invalid", "into")
+			}
 		}
+		testdb.Require(t, ok == 1, "round %d: want exactly one success, got %d (%v, %v)", i, ok, e1, e2)
+		ra, rb := resolve(t, s, uid, a.ID), resolve(t, s, uid, b.ID)
+		testdb.Require(t, ra == rb, "both should resolve to same terminal")
+		testdb.Require(t, ra == a.ID || ra == b.ID, "terminal must be A or B")
 	}
-	testdb.Require(t, ok == 1, "want exactly one success, got %d (%v, %v)", ok, e1, e2)
-	ra, rb := resolve(t, s, uid, a.ID), resolve(t, s, uid, b.ID)
-	testdb.Require(t, ra == rb, "both should resolve to same terminal")
-	testdb.Require(t, ra == a.ID || ra == b.ID, "terminal must be A or B")
 }

@@ -205,8 +205,21 @@ func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Category, error) 
 // mutate 在同一個交易中鎖定、修改並記錄變更。
 func (s *Service) mutate(ctx context.Context, uid, id uuid.UUID, action string,
 	apply func(tx pgx.Tx, cur Category) (Category, error)) (Category, error) {
+	return s.mutateTx(ctx, uid, id, action, false, apply)
+}
+
+// mutateTx 同 mutate；mergeLock 為 true 時先取得使用者的合併鎖，再鎖定任何分類列。
+// 合併鎖必須在列鎖之前取得：否則相反方向的並行合併會各持一列、互等合併鎖與外鍵檢查的 KEY SHARE 而死結。
+func (s *Service) mutateTx(ctx context.Context, uid, id uuid.UUID, action string, mergeLock bool,
+	apply func(tx pgx.Tx, cur Category) (Category, error)) (Category, error) {
 	var out Category
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if mergeLock {
+			// 以使用者為單位序列化合併，避免並行合併形成循環。
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('category_merge:' || $1::text))`, uid); err != nil {
+				return err
+			}
+		}
 		cur, err := load(ctx, tx, id, true)
 		if err != nil {
 			return err
@@ -250,13 +263,9 @@ func (s *Service) Archive(ctx context.Context, uid, id uuid.UUID) (Category, err
 }
 
 func (s *Service) Merge(ctx context.Context, uid, id, into uuid.UUID) (Category, error) {
-	return s.mutate(ctx, uid, id, "merge", func(tx pgx.Tx, cur Category) (Category, error) {
+	return s.mutateTx(ctx, uid, id, "merge", true, func(tx pgx.Tx, cur Category) (Category, error) {
 		if into == id {
 			return cur, apperr.Invalid("into", "不能合併到自己")
-		}
-		// 以使用者為單位序列化合併，避免並行合併形成循環。
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('category_merge:' || $1::text))`, uid); err != nil {
-			return cur, err
 		}
 		target, err := load(ctx, tx, into, false)
 		if err != nil {
