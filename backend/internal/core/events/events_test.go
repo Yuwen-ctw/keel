@@ -198,7 +198,7 @@ func TestCreateDraft_ValidatesFields(t *testing.T) {
 }
 
 // source.type=recurring 只能由週期性排程在內部產生；公開的 CreateDraft／ReplaceDraft 拒絕。
-// 已由排程產生的草稿可以原樣保留來源再修改。
+// 已由排程產生的草稿修改時一律保留原來源（傳入別的 ref 也一樣）。
 func TestDrafts_RejectClientRecurringSource(t *testing.T) {
 	s, _, uid := setup(t)
 	ctx := context.Background()
@@ -212,7 +212,7 @@ func TestDrafts_RejectClientRecurringSource(t *testing.T) {
 	_, err = s.ReplaceDraft(ctx, uid, manual.ID, rec)
 	wantApp(t, err, "invalid", "source.type")
 
-	// 排程產生的草稿（以 CreateDraftTx 建立）：保留原來源可以修改，改成別的 ref 不行。
+	// 排程產生的草稿（以 CreateDraftTx 建立）：修改後來源不變。
 	var gen events.Event
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		gen, err = s.CreateDraftTx(ctx, tx, uid, rec)
@@ -225,6 +225,24 @@ func TestDrafts_RejectClientRecurringSource(t *testing.T) {
 	testdb.Require(t, err == nil && got.Source == rec.Source, "replace keep: %v %+v", err, got.Source)
 	other := keep
 	other.Source.Ref = uuid.NewString() + ":2026-11-01"
-	_, err = s.ReplaceDraft(ctx, uid, gen.ID, other)
-	wantApp(t, err, "invalid", "source.type")
+	got, err = s.ReplaceDraft(ctx, uid, gen.ID, other)
+	testdb.Require(t, err == nil && got.Source == rec.Source, "replace other ref keeps original: %v %+v", err, got.Source)
+}
+
+// 公開的 ReplaceDraft（HTTP 也走這裡）修改排程產生的草稿：一律保留原類型與週期性來源。
+func TestReplaceDraft_RecurringKeepsKindAndSource(t *testing.T) {
+	s, _, uid := setup(t)
+	ctx := context.Background()
+	rec := input("salary", `{}`)
+	rec.Source = events.Source{Type: "recurring", Ref: uuid.NewString() + ":2026-11-01"}
+	var gen events.Event
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		gen, err = s.CreateDraftTx(ctx, tx, uid, rec)
+		return err
+	})
+	testdb.Require(t, err == nil, "create tx: %v", err)
+	got, err := s.ReplaceDraft(ctx, uid, gen.ID, input("general", `{"x":1}`)) // 來源為 manual、類型 general
+	testdb.Require(t, err == nil && got.Kind == "salary" && got.Source == rec.Source, "replace: %v kind %s source %+v", err, got.Kind, got.Source)
+	stored, err := s.Get(ctx, uid, gen.ID)
+	testdb.Require(t, err == nil && stored.Kind == "salary" && stored.Source == rec.Source, "stored %+v %v", stored, err)
 }

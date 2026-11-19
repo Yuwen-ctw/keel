@@ -50,6 +50,13 @@ func (s *Service) CreateInstruction(ctx context.Context, uid uuid.UUID, text str
 		return out, err
 	}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM chat.user_instructions WHERE status = 'active'`).Scan(&n); err != nil {
+			return err
+		}
+		if n >= MaxActiveInstructions {
+			return apperr.Invalid("text", "啟用中的分析指示最多 50 條")
+		}
 		var err error
 		out, err = scanInst(tx.QueryRow(ctx,
 			`INSERT INTO chat.user_instructions (user_id, text) VALUES ($1, $2) RETURNING `+instCols, uid, text))
@@ -57,6 +64,9 @@ func (s *Service) CreateInstruction(ctx context.Context, uid uuid.UUID, text str
 	})
 	return out, err
 }
+
+// MaxActiveInstructions 是啟用中的指示數量上限，也是帶入系統指示的上限。
+const MaxActiveInstructions = 50
 
 func (s *Service) ListInstructions(ctx context.Context, uid uuid.UUID, includeArchived bool) ([]Instruction, error) {
 	var out []Instruction
@@ -108,7 +118,22 @@ func (s *Service) UpdateInstruction(ctx context.Context, uid, id uuid.UUID, text
 	return out, err
 }
 
-// ActiveInstructions 回傳目前使用者所有啟用中的指示（由 RLS 限定使用者）。
+// ActiveInstructions 回傳目前使用者啟用中的指示（由 RLS 限定使用者），由新到舊最多 MaxActiveInstructions 條。
+// 新增時已限制數量；這裡再設上限，避免同時新增等情況讓系統指示無限增長。
 func ActiveInstructions(ctx context.Context, tx pgx.Tx) ([]Instruction, error) {
-	return listInstructions(ctx, tx, false)
+	rows, err := tx.Query(ctx,
+		`SELECT `+instCols+` FROM chat.user_instructions WHERE status = 'active' ORDER BY created_at DESC, id DESC LIMIT $1`, MaxActiveInstructions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Instruction{}
+	for rows.Next() {
+		i, err := scanInst(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
 }

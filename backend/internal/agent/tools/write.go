@@ -152,7 +152,7 @@ func (tb *Toolbox) CreateDraft(ctx context.Context, args DraftArgs) (DraftResult
 }
 
 // ReplaceDraft 以新內容整份替換草稿；來源改為目前的訊息。非草稿回 conflict。
-// 週期性排程產生的草稿保留原本的類型與來源（type 與 ref），維持與範本期別的對應；
+// 週期性排程產生的草稿保留原本的類型與來源（由 events.Service.ReplaceDraft 處理）；
 // 修改提案草稿不能替換（請捨棄後重新提案）。
 func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (DraftResult, error) {
 	id, err := parseID("id", args.ID)
@@ -166,11 +166,8 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 	if cur.Kind == "amendment" {
 		return DraftResult{}, apperr.Invalid("id", "修改提案草稿不能替換，請捨棄後以 propose_amendment 重新提案")
 	}
-	kind, src := args.Kind, tb.source()
-	if cur.Source.Type == "recurring" {
-		kind, src = cur.Kind, cur.Source
-	}
-	in, err := draftInput(kind, args.OccurredOn, args.Note, args.Finance, src)
+	// 週期性草稿的類型與來源由 events.Service.ReplaceDraft 保留，這裡不另外處理。
+	in, err := draftInput(args.Kind, args.OccurredOn, args.Note, args.Finance, tb.source())
 	if err != nil {
 		return DraftResult{}, err
 	}

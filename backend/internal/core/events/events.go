@@ -233,21 +233,23 @@ func lockDraft(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 }
 
 // ReplaceDraft 以新內容整份替換草稿；非草稿時回 conflict。
-// source.type=recurring 只允許原樣保留排程產生的草稿原本的來源（type 與 ref 都相同）。
+// 週期性排程產生的草稿一律保留原類型與來源（不論傳入的 kind 與 source）；其他草稿不接受 source.type=recurring。
 func (s *Service) ReplaceDraft(ctx context.Context, uid, id uuid.UUID, in CreateInput) (Event, error) {
 	var out Event
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		if err := lockDraft(ctx, tx, id); err != nil {
 			return err
 		}
-		if in.Source.Type == "recurring" {
-			var typ, ref string
-			if err := tx.QueryRow(ctx, `SELECT coalesce(source_type, ''), coalesce(source_ref, '') FROM core.events WHERE id=$1`, id).Scan(&typ, &ref); err != nil {
-				return err
-			}
-			if typ != "recurring" || ref != in.Source.Ref {
-				return errRecurringSource()
-			}
+		// 週期性排程產生的草稿一律保留原類型與來源（type 與 ref），維持與範本期別的對應；
+		// 其他草稿不能改成週期性來源。
+		var kind, typ, ref string
+		if err := tx.QueryRow(ctx, `SELECT kind, coalesce(source_type, ''), coalesce(source_ref, '') FROM core.events WHERE id=$1`, id).Scan(&kind, &typ, &ref); err != nil {
+			return err
+		}
+		if typ == "recurring" {
+			in.Kind, in.Source = kind, Source{Type: typ, Ref: ref}
+		} else if in.Source.Type == "recurring" {
+			return errRecurringSource()
 		}
 		in, err := s.normalize(in)
 		if err != nil {

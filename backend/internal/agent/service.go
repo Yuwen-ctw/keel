@@ -54,6 +54,15 @@ type ReplyResult struct{ UserMessage, AssistantMessage chat.Message }
 // interruptedText 是回覆中途失敗、但已有草稿時保存的 assistant 訊息內容。
 const interruptedText = "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。"
 
+// 模型只呼叫工具、沒有輸出文字時保存的內容；有草稿時再加上 emptyDraftsText。
+const (
+	emptyReplyText  = "已完成。"
+	emptyDraftsText = "請到待審核清單確認草稿。"
+)
+
+// turnSeparator 分隔不同次模型呼叫的文字。
+const turnSeparator = "\n\n"
+
 // Service 產生 AI 回覆。使用者身分只來自 Reply 的 uid（登入身分），工具一律綁定該使用者。
 type Service struct {
 	Pool        *pgxpool.Pool
@@ -169,6 +178,12 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		return res, err
 	}
 	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
+	if strings.TrimSpace(final) == "" {
+		final = emptyReplyText
+		if len(tb.Touched) > 0 {
+			final += emptyDraftsText
+		}
+	}
 
 	// 模型已完成：用戶端此時斷線也要保存 assistant 訊息與它建立的草稿 ID。
 	err = db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
@@ -323,9 +338,13 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 		if !ev.Partial && ev.ErrorCode != "" {
 			return "", fmt.Errorf("agent: 模型回應中止 (%s)", ev.ErrorCode)
 		}
+		// 不同次模型呼叫（例如工具呼叫前後）的文字以空行分隔；串流在新一輪的第一段文字前送出一次分隔。
 		t := modelText(ev.Content)
 		if ev.Partial {
 			if t != "" {
+				if !streamed && final.Len() > 0 {
+					emit(Delta{Text: turnSeparator})
+				}
 				emit(Delta{Text: t})
 				streamed = true
 			}
@@ -333,7 +352,13 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 		}
 		if t != "" {
 			if !streamed {
+				if final.Len() > 0 {
+					emit(Delta{Text: turnSeparator})
+				}
 				emit(Delta{Text: t})
+			}
+			if final.Len() > 0 {
+				final.WriteString(turnSeparator)
 			}
 			final.WriteString(t)
 		}
@@ -432,7 +457,7 @@ func (s *Service) generateTitle(ctx context.Context, uid, convID uuid.UUID, firs
 	if title == "" {
 		return
 	}
-	if _, err := s.Chat.UpdateConversation(ctx, uid, convID, &title, nil); err != nil {
+	if _, err := s.Chat.SetTitleIfEmpty(ctx, uid, convID, title); err != nil {
 		log.Printf("agent title conversation=%s code=%s", convID, errCode(err))
 	}
 }

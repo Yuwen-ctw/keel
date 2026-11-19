@@ -100,6 +100,22 @@ func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, tit
 	return out, err
 }
 
+// SetTitleIfEmpty 只在標題仍為空白時寫入（自動標題使用），不覆寫使用者設定的標題。
+// 回傳是否已寫入；對話不存在時同樣回 false。
+func (s *Service) SetTitleIfEmpty(ctx context.Context, uid, id uuid.UUID, title string) (bool, error) {
+	title = strings.TrimSpace(title)
+	if title == "" || utf8.RuneCountInString(title) > 60 {
+		return false, apperr.Invalid("title", "標題長度須為 1 到 60 字")
+	}
+	var ok bool
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE chat.conversations SET title = $2 WHERE id = $1 AND title = ''`, id, title)
+		ok = tag.RowsAffected() > 0
+		return err
+	})
+	return ok, err
+}
+
 // SetSummary 同時保存摘要與它涵蓋到的訊息 seq（uptoSeq）。
 // 涵蓋範圍只能前進：uptoSeq 不大於目前值時回 conflict（例如兩次濃縮同時進行），不覆寫較新的摘要。
 func (s *Service) SetSummary(ctx context.Context, uid, id uuid.UUID, summary string, uptoSeq int64) error {

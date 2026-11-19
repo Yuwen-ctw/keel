@@ -3,6 +3,7 @@ package chat_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -188,4 +189,60 @@ func TestChat_OtherUserNotFound(t *testing.T) {
 		return err
 	})
 	wantApp(t, err, "not_found", "")
+}
+
+// 背景產生的標題只寫入仍為空白的標題，不覆寫使用者設定的標題。
+func TestSetTitleIfEmpty(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, err := s.CreateConversation(ctx, uid)
+	testdb.Require(t, err == nil, "create: %v", err)
+	ok, err := s.SetTitleIfEmpty(ctx, uid, c.ID, "自動標題")
+	testdb.Require(t, err == nil && ok, "first set: %v %v", ok, err)
+	user := "使用者標題"
+	_, err = s.UpdateConversation(ctx, uid, c.ID, &user, nil)
+	testdb.Require(t, err == nil, "update: %v", err)
+	ok, err = s.SetTitleIfEmpty(ctx, uid, c.ID, "另一個自動標題")
+	testdb.Require(t, err == nil && !ok, "second set: %v %v", ok, err)
+	got, _ := s.GetConversation(ctx, uid, c.ID)
+	testdb.Require(t, got.Title == "使用者標題", "title %q", got.Title)
+}
+
+// 啟用中的指示最多 50 條；封存後可再新增。帶入提示的指示最多 50 條，由新到舊。
+func TestInstructions_ActiveLimit(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	var first chat.Instruction
+	for i := range 50 {
+		in, err := s.CreateInstruction(ctx, uid, fmt.Sprintf("指示%02d", i))
+		testdb.Require(t, err == nil, "create %d: %v", i, err)
+		if i == 0 {
+			first = in
+		}
+	}
+	_, err := s.CreateInstruction(ctx, uid, "第 51 條")
+	wantApp(t, err, "invalid", "text")
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Message == "啟用中的分析指示最多 50 條", "message %v", err)
+
+	archived := "archived"
+	_, err = s.UpdateInstruction(ctx, uid, first.ID, nil, &archived)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = s.CreateInstruction(ctx, uid, "第 51 條")
+	testdb.Require(t, err == nil, "create after archive: %v", err)
+
+	// 繞過上限直接新增（例如同時新增）：提示只帶最新的 50 條。
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO chat.user_instructions (user_id, text, created_at) VALUES ($1, '最新', now() + interval '1 hour')`, uid)
+		if err != nil {
+			return err
+		}
+		ins, err := chat.ActiveInstructions(ctx, tx)
+		if err != nil {
+			return err
+		}
+		testdb.Require(t, len(ins) == 50 && ins[0].Text == "最新", "active %d first %q", len(ins), ins[0].Text)
+		return nil
+	})
+	testdb.Require(t, err == nil, "active: %v", err)
 }
