@@ -37,22 +37,28 @@ func (t Type) valid() bool {
 // IsLiability 回傳此類型是否為負債。
 func (t Type) IsLiability() bool { return t == TypeLoan || t == TypeCreditCard }
 
+const (
+	BasketHoldings = "holdings"
+	BasketAccount  = "account"
+)
+
 type Account struct {
 	ID          uuid.UUID `json:"id"`
 	Name        string    `json:"name"`
 	Institution string    `json:"institution"`
 	Type        Type      `json:"type"`
-	Currency    string    `json:"currency"` // TWD|USD
-	Status      string    `json:"status"`   // active|closed
+	Currency    string    `json:"currency"`              // TWD|USD
+	Status      string    `json:"status"`                // active|closed
+	BasketMode  *string   `json:"basket_mode,omitempty"` // brokerage only: holdings|account
 }
 
 type Service struct{ Pool *pgxpool.Pool }
 
-const cols = `id, name, institution, type, currency, status`
+const cols = `id, name, institution, type, currency, status, basket_mode`
 
 func scan(row pgx.Row) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Name, &a.Institution, &a.Type, &a.Currency, &a.Status)
+	err := row.Scan(&a.ID, &a.Name, &a.Institution, &a.Type, &a.Currency, &a.Status, &a.BasketMode)
 	return a, err
 }
 
@@ -91,10 +97,17 @@ func (s *Service) Create(ctx context.Context, uid uuid.UUID, in Account) (Accoun
 	if in.Currency != "TWD" && in.Currency != "USD" {
 		return out, apperr.Invalid("currency", "幣別只能是 TWD 或 USD")
 	}
+	if in.Type == TypeBrokerage {
+		if in.BasketMode == nil || (*in.BasketMode != BasketHoldings && *in.BasketMode != BasketAccount) {
+			return out, apperr.Invalid("basket_mode", "證券帳戶的 basket_mode 必須是 holdings 或 account")
+		}
+	} else if in.BasketMode != nil {
+		return out, apperr.Invalid("basket_mode", "只有證券帳戶可以設定 basket_mode")
+	}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		a, err := scan(tx.QueryRow(ctx,
-			`INSERT INTO finance.accounts (user_id, name, institution, type, currency) VALUES ($1,$2,$3,$4,$5) RETURNING `+cols,
-			uid, name, inst, in.Type, in.Currency))
+			`INSERT INTO finance.accounts (user_id, name, institution, type, currency, basket_mode) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+cols,
+			uid, name, inst, in.Type, in.Currency, in.BasketMode))
 		if err != nil {
 			return mapErr(err)
 		}

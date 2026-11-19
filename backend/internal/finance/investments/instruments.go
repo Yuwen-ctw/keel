@@ -1,0 +1,151 @@
+// Package investments 管理投資標的、交易與籃子報酬。
+package investments
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+type Instrument struct {
+	ID         uuid.UUID `json:"id"`
+	Symbol     string    `json:"symbol"`
+	Market     string    `json:"market"`      // TW|US
+	Currency   string    `json:"currency"`    // TWD|USD
+	AssetClass string    `json:"asset_class"` // equity|bond
+	Name       string    `json:"name"`
+	Status     string    `json:"status"` // active|archived
+}
+
+type Service struct{ Pool *pgxpool.Pool }
+
+const instCols = `id, symbol, market, currency, asset_class, name, status`
+
+var symbolRe = regexp.MustCompile(`^[A-Z0-9.-]{1,12}$`)
+
+func scanInstrument(row pgx.Row) (Instrument, error) {
+	var i Instrument
+	err := row.Scan(&i.ID, &i.Symbol, &i.Market, &i.Currency, &i.AssetClass, &i.Name, &i.Status)
+	return i, err
+}
+
+func validName(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if utf8.RuneCountInString(v) > 50 {
+		return "", apperr.Invalid("name", "長度不得超過 50 字")
+	}
+	return v, nil
+}
+
+func validAssetClass(v string) error {
+	if v != "equity" && v != "bond" {
+		return apperr.Invalid("asset_class", "asset_class 只能是 equity 或 bond")
+	}
+	return nil
+}
+
+func mapInstrumentErr(err error) error {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return apperr.Conflict("已有相同市場與代號的標的")
+	}
+	return err
+}
+
+func (s *Service) Create(ctx context.Context, uid uuid.UUID, in Instrument) (Instrument, error) {
+	var out Instrument
+	sym := strings.ToUpper(strings.TrimSpace(in.Symbol))
+	if !symbolRe.MatchString(sym) {
+		return out, apperr.Invalid("symbol", "代號需為 1 到 12 個字元，只能是英數字、. 或 -")
+	}
+	if in.Market != "TW" && in.Market != "US" {
+		return out, apperr.Invalid("market", "market 只能是 TW 或 US")
+	}
+	wantCur := map[string]string{"TW": "TWD", "US": "USD"}[in.Market]
+	if in.Currency != wantCur {
+		return out, apperr.Invalid("currency", "幣別必須與市場一致（TW 為 TWD、US 為 USD）")
+	}
+	if err := validAssetClass(in.AssetClass); err != nil {
+		return out, err
+	}
+	name, err := validName(in.Name)
+	if err != nil {
+		return out, err
+	}
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		i, err := scanInstrument(tx.QueryRow(ctx,
+			`INSERT INTO finance.instruments (user_id, symbol, market, currency, asset_class, name) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+instCols,
+			uid, sym, in.Market, in.Currency, in.AssetClass, name))
+		if err != nil {
+			return mapInstrumentErr(err)
+		}
+		out = i
+		return nil
+	})
+	return out, err
+}
+
+func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Instrument, error) {
+	out := []Instrument{}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+instCols+` FROM finance.instruments ORDER BY market, symbol`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			i, err := scanInstrument(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, i)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// Update 只能修改名稱、資產類別與狀態；代號、市場、幣別建立後不可變更。
+func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, name, assetClass, status *string) (Instrument, error) {
+	var out Instrument
+	var n *string
+	if name != nil {
+		v, err := validName(*name)
+		if err != nil {
+			return out, err
+		}
+		n = &v
+	}
+	if assetClass != nil {
+		if err := validAssetClass(*assetClass); err != nil {
+			return out, err
+		}
+	}
+	if status != nil && *status != "active" && *status != "archived" {
+		return out, apperr.Invalid("status", "status 只能是 active 或 archived")
+	}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		i, err := scanInstrument(tx.QueryRow(ctx,
+			`UPDATE finance.instruments SET name=COALESCE($2,name), asset_class=COALESCE($3,asset_class), status=COALESCE($4,status)
+			 WHERE id=$1 RETURNING `+instCols, id, n, assetClass, status))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.NotFound("找不到此標的")
+		}
+		if err != nil {
+			return mapInstrumentErr(err)
+		}
+		out = i
+		return nil
+	})
+	return out, err
+}

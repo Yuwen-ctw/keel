@@ -53,7 +53,7 @@ func (f *fixture) budgets(asOf string) map[string]string {
 
 func (f *fixture) account(name string, typ accounts.Type) uuid.UUID {
 	f.t.Helper()
-	a, err := (&accounts.Service{Pool: f.ev.Pool}).Create(f.ctx, f.uid, accounts.Account{Name: name, Type: typ, Currency: "TWD"})
+	a, err := (&accounts.Service{Pool: f.ev.Pool}).Create(f.ctx, f.uid, accounts.Account{Name: name, Type: typ, Currency: "TWD", BasketMode: basket(typ)})
 	testdb.Require(f.t, err == nil, "create account: %v", err)
 	return a.ID
 }
@@ -204,4 +204,12 @@ func TestLatestAccountBalances_ReportsExcludedDrafts(t *testing.T) {
 	testdb.Require(t, got.Excluded.DraftCount == 1, "excluded %+v", got.Excluded)
 	raw, _ := json.Marshal(got)
 	testdb.Require(t, strings.Contains(string(raw), `"accounts":[`) && strings.Contains(string(raw), `"excluded":{"draft_count":1}`), "json %s", raw)
+}
+
+func basket(typ accounts.Type) *string {
+	if typ != accounts.TypeBrokerage {
+		return nil
+	}
+	m := accounts.BasketHoldings
+	return &m
 }

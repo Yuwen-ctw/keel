@@ -106,3 +106,36 @@ func TestIsLiability(t *testing.T) {
 		testdb.Require(t, ty.IsLiability() == w, "%s IsLiability want %v", ty, w)
 	}
 }
+
+func TestCreate_BrokerageRequiresBasketMode(t *testing.T) {
+	s, uid := setup(t)
+	ctx := context.Background()
+	_, err := s.Create(ctx, uid, accounts.Account{Name: "券商", Type: accounts.TypeBrokerage, Currency: "TWD"})
+	wantApp(t, err, "invalid", "basket_mode")
+	bad := "other"
+	_, err = s.Create(ctx, uid, accounts.Account{Name: "券商", Type: accounts.TypeBrokerage, Currency: "TWD", BasketMode: &bad})
+	wantApp(t, err, "invalid", "basket_mode")
+	m := accounts.BasketHoldings
+	_, err = s.Create(ctx, uid, accounts.Account{Name: "現金", Type: accounts.TypeCash, Currency: "TWD", BasketMode: &m})
+	wantApp(t, err, "invalid", "basket_mode")
+	a, err := s.Create(ctx, uid, accounts.Account{Name: "券商", Type: accounts.TypeBrokerage, Currency: "TWD", BasketMode: &m})
+	testdb.Require(t, err == nil && a.BasketMode != nil && *a.BasketMode == "holdings", "create: %v %+v", err, a)
+}
+
+func TestUpdate_CannotChangeBasketMode(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, auth.DevVerifier{})
+	req := httptest.NewRequest("POST", "/v1/accounts", strings.NewReader(`{"name":"券商","type":"brokerage","currency":"TWD","basket_mode":"account"}`))
+	req.Header.Set("Authorization", "Bearer dev:alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	testdb.Require(t, rec.Code == http.StatusCreated, "create = %d %s", rec.Code, rec.Body)
+	body := rec.Body.String()
+	i := strings.Index(body, `"id":"`)
+	id := body[i+6 : i+6+36]
+	req = httptest.NewRequest("PATCH", "/v1/accounts/"+id, strings.NewReader(`{"basket_mode":"holdings"}`))
+	req.Header.Set("Authorization", "Bearer dev:alice")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	testdb.Require(t, rec.Code == http.StatusBadRequest, "patch = %d %s", rec.Code, rec.Body)
+}

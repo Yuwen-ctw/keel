@@ -63,7 +63,7 @@ func (f *fixture) category(kind categories.Kind, name string) uuid.UUID {
 
 func (f *fixture) account(name, currency string, typ accounts.Type) uuid.UUID {
 	f.t.Helper()
-	a, err := f.acc.Create(context.Background(), f.uid, accounts.Account{Name: name, Type: typ, Currency: currency})
+	a, err := f.acc.Create(context.Background(), f.uid, accounts.Account{Name: name, Type: typ, Currency: currency, BasketMode: basket(typ)})
 	testdb.Require(f.t, err == nil, "create account: %v", err)
 	return a.ID
 }
@@ -405,4 +405,12 @@ func TestLines_RejectsAmountsBeyondColumnRange(t *testing.T) {
 	testdb.Require(t, err == nil, "confirm: %v", err)
 	_, err = f.amendDraft("2026-11-15", one("expense_line", f.lineID("expense_lines", ev.ID, ""), "update", `{"amount":"100000000000000"}`))
 	wantApp(t, err, "invalid", "amendments[0].set.amount")
+}
+
+func basket(typ accounts.Type) *string {
+	if typ != accounts.TypeBrokerage {
+		return nil
+	}
+	m := accounts.BasketHoldings
+	return &m
 }

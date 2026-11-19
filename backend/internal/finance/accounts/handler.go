@@ -42,16 +42,17 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name        string `json:"name"`
-		Institution string `json:"institution"`
-		Type        Type   `json:"type"`
-		Currency    string `json:"currency"`
+		Name        string  `json:"name"`
+		Institution string  `json:"institution"`
+		Type        Type    `json:"type"`
+		Currency    string  `json:"currency"`
+		BasketMode  *string `json:"basket_mode"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	a, err := h.Svc.Create(r.Context(), u, Account{Name: body.Name, Institution: body.Institution, Type: body.Type, Currency: body.Currency})
+	a, err := h.Svc.Create(r.Context(), u, Account{Name: body.Name, Institution: body.Institution, Type: body.Type, Currency: body.Currency, BasketMode: body.BasketMode})
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -59,7 +60,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, a)
 }
 
-// Patch 只接受 name、institution、status；其他欄位（含 type、currency）會被拒絕。
+// Patch 只接受 name、institution、status；其他欄位（含 type、currency、basket_mode）會被拒絕。
 func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 	u, err := uid(r)
 	if err != nil {
