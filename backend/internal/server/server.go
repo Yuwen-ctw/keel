@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/auth"
+	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/httpx"
@@ -50,5 +51,6 @@ func New(pool *pgxpool.Pool, v auth.Verifier) http.Handler {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"user_id": p.UserID.String()})
 	}))
 	(&categories.Handler{Svc: &categories.Service{Pool: pool}}).Register(r.Authed)
+	(&accounts.Handler{Svc: &accounts.Service{Pool: pool}}).Register(r.Authed)
 	return r.Handler()
 }
