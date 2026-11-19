@@ -1,0 +1,249 @@
+// Package reports 提供財務報表查詢（樞紐分析等）。
+package reports
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+// Service 提供報表查詢。
+type Service struct{ Pool *pgxpool.Pool }
+
+// Dim 是樞紐分析可用的維度。
+type Dim string
+
+const (
+	DimYear        Dim = "year"
+	DimMonth       Dim = "month"
+	DimCategory    Dim = "category"
+	DimSubcategory Dim = "subcategory"
+	DimBudget      Dim = "budget"
+)
+
+const (
+	unspecifiedSub    = "(未細分)"
+	unspecifiedBudget = "(未對應預算)"
+	keySep            = "\x1f"
+)
+
+// 維度對應的 SQL 運算式；c 為 resolve 後的分類、p 為其上層、b 為 resolve 後的預算。
+var dimSQL = map[Dim]string{
+	DimYear:        `to_char(l.occurred_on, 'YYYY')`,
+	DimMonth:       `to_char(l.occurred_on, 'YYYY-MM')`,
+	DimCategory:    `coalesce(p.name, c.name)`,
+	DimSubcategory: `CASE WHEN p.id IS NULL THEN '` + unspecifiedSub + `' ELSE c.name END`,
+	DimBudget:      `coalesce(b.name, '` + unspecifiedBudget + `')`,
+}
+
+type PivotQuery struct {
+	From        string      `json:"from"`
+	To          string      `json:"to"`
+	Rows        []Dim       `json:"rows"`
+	Cols        []Dim       `json:"cols"`
+	CategoryIDs []uuid.UUID `json:"category_ids"`
+	TagIDs      []uuid.UUID `json:"tag_ids"`
+	BudgetIDs   []uuid.UUID `json:"budget_ids"`
+	Measure     string      `json:"measure"`
+}
+
+type Cell struct {
+	Row   []string        `json:"row"`
+	Col   []string        `json:"col"`
+	Value decimal.Decimal `json:"value"`
+}
+
+type Excluded struct {
+	DraftCount  int             `json:"draft_count"`
+	DraftAmount decimal.Decimal `json:"draft_amount"`
+}
+
+type Basis struct {
+	LineCount int    `json:"line_count"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+}
+
+type PivotResult struct {
+	Cells     []Cell                     `json:"cells"`
+	RowTotals map[string]decimal.Decimal `json:"row_totals"` // key 為 Row 值以 "\x1f" 串接
+	ColTotals map[string]decimal.Decimal `json:"col_totals"`
+	Total     decimal.Decimal            `json:"total"`
+	Excluded  Excluded                   `json:"excluded"`
+	Basis     Basis                      `json:"basis"`
+}
+
+func validate(q PivotQuery) (PivotQuery, error) {
+	from, err := time.Parse("2006-01-02", q.From)
+	if err != nil {
+		return q, apperr.Invalid("from", "起始日期格式必須是 YYYY-MM-DD")
+	}
+	to, err := time.Parse("2006-01-02", q.To)
+	if err != nil {
+		return q, apperr.Invalid("to", "結束日期格式必須是 YYYY-MM-DD")
+	}
+	if from.After(to) {
+		return q, apperr.Invalid("from", "起始日期不得晚於結束日期")
+	}
+	seen := map[Dim]bool{}
+	check := func(field string, ds []Dim) error {
+		for _, d := range ds {
+			if _, ok := dimSQL[d]; !ok {
+				return apperr.Invalid(field, fmt.Sprintf("不支援的維度「%s」", d))
+			}
+			if seen[d] {
+				return apperr.Invalid(field, fmt.Sprintf("維度「%s」不得重複", d))
+			}
+			seen[d] = true
+		}
+		return nil
+	}
+	if err := check("rows", q.Rows); err != nil {
+		return q, err
+	}
+	if err := check("cols", q.Cols); err != nil {
+		return q, err
+	}
+	if len(q.Rows)+len(q.Cols) > 3 {
+		return q, apperr.Invalid("rows", "列與欄的維度合計最多 3 個")
+	}
+	switch q.Measure {
+	case "":
+		q.Measure = "sum"
+	case "sum", "count":
+	default:
+		return q, apperr.Invalid("measure", "計算方式必須是 sum 或 count")
+	}
+	return q, nil
+}
+
+func idsOrEmpty(ids []uuid.UUID) []uuid.UUID {
+	if ids == nil {
+		return []uuid.UUID{}
+	}
+	return ids
+}
+
+type group struct {
+	vals   []string
+	amount decimal.Decimal
+	count  int
+}
+
+// aggregate 依指定維度對某種事件狀態的支出明細分組。
+func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, status string, dims []Dim) ([]group, error) {
+	var sel, grp []string
+	for i, d := range dims {
+		sel = append(sel, fmt.Sprintf("%s AS d%d", dimSQL[d], i+1))
+		grp = append(grp, fmt.Sprintf("%d", i+1))
+	}
+	selSQL := strings.Join(append(sel, "coalesce(sum(l.amount), 0)", "count(*)"), ", ")
+	groupBy, orderBy := "", ""
+	if len(grp) > 0 {
+		groupBy = " GROUP BY " + strings.Join(grp, ", ")
+		orderBy = " ORDER BY " + strings.Join(grp, ", ")
+	}
+	sql := `
+WITH f AS (
+    SELECT finance.resolve_category(x) AS id FROM unnest($4::uuid[]) x
+), fb AS (
+    SELECT finance.resolve_category(x) AS id FROM unnest($6::uuid[]) x
+), ft AS (
+    SELECT finance.resolve_category(x) AS id FROM unnest($5::uuid[]) x
+), l AS (
+    SELECT el.id, el.amount, e.occurred_on,
+           finance.resolve_category(el.category_id) AS rc,
+           (SELECT finance.resolve_category(be.budget_id) FROM finance.budget_entries be
+             WHERE be.expense_line_id = el.id AND be.kind = 'auto_deduction' AND be.voided_at IS NULL) AS rb
+    FROM finance.expense_lines el
+    JOIN core.events e ON e.id = el.event_id
+    WHERE el.voided_at IS NULL AND e.status = $1
+      AND e.occurred_on BETWEEN $2::date AND $3::date
+      AND (cardinality($5::uuid[]) = 0 OR EXISTS (
+            SELECT 1 FROM finance.expense_line_tags t
+            WHERE t.expense_line_id = el.id AND t.voided_at IS NULL
+              AND finance.resolve_category(t.tag_id) IN (SELECT id FROM ft)))
+)
+SELECT ` + selSQL + `
+FROM l
+JOIN finance.categories c ON c.id = l.rc
+LEFT JOIN finance.categories p ON p.id = c.parent_id
+LEFT JOIN finance.categories b ON b.id = l.rb
+WHERE (cardinality($4::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR c.parent_id IN (SELECT id FROM f))
+  AND (cardinality($6::uuid[]) = 0 OR l.rb IN (SELECT id FROM fb))` +
+		groupBy + ` HAVING count(*) > 0` + orderBy
+	rows, err := tx.Query(ctx, sql, status, q.From, q.To,
+		idsOrEmpty(q.CategoryIDs), idsOrEmpty(q.TagIDs), idsOrEmpty(q.BudgetIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []group
+	for rows.Next() {
+		g := group{vals: make([]string, len(dims))}
+		dest := make([]any, 0, len(dims)+2)
+		for i := range g.vals {
+			dest = append(dest, &g.vals[i])
+		}
+		dest = append(dest, &g.amount, &g.count)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// Pivot 依列、欄維度彙總已確認且未作廢的支出明細（退款以負數相加）；
+// 同期間草稿事件中的支出另列於 Excluded，不計入數字。
+func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (PivotResult, error) {
+	q, err := validate(q)
+	if err != nil {
+		return PivotResult{}, err
+	}
+	res := PivotResult{
+		Cells:     []Cell{},
+		RowTotals: map[string]decimal.Decimal{},
+		ColTotals: map[string]decimal.Decimal{},
+		Basis:     Basis{From: q.From, To: q.To},
+	}
+	dims := append(append([]Dim{}, q.Rows...), q.Cols...)
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		groups, err := aggregate(ctx, tx, q, "confirmed", dims)
+		if err != nil {
+			return err
+		}
+		for _, g := range groups {
+			v := g.amount
+			if q.Measure == "count" {
+				v = decimal.NewFromInt(int64(g.count))
+			}
+			c := Cell{Row: g.vals[:len(q.Rows)], Col: g.vals[len(q.Rows):], Value: v}
+			res.Cells = append(res.Cells, c)
+			rk, ck := strings.Join(c.Row, keySep), strings.Join(c.Col, keySep)
+			res.RowTotals[rk] = res.RowTotals[rk].Add(v)
+			res.ColTotals[ck] = res.ColTotals[ck].Add(v)
+			res.Total = res.Total.Add(v)
+			res.Basis.LineCount += g.count
+		}
+		drafts, err := aggregate(ctx, tx, q, "draft", nil)
+		if err != nil {
+			return err
+		}
+		for _, g := range drafts {
+			res.Excluded.DraftCount += g.count
+			res.Excluded.DraftAmount = res.Excluded.DraftAmount.Add(g.amount)
+		}
+		return nil
+	})
+	return res, err
+}

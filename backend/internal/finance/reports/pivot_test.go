@@ -1,0 +1,272 @@
+package reports_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/core/events"
+	"keel/internal/finance"
+	"keel/internal/finance/budgetrules"
+	"keel/internal/finance/categories"
+	"keel/internal/finance/reports"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+)
+
+type fixture struct {
+	t     *testing.T
+	ev    *events.Service
+	cat   *categories.Service
+	rep   *reports.Service
+	uid   uuid.UUID
+	life  uuid.UUID // 大類：生活
+	food  uuid.UUID // 子類：伙食
+	med   uuid.UUID // 子類：醫療
+	prp   uuid.UUID // 標籤：PRP療程
+	ctx   context.Context
+	bdgt  uuid.UUID // 預算：生活費
+	rules *budgetrules.Service
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	pool := testdb.New(t)
+	f := &fixture{
+		t:     t,
+		ev:    &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}},
+		cat:   &categories.Service{Pool: pool},
+		rep:   &reports.Service{Pool: pool},
+		rules: &budgetrules.Service{Pool: pool},
+		uid:   testdb.NewUser(t, pool),
+		ctx:   context.Background(),
+	}
+	f.life = f.category(categories.KindExpense, "生活", nil)
+	f.food = f.category(categories.KindExpense, "伙食", &f.life)
+	f.med = f.category(categories.KindExpense, "醫療", &f.life)
+	f.prp = f.category(categories.KindTag, "PRP療程", nil)
+	f.bdgt = f.category(categories.KindBudget, "生活費", nil)
+	return f
+}
+
+func (f *fixture) category(kind categories.Kind, name string, parent *uuid.UUID) uuid.UUID {
+	f.t.Helper()
+	c, err := f.cat.Create(context.Background(), f.uid, categories.CreateInput{Kind: kind, Name: name, ParentID: parent})
+	testdb.Require(f.t, err == nil, "create category %s: %v", name, err)
+	return c.ID
+}
+
+func (f *fixture) draft(on string, cat uuid.UUID, amount string, tags ...uuid.UUID) events.Event {
+	f.t.Helper()
+	tagJSON, _ := json.Marshal(tags)
+	if tags == nil {
+		tagJSON = []byte("[]")
+	}
+	lines := fmt.Sprintf(`{"expenses":[{"amount":"%s","category_id":"%s","tag_ids":%s}]}`, amount, cat, tagJSON)
+	ev, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{
+		Kind: "general", OccurredOn: on,
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)},
+	})
+	testdb.Require(f.t, err == nil, "create draft: %v", err)
+	return ev
+}
+
+func (f *fixture) spend(on string, cat uuid.UUID, amount string, tags ...uuid.UUID) events.Event {
+	f.t.Helper()
+	ev := f.draft(on, cat, amount, tags...)
+	got, err := f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	testdb.Require(f.t, err == nil, "confirm: %v", err)
+	return got
+}
+
+// seed 建立「2025：伙食 100、200；2026：伙食 50、醫療 80」。
+func (f *fixture) seed() {
+	f.spend("2025-03-10", f.food, "100")
+	f.spend("2025-07-10", f.food, "200")
+	f.spend("2026-02-10", f.food, "50")
+	f.spend("2026-05-10", f.med, "80")
+}
+
+func (f *fixture) pivot(q reports.PivotQuery) reports.PivotResult {
+	f.t.Helper()
+	if q.From == "" {
+		q.From, q.To = "2025-01-01", "2026-12-31"
+	}
+	res, err := f.rep.Pivot(f.ctx, f.uid, q)
+	testdb.Require(f.t, err == nil, "pivot: %v", err)
+	return res
+}
+
+func yearCat() reports.PivotQuery {
+	return reports.PivotQuery{Rows: []reports.Dim{reports.DimYear}, Cols: []reports.Dim{reports.DimCategory}}
+}
+
+func cellOf(res reports.PivotResult, row, col string) (decimal.Decimal, bool) {
+	for _, c := range res.Cells {
+		if c.Row[0] == row && c.Col[0] == col {
+			return c.Value, true
+		}
+	}
+	return decimal.Zero, false
+}
+
+func wantCell(t *testing.T, res reports.PivotResult, row, col, want string) {
+	t.Helper()
+	v, ok := cellOf(res, row, col)
+	testdb.Require(t, ok && v.Equal(decimal.RequireFromString(want)), "cell (%s,%s) want %s, got %s (found=%v) cells=%+v", row, col, want, v, ok, res.Cells)
+}
+
+func wantTotal(t *testing.T, res reports.PivotResult, want string) {
+	t.Helper()
+	testdb.Require(t, res.Total.Equal(decimal.RequireFromString(want)), "total want %s, got %s", want, res.Total)
+}
+
+func TestPivot_YearByCategory(t *testing.T) {
+	f := setup(t)
+	f.seed()
+	res := f.pivot(yearCat())
+	wantCell(t, res, "2025", "生活", "300")
+	wantCell(t, res, "2026", "生活", "130")
+	wantTotal(t, res, "430")
+	testdb.Require(t, res.RowTotals["2025"].Equal(decimal.NewFromInt(300)) && res.ColTotals["生活"].Equal(decimal.NewFromInt(430)),
+		"totals row=%v col=%v", res.RowTotals, res.ColTotals)
+	testdb.Require(t, res.Basis.LineCount == 4 && res.Basis.From == "2025-01-01" && res.Basis.To == "2026-12-31", "basis %+v", res.Basis)
+}
+
+func TestPivot_RefundNetsOut(t *testing.T) {
+	f := setup(t)
+	f.seed()
+	f.spend("2026-06-10", f.med, "-80")
+	res := f.pivot(yearCat())
+	wantCell(t, res, "2026", "生活", "50")
+	wantTotal(t, res, "350")
+}
+
+func TestPivot_ExcludesDrafts(t *testing.T) {
+	f := setup(t)
+	f.seed()
+	f.draft("2026-06-10", f.med, "999")
+	discarded := f.draft("2026-06-11", f.med, "777")
+	testdb.Require(t, f.ev.Discard(f.ctx, f.uid, discarded.ID) == nil, "discard")
+	res := f.pivot(yearCat())
+	wantTotal(t, res, "430")
+	testdb.Require(t, res.Excluded.DraftCount == 1 && res.Excluded.DraftAmount.String() == "999",
+		"excluded %+v", res.Excluded)
+	// 期間外的草稿不計入 Excluded。
+	f.draft("2030-01-01", f.med, "5")
+	res = f.pivot(yearCat())
+	testdb.Require(t, res.Excluded.DraftCount == 1, "excluded %+v", res.Excluded)
+}
+
+func TestPivot_ExcludesVoided(t *testing.T) {
+	f := setup(t)
+	f.seed()
+	ev := f.spend("2026-06-10", f.med, "500")
+	err := db.WithUserTx(f.ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE finance.expense_lines SET voided_at = now() WHERE event_id = $1`, ev.ID)
+		return err
+	})
+	testdb.Require(t, err == nil, "void: %v", err)
+	res := f.pivot(yearCat())
+	wantTotal(t, res, "430")
+	testdb.Require(t, res.Excluded.DraftCount == 0, "excluded %+v", res.Excluded)
+}
+
+func TestPivot_FollowsMergeAndUnmerge(t *testing.T) {
+	f := setup(t)
+	out := f.category(categories.KindExpense, "外食", &f.life)
+	f.spend("2026-01-10", f.food, "100")
+	f.spend("2026-01-11", out, "40")
+	q := reports.PivotQuery{Rows: []reports.Dim{reports.DimSubcategory}}
+
+	_, err := f.cat.Merge(f.ctx, f.uid, out, f.food)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	res := f.pivot(q)
+	testdb.Require(t, len(res.Cells) == 1, "cells %+v", res.Cells)
+	testdb.Require(t, res.Cells[0].Row[0] == "伙食" && res.Cells[0].Value.Equal(decimal.NewFromInt(140)), "cells %+v", res.Cells)
+
+	_, err = f.cat.Unmerge(f.ctx, f.uid, out)
+	testdb.Require(t, err == nil, "unmerge: %v", err)
+	res = f.pivot(q)
+	testdb.Require(t, len(res.Cells) == 2, "cells %+v", res.Cells)
+}
+
+func TestPivot_SubcategoryUnspecified(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-01-10", f.life, "70")
+	f.spend("2026-01-11", f.food, "30")
+	res := f.pivot(reports.PivotQuery{Rows: []reports.Dim{reports.DimSubcategory}})
+	vals := map[string]string{}
+	for _, c := range res.Cells {
+		vals[c.Row[0]] = c.Value.String()
+	}
+	testdb.Require(t, vals["(未細分)"] == "70" && vals["伙食"] == "30" && len(vals) == 2, "got %v", vals)
+}
+
+func TestPivot_BudgetDimension(t *testing.T) {
+	f := setup(t)
+	_, err := f.rules.Create(f.ctx, f.uid, f.food, f.bdgt, "2026-01-01")
+	testdb.Require(t, err == nil, "rule: %v", err)
+	f.spend("2026-02-10", f.food, "60")
+	f.spend("2026-02-11", f.med, "25")
+	q := reports.PivotQuery{Rows: []reports.Dim{reports.DimBudget}}
+	res := f.pivot(q)
+	vals := map[string]string{}
+	for _, c := range res.Cells {
+		vals[c.Row[0]] = c.Value.String()
+	}
+	testdb.Require(t, vals["生活費"] == "60" && vals["(未對應預算)"] == "25" && len(vals) == 2, "got %v", vals)
+
+	q.BudgetIDs = []uuid.UUID{f.bdgt}
+	res = f.pivot(q)
+	wantTotal(t, res, "60")
+}
+
+func TestPivot_CategoryFilterIncludesChildren(t *testing.T) {
+	f := setup(t)
+	other := f.category(categories.KindExpense, "交通", nil)
+	f.spend("2026-01-10", f.food, "10")
+	f.spend("2026-01-11", other, "99")
+	res := f.pivot(reports.PivotQuery{CategoryIDs: []uuid.UUID{f.life}})
+	wantTotal(t, res, "10")
+	res = f.pivot(reports.PivotQuery{CategoryIDs: []uuid.UUID{f.food}, Measure: "count"})
+	wantTotal(t, res, "1")
+}
+
+func TestPivot_TagFilter(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-01-10", f.med, "300", f.prp)
+	f.spend("2026-01-11", f.med, "80")
+	res := f.pivot(reports.PivotQuery{TagIDs: []uuid.UUID{f.prp}})
+	wantTotal(t, res, "300")
+	testdb.Require(t, res.Basis.LineCount == 1, "basis %+v", res.Basis)
+}
+
+func TestPivot_RejectsTooManyDims(t *testing.T) {
+	f := setup(t)
+	_, err := f.rep.Pivot(f.ctx, f.uid, reports.PivotQuery{
+		From: "2026-01-01", To: "2026-12-31",
+		Rows: []reports.Dim{reports.DimYear, reports.DimMonth},
+		Cols: []reports.Dim{reports.DimCategory, reports.DimSubcategory},
+	})
+	ae, ok := err.(*apperr.Error)
+	testdb.Require(t, ok && ae.Code == "invalid", "got %v", err)
+
+	for name, q := range map[string]reports.PivotQuery{
+		"dup":      {From: "2026-01-01", To: "2026-12-31", Rows: []reports.Dim{reports.DimYear}, Cols: []reports.Dim{reports.DimYear}},
+		"unknown":  {From: "2026-01-01", To: "2026-12-31", Rows: []reports.Dim{"foo"}},
+		"badDate":  {From: "2026-13-01", To: "2026-12-31"},
+		"reversed": {From: "2026-12-31", To: "2026-01-01"},
+		"measure":  {From: "2026-01-01", To: "2026-12-31", Measure: "avg"},
+	} {
+		_, err := f.rep.Pivot(f.ctx, f.uid, q)
+		ae, ok := err.(*apperr.Error)
+		testdb.Require(t, ok && ae.Code == "invalid", "%s: got %v", name, err)
+	}
+}
