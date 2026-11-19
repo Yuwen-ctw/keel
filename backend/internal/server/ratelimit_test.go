@@ -1,0 +1,67 @@
+package server_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"keel/internal/auth"
+	"keel/internal/platform/testdb"
+	"keel/internal/server"
+)
+
+func TestRateLimit_SendPerUser(t *testing.T) {
+	h := server.New(testdb.New(t), auth.DevVerifier{}) // 未設定 AI：通過限制的請求回 500，但仍計入次數
+	send := func(user string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/v1/conversations/00000000-0000-0000-0000-000000000001/messages", strings.NewReader(`{"text":"x"}`))
+		req.Header.Set("Authorization", "Bearer dev:"+user)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := 1; i <= 10; i++ {
+		if rec := send("alice"); rec.Code == 429 {
+			t.Fatalf("第 %d 次不應被限制", i)
+		}
+	}
+	rec := send("alice")
+	if rec.Code != 429 || errCode(t, rec) != "rate_limited" {
+		t.Fatalf("第 11 次 = %d %s", rec.Code, rec.Body)
+	}
+	if n, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || n < 1 {
+		t.Fatalf("Retry-After = %q", rec.Header().Get("Retry-After"))
+	}
+	if rec := send("bob"); rec.Code == 429 {
+		t.Fatal("不同使用者互不影響")
+	}
+}
+
+func TestRateLimit_UnauthPerIP_OnlyAPI(t *testing.T) {
+	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	get := func(path, xff string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("X-Forwarded-For", xff)
+		rec := httptest.NewRecorder()
+		site.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := 0; i < 30; i++ {
+		if rec := get("/api/v1/ping", "1.1.1."+strconv.Itoa(i)+", 8.8.8.8"); rec.Code != 401 {
+			t.Fatalf("第 %d 次 = %d", i+1, rec.Code) // 偽造的前段每次不同，仍算同一個 IP
+		}
+	}
+	rec := get("/api/v1/ping", "2.2.2.2, 8.8.8.8")
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" || errCode(t, rec) != "rate_limited" {
+		t.Fatalf("第 31 次 = %d %s", rec.Code, rec.Body)
+	}
+	if rec := get("/api/v1/ping", "8.8.4.4"); rec.Code != 401 {
+		t.Fatalf("其他 IP = %d", rec.Code)
+	}
+	for _, p := range []string{"/healthz", "/", "/assets/x.js"} {
+		if rec := get(p, "8.8.8.8"); rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("%s 不應受 /api 限制", p)
+		}
+	}
+}

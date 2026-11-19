@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/genai"
@@ -22,7 +24,13 @@ const streamErrorMessage = "AI 服務暫時無法回應，請稍後再試"
 const modelRejectedMessage = "AI 無法處理這則訊息（可能是圖片太大或格式不支援）"
 
 // Handler 以 Server-Sent Events 提供對話回覆。Svc 為 nil 或沒有設定模型時，端點回 internal「AI 服務未設定」。
-type Handler struct{ Svc *Service }
+// HeartbeatInterval 為 0 時用 15 秒；串流開始後以此間隔送出 SSE 註解行，避免閒置連線被中間層切斷。
+type Handler struct {
+	Svc               *Service
+	HeartbeatInterval time.Duration
+}
+
+const defaultHeartbeat = 15 * time.Second
 
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/conversations/{id}/messages", http.HandlerFunc(h.PostMessage))
@@ -58,13 +66,45 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 
 	rc := http.NewResponseController(w)
 	started := false
+	var mu sync.Mutex // 心跳與事件寫入都經過它，ResponseWriter 不會被並行寫入
 	send := func(event string, data any) {
 		b, err := json.Marshal(data) // 單行
 		if err != nil {
 			return
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 		_ = rc.Flush()
+	}
+	stopHeartbeat := make(chan struct{})
+	var hb sync.WaitGroup
+	defer func() { // 串流結束：停止心跳並等它離開，handler 才回傳
+		close(stopHeartbeat)
+		hb.Wait()
+	}()
+	interval := h.HeartbeatInterval
+	if interval <= 0 {
+		interval = defaultHeartbeat
+	}
+	startHeartbeat := func() {
+		hb.Add(1)
+		go func() {
+			defer hb.Done()
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-stopHeartbeat:
+					return
+				case <-t.C:
+					mu.Lock()
+					_, _ = fmt.Fprint(w, ": ping\n\n")
+					_ = rc.Flush()
+					mu.Unlock()
+				}
+			}
+		}()
 	}
 	start := func() {
 		hd := w.Header()
@@ -73,6 +113,7 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 		hd.Set("X-Accel-Buffering", "no")
 		w.WriteHeader(http.StatusOK)
 		started = true
+		startHeartbeat()
 	}
 
 	res, err := h.Svc.ReplyStream(r.Context(), p.UserID, convID, body.Text, body.AttachmentIDs,
