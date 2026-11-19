@@ -206,6 +206,20 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Template, error) {
 	return out, err
 }
 
+// Get 依 ID 取得範本；不存在或屬於其他使用者回 not_found。
+func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Template, error) {
+	var out Template
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		t, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM core.recurring_templates WHERE id=$1`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound()
+		}
+		out = t
+		return err
+	})
+	return out, err
+}
+
 type due struct{ userID, templateID uuid.UUID }
 
 // GenerateDue 為所有使用者到期（next_on <= today）的 active 範本產生草稿並推進 next_on。

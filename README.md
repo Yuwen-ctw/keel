@@ -1,6 +1,6 @@
 # Keel
 
-個人財務後端（Go + PostgreSQL 18，模組化單體），程式碼在 `backend/`（Go module `keel`）。
+個人財務後端（Go + PostgreSQL 18，模組化單體），程式碼在 `backend/`（Go module `keel`）。前端是 Vue 3 + Vite + TypeScript 的 PWA，程式碼在 `frontend/`。
 
 ## 本機開發（Git Bash）
 
@@ -168,3 +168,50 @@ GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```
 
 未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。
+
+## 前端（`frontend/`）
+
+需求：Node 24 以上、[pnpm](https://pnpm.io)。後端需先依上方「本機開發」步驟 1、2 啟動（資料庫與 API，`APP_ENV=dev`，API 在 8080；不需要設定模型）。
+
+```bash
+cd frontend
+pnpm install
+pnpm dev          # http://localhost:5173，/api 會代理到 http://localhost:8080（去掉 /api 前綴）
+```
+
+測試與建置：
+
+```bash
+pnpm vitest run   # 單元測試
+pnpm vue-tsc -b   # 型別檢查
+pnpm build        # 產出 dist/（含 manifest.webmanifest、service worker 與圖示），可用任一靜態伺服器提供
+pnpm preview      # 在本機預覽建置結果
+```
+
+### 開發登入
+
+登入頁輸入任意名稱，即以 `dev:<名稱>` 登入（對應後端的開發用身分驗證）；不同名稱的資料互相獨立。
+
+### 用手機開啟（同一個區網）
+
+```bash
+pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
+```
+
+手機與電腦連同一個 Wi-Fi，在手機瀏覽器開啟該網址即可瀏覽與操作（API 經由 Vite 代理，後端不需對外開放）；必要時放行電腦防火牆的 5173 埠。
+
+注意：PWA 安裝與 service worker 需要 HTTPS 或 localhost，區網 IP 的 http 網址只能瀏覽，不能安裝成主畫面圖示。要測試安裝，請在電腦的 localhost 開啟，或把建置結果部署到有 HTTPS 的網址。
+
+視覺規範集中在 `frontend/src/styles/tokens.css`。
+
+## API 慣例
+
+- **列表格式**：所有列表端點回傳物件 `{"items": [...]}`，沒有資料時 `items` 為 `[]`；有分頁的端點另帶 `"next": "<游標>"`，沒有下一頁時省略 `next`。報表端點本來就回傳物件，維持原狀。
+- **依 ID 查詢**：`GET /v1/{資源}/{id}` 回傳單筆；不存在或屬於其他使用者一律回 `not_found`。
+- **分頁**：
+  - `GET /v1/events?status=&kind=&limit=&before=`：依建立時間由新到舊；`before` 與 `next` 格式為 `<RFC 3339 時間>,<事件 id>`，把上一頁的 `next` 原樣帶入 `before` 即取得下一頁。`limit` 預設 50、上限 200。
+  - `GET /v1/conversations/{id}/messages?before=&limit=`：依 seq 由新到舊；`before` 為 seq，`next` 為該頁最舊一筆的 seq。
+  - 整頁剛好取滿時 `next` 仍會出現，下一頁可能是空的（`items` 為 `[]` 且沒有 `next`）。
+- **草稿摘要**：`GET /v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_total": "250"}`，`expense_total` 為草稿中未作廢支出明細的有號合計（退款為負）；目前只支援 `status=draft`，其他值回 `invalid`。
+- **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`internal`，對應 HTTP 400、404、409、401、500。
+- **日期與金額都是字串**：日期為 `YYYY-MM-DD`，時間為 RFC 3339；金額與數量一律以十進位字串輸出（例如 `"250"`、`"1234.5"`），不使用 JSON 數字。

@@ -1,0 +1,302 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import DraftCard from './DraftCard.vue'
+import { ApiError } from '../lib/api'
+import { resetCatalog } from '../lib/catalog'
+
+const expenseEvent = (status = 'draft') => ({
+  id: 'e1',
+  kind: 'general',
+  status,
+  occurred_on: '2026-11-19',
+  note: '',
+  source: { type: 'chat', ref: 'c1' },
+  payload: {
+    finance: {
+      expenses: [
+        { amount: '180', merchant: '麥當勞', item: '午餐', note: '', category_id: 'cat1', tag_ids: [], budget_override_id: null },
+      ],
+    },
+  },
+})
+
+const amendEvent = () => ({
+  id: 'e2',
+  kind: 'amendment',
+  status: 'draft',
+  occurred_on: '2026-11-19',
+  note: '',
+  source: { type: 'chat', ref: 'c1' },
+  payload: {
+    finance: {
+      amendments: [
+        { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '380' }, current: { amount: '350' } },
+        { target: 'expense_line', target_id: 'y', action: 'void', set: {}, current: { amount: '60', merchant: '便利商店' } },
+      ],
+    },
+  },
+})
+
+type Handler = (method: string, body?: unknown) => unknown
+
+function route(overrides: Record<string, Handler> = {}) {
+  apiMock.mockImplementation(async (method: string, path: string, body?: unknown) => {
+    const keys = Object.keys(overrides).sort((a, b) => b.length - a.length)
+    for (const k of keys) if (path === k) return overrides[k](method, body)
+    if (path.startsWith('/v1/categories?kind=expense'))
+      return { items: [{ id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null }] }
+    if (path.startsWith('/v1/categories?kind=budget'))
+      return { items: [{ id: 'bud1', kind: 'budget', name: '日常', parent_id: null, status: 'active', merged_into: null }] }
+    if (path.startsWith('/v1/categories?kind=income'))
+      return { items: [{ id: 'inc1', kind: 'income', name: '薪資', parent_id: null, status: 'active', merged_into: null }] }
+    if (path.startsWith('/v1/categories?kind=tag')) return { items: [] }
+    if (path.startsWith('/v1/accounts'))
+      return {
+        items: [
+          { id: 'acc-usd', name: '美股帳戶', currency: 'USD', status: 'active' },
+          { id: 'acc-twd', name: '玉山', currency: 'TWD', status: 'active' },
+        ],
+      }
+    if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+    throw new Error('unexpected ' + method + ' ' + path)
+  })
+}
+
+const mountCard = async (id = 'e1') => {
+  const w = mount(DraftCard, { props: { eventId: id }, attachTo: document.body })
+  await flushPromises()
+  return w
+}
+
+describe('DraftCard', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+
+  it('支出草稿顯示金額、分類與待確認', async () => {
+    route({ '/v1/events/e1': () => expenseEvent() })
+    const w = await mountCard()
+    expect(w.text()).toContain('NT$180')
+    expect(w.text()).toContain('餐飲')
+    expect(w.text()).toContain('麥當勞')
+    expect(w.text()).toContain('待確認')
+  })
+
+  it('連點確認兩次只呼叫一次 API', async () => {
+    let confirmCalls = 0
+    let release!: () => void
+    route({
+      '/v1/events/e1/confirm': () => {
+        confirmCalls++
+        return new Promise((r) => (release = () => r(undefined)))
+      },
+      '/v1/events/e1': () => expenseEvent(),
+    })
+    const w = await mountCard()
+    const btn = () => w.findAll('button').find((b) => b.text() === '確認入帳')!
+    await btn().trigger('click')
+    await btn().trigger('click')
+    expect(confirmCalls).toBe(1)
+    expect(btn().attributes('disabled')).toBeDefined()
+    release()
+    await flushPromises()
+  })
+
+  it('API 回 conflict：重新讀取後顯示已入帳，沒有錯誤提示', async () => {
+    let status = 'draft'
+    route({
+      '/v1/events/e1/confirm': () => {
+        status = 'confirmed'
+        throw new ApiError(409, 'conflict', '事件不是草稿')
+      },
+      '/v1/events/e1': () => expenseEvent(status),
+    })
+    const w = await mountCard()
+    await w.findAll('button').find((b) => b.text() === '確認入帳')!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('已入帳')
+    expect(w.text()).not.toContain('事件不是草稿')
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+    expect(w.emitted('changed')).toBeTruthy()
+  })
+
+  it('conflict 但仍是草稿：顯示錯誤、卡片保留、不發出 changed', async () => {
+    route({
+      '/v1/events/e1/confirm': () => {
+        throw new ApiError(409, 'conflict', '修改目標已被作廢，請重新提出修改')
+      },
+      '/v1/events/e1': () => expenseEvent('draft'),
+    })
+    const w = await mountCard()
+    await w.findAll('button').find((b) => b.text() === '確認入帳')!.trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('修改目標已被作廢')
+    expect(w.text()).toContain('待確認')
+    expect(w.emitted('changed')).toBeFalsy()
+  })
+
+  it('指定預算時顯示「預算：名稱」，沒有指定就沒有預算標籤', async () => {
+    const e = expenseEvent()
+    ;(e.payload.finance.expenses[0] as any).budget_override_id = 'bud1'
+    route({ '/v1/events/e1': () => e, '/v1/events/e3': () => expenseEvent() })
+    const w = await mountCard()
+    expect(w.text()).toContain('預算：日常')
+    const w2 = await mountCard('e3')
+    expect(w2.text()).not.toContain('預算：')
+  })
+
+  it('修改提案顯示 "NT$350 → NT$380"，作廢顯示刪除線', async () => {
+    route({ '/v1/events/e2': () => amendEvent() })
+    const w = await mountCard('e2')
+    expect(w.text()).toContain('NT$350 → NT$380')
+    expect(w.find('del').exists()).toBe(true)
+  })
+
+  const generic = (id: string, finance: Record<string, unknown>, kind = 'general') => ({
+    id,
+    kind,
+    status: 'draft',
+    occurred_on: '2026-11-19',
+    note: '',
+    source: { type: 'chat', ref: 'c1' },
+    payload: { finance },
+  })
+
+  it('USD 帳戶的餘額、轉移與交易以 US$ 顯示，TWD 帳戶以 NT$ 顯示', async () => {
+    route({
+      '/v1/events/e5': () =>
+        generic('e5', {
+          balances: [{ account_id: 'acc-usd', amount: '1500.25' }],
+          transfers: [{ from_account_id: 'acc-twd', to_account_id: 'acc-usd', amount_from: '32000' }],
+          trades: [{ account_id: 'acc-usd', quantity: '10', price: '98.5' }],
+        }),
+    })
+    const w = await mountCard('e5')
+    expect(w.text()).toContain('餘額 美股帳戶 US$1,500.25')
+    expect(w.text()).toContain('轉移 玉山 → 美股帳戶 NT$32,000')
+    expect(w.text()).toContain('投資交易 10 × US$98.5')
+  })
+
+  it('只有收入的草稿標題為「收入草稿」，混合明細為「草稿」', async () => {
+    route({
+      '/v1/events/e6': () => generic('e6', { incomes: [{ amount: '50000', note: '' }] }),
+      '/v1/events/e7': () =>
+        generic('e7', {
+          incomes: [{ amount: '100' }],
+          expenses: expenseEvent().payload.finance.expenses,
+        }),
+    })
+    const w = await mountCard('e6')
+    expect(w.find('.title').text()).toMatch(/^收入草稿/)
+    const w2 = await mountCard('e7')
+    expect(w2.find('.title').text()).toMatch(/^草稿/)
+  })
+
+  it('修改提案：收入分類用收入分類名稱，帳戶與預算顯示名稱而非 ID', async () => {
+    route({
+      '/v1/events/e8': () =>
+        generic(
+          'e8',
+          {
+            amendments: [
+              {
+                target: 'income_line',
+                target_id: 'x',
+                action: 'update',
+                set: { category_id: 'inc1', account_id: 'acc-usd' },
+                current: { category_id: 'inc1', account_id: 'acc-twd' },
+              },
+              {
+                target: 'expense_line',
+                target_id: 'y',
+                action: 'update',
+                set: { budget_override_id: 'bud1' },
+                current: { budget_override_id: null },
+              },
+            ],
+          },
+          'amendment',
+        ),
+    })
+    const w = await mountCard('e8')
+    expect(w.text()).toContain('分類：薪資 → 薪資')
+    expect(w.text()).toContain('帳戶：玉山 → 美股帳戶')
+    expect(w.text()).toContain('預算：— → 日常')
+    expect(w.text()).not.toContain('acc-usd')
+    expect(w.text()).not.toContain('bud1')
+  })
+
+  it('捨棄需在 Sheet 內二次確認', async () => {
+    let discarded = 0
+    route({
+      '/v1/events/e1/discard': () => {
+        discarded++
+        return undefined
+      },
+      '/v1/events/e1': () => expenseEvent(),
+    })
+    const w = await mountCard()
+    await w.findAll('button').find((b) => b.text() === '捨棄')!.trigger('click')
+    await flushPromises()
+    expect(discarded).toBe(0)
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    expect(dialog).toBeTruthy()
+    ;(Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent === '確定捨棄') as HTMLElement).click()
+    await flushPromises()
+    expect(discarded).toBe(1)
+    expect(w.emitted('changed')).toBeTruthy()
+  })
+
+  it('修改：整份替換並保留其他明細，欄位錯誤顯示在欄位下方', async () => {
+    const ev = expenseEvent()
+    ev.payload.finance.expenses.push({
+      amount: '20',
+      merchant: 'B',
+      item: '',
+      note: '',
+      category_id: 'cat1',
+      tag_ids: [],
+      budget_override_id: null,
+    })
+    let putBody: any
+    let failOnce = true
+    route({
+      '/v1/events/e1': (method, body) => {
+        if (method === 'PUT') {
+          putBody = body
+          if (failOnce) {
+            failOnce = false
+            throw new ApiError(400, 'invalid', '金額不得為 0', 'expenses[0].amount')
+          }
+        }
+        return ev
+      },
+    })
+    const w = await mountCard()
+    await w.findAll('button').find((b) => b.text() === '修改')!.trigger('click')
+    await flushPromises()
+    const amount = document.body.querySelector('input[name="amount"]') as HTMLInputElement
+    amount.value = '0'
+    amount.dispatchEvent(new Event('input'))
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(document.body.textContent).toContain('金額不得為 0')
+    expect(putBody.payload.finance.expenses).toHaveLength(2)
+    expect(putBody.payload.finance.expenses[0].amount).toBe('0')
+    expect(putBody.payload.finance.expenses[1].merchant).toBe('B')
+    amount.value = '200'
+    amount.dispatchEvent(new Event('input'))
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(w.emitted('changed')).toBeTruthy()
+  })
+})

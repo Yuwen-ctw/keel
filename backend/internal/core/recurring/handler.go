@@ -51,7 +51,26 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, list)
+	httpx.WriteList(w, list, "")
+}
+
+func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.WriteError(w, apperr.Invalid("id", "ID 格式不正確"))
+		return
+	}
+	v, err := h.Svc.Get(r.Context(), u, id)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +119,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 // Register 掛上週期性範本路由。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/recurring", http.HandlerFunc(h.List))
+	authed("GET /v1/recurring/{id}", http.HandlerFunc(h.Get))
 	authed("POST /v1/recurring", http.HandlerFunc(h.Create))
 	authed("PUT /v1/recurring/{id}", http.HandlerFunc(h.Update))
 }

@@ -70,3 +70,24 @@ func TestStatusWriter_FlushesThrough(t *testing.T) {
 	}))
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 }
+
+func TestWriteList(t *testing.T) {
+	var nilSlice []string
+	for _, c := range []struct {
+		name  string
+		items any
+		next  string
+		want  string
+	}{
+		{"nil", nil, "", `{"items":[]}`},
+		{"nil slice", nilSlice, "", `{"items":[]}`},
+		{"items", []string{"a"}, "", `{"items":["a"]}`},
+		{"next", []int{1}, "c1", `{"items":[1],"next":"c1"}`},
+	} {
+		rec := httptest.NewRecorder()
+		httpx.WriteList(rec, c.items, c.next)
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || got != c.want {
+			t.Errorf("%s: %d %s, want %s", c.name, rec.Code, got, c.want)
+		}
+	}
+}

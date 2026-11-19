@@ -53,7 +53,7 @@ func (h *Handler) ListConversations(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, list)
+	httpx.WriteList(w, list, "")
 }
 
 func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request) {
@@ -137,12 +137,18 @@ func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	limit = clampMessageLimit(limit)
 	list, err := h.Svc.ListMessages(r.Context(), u, id, int64(before), limit)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, list)
+	// 訊息由新到舊；整頁都滿時可能還有更舊的，next 為這頁最舊一筆的 seq。
+	next := ""
+	if len(list) == limit {
+		next = strconv.FormatInt(list[len(list)-1].Seq, 10)
+	}
+	httpx.WriteList(w, list, next)
 }
 
 func (h *Handler) ListInstructions(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +162,26 @@ func (h *Handler) ListInstructions(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, list)
+	httpx.WriteList(w, list, "")
+}
+
+func (h *Handler) GetInstruction(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := idOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	v, err := h.Svc.GetInstruction(r.Context(), u, id)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
 func (h *Handler) CreateInstruction(w http.ResponseWriter, r *http.Request) {
@@ -215,6 +240,7 @@ func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("PATCH /v1/conversations/{id}", http.HandlerFunc(h.PatchConversation))
 	authed("GET /v1/conversations/{id}/messages", http.HandlerFunc(h.ListMessages))
 	authed("GET /v1/instructions", http.HandlerFunc(h.ListInstructions))
+	authed("GET /v1/instructions/{id}", http.HandlerFunc(h.GetInstruction))
 	authed("POST /v1/instructions", http.HandlerFunc(h.CreateInstruction))
 	authed("PATCH /v1/instructions/{id}", http.HandlerFunc(h.PatchInstruction))
 }

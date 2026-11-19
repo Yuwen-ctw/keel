@@ -1,0 +1,213 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { api } from '../../lib/api'
+import { reloadCatalog } from '../../lib/catalog'
+import { useFormErrors } from '../../lib/formErrors'
+import { useResource } from '../../lib/useResource'
+import Button from '../../components/Button.vue'
+import FormField from '../../components/FormField.vue'
+import Sheet from '../../components/Sheet.vue'
+
+interface Cat {
+  id: string
+  kind: string
+  name: string
+  parent_id: string | null
+  status: string
+  merged_into: string | null
+  nature: string | null
+}
+
+const KINDS = [
+  { key: 'expense', label: '消費類型' },
+  { key: 'budget', label: '預算' },
+  { key: 'income', label: '收入類型' },
+  { key: 'tag', label: '標籤' },
+]
+const NATURES: Record<string, string> = { consumption: '消費', business_cost: '事業成本' }
+
+const kind = ref('expense')
+const list = useResource(async () => (await api<{ items: Cat[] }>('GET', `/v1/categories?kind=${kind.value}`)).items)
+watch(kind, () => void list.reload())
+
+const all = computed(() => list.data.value ?? [])
+const nameOf = (id: string | null) => all.value.find((c) => c.id === id)?.name ?? '其他分類'
+
+// 兩層樹狀：頂層依序，子類緊接在上層底下；上層不在列表中的子類當作頂層
+const rows = computed(() => {
+  const ids = new Set(all.value.map((c) => c.id))
+  const tops = all.value.filter((c) => !c.parent_id || !ids.has(c.parent_id))
+  const out: { c: Cat; child: boolean }[] = []
+  for (const t of tops) {
+    out.push({ c: t, child: false })
+    for (const k of all.value.filter((c) => c.parent_id === t.id)) out.push({ c: k, child: true })
+  }
+  return out
+})
+const canParent = computed(() => kind.value !== 'tag')
+const hasNature = computed(() => kind.value === 'expense')
+const topChoices = computed(() => all.value.filter((c) => !c.parent_id && c.status === 'active' && !c.merged_into))
+
+async function refresh() {
+  await list.reload()
+  reloadCatalog()
+}
+
+// 新增
+const showAdd = ref(false)
+const add = reactive({ name: '', parent: '', nature: '' })
+const addForm = useFormErrors(['name', 'parent_id', 'nature', 'kind'])
+function openAdd() {
+  Object.assign(add, { name: '', parent: '', nature: '' })
+  addForm.clear()
+  showAdd.value = true
+}
+async function submitAdd() {
+  const body: Record<string, string> = { kind: kind.value, name: add.name }
+  if (add.parent) body.parent_id = add.parent
+  if (hasNature.value && add.nature) body.nature = add.nature
+  const ok = await addForm.run(() => api('POST', '/v1/categories', body))
+  if (ok) {
+    showAdd.value = false
+    await refresh()
+  }
+}
+
+// 管理
+const managing = ref<Cat | null>(null)
+const showManage = ref(false)
+const form = reactive({ name: '', nature: '', into: '' })
+const mForm = useFormErrors(['name', 'nature', 'into', 'status'])
+function openManage(c: Cat) {
+  managing.value = c
+  Object.assign(form, { name: c.name, nature: c.nature ?? '', into: '' })
+  mForm.clear()
+  showManage.value = true
+}
+watch(showManage, (v) => {
+  if (!v) managing.value = null
+})
+const mergeTargets = computed(() =>
+  all.value.filter((c) => c.id !== managing.value?.id && c.status === 'active' && !c.merged_into),
+)
+const targetLabel = (c: Cat) => (c.parent_id ? `${nameOf(c.parent_id)}／${c.name}` : c.name)
+
+// 動作成功後重載列表；單純改名或資金性質時視窗留著並更新內容，其餘動作關閉視窗
+async function act(fn: () => Promise<unknown>, close = false) {
+  const ok = await mForm.run(fn)
+  if (!ok) return
+  await refresh()
+  const id = managing.value?.id
+  const fresh = all.value.find((c) => c.id === id)
+  if (close || !fresh) showManage.value = false
+  else managing.value = fresh
+}
+const patch = (body: Record<string, unknown>) => act(() => api('PATCH', `/v1/categories/${managing.value!.id}`, body))
+const rename = () => patch({ name: form.name })
+const saveNature = () => patch({ nature: form.nature || null })
+const archive = () => act(() => api('PATCH', `/v1/categories/${managing.value!.id}`, { status: 'archived' }), true)
+const merge = () => {
+  mForm.clear()
+  if (!form.into) {
+    mForm.errors.into = '請選擇合併目標'
+    return
+  }
+  return act(() => api('POST', `/v1/categories/${managing.value!.id}/merge`, { into: form.into }), true)
+}
+const unmerge = () => act(() => api('POST', `/v1/categories/${managing.value!.id}/unmerge`), true)
+</script>
+
+<template>
+  <div class="st-page">
+    <div class="st-tabs" role="group" aria-label="分類種類">
+      <button
+        v-for="k in KINDS"
+        :key="k.key"
+        type="button"
+        class="st-tab"
+        :aria-pressed="kind === k.key"
+        @click="kind = k.key"
+      >{{ k.label }}</button>
+    </div>
+    <div class="st-bar">
+      <p class="st-muted">最多兩層；合併後原分類的歷史會併入目標。</p>
+      <Button data-testid="add-category" @click="openAdd">新增分類</Button>
+    </div>
+
+    <p v-if="list.error.value" class="st-err" role="alert">
+      {{ list.error.value.message }}
+      <button type="button" class="st-link" @click="list.reload()">重試</button>
+    </p>
+    <p v-else-if="!list.data.value" class="st-muted">載入中…</p>
+    <p v-else-if="rows.length === 0" class="st-muted">還沒有分類</p>
+    <ul v-else class="st-list">
+      <li v-for="r in rows" :key="r.c.id" class="st-row" :class="{ child: r.child }" data-testid="cat-row">
+        <div class="st-main">
+          <span class="name">{{ r.c.name }}</span>
+          <span v-if="r.c.nature" class="st-sub">{{ NATURES[r.c.nature] ?? r.c.nature }}</span>
+        </div>
+        <span v-if="r.c.merged_into" class="st-badge off">已併入 {{ nameOf(r.c.merged_into) }}</span>
+        <span v-else-if="r.c.status !== 'active'" class="st-badge off">已封存</span>
+        <button type="button" class="st-link" data-testid="manage" :aria-label="`管理 ${r.c.name}`" @click="openManage(r.c)">管理</button>
+      </li>
+    </ul>
+
+    <Sheet v-model="showAdd" title="新增分類">
+      <form class="st-form" novalidate @submit.prevent="submitAdd">
+        <p v-if="addForm.general.value" class="st-err" role="alert">{{ addForm.general.value }}</p>
+        <FormField label="名稱" :error="addForm.errors.name"><input v-model="add.name" type="text" maxlength="50" /></FormField>
+        <FormField v-if="canParent" label="上層分類" :error="addForm.errors.parent_id">
+          <select v-model="add.parent">
+            <option value="">無（頂層）</option>
+            <option v-for="t in topChoices" :key="t.id" :value="t.id">{{ t.name }}</option>
+          </select>
+        </FormField>
+        <FormField v-if="hasNature" label="資金性質" :error="addForm.errors.nature">
+          <select v-model="add.nature">
+            <option value="">未設定</option>
+            <option v-for="(label, k) in NATURES" :key="k" :value="k">{{ label }}</option>
+          </select>
+        </FormField>
+        <Button type="submit" variant="primary" block :disabled="addForm.busy.value">建立</Button>
+      </form>
+    </Sheet>
+
+    <Sheet v-model="showManage" :title="managing ? `管理分類：${managing.name}` : '管理分類'">
+      <div v-if="managing" class="st-form">
+        <p v-if="mForm.general.value" class="st-err" role="alert">{{ mForm.general.value }}</p>
+        <p v-if="managing.merged_into" class="st-muted">已併入 {{ nameOf(managing.merged_into) }}</p>
+        <p v-else-if="managing.status !== 'active'" class="st-muted">已封存</p>
+
+        <form class="st-section" novalidate @submit.prevent="rename">
+          <FormField label="名稱" :error="mForm.errors.name"><input v-model="form.name" type="text" maxlength="50" /></FormField>
+          <Button type="submit" variant="secondary" :disabled="mForm.busy.value">儲存名稱</Button>
+        </form>
+
+        <form v-if="hasNature" class="st-section" novalidate @submit.prevent="saveNature">
+          <FormField label="資金性質" :error="mForm.errors.nature">
+            <select v-model="form.nature">
+              <option value="">未設定</option>
+              <option v-for="(label, k) in NATURES" :key="k" :value="k">{{ label }}</option>
+            </select>
+          </FormField>
+          <Button type="submit" variant="secondary" :disabled="mForm.busy.value">儲存資金性質</Button>
+        </form>
+
+        <div v-if="managing.merged_into" class="st-section">
+          <Button variant="secondary" :disabled="mForm.busy.value" @click="unmerge">取消合併</Button>
+        </div>
+        <form v-else-if="managing.status === 'active'" class="st-section" novalidate @submit.prevent="merge">
+          <FormField label="合併到" :error="mForm.errors.into">
+            <select v-model="form.into">
+              <option value="">請選擇目標分類</option>
+              <option v-for="c in mergeTargets" :key="c.id" :value="c.id">{{ targetLabel(c) }}</option>
+            </select>
+          </FormField>
+          <Button type="submit" variant="secondary" :disabled="mForm.busy.value">合併</Button>
+        </form>
+
+        <Button v-if="managing.status === 'active' && !managing.merged_into" variant="danger" :disabled="mForm.busy.value" @click="archive">封存</Button>
+      </div>
+    </Sheet>
+  </div>
+</template>

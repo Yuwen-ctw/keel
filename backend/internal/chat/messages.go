@@ -85,14 +85,17 @@ func queryMsgs(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]Messa
 	return out, rows.Err()
 }
 
+// clampMessageLimit 套用訊息列表的預設（50）與上限（200）。
+func clampMessageLimit(limit int) int {
+	if limit <= 0 {
+		return 50
+	}
+	return min(limit, 200)
+}
+
 // ListMessages 依 seq 由新到舊；beforeSeq > 0 時只取 seq 小於它的訊息；limit 預設 50、上限 200。
 func (s *Service) ListMessages(ctx context.Context, uid, convID uuid.UUID, beforeSeq int64, limit int) ([]Message, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
+	limit = clampMessageLimit(limit)
 	var out []Message
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var one int

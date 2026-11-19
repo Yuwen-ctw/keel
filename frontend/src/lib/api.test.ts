@@ -1,0 +1,117 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, api, getToken, setToken, setUnauthorizedHandler, upload } from './api'
+import { useCatalog } from './catalog'
+import { draftSummary } from './draftSummary'
+import { notice, showNotice } from './notice'
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+describe('api', () => {
+  const fetchMock = vi.fn()
+  beforeEach(() => {
+    localStorage.clear()
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setUnauthorizedHandler(null)
+  })
+
+  it('加上 /api 前綴與 Authorization', async () => {
+    setToken('dev:alice')
+    fetchMock.mockResolvedValue(jsonResponse(200, { user_id: 'u1' }))
+    const res = await api<{ user_id: string }>('GET', '/v1/ping')
+    expect(res.user_id).toBe('u1')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/v1/ping')
+    expect(init.method).toBe('GET')
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer dev:alice')
+  })
+
+  it('以 JSON 送出 body', async () => {
+    setToken('dev:alice')
+    fetchMock.mockResolvedValue(jsonResponse(200, {}))
+    await api('POST', '/v1/conversations', { title: 'x' })
+    const [, init] = fetchMock.mock.calls[0]
+    expect(init.body).toBe('{"title":"x"}')
+    expect(new Headers(init.headers).get('Content-Type')).toBe('application/json')
+  })
+
+  it('204 回傳 undefined', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+    await expect(api('DELETE', '/v1/events/1')).resolves.toBeUndefined()
+  })
+
+  it('非 2xx 丟 ApiError 帶 code、field、status', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(400, { error: { code: 'invalid', message: '金額不正確', field: 'amount' } }),
+    )
+    const err = await api('POST', '/v1/events', {}).catch((e: ApiError) => e) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.code).toBe('invalid')
+    expect(err.field).toBe('amount')
+    expect(err.status).toBe(400)
+    expect(err.message).toBe('金額不正確')
+  })
+
+  it('回應不是 JSON 時仍丟 ApiError', async () => {
+    fetchMock.mockResolvedValue(new Response('bad gateway', { status: 502 }))
+    const err = await api('GET', '/v1/ping').catch((e: ApiError) => e) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.status).toBe(502)
+  })
+
+  it('401 清除 token 並呼叫未授權處理器（導向 /login）', async () => {
+    setToken('dev:alice')
+    const handler = vi.fn()
+    setUnauthorizedHandler(handler)
+    fetchMock.mockResolvedValue(
+      jsonResponse(401, { error: { code: 'unauthorized', message: '請先登入' } }),
+    )
+    const err = await api('GET', '/v1/ping').catch((e: ApiError) => e) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.status).toBe(401)
+    expect(getToken()).toBeNull()
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('401 清掉上一位使用者的快取：分類／帳戶、草稿摘要、全域提示', async () => {
+    setUnauthorizedHandler(vi.fn())
+    fetchMock.mockImplementation(async () => jsonResponse(200, { items: [] }))
+    const before = useCatalog()
+    draftSummary.value = { count: 2, expense_total: '300' }
+    showNotice('舊的錯誤')
+    fetchMock.mockImplementation(async () => jsonResponse(401, { error: { code: 'unauthorized', message: '請先登入' } }))
+    await api('GET', '/v1/ping').catch(() => undefined)
+    await vi.waitFor(() => expect(draftSummary.value).toBeNull())
+    expect(notice.value).toBeNull()
+    fetchMock.mockImplementation(async () => jsonResponse(200, { items: [] }))
+    expect(useCatalog()).not.toBe(before)
+  })
+
+  it('2xx 但內容不是 JSON：丟中文訊息的 ApiError', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>oops</html>', { status: 200 }))
+    const err = (await api('GET', '/v1/ping').catch((e: ApiError) => e)) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.message).toBe('伺服器回應格式錯誤')
+  })
+
+  it('upload 以 multipart 欄位 file 送出，不手動設定 Content-Type', async () => {
+    setToken('dev:alice')
+    fetchMock.mockResolvedValue(jsonResponse(200, { id: 'a1' }))
+    const file = new File(['x'], 'a.png', { type: 'image/png' })
+    await upload('/v1/attachments', file)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/v1/attachments')
+    expect(init.body).toBeInstanceOf(FormData)
+    expect((init.body as FormData).get('file')).toBeInstanceOf(File)
+    expect(new Headers(init.headers).get('Content-Type')).toBeNull()
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer dev:alice')
+  })
+})

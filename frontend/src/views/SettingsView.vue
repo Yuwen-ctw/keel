@@ -1,0 +1,94 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
+
+const route = useRoute()
+
+const items = [
+  { to: '/settings/accounts', label: '帳戶', hint: '現金、證券、貸款、信用卡' },
+  { to: '/settings/categories', label: '分類', hint: '消費類型、預算、收入類型、標籤' },
+  { to: '/settings/budget-rules', label: '預算規則', hint: '消費類型歸入哪個預算' },
+  { to: '/settings/instruments', label: '投資標的', hint: '股票與債券代號' },
+  { to: '/settings/recurring', label: '週期性範本', hint: '房租、訂閱、薪資' },
+  { to: '/settings/instructions', label: '分析指示', hint: 'AI 分析時遵守的規則' },
+]
+const current = computed(() => items.find((i) => route.path === i.to || route.path.startsWith(i.to + '/')))
+</script>
+
+<template>
+  <section class="page">
+    <header class="head">
+      <router-link v-if="current" to="/settings" class="back" aria-label="回到設定選單">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 5l-7 7 7 7" />
+        </svg>
+      </router-link>
+      <h1 class="title">{{ current ? current.label : '設定' }}</h1>
+    </header>
+
+    <router-view v-if="current" />
+    <ul v-else class="menu">
+      <li v-for="i in items" :key="i.to">
+        <router-link :to="i.to" class="item">
+          <span class="label">{{ i.label }}</span>
+          <span class="hint">{{ i.hint }}</span>
+        </router-link>
+      </li>
+    </ul>
+  </section>
+</template>
+
+<style scoped>
+.page {
+  padding: 20px var(--gutter);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.title {
+  font-size: 22px;
+  font-weight: 700;
+}
+.back {
+  width: var(--tap);
+  height: var(--tap);
+  margin-left: -10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+}
+.menu {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.item {
+  min-height: var(--tap);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 10px 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-sm);
+  color: var(--text);
+  text-decoration: none;
+}
+.label {
+  font-weight: 600;
+}
+.hint {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+</style>

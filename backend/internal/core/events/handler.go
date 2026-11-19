@@ -65,12 +65,45 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		f.Limit = n
 	}
+	if v := q.Get("before"); v != "" {
+		c, err := ParseCursor(v)
+		if err != nil {
+			httpx.WriteError(w, err)
+			return
+		}
+		f.Before = c
+	}
 	list, err := h.Svc.List(r.Context(), u, f)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, list)
+	// 整頁都滿時可能還有更舊的事件，next 為這頁最後一筆的游標。
+	next := ""
+	if len(list) == EffectiveLimit(f.Limit) {
+		last := list[len(list)-1]
+		next = Cursor{CreatedAt: last.CreatedAt, ID: last.ID}.String()
+	}
+	httpx.WriteList(w, list, next)
+}
+
+// Summary 回傳草稿摘要；目前只支援 status=draft。
+func (h *Handler) Summary(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if r.URL.Query().Get("status") != "draft" {
+		httpx.WriteError(w, apperr.Invalid("status", "目前只支援 status=draft"))
+		return
+	}
+	sum, err := h.Svc.DraftSummary(r.Context(), u)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, sum)
 }
 
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +190,7 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/events", http.HandlerFunc(h.Create))
 	authed("GET /v1/events", http.HandlerFunc(h.List))
+	authed("GET /v1/events/summary", http.HandlerFunc(h.Summary))
 	authed("GET /v1/events/{id}", http.HandlerFunc(h.Get))
 	authed("PUT /v1/events/{id}", http.HandlerFunc(h.Replace))
 	authed("POST /v1/events/{id}/discard", http.HandlerFunc(h.Discard))

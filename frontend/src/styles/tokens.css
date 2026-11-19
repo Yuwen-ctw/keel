@@ -1,0 +1,30 @@
+/* 清爽白設計規範：元件只引用這裡的變數，不寫死顏色 */
+:root {
+  --bg: #ffffff;
+  --bg-subtle: #f4f6f8;
+  --text: #111827;
+  --text-muted: #4b5563;
+  --border: #e5e7eb;
+  --border-strong: #d1d5db;
+  --accent: #0f766e;
+  --accent-strong: #115e59;
+  --accent-soft: #f0fdfa;
+  --on-accent: #ffffff;
+  --warn-bg: #fef3c7;
+  --warn-text: #92400e;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --scrim: rgba(17, 24, 39, 0.45);
+
+  --font-sans: Inter, 'Noto Sans TC', system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  --radius-card: 16px;
+  --radius-card-sm: 14px;
+  --radius-control: 10px;
+  --radius-input: 12px;
+  --radius-pill: 999px;
+
+  --tap: 44px;
+  --content-max: 560px;
+  --gutter: 16px;
+}
