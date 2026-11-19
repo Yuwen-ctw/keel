@@ -8,6 +8,7 @@ vi.mock('../lib/api', async (orig) => ({
 }))
 
 import OverviewView from './OverviewView.vue'
+import { ApiError } from '../lib/api'
 
 const netWorth = (over: Record<string, unknown> = {}) => ({
   as_of: '2026-11-19',
@@ -44,9 +45,10 @@ const basket = {
 }
 
 type Obj = Record<string, unknown>
-function setup(o: { nw?: Obj; summary?: Obj; budgets?: Obj } = {}) {
+function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj; budgets?: Obj } = {}) {
   apiMock.mockImplementation(async (_m: string, path: string) => {
-    if (path.startsWith('/v1/reports/net-worth/series'))
+    if (path.startsWith('/v1/reports/net-worth/series')) {
+      if (o.seriesFail) throw new ApiError(500, 'internal', 'x')
       return {
         points: [
           { date: '2026-01-01', net_worth: '100000', incomplete: false },
@@ -55,6 +57,7 @@ function setup(o: { nw?: Obj; summary?: Obj; budgets?: Obj } = {}) {
         ],
         excluded: { draft_count: 0 },
       }
+    }
     if (path.startsWith('/v1/reports/net-worth')) return netWorth(o.nw)
     if (path.startsWith('/v1/reports/unallocated'))
       return {
@@ -65,6 +68,7 @@ function setup(o: { nw?: Obj; summary?: Obj; budgets?: Obj } = {}) {
         ],
         incomplete: false,
         excluded: { draft_count: 0 },
+        ...o.unalloc,
       }
     if (path.startsWith('/v1/investments/summary'))
       return {
@@ -110,7 +114,8 @@ describe('OverviewView', () => {
 
   it('incomplete：顯示缺漏提示，不出現 NT$0，籃子缺價格', async () => {
     setup({
-      nw: { incomplete: true, missing: ['VT', 'USDTWD'], net_worth: '0', total_assets: '0', total_liabilities: '0' },
+      nw: { incomplete: true, missing: ['VT', 'USDTWD'], net_worth: '5000', total_assets: '6000', total_liabilities: '1000' },
+      unalloc: { incomplete: true, amount: '700' },
       summary: { baskets: [basket], total_value_twd: null, incomplete: true, missing_prices: ['VT'], equity_ratio: null, bond_ratio: null },
     })
     const w = mount(OverviewView)
@@ -118,7 +123,10 @@ describe('OverviewView', () => {
     const t = w.text()
     expect(t).toContain('資料不完整：缺 VT、美元匯率')
     expect(t).not.toContain('NT$0')
-    expect(w.text()).toContain('—')
+    expect(w.get('[data-testid="nw-headline"]').text()).toBe('NT$5,000')
+    expect(w.get('[data-testid="un-amount"]').text()).toBe('NT$700')
+    expect(t).toContain('不含缺漏項目')
+    expect(t).toContain('—')
     await w.findAll('button').find((b) => b.text().includes('明細'))!.trigger('click')
     expect(w.text()).toContain('缺價格')
   })
@@ -128,5 +136,26 @@ describe('OverviewView', () => {
     const w = mount(OverviewView)
     await flushPromises()
     expect(w.text()).toContain('另有 3 筆草稿未計入')
+  })
+
+  it('載入中顯示「載入中…」，沒有空的走勢區', async () => {
+    apiMock.mockImplementation(() => new Promise(() => {}))
+    const w = mount(OverviewView)
+    await flushPromises()
+    expect(w.text()).toContain('載入中…')
+    expect(w.find('svg').exists()).toBe(false)
+  })
+
+  it('走勢載入失敗：顯示錯誤與 44px 重試，點擊會重送', async () => {
+    setup({ seriesFail: true })
+    const w = mount(OverviewView)
+    await flushPromises()
+    const err = w.get('[data-testid="series-error"]')
+    expect(err.text()).toContain('走勢載入失敗')
+    const before = apiMock.mock.calls.length
+    const btn = err.get('button')
+    expect(btn.classes()).toContain('tap')
+    await btn.trigger('click')
+    expect(apiMock.mock.calls.length).toBe(before + 1)
   })
 })

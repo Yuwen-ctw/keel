@@ -92,39 +92,44 @@ const ratioText = computed(() => {
       <Card>
         <div class="label">淨值</div>
         <p v-if="netWorth.error.value" class="err" role="alert">
-          載入失敗 <button class="link" type="button" @click="netWorth.reload()">重試</button>
+          載入失敗 <button class="link tap" type="button" @click="netWorth.reload()">重試</button>
         </p>
         <template v-else-if="netWorth.data.value">
-          <div class="big">{{ netWorth.data.value.incomplete ? '—' : formatMoney(netWorth.data.value.net_worth) }}</div>
-          <div v-if="!netWorth.data.value.incomplete" class="split">
+          <div class="big" data-testid="nw-headline">{{ formatMoney(netWorth.data.value.net_worth) }}</div>
+          <div class="split">
             <span>資產 {{ formatMoney(netWorth.data.value.total_assets).replace('NT$', '') }}</span>
             <span>負債 {{ formatMoney(netWorth.data.value.total_liabilities).replace('NT$', '') }}</span>
           </div>
-          <p v-if="nwMissing" class="warn">{{ nwMissing }}</p>
+          <p v-if="nwMissing" class="warn">{{ nwMissing }}<span class="partial">不含缺漏項目</span></p>
         </template>
-        <Sparkline :points="sparkPoints" />
+        <p v-else class="muted">載入中…</p>
+        <p v-if="series.error.value" class="err" role="alert" data-testid="series-error">
+          走勢載入失敗 <button class="link tap" type="button" @click="series.reload()">重試</button>
+        </p>
+        <Sparkline v-else :points="sparkPoints" />
         <p v-if="nwDrafts > 0" class="muted">另有 {{ nwDrafts }} 筆草稿未計入</p>
       </Card>
 
       <Card>
         <div class="label">未分配的錢</div>
         <p v-if="unallocated.error.value" class="err" role="alert">
-          載入失敗 <button class="link" type="button" @click="unallocated.reload()">重試</button>
+          載入失敗 <button class="link tap" type="button" @click="unallocated.reload()">重試</button>
         </p>
         <template v-else-if="unallocated.data.value">
           <div class="row">
-            <div class="mid">{{ unallocated.data.value.incomplete ? '—' : formatMoney(unallocated.data.value.amount) }}</div>
+            <div class="mid" data-testid="un-amount">{{ formatMoney(unallocated.data.value.amount) }}</div>
             <ul class="updates">
               <li v-for="a in unallocated.data.value.accounts" :key="a.account_id">
                 {{ a.name }}{{ a.as_of_date ? `更新 ${formatDate(a.as_of_date)}` : '尚未更新' }}
               </li>
             </ul>
           </div>
-          <p v-if="unallocated.data.value.incomplete" class="warn">資料不完整</p>
+          <p v-if="unallocated.data.value.incomplete" class="warn">資料不完整<span class="partial">不含缺漏項目</span></p>
           <p v-if="unallocated.data.value.excluded.draft_count > 0" class="muted">
             另有 {{ unallocated.data.value.excluded.draft_count }} 筆草稿未計入
           </p>
         </template>
+        <p v-else class="muted">載入中…</p>
       </Card>
 
       <Card>
@@ -133,7 +138,7 @@ const ratioText = computed(() => {
           <button class="link tap" type="button" :aria-expanded="showDetail" @click="showDetail = !showDetail">明細</button>
         </div>
         <p v-if="summary.error.value" class="err" role="alert">
-          載入失敗 <button class="link" type="button" @click="summary.reload()">重試</button>
+          載入失敗 <button class="link tap" type="button" @click="summary.reload()">重試</button>
         </p>
         <template v-else-if="summary.data.value">
           <div class="grid">
@@ -173,12 +178,13 @@ const ratioText = computed(() => {
             </div>
           </div>
         </template>
+        <p v-else class="muted">載入中…</p>
       </Card>
 
       <Card>
         <h2 class="h2">預算剩餘</h2>
         <p v-if="budgets.error.value" class="err" role="alert">
-          載入失敗 <button class="link" type="button" @click="budgets.reload()">重試</button>
+          載入失敗 <button class="link tap" type="button" @click="budgets.reload()">重試</button>
         </p>
         <template v-else-if="budgets.data.value">
           <p v-if="budgets.data.value.budgets.length === 0" class="muted">尚無預算</p>
@@ -193,6 +199,7 @@ const ratioText = computed(() => {
             另有 {{ budgets.data.value.excluded.draft_count }} 筆草稿未計入
           </p>
         </template>
+        <p v-else class="muted">載入中…</p>
       </Card>
     </div>
   </section>
@@ -231,4 +238,5 @@ const ratioText = computed(() => {
 .err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
 .muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
 small.muted { margin: 0; }
+.partial { margin-left: 8px; font-size: 12px; color: var(--text-muted); }
 </style>
