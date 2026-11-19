@@ -7,3 +7,5 @@ docs/superpowers/specs/
 *.exe
 記帳檔案說明.md
 var/
+frontend/node_modules/
+frontend/dist/

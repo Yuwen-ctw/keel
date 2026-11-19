@@ -1,0 +1,24 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { getToken } from './lib/api'
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/', redirect: '/chat' },
+    { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+    { path: '/chat', component: () => import('./views/ChatView.vue') },
+    { path: '/chat/:id', component: () => import('./views/ChatView.vue') },
+    { path: '/review', component: () => import('./views/ReviewView.vue') },
+    { path: '/overview', component: () => import('./views/OverviewView.vue') },
+    { path: '/reports', component: () => import('./views/ReportsView.vue') },
+    { path: '/settings/:rest(.*)*', component: () => import('./views/SettingsView.vue') },
+    { path: '/:pathMatch(.*)*', redirect: '/chat' },
+  ],
+})
+
+router.beforeEach((to) => {
+  if (!to.meta.public && !getToken()) return '/login'
+  if (to.path === '/login' && getToken()) return '/chat'
+})
+
+export default router

@@ -1,6 +1,6 @@
 # Keel
 
-個人財務後端（Go + PostgreSQL 18，模組化單體），程式碼在 `backend/`（Go module `keel`）。
+個人財務後端（Go + PostgreSQL 18，模組化單體），程式碼在 `backend/`（Go module `keel`）。前端是 Vue 3 + Vite + TypeScript 的 PWA，程式碼在 `frontend/`。
 
 ## 本機開發（Git Bash）
 
@@ -168,6 +168,21 @@ GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```
 
 未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。
+
+## 前端（`frontend/`）
+
+需求：Node 24 以上、pnpm。
+
+```bash
+cd frontend
+pnpm install
+pnpm dev          # http://localhost:5173，/api 會代理到 http://localhost:8080（去掉 /api 前綴）
+pnpm vitest run   # 單元測試
+pnpm vue-tsc --noEmit
+pnpm build        # 產出 dist/（含 manifest.webmanifest 與 service worker）
+```
+
+先依上方步驟啟動資料庫與 API（`APP_ENV=dev`），再開啟前端；登入頁輸入任意名稱即以 `dev:<名稱>` 登入。視覺規範集中在 `frontend/src/styles/tokens.css`。
 
 ## API 慣例
 
