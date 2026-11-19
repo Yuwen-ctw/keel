@@ -1,0 +1,498 @@
+// Package finance 實作財務明細（支出、收入、預算異動、轉移、餘額）與事件模組。
+package finance
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/finance/accounts"
+	"keel/internal/platform/apperr"
+)
+
+// Lines 是事件 payload 中 "finance" 的內容。
+type Lines struct {
+	Expenses      []ExpenseInput     `json:"expenses"`
+	Incomes       []IncomeInput      `json:"incomes"`
+	BudgetEntries []BudgetEntryInput `json:"budget_entries"`
+	Transfers     []TransferInput    `json:"transfers"`
+	Balances      []BalanceInput     `json:"balances"`
+	Amendments    []AmendmentInput   `json:"amendments"` // 尚未支援；非空值回 Invalid
+}
+
+// AmendmentInput 的結構之後才定義；目前只保留原始 JSON。
+type AmendmentInput = json.RawMessage
+
+type ExpenseInput struct {
+	Amount           decimal.Decimal `json:"amount"` // 不得為 0；負數為退款、退貨或理賠
+	Merchant         string          `json:"merchant"`
+	Item             string          `json:"item"`
+	Note             string          `json:"note"`
+	CategoryID       uuid.UUID       `json:"category_id"`
+	TagIDs           []uuid.UUID     `json:"tag_ids"`
+	BudgetOverrideID *uuid.UUID      `json:"budget_override_id"`
+}
+
+type IncomeInput struct {
+	Amount     decimal.Decimal `json:"amount"` // > 0
+	CategoryID uuid.UUID       `json:"category_id"`
+	AccountID  *uuid.UUID      `json:"account_id"`
+	Note       string          `json:"note"`
+}
+
+type BudgetEntryInput struct {
+	BudgetID uuid.UUID       `json:"budget_id"`
+	Amount   decimal.Decimal `json:"amount"`
+	Kind     string          `json:"kind"` // allocation|withdrawal|move（auto_deduction 由系統產生）
+	Note     string          `json:"note"`
+}
+
+type TransferInput struct {
+	FromAccountID uuid.UUID        `json:"from_account_id"`
+	ToAccountID   uuid.UUID        `json:"to_account_id"`
+	AmountFrom    decimal.Decimal  `json:"amount_from"`
+	AmountTo      decimal.Decimal  `json:"amount_to"`
+	FxRate        *decimal.Decimal `json:"fx_rate"` // 兩邊幣別不同時必填
+	Note          string           `json:"note"`
+}
+
+type BalanceInput struct {
+	AccountID uuid.UUID       `json:"account_id"`
+	Amount    decimal.Decimal `json:"amount"` // 負債帳戶為未繳或剩餘本金，存正數
+}
+
+const (
+	maxShortText = 100
+	maxNoteText  = 500
+	linePlaces   = 2 // 支出、收入、預算金額（TWD）
+	acctPlaces   = 4 // 轉移與餘額（欄位精度）
+)
+
+// DecodeLines 解碼 payload；nil 或 null 視為沒有明細，未知欄位回 Invalid。
+func DecodeLines(payload json.RawMessage) (Lines, error) {
+	var l Lines
+	if len(bytes.TrimSpace(payload)) == 0 || string(bytes.TrimSpace(payload)) == "null" {
+		return l, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&l); err != nil || dec.More() {
+		return l, apperr.Invalid("payload.finance", "財務明細格式錯誤")
+	}
+	return l, nil
+}
+
+func places(d decimal.Decimal, n int32) bool { return d.Equal(d.Round(n)) }
+
+func textLen(field, v string, max int) error {
+	if utf8.RuneCountInString(v) > max {
+		return apperr.Invalid(field, fmt.Sprintf("長度不得超過 %d 字", max))
+	}
+	return nil
+}
+
+type catInfo struct{ kind, status string }
+type acctInfo struct{ typ, currency string }
+
+func loadCategories(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]catInfo, error) {
+	out := map[uuid.UUID]catInfo{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id, kind, status FROM finance.categories WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var c catInfo
+		if err := rows.Scan(&id, &c.kind, &c.status); err != nil {
+			return nil, err
+		}
+		out[id] = c
+	}
+	return out, rows.Err()
+}
+
+func loadAccounts(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]acctInfo, error) {
+	out := map[uuid.UUID]acctInfo{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id, type, currency FROM finance.accounts WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var a acctInfo
+		if err := rows.Scan(&id, &a.typ, &a.currency); err != nil {
+			return nil, err
+		}
+		out[id] = a
+	}
+	return out, rows.Err()
+}
+
+var kindLabel = map[string]string{"expense": "支出", "income": "收入", "budget": "預算", "tag": "標籤"}
+
+func checkCategory(cats map[uuid.UUID]catInfo, field string, id uuid.UUID, kind string) error {
+	c, ok := cats[id]
+	if !ok {
+		return apperr.Invalid(field, "分類不存在")
+	}
+	if c.kind != kind {
+		return apperr.Invalid(field, "分類類型必須是"+kindLabel[kind])
+	}
+	if c.status != "active" {
+		return apperr.Invalid(field, "分類已封存")
+	}
+	return nil
+}
+
+func checkAccount(accts map[uuid.UUID]acctInfo, field string, id uuid.UUID) (acctInfo, error) {
+	a, ok := accts[id]
+	if !ok {
+		return a, apperr.Invalid(field, "帳戶不存在")
+	}
+	return a, nil
+}
+
+// Validate 檢查金額、正負號、精度，以及分類與帳戶（在同一交易中查詢，RLS 限定為目前使用者）。
+func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
+	if len(l.Amendments) > 0 {
+		return apperr.Invalid("amendments", "目前不支援修正明細")
+	}
+	var catIDs, acctIDs []uuid.UUID
+	for _, e := range l.Expenses {
+		catIDs = append(catIDs, e.CategoryID)
+		catIDs = append(catIDs, e.TagIDs...)
+		if e.BudgetOverrideID != nil {
+			catIDs = append(catIDs, *e.BudgetOverrideID)
+		}
+	}
+	for _, in := range l.Incomes {
+		catIDs = append(catIDs, in.CategoryID)
+		if in.AccountID != nil {
+			acctIDs = append(acctIDs, *in.AccountID)
+		}
+	}
+	for _, b := range l.BudgetEntries {
+		catIDs = append(catIDs, b.BudgetID)
+	}
+	for _, t := range l.Transfers {
+		acctIDs = append(acctIDs, t.FromAccountID, t.ToAccountID)
+	}
+	for _, b := range l.Balances {
+		acctIDs = append(acctIDs, b.AccountID)
+	}
+	cats, err := loadCategories(ctx, tx, catIDs)
+	if err != nil {
+		return err
+	}
+	accts, err := loadAccounts(ctx, tx, acctIDs)
+	if err != nil {
+		return err
+	}
+
+	for i, e := range l.Expenses {
+		p := fmt.Sprintf("expenses[%d].", i)
+		if e.Amount.IsZero() {
+			return apperr.Invalid(p+"amount", "支出金額不得為 0")
+		}
+		if !places(e.Amount, linePlaces) {
+			return apperr.Invalid(p+"amount", "金額最多 2 位小數")
+		}
+		if err := checkCategory(cats, p+"category_id", e.CategoryID, "expense"); err != nil {
+			return err
+		}
+		seen := map[uuid.UUID]bool{}
+		for j, tag := range e.TagIDs {
+			f := fmt.Sprintf("%stag_ids[%d]", p, j)
+			if seen[tag] {
+				return apperr.Invalid(f, "標籤重複")
+			}
+			seen[tag] = true
+			if err := checkCategory(cats, f, tag, "tag"); err != nil {
+				return err
+			}
+		}
+		if e.BudgetOverrideID != nil {
+			if err := checkCategory(cats, p+"budget_override_id", *e.BudgetOverrideID, "budget"); err != nil {
+				return err
+			}
+		}
+		if err := textLen(p+"merchant", e.Merchant, maxShortText); err != nil {
+			return err
+		}
+		if err := textLen(p+"item", e.Item, maxShortText); err != nil {
+			return err
+		}
+		if err := textLen(p+"note", e.Note, maxNoteText); err != nil {
+			return err
+		}
+	}
+
+	for i, in := range l.Incomes {
+		p := fmt.Sprintf("incomes[%d].", i)
+		if !in.Amount.IsPositive() {
+			return apperr.Invalid(p+"amount", "收入金額必須大於 0")
+		}
+		if !places(in.Amount, linePlaces) {
+			return apperr.Invalid(p+"amount", "金額最多 2 位小數")
+		}
+		if err := checkCategory(cats, p+"category_id", in.CategoryID, "income"); err != nil {
+			return err
+		}
+		if in.AccountID != nil {
+			if _, err := checkAccount(accts, p+"account_id", *in.AccountID); err != nil {
+				return err
+			}
+		}
+		if err := textLen(p+"note", in.Note, maxNoteText); err != nil {
+			return err
+		}
+	}
+
+	for i, b := range l.BudgetEntries {
+		p := fmt.Sprintf("budget_entries[%d].", i)
+		switch b.Kind {
+		case "allocation":
+			if !b.Amount.IsPositive() {
+				return apperr.Invalid(p+"amount", "分配金額必須大於 0")
+			}
+		case "withdrawal":
+			if !b.Amount.IsNegative() {
+				return apperr.Invalid(p+"amount", "提領金額必須小於 0")
+			}
+		case "move":
+			if b.Amount.IsZero() {
+				return apperr.Invalid(p+"amount", "移轉金額不得為 0")
+			}
+		case "auto_deduction":
+			return apperr.Invalid(p+"kind", "自動扣抵由系統產生，不可手動輸入")
+		default:
+			return apperr.Invalid(p+"kind", "預算異動類型不正確")
+		}
+		if !places(b.Amount, linePlaces) {
+			return apperr.Invalid(p+"amount", "金額最多 2 位小數")
+		}
+		if err := checkCategory(cats, p+"budget_id", b.BudgetID, "budget"); err != nil {
+			return err
+		}
+		if err := textLen(p+"note", b.Note, maxNoteText); err != nil {
+			return err
+		}
+	}
+
+	for i, t := range l.Transfers {
+		p := fmt.Sprintf("transfers[%d].", i)
+		from, err := checkAccount(accts, p+"from_account_id", t.FromAccountID)
+		if err != nil {
+			return err
+		}
+		to, err := checkAccount(accts, p+"to_account_id", t.ToAccountID)
+		if err != nil {
+			return err
+		}
+		if t.FromAccountID == t.ToAccountID {
+			return apperr.Invalid(p+"to_account_id", "轉出與轉入帳戶不得相同")
+		}
+		if !t.AmountFrom.IsPositive() || !places(t.AmountFrom, acctPlaces) {
+			return apperr.Invalid(p+"amount_from", "轉出金額必須大於 0，最多 4 位小數")
+		}
+		if !t.AmountTo.IsPositive() || !places(t.AmountTo, acctPlaces) {
+			return apperr.Invalid(p+"amount_to", "轉入金額必須大於 0，最多 4 位小數")
+		}
+		if from.currency != to.currency && t.FxRate == nil {
+			return apperr.Invalid(p+"fx_rate", "幣別不同的轉移必須提供匯率")
+		}
+		if t.FxRate != nil && (!t.FxRate.IsPositive() || !places(*t.FxRate, 8)) {
+			return apperr.Invalid(p+"fx_rate", "匯率必須大於 0，最多 8 位小數")
+		}
+		if err := textLen(p+"note", t.Note, maxNoteText); err != nil {
+			return err
+		}
+	}
+
+	for i, b := range l.Balances {
+		p := fmt.Sprintf("balances[%d].", i)
+		a, err := checkAccount(accts, p+"account_id", b.AccountID)
+		if err != nil {
+			return err
+		}
+		if !places(b.Amount, acctPlaces) {
+			return apperr.Invalid(p+"amount", "金額最多 4 位小數")
+		}
+		if accounts.Type(a.typ).IsLiability() && b.Amount.IsNegative() {
+			return apperr.Invalid(p+"amount", "負債帳戶請以正數表示未繳或剩餘本金")
+		}
+	}
+	return nil
+}
+
+// deleteDraftLines 刪除事件的所有明細；RLS 只允許刪除草稿事件的明細。
+func deleteDraftLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
+	for _, t := range []string{"budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM finance.`+t+` WHERE event_id=$1`, eventID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l Lines) insert(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) error {
+	for i, e := range l.Expenses {
+		var id uuid.UUID
+		err := tx.QueryRow(ctx,
+			`INSERT INTO finance.expense_lines (user_id, event_id, position, amount, merchant, item, note, category_id, budget_override_id)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+			uid, eventID, i, e.Amount, e.Merchant, e.Item, e.Note, e.CategoryID, e.BudgetOverrideID).Scan(&id)
+		if err != nil {
+			return err
+		}
+		for j, tag := range e.TagIDs {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO finance.expense_line_tags (user_id, event_id, expense_line_id, tag_id, position) VALUES ($1,$2,$3,$4,$5)`,
+				uid, eventID, id, tag, j); err != nil {
+				return err
+			}
+		}
+	}
+	for i, in := range l.Incomes {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO finance.income_lines (user_id, event_id, position, amount, category_id, account_id, note) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			uid, eventID, i, in.Amount, in.CategoryID, in.AccountID, in.Note); err != nil {
+			return err
+		}
+	}
+	for i, b := range l.BudgetEntries {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO finance.budget_entries (user_id, event_id, position, budget_id, amount, kind, note) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			uid, eventID, i, b.BudgetID, b.Amount, b.Kind, b.Note); err != nil {
+			return err
+		}
+	}
+	for i, t := range l.Transfers {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO finance.transfers (user_id, event_id, position, from_account_id, to_account_id, amount_from, amount_to, fx_rate, note)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+			uid, eventID, i, t.FromAccountID, t.ToAccountID, t.AmountFrom, t.AmountTo, t.FxRate, t.Note); err != nil {
+			return err
+		}
+	}
+	for i, b := range l.Balances {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO finance.balance_snapshots (user_id, event_id, position, account_id, amount) VALUES ($1,$2,$3,$4,$5)`,
+			uid, eventID, i, b.AccountID, b.Amount); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func collect[T any](ctx context.Context, tx pgx.Tx, sql string, eventID uuid.UUID, scan func(pgx.Rows) (T, error)) ([]T, error) {
+	out := []T{}
+	rows, err := tx.Query(ctx, sql, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// readLines 讀回事件未作廢的明細；系統產生的 auto_deduction 不列入。
+func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error) {
+	l := Lines{Amendments: []AmendmentInput{}}
+	type expenseRow struct {
+		id uuid.UUID
+		in ExpenseInput
+	}
+	exps, err := collect(ctx, tx,
+		`SELECT id, amount, merchant, item, note, category_id, budget_override_id FROM finance.expense_lines
+		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
+		func(r pgx.Rows) (expenseRow, error) {
+			var x expenseRow
+			err := r.Scan(&x.id, &x.in.Amount, &x.in.Merchant, &x.in.Item, &x.in.Note, &x.in.CategoryID, &x.in.BudgetOverrideID)
+			x.in.TagIDs = []uuid.UUID{}
+			return x, err
+		})
+	if err != nil {
+		return l, err
+	}
+	type tagRow struct{ line, tag uuid.UUID }
+	tags, err := collect(ctx, tx,
+		`SELECT expense_line_id, tag_id FROM finance.expense_line_tags
+		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY expense_line_id, position`, eventID,
+		func(r pgx.Rows) (tagRow, error) {
+			var x tagRow
+			return x, r.Scan(&x.line, &x.tag)
+		})
+	if err != nil {
+		return l, err
+	}
+	byLine := map[uuid.UUID][]uuid.UUID{}
+	for _, t := range tags {
+		byLine[t.line] = append(byLine[t.line], t.tag)
+	}
+	l.Expenses = make([]ExpenseInput, 0, len(exps))
+	for _, x := range exps {
+		if ts, ok := byLine[x.id]; ok {
+			x.in.TagIDs = ts
+		}
+		l.Expenses = append(l.Expenses, x.in)
+	}
+
+	if l.Incomes, err = collect(ctx, tx,
+		`SELECT amount, category_id, account_id, note FROM finance.income_lines
+		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
+		func(r pgx.Rows) (IncomeInput, error) {
+			var x IncomeInput
+			return x, r.Scan(&x.Amount, &x.CategoryID, &x.AccountID, &x.Note)
+		}); err != nil {
+		return l, err
+	}
+	if l.BudgetEntries, err = collect(ctx, tx,
+		`SELECT budget_id, amount, kind, note FROM finance.budget_entries
+		 WHERE event_id=$1 AND voided_at IS NULL AND kind <> 'auto_deduction' ORDER BY position, id`, eventID,
+		func(r pgx.Rows) (BudgetEntryInput, error) {
+			var x BudgetEntryInput
+			return x, r.Scan(&x.BudgetID, &x.Amount, &x.Kind, &x.Note)
+		}); err != nil {
+		return l, err
+	}
+	if l.Transfers, err = collect(ctx, tx,
+		`SELECT from_account_id, to_account_id, amount_from, amount_to, fx_rate, note FROM finance.transfers
+		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
+		func(r pgx.Rows) (TransferInput, error) {
+			var x TransferInput
+			return x, r.Scan(&x.FromAccountID, &x.ToAccountID, &x.AmountFrom, &x.AmountTo, &x.FxRate, &x.Note)
+		}); err != nil {
+		return l, err
+	}
+	if l.Balances, err = collect(ctx, tx,
+		`SELECT account_id, amount FROM finance.balance_snapshots
+		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
+		func(r pgx.Rows) (BalanceInput, error) {
+			var x BalanceInput
+			return x, r.Scan(&x.AccountID, &x.Amount)
+		}); err != nil {
+		return l, err
+	}
+	return l, nil
+}

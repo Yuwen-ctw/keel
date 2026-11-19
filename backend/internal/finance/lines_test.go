@@ -1,0 +1,282 @@
+package finance_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"keel/internal/auth"
+	"keel/internal/core/events"
+	"keel/internal/finance"
+	"keel/internal/finance/accounts"
+	"keel/internal/finance/categories"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+	"keel/internal/server"
+)
+
+type fixture struct {
+	t    *testing.T
+	ev   *events.Service
+	cat  *categories.Service
+	acc  *accounts.Service
+	uid  uuid.UUID
+	food uuid.UUID // expense
+	pay  uuid.UUID // income
+	fund uuid.UUID // budget
+	tag  uuid.UUID // tag
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	pool := testdb.New(t)
+	f := &fixture{
+		t:   t,
+		ev:  &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}},
+		cat: &categories.Service{Pool: pool},
+		acc: &accounts.Service{Pool: pool},
+		uid: testdb.NewUser(t, pool),
+	}
+	f.food = f.category(categories.KindExpense, "餐飲")
+	f.pay = f.category(categories.KindIncome, "薪資")
+	f.fund = f.category(categories.KindBudget, "生活費")
+	f.tag = f.category(categories.KindTag, "旅行")
+	return f
+}
+
+func (f *fixture) category(kind categories.Kind, name string) uuid.UUID {
+	f.t.Helper()
+	c, err := f.cat.Create(context.Background(), f.uid, categories.CreateInput{Kind: kind, Name: name})
+	testdb.Require(f.t, err == nil, "create category: %v", err)
+	return c.ID
+}
+
+func (f *fixture) account(name, currency string, typ accounts.Type) uuid.UUID {
+	f.t.Helper()
+	a, err := f.acc.Create(context.Background(), f.uid, accounts.Account{Name: name, Type: typ, Currency: currency})
+	testdb.Require(f.t, err == nil, "create account: %v", err)
+	return a.ID
+}
+
+func (f *fixture) draft(lines string) (events.Event, error) {
+	return f.ev.CreateDraft(context.Background(), f.uid, events.CreateInput{
+		Kind: "general", OccurredOn: "2026-11-01", Source: events.Source{Type: "manual"},
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)},
+	})
+}
+
+func wantApp(t *testing.T, err error, code, field string) {
+	t.Helper()
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae), "want apperr, got %v", err)
+	testdb.Require(t, ae.Code == code && ae.Field == field, "want %s/%s, got %s/%s (%s)", code, field, ae.Code, ae.Field, ae.Message)
+}
+
+func readLines(t *testing.T, ev events.Event) finance.Lines {
+	t.Helper()
+	var l finance.Lines
+	err := json.Unmarshal(ev.Payload["finance"], &l)
+	testdb.Require(t, err == nil, "decode payload %s: %v", ev.Payload["finance"], err)
+	return l
+}
+
+func TestLines_RejectsWrongCategoryKind(t *testing.T) {
+	f := setup(t)
+	_, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s"}]}`, f.pay))
+	wantApp(t, err, "invalid", "expenses[0].category_id")
+	_, err = f.draft(fmt.Sprintf(`{"incomes":[{"amount":"100","category_id":"%s"}]}`, f.food))
+	wantApp(t, err, "invalid", "incomes[0].category_id")
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s","tag_ids":["%s"]}]}`, f.food, f.fund))
+	wantApp(t, err, "invalid", "expenses[0].tag_ids[0]")
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s","budget_override_id":"%s"}]}`, f.food, f.tag))
+	wantApp(t, err, "invalid", "expenses[0].budget_override_id")
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s"}]}`, uuid.New()))
+	wantApp(t, err, "invalid", "expenses[0].category_id")
+}
+
+func TestLines_RejectsArchivedCategory(t *testing.T) {
+	f := setup(t)
+	_, err := f.cat.Archive(context.Background(), f.uid, f.food)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s"}]}`, f.food))
+	wantApp(t, err, "invalid", "expenses[0].category_id")
+}
+
+func TestLines_AcceptsNegativeExpenseRejectsZero(t *testing.T) {
+	f := setup(t)
+	ev, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"-300","merchant":"店家","category_id":"%s","tag_ids":["%s"]}]}`, f.food, f.tag))
+	testdb.Require(t, err == nil, "refund: %v", err)
+	l := readLines(t, ev)
+	testdb.Require(t, len(l.Expenses) == 1 && l.Expenses[0].Amount.String() == "-300" && l.Expenses[0].Merchant == "店家", "got %+v", l.Expenses)
+	testdb.Require(t, len(l.Expenses[0].TagIDs) == 1 && l.Expenses[0].TagIDs[0] == f.tag, "tags %+v", l.Expenses[0].TagIDs)
+
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"0","category_id":"%s"}]}`, f.food))
+	wantApp(t, err, "invalid", "expenses[0].amount")
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"1.005","category_id":"%s"}]}`, f.food))
+	wantApp(t, err, "invalid", "expenses[0].amount")
+}
+
+func TestLines_RejectsNegativeIncome(t *testing.T) {
+	f := setup(t)
+	_, err := f.draft(fmt.Sprintf(`{"incomes":[{"amount":"-1","category_id":"%s"}]}`, f.pay))
+	wantApp(t, err, "invalid", "incomes[0].amount")
+	ev, err := f.draft(fmt.Sprintf(`{"incomes":[{"amount":"50000","category_id":"%s"}]}`, f.pay))
+	testdb.Require(t, err == nil, "income: %v", err)
+	testdb.Require(t, readLines(t, ev).Incomes[0].Amount.String() == "50000", "got %s", ev.Payload["finance"])
+}
+
+func TestLines_BudgetEntrySignByKind(t *testing.T) {
+	f := setup(t)
+	for _, c := range []struct{ kind, amount string }{{"allocation", "-1"}, {"withdrawal", "1"}, {"move", "0"}} {
+		_, err := f.draft(fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"%s","kind":"%s"}]}`, f.fund, c.amount, c.kind))
+		wantApp(t, err, "invalid", "budget_entries[0].amount")
+	}
+	_, err := f.draft(fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"1000","kind":"allocation"},{"budget_id":"%s","amount":"-200","kind":"withdrawal"}]}`, f.fund, f.fund))
+	testdb.Require(t, err == nil, "valid entries: %v", err)
+}
+
+func TestLines_RejectsAutoDeductionInput(t *testing.T) {
+	f := setup(t)
+	_, err := f.draft(fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"-100","kind":"auto_deduction"}]}`, f.fund))
+	wantApp(t, err, "invalid", "budget_entries[0].kind")
+}
+
+func TestLines_TransferCrossCurrencyNeedsRate(t *testing.T) {
+	f := setup(t)
+	twd := f.account("台幣帳戶", "TWD", accounts.TypeCash)
+	usd := f.account("美元帳戶", "USD", accounts.TypeBrokerage)
+	_, err := f.draft(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"3200","amount_to":"100"}]}`, twd, usd))
+	wantApp(t, err, "invalid", "transfers[0].fx_rate")
+	_, err = f.draft(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"1","amount_to":"1"}]}`, twd, twd))
+	wantApp(t, err, "invalid", "transfers[0].to_account_id")
+	_, err = f.draft(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"3200","amount_to":"100","fx_rate":"32"}]}`, twd, usd))
+	testdb.Require(t, err == nil, "with rate: %v", err)
+}
+
+func TestLines_DecimalPrecision(t *testing.T) {
+	f := setup(t)
+	a := f.account("美元甲", "USD", accounts.TypeCash)
+	b := f.account("美元乙", "USD", accounts.TypeBrokerage)
+	ev, err := f.draft(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"22.9","amount_to":"22.9"}]}`, a, b))
+	testdb.Require(t, err == nil, "create: %v", err)
+	got, err := f.ev.Get(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	l := readLines(t, got)
+	testdb.Require(t, len(l.Transfers) == 1 && l.Transfers[0].AmountFrom.String() == "22.9" && l.Transfers[0].AmountTo.String() == "22.9", "got %s", got.Payload["finance"])
+}
+
+func TestLines_BalanceLiabilityMustBePositive(t *testing.T) {
+	f := setup(t)
+	loan := f.account("房貸", "TWD", accounts.TypeLoan)
+	_, err := f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"-100"}]}`, loan))
+	wantApp(t, err, "invalid", "balances[0].amount")
+	_, err = f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"100"}]}`, uuid.New()))
+	wantApp(t, err, "invalid", "balances[0].account_id")
+	_, err = f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1200000"}]}`, loan))
+	testdb.Require(t, err == nil, "balance: %v", err)
+}
+
+func TestLines_RejectsAmendmentsAndUnknownFields(t *testing.T) {
+	f := setup(t)
+	_, err := f.draft(`{"amendments":[{}]}`)
+	wantApp(t, err, "invalid", "amendments")
+	_, err = f.draft(`{"bogus":[]}`)
+	wantApp(t, err, "invalid", "payload.finance")
+}
+
+func TestLines_OtherUsersCategoryIsInvalid(t *testing.T) {
+	f := setup(t)
+	other := testdb.NewUser(t, f.ev.Pool)
+	_, err := f.ev.CreateDraft(context.Background(), other, events.CreateInput{
+		Kind: "general", OccurredOn: "2026-11-01",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"1","category_id":"%s"}]}`, f.food))},
+	})
+	wantApp(t, err, "invalid", "expenses[0].category_id")
+}
+
+func count(t *testing.T, f *fixture, table string, eventID uuid.UUID) int {
+	t.Helper()
+	var n int
+	err := db.WithUserTx(context.Background(), f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT count(*) FROM finance.`+table+` WHERE event_id=$1`, eventID).Scan(&n)
+	})
+	testdb.Require(t, err == nil, "count %s: %v", table, err)
+	return n
+}
+
+func TestLines_ReplaceDraftSwapsLinesAndDeleteNeedsDraft(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	ev, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"10","category_id":"%s","tag_ids":["%s"]},{"amount":"20","category_id":"%s"}]}`, f.food, f.tag, f.food))
+	testdb.Require(t, err == nil, "create: %v", err)
+	testdb.Require(t, count(t, f, "expense_lines", ev.ID) == 2 && count(t, f, "expense_line_tags", ev.ID) == 1, "initial counts")
+
+	got, err := f.ev.ReplaceDraft(ctx, f.uid, ev.ID, events.CreateInput{
+		Kind: "general", OccurredOn: "2026-11-02",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"incomes":[{"amount":"5","category_id":"%s"}]}`, f.pay))},
+	})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	l := readLines(t, got)
+	testdb.Require(t, len(l.Expenses) == 0 && len(l.Incomes) == 1, "got %s", got.Payload["finance"])
+	testdb.Require(t, count(t, f, "expense_lines", ev.ID) == 0 && count(t, f, "expense_line_tags", ev.ID) == 0, "old lines remain")
+
+	// 事件不是草稿時，RLS 的 DELETE 政策讓明細刪不掉。
+	err = db.WithUserTx(ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE core.events SET status='confirmed', confirmed_at=now() WHERE id=$1`, ev.ID); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM finance.income_lines WHERE event_id=$1`, ev.ID)
+		if err != nil {
+			return err
+		}
+		testdb.Require(t, tag.RowsAffected() == 0, "deleted %d confirmed lines", tag.RowsAffected())
+		return nil
+	})
+	testdb.Require(t, err == nil, "confirm+delete: %v", err)
+	testdb.Require(t, count(t, f, "income_lines", ev.ID) == 1, "confirmed line deleted")
+}
+
+func TestHTTP_EventRoutes(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, auth.DevVerifier{})
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer dev:alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := do("POST", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)
+	testdb.Require(t, rec.Code == http.StatusCreated, "category = %d %s", rec.Code, rec.Body)
+	var cat struct{ ID string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &cat)
+
+	body := fmt.Sprintf(`{"kind":"general","occurred_on":"2026-11-01","payload":{"finance":{"expenses":[{"amount":"120","category_id":"%s"}]}}}`, cat.ID)
+	rec = do("POST", "/v1/events", body)
+	testdb.Require(t, rec.Code == http.StatusCreated, "create = %d %s", rec.Code, rec.Body)
+	var ev events.Event
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &ev) == nil && ev.Status == "draft", "event %s", rec.Body)
+	testdb.Require(t, strings.Contains(rec.Body.String(), `"amount":"120"`), "payload %s", rec.Body)
+
+	rec = do("GET", "/v1/events/"+ev.ID.String(), "")
+	testdb.Require(t, rec.Code == http.StatusOK, "get = %d %s", rec.Code, rec.Body)
+	rec = do("PUT", "/v1/events/"+ev.ID.String(), `{"kind":"salary","occurred_on":"2026-11-02"}`)
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"expenses":[]`), "put = %d %s", rec.Code, rec.Body)
+	rec = do("GET", "/v1/events?status=draft&kind=salary", "")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), ev.ID.String()), "list = %d %s", rec.Code, rec.Body)
+	rec = do("POST", "/v1/events/"+ev.ID.String()+"/discard", "")
+	testdb.Require(t, rec.Code == http.StatusNoContent, "discard = %d %s", rec.Code, rec.Body)
+	rec = do("POST", "/v1/events/"+ev.ID.String()+"/discard", "")
+	testdb.Require(t, rec.Code == http.StatusConflict, "discard again = %d %s", rec.Code, rec.Body)
+	rec = do("GET", "/v1/events?limit=abc", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad limit = %d %s", rec.Code, rec.Body)
+}

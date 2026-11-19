@@ -1,0 +1,320 @@
+// Package events 管理事件與草稿的生命週期；各業務模組透過 Module 介面寫入與讀取明細。
+package events
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+type Source struct {
+	Type string `json:"type"` // chat|upload|manual|import|recurring
+	Ref  string `json:"ref"`
+}
+
+type Event struct {
+	ID          uuid.UUID                  `json:"id"`
+	Kind        string                     `json:"kind"`        // general|salary|amendment
+	Status      string                     `json:"status"`      // draft|confirmed|discarded
+	OccurredOn  string                     `json:"occurred_on"` // 2006-01-02
+	Source      Source                     `json:"source"`
+	Note        string                     `json:"note"`
+	Payload     map[string]json.RawMessage `json:"payload,omitempty"` // key 為模組名稱；List 不填
+	CreatedAt   time.Time                  `json:"created_at"`
+	ConfirmedAt *time.Time                 `json:"confirmed_at"`
+}
+
+// Module 是業務模組（例如 finance）掛進事件生命週期的介面。
+type Module interface {
+	Name() string
+	// WriteDraft 先驗證輸入，再刪除該事件草稿狀態的明細並重新寫入；payload 為 nil 代表沒有明細。
+	WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, kind string, payload json.RawMessage) error
+	// ReadDraft 讀回該事件目前的明細（未作廢者）。
+	ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json.RawMessage, error)
+	// Validate 在確認前呼叫。
+	Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev Event) error
+	OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev Event) error
+}
+
+type CreateInput struct {
+	Kind       string                     `json:"kind"`
+	OccurredOn string                     `json:"occurred_on"`
+	Note       string                     `json:"note"`
+	Source     Source                     `json:"source"`
+	Payload    map[string]json.RawMessage `json:"payload"`
+}
+
+type ListFilter struct {
+	Status, Kind string
+	Limit        int
+}
+
+type Service struct {
+	Pool    *pgxpool.Pool
+	Modules []Module
+}
+
+const (
+	defaultLimit = 50
+	maxLimit     = 200
+	maxNote      = 500
+	maxRef       = 200
+)
+
+var (
+	validKinds    = map[string]bool{"general": true, "salary": true, "amendment": true}
+	validStatuses = map[string]bool{"draft": true, "confirmed": true, "discarded": true}
+	validSources  = map[string]bool{"chat": true, "upload": true, "manual": true, "import": true, "recurring": true}
+)
+
+const cols = `id, kind, status, to_char(occurred_on, 'YYYY-MM-DD'), coalesce(source_type, ''), coalesce(source_ref, ''),
+	coalesce(note, ''), created_at, confirmed_at`
+
+func scan(row pgx.Row) (Event, error) {
+	var e Event
+	err := row.Scan(&e.ID, &e.Kind, &e.Status, &e.OccurredOn, &e.Source.Type, &e.Source.Ref, &e.Note, &e.CreatedAt, &e.ConfirmedAt)
+	return e, err
+}
+
+func notFound() error { return apperr.NotFound("找不到此事件") }
+
+// normalize 驗證事件本身的欄位與 payload 的模組名稱，回傳整理後的輸入。
+func (s *Service) normalize(in CreateInput) (CreateInput, error) {
+	if !validKinds[in.Kind] {
+		return in, apperr.Invalid("kind", "事件類型不正確")
+	}
+	if _, err := time.Parse(time.DateOnly, in.OccurredOn); err != nil {
+		return in, apperr.Invalid("occurred_on", "日期格式須為 YYYY-MM-DD")
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	if utf8.RuneCountInString(in.Note) > maxNote {
+		return in, apperr.Invalid("note", "備註不得超過 500 字")
+	}
+	if in.Source.Type == "" {
+		in.Source.Type = "manual"
+	}
+	if !validSources[in.Source.Type] {
+		return in, apperr.Invalid("source.type", "來源類型不正確")
+	}
+	if utf8.RuneCountInString(in.Source.Ref) > maxRef {
+		return in, apperr.Invalid("source.ref", "來源參照不得超過 200 字")
+	}
+	for key := range in.Payload {
+		if s.module(key) == nil {
+			return in, apperr.Invalid("payload", "未知的模組")
+		}
+	}
+	return in, nil
+}
+
+func (s *Service) module(name string) Module {
+	for _, m := range s.Modules {
+		if m.Name() == name {
+			return m
+		}
+	}
+	return nil
+}
+
+func nullable(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+
+// writeAll 讓每個模組寫入自己的明細；payload 沒有該模組時傳 nil，代表清空。
+func (s *Service) writeAll(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev Event, in CreateInput) error {
+	for _, m := range s.Modules {
+		if err := m.WriteDraft(ctx, tx, uid, ev.ID, ev.Kind, in.Payload[m.Name()]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fill 以各模組的 ReadDraft 填入 Payload。
+func (s *Service) fill(ctx context.Context, tx pgx.Tx, ev *Event) error {
+	ev.Payload = map[string]json.RawMessage{}
+	for _, m := range s.Modules {
+		p, err := m.ReadDraft(ctx, tx, ev.ID)
+		if err != nil {
+			return err
+		}
+		if p != nil {
+			ev.Payload[m.Name()] = p
+		}
+	}
+	return nil
+}
+
+func (s *Service) CreateDraft(ctx context.Context, uid uuid.UUID, in CreateInput) (Event, error) {
+	var out Event
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		ev, err := s.CreateDraftTx(ctx, tx, uid, in)
+		out = ev
+		return err
+	})
+	return out, err
+}
+
+// CreateDraftTx 在呼叫端的交易中建立草稿；tx 必須已設定 app.user_id 為 uid。
+func (s *Service) CreateDraftTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in CreateInput) (Event, error) {
+	in, err := s.normalize(in)
+	if err != nil {
+		return Event{}, err
+	}
+	ev, err := scan(tx.QueryRow(ctx,
+		`INSERT INTO core.events (user_id, kind, status, occurred_on, source_type, source_ref, note)
+		 VALUES ($1, $2, 'draft', $3, $4, $5, $6) RETURNING `+cols,
+		uid, in.Kind, in.OccurredOn, in.Source.Type, nullable(in.Source.Ref), nullable(in.Note)))
+	if err != nil {
+		return Event{}, err
+	}
+	if err := s.writeAll(ctx, tx, uid, ev, in); err != nil {
+		return Event{}, err
+	}
+	if err := s.fill(ctx, tx, &ev); err != nil {
+		return Event{}, err
+	}
+	return ev, nil
+}
+
+var errCheckRollback = errors.New("check draft rollback")
+
+// CheckDraft 執行與 CreateDraft 相同的驗證與寫入，最後一律 rollback。
+func (s *Service) CheckDraft(ctx context.Context, uid uuid.UUID, in CreateInput) error {
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if _, err := s.CreateDraftTx(ctx, tx, uid, in); err != nil {
+			return err
+		}
+		return errCheckRollback
+	})
+	if errors.Is(err, errCheckRollback) {
+		return nil
+	}
+	return err
+}
+
+// lockDraft 鎖住事件列並確認仍是草稿。
+func lockDraft(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	var status string
+	err := tx.QueryRow(ctx, `SELECT status FROM core.events WHERE id=$1 FOR UPDATE`, id).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return notFound()
+	}
+	if err != nil {
+		return err
+	}
+	if status != "draft" {
+		return apperr.Conflict("只有草稿可以修改或作廢")
+	}
+	return nil
+}
+
+// ReplaceDraft 以新內容整份替換草稿；非草稿時回 conflict。
+func (s *Service) ReplaceDraft(ctx context.Context, uid, id uuid.UUID, in CreateInput) (Event, error) {
+	var out Event
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if err := lockDraft(ctx, tx, id); err != nil {
+			return err
+		}
+		in, err := s.normalize(in)
+		if err != nil {
+			return err
+		}
+		ev, err := scan(tx.QueryRow(ctx,
+			`UPDATE core.events SET kind=$2, occurred_on=$3, source_type=$4, source_ref=$5, note=$6
+			 WHERE id=$1 RETURNING `+cols,
+			id, in.Kind, in.OccurredOn, in.Source.Type, nullable(in.Source.Ref), nullable(in.Note)))
+		if err != nil {
+			return err
+		}
+		if err := s.writeAll(ctx, tx, uid, ev, in); err != nil {
+			return err
+		}
+		if err := s.fill(ctx, tx, &ev); err != nil {
+			return err
+		}
+		out = ev
+		return nil
+	})
+	return out, err
+}
+
+// Discard 作廢草稿（狀態改為 discarded，明細保留）；非草稿時回 conflict。
+func (s *Service) Discard(ctx context.Context, uid, id uuid.UUID) error {
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if err := lockDraft(ctx, tx, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE core.events SET status='discarded' WHERE id=$1`, id)
+		return err
+	})
+}
+
+// Get 回傳事件並以各模組的 ReadDraft 填入 Payload。
+func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Event, error) {
+	var out Event
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		ev, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM core.events WHERE id=$1`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound()
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.fill(ctx, tx, &ev); err != nil {
+			return err
+		}
+		out = ev
+		return nil
+	})
+	return out, err
+}
+
+// List 依 created_at 由新到舊列出事件；不填 Payload（需要明細時呼叫 Get）。
+func (s *Service) List(ctx context.Context, uid uuid.UUID, f ListFilter) ([]Event, error) {
+	if f.Status != "" && !validStatuses[f.Status] {
+		return nil, apperr.Invalid("status", "狀態不正確")
+	}
+	if f.Kind != "" && !validKinds[f.Kind] {
+		return nil, apperr.Invalid("kind", "事件類型不正確")
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	out := []Event{}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM core.events
+			WHERE ($1 = '' OR status = $1) AND ($2 = '' OR kind = $2)
+			ORDER BY created_at DESC, id DESC LIMIT $3`, f.Status, f.Kind, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			e, err := scan(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, e)
+		}
+		return rows.Err()
+	})
+	return out, err
+}

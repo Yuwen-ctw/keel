@@ -7,6 +7,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/auth"
+	"keel/internal/core/events"
+	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
@@ -52,5 +54,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier) http.Handler {
 	}))
 	(&categories.Handler{Svc: &categories.Service{Pool: pool}}).Register(r.Authed)
 	(&accounts.Handler{Svc: &accounts.Service{Pool: pool}}).Register(r.Authed)
+	evSvc := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	(&events.Handler{Svc: evSvc}).Register(r.Authed)
 	return r.Handler()
 }

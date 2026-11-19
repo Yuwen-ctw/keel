@@ -1,0 +1,195 @@
+package events_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"keel/internal/core/events"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/testdb"
+)
+
+// fakeModule 把草稿內容存在記憶體，用來驗證事件生命週期而不依賴 finance。
+type fakeModule struct {
+	mu       sync.Mutex
+	drafts   map[uuid.UUID]json.RawMessage
+	writes   []json.RawMessage
+	writeErr error
+}
+
+func newFake() *fakeModule { return &fakeModule{drafts: map[uuid.UUID]json.RawMessage{}} }
+
+func (f *fakeModule) Name() string { return "fake" }
+
+func (f *fakeModule) WriteDraft(_ context.Context, _ pgx.Tx, _, eventID uuid.UUID, _ string, payload json.RawMessage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	f.writes = append(f.writes, payload)
+	f.drafts[eventID] = payload
+	return nil
+}
+
+func (f *fakeModule) ReadDraft(_ context.Context, _ pgx.Tx, eventID uuid.UUID) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.drafts[eventID], nil
+}
+
+func (f *fakeModule) Validate(context.Context, pgx.Tx, uuid.UUID, events.Event) error  { return nil }
+func (f *fakeModule) OnConfirm(context.Context, pgx.Tx, uuid.UUID, events.Event) error { return nil }
+
+func setup(t *testing.T) (*events.Service, *fakeModule, uuid.UUID) {
+	t.Helper()
+	pool := testdb.New(t)
+	f := newFake()
+	return &events.Service{Pool: pool, Modules: []events.Module{f}}, f, testdb.NewUser(t, pool)
+}
+
+func wantApp(t *testing.T, err error, code, field string) {
+	t.Helper()
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae), "want apperr, got %v", err)
+	testdb.Require(t, ae.Code == code && ae.Field == field, "want %s/%s, got %s/%s", code, field, ae.Code, ae.Field)
+}
+
+func input(kind, payload string) events.CreateInput {
+	return events.CreateInput{
+		Kind:       kind,
+		OccurredOn: "2026-11-01",
+		Note:       "備註",
+		Source:     events.Source{Type: "manual"},
+		Payload:    map[string]json.RawMessage{"fake": json.RawMessage(payload)},
+	}
+}
+
+func TestCreateDraft_ThenList(t *testing.T) {
+	s, _, uid := setup(t)
+	ctx := context.Background()
+	ev, err := s.CreateDraft(ctx, uid, input("general", `{"a":1}`))
+	testdb.Require(t, err == nil, "create: %v", err)
+	testdb.Require(t, ev.Status == "draft" && ev.OccurredOn == "2026-11-01" && ev.Source.Type == "manual", "got %+v", ev)
+
+	list, err := s.List(ctx, uid, events.ListFilter{Status: "draft"})
+	testdb.Require(t, err == nil, "list: %v", err)
+	testdb.Require(t, len(list) == 1 && list[0].ID == ev.ID && list[0].Status == "draft", "list = %+v", list)
+
+	got, err := s.Get(ctx, uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	testdb.Require(t, string(got.Payload["fake"]) == `{"a":1}`, "payload = %s", got.Payload["fake"])
+}
+
+func TestList_FilterByKind(t *testing.T) {
+	s, _, uid := setup(t)
+	ctx := context.Background()
+	_, err := s.CreateDraft(ctx, uid, input("salary", `{}`))
+	testdb.Require(t, err == nil, "create salary: %v", err)
+	_, err = s.CreateDraft(ctx, uid, input("general", `{}`))
+	testdb.Require(t, err == nil, "create general: %v", err)
+
+	list, err := s.List(ctx, uid, events.ListFilter{Kind: "salary"})
+	testdb.Require(t, err == nil, "list: %v", err)
+	testdb.Require(t, len(list) == 1 && list[0].Kind == "salary", "list = %+v", list)
+
+	all, err := s.List(ctx, uid, events.ListFilter{})
+	testdb.Require(t, err == nil && len(all) == 2, "all = %v %+v", err, all)
+	testdb.Require(t, all[0].Kind == "general", "newest first, got %+v", all)
+
+	_, err = s.List(ctx, uid, events.ListFilter{Status: "bogus"})
+	wantApp(t, err, "invalid", "status")
+}
+
+func TestReplaceDraft_ReplacesLines(t *testing.T) {
+	s, f, uid := setup(t)
+	ctx := context.Background()
+	ev, err := s.CreateDraft(ctx, uid, input("general", `{"v":1}`))
+	testdb.Require(t, err == nil, "create: %v", err)
+
+	in := input("salary", `{"v":2}`)
+	in.OccurredOn = "2026-11-05"
+	got, err := s.ReplaceDraft(ctx, uid, ev.ID, in)
+	testdb.Require(t, err == nil, "replace: %v", err)
+	testdb.Require(t, got.ID == ev.ID && got.Kind == "salary" && got.OccurredOn == "2026-11-05", "got %+v", got)
+	testdb.Require(t, len(f.writes) == 2 && string(f.writes[1]) == `{"v":2}`, "writes = %s", f.writes)
+	testdb.Require(t, string(got.Payload["fake"]) == `{"v":2}`, "payload = %s", got.Payload["fake"])
+}
+
+func TestDiscard_ThenReplaceIsConflict(t *testing.T) {
+	s, _, uid := setup(t)
+	ctx := context.Background()
+	ev, err := s.CreateDraft(ctx, uid, input("general", `{}`))
+	testdb.Require(t, err == nil, "create: %v", err)
+	testdb.Require(t, s.Discard(ctx, uid, ev.ID) == nil, "discard")
+
+	got, err := s.Get(ctx, uid, ev.ID)
+	testdb.Require(t, err == nil && got.Status == "discarded", "get: %v %+v", err, got)
+	_, err = s.ReplaceDraft(ctx, uid, ev.ID, input("general", `{}`))
+	wantApp(t, err, "conflict", "")
+	wantApp(t, s.Discard(ctx, uid, ev.ID), "conflict", "")
+}
+
+func TestCheckDraft_LeavesNothingBehind(t *testing.T) {
+	s, f, uid := setup(t)
+	ctx := context.Background()
+	testdb.Require(t, s.CheckDraft(ctx, uid, input("general", `{}`)) == nil, "check")
+	list, err := s.List(ctx, uid, events.ListFilter{})
+	testdb.Require(t, err == nil && len(list) == 0, "list = %v %+v", err, list)
+
+	boom := apperr.Invalid("fake.x", "壞掉了")
+	f.writeErr = boom
+	err = s.CheckDraft(ctx, uid, input("general", `{}`))
+	testdb.Require(t, errors.Is(err, boom), "want module error, got %v", err)
+	list, err = s.List(ctx, uid, events.ListFilter{})
+	testdb.Require(t, err == nil && len(list) == 0, "list after failure = %v %+v", err, list)
+}
+
+func TestEvents_OtherUserCannotSeeOrConfirm(t *testing.T) {
+	s, _, a := setup(t)
+	b := testdb.NewUser(t, s.Pool)
+	ctx := context.Background()
+	ev, err := s.CreateDraft(ctx, a, input("general", `{}`))
+	testdb.Require(t, err == nil, "create: %v", err)
+
+	_, err = s.Get(ctx, b, ev.ID)
+	wantApp(t, err, "not_found", "")
+	_, err = s.ReplaceDraft(ctx, b, ev.ID, input("general", `{}`))
+	wantApp(t, err, "not_found", "")
+	wantApp(t, s.Discard(ctx, b, ev.ID), "not_found", "")
+	list, err := s.List(ctx, b, events.ListFilter{})
+	testdb.Require(t, err == nil && len(list) == 0, "b list = %v %+v", err, list)
+
+	got, err := s.Get(ctx, a, ev.ID)
+	testdb.Require(t, err == nil && got.Status == "draft", "a still owns draft: %v %+v", err, got)
+}
+
+func TestCreateDraft_UnknownModuleKeyIsInvalid(t *testing.T) {
+	s, _, uid := setup(t)
+	in := input("general", `{}`)
+	in.Payload["nope"] = json.RawMessage(`{}`)
+	_, err := s.CreateDraft(context.Background(), uid, in)
+	wantApp(t, err, "invalid", "payload")
+}
+
+func TestCreateDraft_ValidatesFields(t *testing.T) {
+	s, _, uid := setup(t)
+	ctx := context.Background()
+	in := input("bogus", `{}`)
+	_, err := s.CreateDraft(ctx, uid, in)
+	wantApp(t, err, "invalid", "kind")
+	in = input("general", `{}`)
+	in.OccurredOn = "2026/11/01"
+	_, err = s.CreateDraft(ctx, uid, in)
+	wantApp(t, err, "invalid", "occurred_on")
+	in = input("general", `{}`)
+	in.Source.Type = "fax"
+	_, err = s.CreateDraft(ctx, uid, in)
+	wantApp(t, err, "invalid", "source.type")
+}
