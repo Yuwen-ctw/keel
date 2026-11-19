@@ -51,6 +51,9 @@ func (c TWSE) DailyClose(ctx context.Context, symbols []string) ([]Price, error)
 		if err != nil {
 			return nil, fmt.Errorf("twse: %s 收盤價格式錯誤", r.Code)
 		}
+		if !close.IsPositive() {
+			continue
+		}
 		out = append(out, Price{Market: "TW", Symbol: r.Code, Date: date, Close: close, Source: "twse"})
 	}
 	return out, nil

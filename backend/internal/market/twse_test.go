@@ -2,6 +2,7 @@ package market
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,6 +48,36 @@ func TestTWSE_SkipsBlankAndDashPrices(t *testing.T) {
 
 func TestTWSE_MalformedJSONIsError(t *testing.T) {
 	srv := twseServer(`{not json`)
+	defer srv.Close()
+	if _, err := (TWSE{BaseURL: srv.URL}).DailyClose(context.Background(), []string{"006208"}); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestTWSE_SkipsZeroAndNegativePricesKeepsOthers(t *testing.T) {
+	srv := twseServer(`[{"Date":"1151118","Code":"006208","ClosingPrice":"0.00"},{"Date":"1151118","Code":"0050","ClosingPrice":"-1.00"},{"Date":"1151118","Code":"2330","ClosingPrice":"1000.00"}]`)
+	defer srv.Close()
+	got, err := TWSE{BaseURL: srv.URL}.DailyClose(context.Background(), []string{"006208", "0050", "2330"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Symbol != "2330" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestTWSE_Non200IsHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
+	defer srv.Close()
+	_, err := TWSE{BaseURL: srv.URL}.DailyClose(context.Background(), []string{"006208"})
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Status != 503 {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestTWSE_BadROCDateIsError(t *testing.T) {
+	srv := twseServer(`[{"Date":"abc","Code":"006208","ClosingPrice":"212.00"}]`)
 	defer srv.Close()
 	if _, err := (TWSE{BaseURL: srv.URL}).DailyClose(context.Background(), []string{"006208"}); err == nil {
 		t.Fatal("expected error")

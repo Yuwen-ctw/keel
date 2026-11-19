@@ -71,3 +71,39 @@ func TestTiingo_FxDaily(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func tiingoServer(body string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+}
+
+func TestTiingo_SkipsNullAndMissingClose(t *testing.T) {
+	srv := tiingoServer(`[{"date":"2026-11-16T00:00:00.000Z","close":null},{"date":"2026-11-17T00:00:00.000Z"},{"date":"2026-11-18T00:00:00.000Z","close":0},{"date":"2026-11-19T00:00:00.000Z","close":10.5}]`)
+	defer srv.Close()
+	got, err := Tiingo{BaseURL: srv.URL, Token: "x"}.DailyClose(context.Background(), "VT", "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Date != "2026-11-19" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestTiingo_FxSkipsZeroClose(t *testing.T) {
+	srv := tiingoServer(`[{"date":"2026-11-17T00:00:00.000Z","close":0},{"date":"2026-11-18T00:00:00.000Z","close":31.6}]`)
+	defer srv.Close()
+	got, err := Tiingo{BaseURL: srv.URL, Token: "x"}.FxDaily(context.Background(), "a", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Date != "2026-11-18" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestTiingo_MalformedJSONIsError(t *testing.T) {
+	srv := tiingoServer(`{oops`)
+	defer srv.Close()
+	if _, err := (Tiingo{BaseURL: srv.URL, Token: "x"}).DailyClose(context.Background(), "VT", "a", "b"); err == nil {
+		t.Fatal("expected error")
+	}
+}

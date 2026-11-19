@@ -28,8 +28,8 @@ type Tiingo struct {
 }
 
 type tiingoRow struct {
-	Date  string          `json:"date"`
-	Close decimal.Decimal `json:"close"`
+	Date  string           `json:"date"`
+	Close *decimal.Decimal `json:"close"`
 }
 
 // DailyClose 取收盤價 close（不用 adjClose，避免股息重複計算）。
@@ -40,7 +40,10 @@ func (c Tiingo) DailyClose(ctx context.Context, symbol, from, to string) ([]Pric
 	}
 	out := make([]Price, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, Price{Market: "US", Symbol: symbol, Date: r.Date, Close: r.Close, Source: "tiingo"})
+		if r.Close == nil || !r.Close.IsPositive() {
+			continue
+		}
+		out = append(out, Price{Market: "US", Symbol: symbol, Date: r.Date, Close: *r.Close, Source: "tiingo"})
 	}
 	return out, nil
 }
@@ -53,7 +56,10 @@ func (c Tiingo) FxDaily(ctx context.Context, from, to string) ([]Rate, error) {
 	}
 	out := make([]Rate, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, Rate{Pair: "USDTWD", Date: r.Date, Rate: r.Close, Source: "tiingo"})
+		if r.Close == nil || !r.Close.IsPositive() {
+			continue
+		}
+		out = append(out, Rate{Pair: "USDTWD", Date: r.Date, Rate: *r.Close, Source: "tiingo"})
 	}
 	return out, nil
 }
