@@ -158,7 +158,17 @@ func (s *Service) fill(ctx context.Context, tx pgx.Tx, ev *Event) error {
 	return nil
 }
 
+// errRecurringSource：source.type=recurring 只能由週期性排程經 CreateDraftTx 產生，公開 API 不可指定，
+// 否則可能搶先佔用範本某一期的唯一來源參照。
+func errRecurringSource() error {
+	return apperr.Invalid("source.type", "週期性來源只能由系統產生")
+}
+
+// CreateDraft 建立草稿（公開 API 使用）；不接受 source.type=recurring。
 func (s *Service) CreateDraft(ctx context.Context, uid uuid.UUID, in CreateInput) (Event, error) {
+	if in.Source.Type == "recurring" {
+		return Event{}, errRecurringSource()
+	}
 	var out Event
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		ev, err := s.CreateDraftTx(ctx, tx, uid, in)
@@ -223,11 +233,21 @@ func lockDraft(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 }
 
 // ReplaceDraft 以新內容整份替換草稿；非草稿時回 conflict。
+// source.type=recurring 只允許原樣保留排程產生的草稿原本的來源（type 與 ref 都相同）。
 func (s *Service) ReplaceDraft(ctx context.Context, uid, id uuid.UUID, in CreateInput) (Event, error) {
 	var out Event
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		if err := lockDraft(ctx, tx, id); err != nil {
 			return err
+		}
+		if in.Source.Type == "recurring" {
+			var typ, ref string
+			if err := tx.QueryRow(ctx, `SELECT coalesce(source_type, ''), coalesce(source_ref, '') FROM core.events WHERE id=$1`, id).Scan(&typ, &ref); err != nil {
+				return err
+			}
+			if typ != "recurring" || ref != in.Source.Ref {
+				return errRecurringSource()
+			}
 		}
 		in, err := s.normalize(in)
 		if err != nil {

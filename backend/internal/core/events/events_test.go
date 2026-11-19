@@ -12,6 +12,7 @@ import (
 
 	"keel/internal/core/events"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
 
@@ -193,5 +194,37 @@ func TestCreateDraft_ValidatesFields(t *testing.T) {
 	in = input("general", `{}`)
 	in.Source.Type = "fax"
 	_, err = s.CreateDraft(ctx, uid, in)
+	wantApp(t, err, "invalid", "source.type")
+}
+
+// source.type=recurring 只能由週期性排程在內部產生；公開的 CreateDraft／ReplaceDraft 拒絕。
+// 已由排程產生的草稿可以原樣保留來源再修改。
+func TestDrafts_RejectClientRecurringSource(t *testing.T) {
+	s, _, uid := setup(t)
+	ctx := context.Background()
+	rec := input("general", `{}`)
+	rec.Source = events.Source{Type: "recurring", Ref: uuid.NewString() + ":2026-11-01"}
+	_, err := s.CreateDraft(ctx, uid, rec)
+	wantApp(t, err, "invalid", "source.type")
+
+	manual, err := s.CreateDraft(ctx, uid, input("general", `{}`))
+	testdb.Require(t, err == nil, "create: %v", err)
+	_, err = s.ReplaceDraft(ctx, uid, manual.ID, rec)
+	wantApp(t, err, "invalid", "source.type")
+
+	// 排程產生的草稿（以 CreateDraftTx 建立）：保留原來源可以修改，改成別的 ref 不行。
+	var gen events.Event
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		gen, err = s.CreateDraftTx(ctx, tx, uid, rec)
+		return err
+	})
+	testdb.Require(t, err == nil, "create tx: %v", err)
+	keep := input("general", `{"x":1}`)
+	keep.Source = rec.Source
+	got, err := s.ReplaceDraft(ctx, uid, gen.ID, keep)
+	testdb.Require(t, err == nil && got.Source == rec.Source, "replace keep: %v %+v", err, got.Source)
+	other := keep
+	other.Source.Ref = uuid.NewString() + ":2026-11-01"
+	_, err = s.ReplaceDraft(ctx, uid, gen.ID, other)
 	wantApp(t, err, "invalid", "source.type")
 }

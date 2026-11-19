@@ -45,7 +45,7 @@ func (f *fixture) budgets(asOf string) map[string]string {
 	got, err := f.rep.BudgetBalances(f.ctx, f.uid, asOf)
 	testdb.Require(f.t, err == nil, "budgets: %v", err)
 	m := map[string]string{}
-	for _, b := range got {
+	for _, b := range got.Budgets {
 		m[b.Name] = b.Balance.String()
 	}
 	return m
@@ -139,10 +139,11 @@ func TestLatestAccountBalances_PicksNewestAndReportsDate(t *testing.T) {
 	f.snapshot("2026-11-01", broker, "1")
 	got, err := f.rep.LatestAccountBalances(f.ctx, f.uid)
 	testdb.Require(t, err == nil, "latest: %v", err)
-	testdb.Require(t, len(got) == 2, "got %+v", got)
+	testdb.Require(t, len(got.Accounts) == 2 && got.Excluded.DraftCount == 0, "got %+v", got)
+	acc := got.Accounts
 	// 依名稱排序：房貸、銀行
-	testdb.Require(t, got[0].Name == "房貸" && got[0].Amount.Equal(decimal.NewFromInt(4800)) && got[0].AsOf == "2026-11-01" && got[0].Type == accounts.TypeLoan, "got %+v", got[0])
-	testdb.Require(t, got[1].Name == "銀行" && got[1].Amount.Equal(decimal.NewFromInt(300)) && got[1].AsOf == "2026-11-01" && got[1].Currency == "TWD", "got %+v", got[1])
+	testdb.Require(t, acc[0].Name == "房貸" && acc[0].Amount.Equal(decimal.NewFromInt(4800)) && acc[0].AsOf == "2026-11-01" && acc[0].Type == accounts.TypeLoan, "got %+v", acc[0])
+	testdb.Require(t, acc[1].Name == "銀行" && acc[1].Amount.Equal(decimal.NewFromInt(300)) && acc[1].AsOf == "2026-11-01" && acc[1].Currency == "TWD", "got %+v", acc[1])
 }
 
 func TestLatestAccountBalances_NeverUpdatedIsZeroWithEmptyDate(t *testing.T) {
@@ -154,5 +155,53 @@ func TestLatestAccountBalances_NeverUpdatedIsZeroWithEmptyDate(t *testing.T) {
 	testdb.Require(t, err == nil, "close: %v", err)
 	got, err := f.rep.LatestAccountBalances(f.ctx, f.uid)
 	testdb.Require(t, err == nil, "latest: %v", err)
-	testdb.Require(t, len(got) == 1 && got[0].Name == "新帳戶" && got[0].Amount.IsZero() && got[0].AsOf == "", "got %+v", got)
+	testdb.Require(t, len(got.Accounts) == 1 && got.Accounts[0].Name == "新帳戶" && got.Accounts[0].Amount.IsZero() && got.Accounts[0].AsOf == "", "got %+v", got)
+}
+
+func (f *fixture) draftLines(on, lines string) {
+	f.t.Helper()
+	_, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{
+		Kind: "general", OccurredOn: on,
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)},
+	})
+	testdb.Require(f.t, err == nil, "create draft: %v", err)
+}
+
+// 截止日以前的草稿（預算異動與支出）不計入餘額，另列於 excluded。
+func TestBudgetBalances_ReportsExcludedDrafts(t *testing.T) {
+	f := setup(t)
+	living := f.category(categories.KindBudget, "生活伙食", nil)
+	_, err := f.rules.Create(f.ctx, f.uid, f.food, living, "2026-01-01")
+	testdb.Require(t, err == nil, "rule: %v", err)
+	f.salary("2026-11-05", "1000", entry(living, "1000", "allocation"))
+	f.draft("2026-11-09", f.food, "999")
+	f.draftLines("2026-11-10", fmt.Sprintf(`{"budget_entries":[%s]}`, entry(living, "500", "allocation")))
+	f.draft("2026-12-05", f.food, "7") // 截止日之後：不列入
+
+	got, err := f.rep.BudgetBalances(f.ctx, f.uid, "2026-11-30")
+	testdb.Require(t, err == nil, "budgets: %v", err)
+	testdb.Require(t, got.AsOf == "2026-11-30", "as_of %q", got.AsOf)
+	testdb.Require(t, got.Excluded.DraftCount == 2 && got.Excluded.DraftAmount.Equal(decimal.NewFromInt(-499)), "excluded %+v", got.Excluded)
+	for _, b := range got.Budgets {
+		if b.Name == "生活伙食" {
+			testdb.Require(t, b.Balance.Equal(decimal.NewFromInt(1000)), "balance %s", b.Balance)
+		}
+	}
+	raw, _ := json.Marshal(got)
+	var shape map[string]json.RawMessage
+	testdb.Require(t, json.Unmarshal(raw, &shape) == nil && shape["budgets"] != nil && shape["excluded"] != nil && shape["as_of"] != nil, "json %s", raw)
+	testdb.Require(t, strings.Contains(string(shape["excluded"]), `"draft_count":2`) && strings.Contains(string(shape["excluded"]), `"draft_amount":"-499"`), "json %s", raw)
+}
+
+func TestLatestAccountBalances_ReportsExcludedDrafts(t *testing.T) {
+	f := setup(t)
+	bank := f.account("銀行", accounts.TypeCash)
+	f.snapshot("2026-10-01", bank, "100")
+	f.draftLines("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"500"}]}`, bank))
+	got, err := f.rep.LatestAccountBalances(f.ctx, f.uid)
+	testdb.Require(t, err == nil, "latest: %v", err)
+	testdb.Require(t, len(got.Accounts) == 1 && got.Accounts[0].Amount.Equal(decimal.NewFromInt(100)), "got %+v", got)
+	testdb.Require(t, got.Excluded.DraftCount == 1, "excluded %+v", got.Excluded)
+	raw, _ := json.Marshal(got)
+	testdb.Require(t, strings.Contains(string(raw), `"accounts":[`) && strings.Contains(string(raw), `"excluded":{"draft_count":1}`), "json %s", raw)
 }

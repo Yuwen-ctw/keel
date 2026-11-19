@@ -372,3 +372,37 @@ func TestLines_ConfirmedEventCannotRevertToDraft(t *testing.T) {
 	})
 	wantStateErr(err)
 }
+
+// 金額絕對值必須小於 1e14（numeric(18,4) 的整數位上限），超過回 invalid 而不是 500。
+func TestLines_RejectsAmountsBeyondColumnRange(t *testing.T) {
+	f := setup(t)
+	twd := f.account("台幣", "TWD", accounts.TypeCash)
+	usd := f.account("美元", "USD", accounts.TypeCash)
+	_, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"100000000000000","category_id":"%s"}]}`, f.food))
+	wantApp(t, err, "invalid", "expenses[0].amount")
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"-100000000000000","category_id":"%s"}]}`, f.food))
+	wantApp(t, err, "invalid", "expenses[0].amount")
+	_, err = f.draft(fmt.Sprintf(`{"incomes":[{"amount":"100000000000000","category_id":"%s"}]}`, f.pay))
+	wantApp(t, err, "invalid", "incomes[0].amount")
+	_, err = f.draft(fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"100000000000000","kind":"move"}]}`, f.fund))
+	wantApp(t, err, "invalid", "budget_entries[0].amount")
+	_, err = f.draft(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"100000000000000","amount_to":"1","fx_rate":"1"}]}`, twd, usd))
+	wantApp(t, err, "invalid", "transfers[0].amount_from")
+	_, err = f.draft(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"1","amount_to":"100000000000000","fx_rate":"1"}]}`, twd, usd))
+	wantApp(t, err, "invalid", "transfers[0].amount_to")
+	_, err = f.draft(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"1","amount_to":"1","fx_rate":"10000000000"}]}`, twd, usd))
+	wantApp(t, err, "invalid", "transfers[0].fx_rate")
+	_, err = f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"100000000000000"}]}`, twd))
+	wantApp(t, err, "invalid", "balances[0].amount")
+	// 上限內的最大值可以寫入。
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"99999999999999.99","category_id":"%s"}]}`, f.food))
+	testdb.Require(t, err == nil, "max amount: %v", err)
+
+	// 修改提案沿用同一套驗證。
+	ev, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"10","category_id":"%s"}]}`, f.food))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, err = f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	_, err = f.amendDraft("2026-11-15", one("expense_line", f.lineID("expense_lines", ev.ID, ""), "update", `{"amount":"100000000000000"}`))
+	wantApp(t, err, "invalid", "amendments[0].set.amount")
+}

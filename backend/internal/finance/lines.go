@@ -101,6 +101,17 @@ func DecodeLines(payload json.RawMessage) (Lines, error) {
 
 func places(d decimal.Decimal, n int32) bool { return d.Equal(d.Round(n)) }
 
+// 金額欄位為 numeric(18,4)、匯率為 numeric(18,8)：整數位分別最多 14、10 位，超過會溢位。
+var (
+	maxAmount = decimal.New(1, 14)
+	maxFxRate = decimal.New(1, 10)
+)
+
+// inRange 檢查金額絕對值小於上限。
+func inRange(d decimal.Decimal) bool { return d.Abs().LessThan(maxAmount) }
+
+const msgTooLarge = "金額超出上限（絕對值須小於 100 兆）"
+
 func textLen(field, v string, max int) error {
 	if utf8.RuneCountInString(v) > max {
 		return apperr.Invalid(field, fmt.Sprintf("長度不得超過 %d 字", max))
@@ -230,6 +241,9 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 			if e.Amount.IsZero() {
 				return apperr.Invalid(p+"amount", "支出金額不得為 0")
 			}
+			if !inRange(e.Amount) {
+				return apperr.Invalid(p+"amount", msgTooLarge)
+			}
 			if !places(e.Amount, linePlaces) {
 				return apperr.Invalid(p+"amount", "金額最多 2 位小數")
 			}
@@ -274,6 +288,9 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 			if !in.Amount.IsPositive() {
 				return apperr.Invalid(p+"amount", "收入金額必須大於 0")
 			}
+			if !inRange(in.Amount) {
+				return apperr.Invalid(p+"amount", msgTooLarge)
+			}
 			if !places(in.Amount, linePlaces) {
 				return apperr.Invalid(p+"amount", "金額最多 2 位小數")
 			}
@@ -316,6 +333,9 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 		if has("amount") && !places(b.Amount, linePlaces) {
 			return apperr.Invalid(p+"amount", "金額最多 2 位小數")
 		}
+		if has("amount") && !inRange(b.Amount) {
+			return apperr.Invalid(p+"amount", msgTooLarge)
+		}
 		if has("budget_id") {
 			if err := checkCategory(cats, p+"budget_id", b.BudgetID, "budget"); err != nil {
 				return err
@@ -339,18 +359,18 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 		if t.FromAccountID == t.ToAccountID {
 			return apperr.Invalid(p+"to_account_id", "轉出與轉入帳戶不得相同")
 		}
-		if has("amount_from") && (!t.AmountFrom.IsPositive() || !places(t.AmountFrom, acctPlaces)) {
-			return apperr.Invalid(p+"amount_from", "轉出金額必須大於 0，最多 4 位小數")
+		if has("amount_from") && (!t.AmountFrom.IsPositive() || !places(t.AmountFrom, acctPlaces) || !inRange(t.AmountFrom)) {
+			return apperr.Invalid(p+"amount_from", "轉出金額必須大於 0 且小於 100 兆，最多 4 位小數")
 		}
-		if has("amount_to") && (!t.AmountTo.IsPositive() || !places(t.AmountTo, acctPlaces)) {
-			return apperr.Invalid(p+"amount_to", "轉入金額必須大於 0，最多 4 位小數")
+		if has("amount_to") && (!t.AmountTo.IsPositive() || !places(t.AmountTo, acctPlaces) || !inRange(t.AmountTo)) {
+			return apperr.Invalid(p+"amount_to", "轉入金額必須大於 0 且小於 100 兆，最多 4 位小數")
 		}
 		if has("fx_rate") {
 			if from.currency != to.currency && t.FxRate == nil {
 				return apperr.Invalid(p+"fx_rate", "幣別不同的轉移必須提供匯率")
 			}
-			if t.FxRate != nil && (!t.FxRate.IsPositive() || !places(*t.FxRate, 8)) {
-				return apperr.Invalid(p+"fx_rate", "匯率必須大於 0，最多 8 位小數")
+			if t.FxRate != nil && (!t.FxRate.IsPositive() || !t.FxRate.LessThan(maxFxRate) || !places(*t.FxRate, 8)) {
+				return apperr.Invalid(p+"fx_rate", "匯率必須大於 0 且小於 100 億，最多 8 位小數")
 			}
 		}
 		if err := checkText(has, p, "note", t.Note, maxNoteText); err != nil {
@@ -367,6 +387,9 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 		if has("amount") {
 			if !places(b.Amount, acctPlaces) {
 				return apperr.Invalid(p+"amount", "金額最多 4 位小數")
+			}
+			if !inRange(b.Amount) {
+				return apperr.Invalid(p+"amount", msgTooLarge)
 			}
 			if accounts.Type(a.typ).IsLiability() && b.Amount.IsNegative() {
 				return apperr.Invalid(p+"amount", "負債帳戶請以正數表示未繳或剩餘本金")

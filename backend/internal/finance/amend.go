@@ -463,8 +463,28 @@ func voidDeduction(ctx context.Context, tx pgx.Tx, expenseLineID uuid.UUID) erro
 	return err
 }
 
-// updateTarget 以修改後的內容更新白名單欄位。支出的金額、分類或預算指定變更時，
-// 作廢舊的自動扣款，並以支出原本的日期重新產生（扣款仍掛在支出所屬的事件）。
+// reamountDeduction 作廢支出目前的自動扣款，並以相同的事件、預算與規則寫入新金額（支出的相反數）。
+// 原本沒有扣款（未對應預算）時不產生。
+func reamountDeduction(ctx context.Context, tx pgx.Tx, expenseLineID uuid.UUID, amount decimal.Decimal) error {
+	var oldID uuid.UUID
+	err := tx.QueryRow(ctx,
+		`UPDATE finance.budget_entries SET voided_at = now()
+		 WHERE expense_line_id = $1 AND kind = 'auto_deduction' AND voided_at IS NULL RETURNING id`, expenseLineID).Scan(&oldID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx,
+		`INSERT INTO finance.budget_entries (user_id, event_id, position, budget_id, amount, kind, expense_line_id, rule_id)
+		 SELECT user_id, event_id, position, budget_id, $2, kind, expense_line_id, rule_id
+		 FROM finance.budget_entries WHERE id = $1`, oldID, amount.Neg())
+	return err
+}
+
+// updateTarget 以修改後的內容更新白名單欄位。支出的分類或預算指定變更時，作廢舊的自動扣款，
+// 並以支出原本的日期重新查規則產生；只改金額時沿用原扣款的預算與規則（扣款仍掛在支出所屬的事件）。
 func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInput, pa preparedAmendment) error {
 	m := pa.merged
 	var err error
@@ -479,10 +499,18 @@ func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInpu
 				err = replaceTags(ctx, tx, uid, pa.before.eventID, a.TargetID, e.TagIDs)
 			}
 		}
-		if err == nil && slices.ContainsFunc(deductionFields, func(f string) bool { _, ok := a.Set[f]; return ok }) {
+		_, catChanged := a.Set["category_id"]
+		_, overrideChanged := a.Set["budget_override_id"]
+		switch {
+		case err != nil:
+		case catChanged || overrideChanged:
+			// 預算歸屬可能改變：以支出原本的日期重新查規則。
 			if err = voidDeduction(ctx, tx, a.TargetID); err == nil {
 				err = applyAutoDeduction(ctx, tx, uid, a.TargetID, pa.before.occurredOn)
 			}
+		case slices.ContainsFunc(deductionFields, func(f string) bool { _, ok := a.Set[f]; return ok }):
+			// 只改金額：沿用原扣款的預算與規則，之後新增或變更的規則不影響已入帳的扣款。
+			err = reamountDeduction(ctx, tx, a.TargetID, e.Amount)
 		}
 	case "income_line":
 		in := m.Incomes[0]
@@ -542,7 +570,8 @@ func insertAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, li
 }
 
 // readAmendments 讀回事件的修改項目（依輸入順序），並為每一項附上目標目前的白名單欄位值（current），
-// 讓使用者在確認前看到修改前、後的內容。找不到目標（例如已不可見）時不附 current。
+// 讓使用者在確認前看到修改前、後的內容。只有修改提案仍是草稿時才附 current（確認後目標已是修改後的值，
+// 容易被誤認為修改前；修改前的內容請看 core.record_changes）。找不到目標（例如已不可見）時也不附。
 func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]AmendmentInput, error) {
 	list, err := collect(ctx, tx,
 		`SELECT target, target_id, action, set_fields FROM finance.amendments WHERE event_id=$1 ORDER BY position, id`, eventID,
@@ -556,6 +585,16 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 		})
 	if err != nil {
 		return nil, err
+	}
+	if len(list) == 0 {
+		return list, nil
+	}
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM core.events WHERE id=$1`, eventID).Scan(&status); err != nil {
+		return nil, err
+	}
+	if status != "draft" {
+		return list, nil
 	}
 	for i := range list {
 		row, found, err := loadTarget(ctx, tx, list[i].Target, list[i].TargetID)

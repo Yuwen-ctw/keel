@@ -582,3 +582,41 @@ func contains(err error, s string) bool {
 	ae, ok := err.(*apperr.Error)
 	return ok && strings.Contains(ae.Message, s)
 }
+
+// 只改金額時沿用原扣款的預算與規則；之後新增的規則（即使生效日在過去）不影響已入帳的扣款。
+func TestAmend_AmountOnlyKeepsOriginalDeductionBudget(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.rule(f.food, f.fund, "2026-01-01")
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	orig := wantOneDeduction(t, f.liveDeductions(line), f.fund, "-350")
+	testdb.Require(t, orig.ruleID != nil, "original deduction has no rule")
+
+	other := f.category(categories.KindBudget, "娛樂學習")
+	f.rule(f.food, other, "2026-08-01")
+
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm amendment: %v", err)
+	d := wantOneDeduction(t, f.liveDeductions(line), f.fund, "-380")
+	testdb.Require(t, d.ruleID != nil && *d.ruleID == *orig.ruleID, "rule %v, want %v", d.ruleID, *orig.ruleID)
+	testdb.Require(t, len(f.deductions(exp.ID)) == 2, "want old (voided) + new deduction, got %d", len(f.deductions(exp.ID)))
+}
+
+// 已確認的修改提案讀回時不附 current（此時目標已是修改後的值，容易誤認為修改前）。
+func TestAmend_ConfirmedAmendmentOmitsCurrent(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
+	testdb.Require(t, readLines(t, am).Amendments[0].Current != nil, "draft should include current")
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	l := readLines(t, got)
+	testdb.Require(t, len(l.Amendments) == 1 && l.Amendments[0].Current == nil, "current on confirmed: %v", l.Amendments[0].Current)
+	testdb.Require(t, !strings.Contains(string(got.Payload["finance"]), `"current"`), "payload %s", got.Payload["finance"])
+}
