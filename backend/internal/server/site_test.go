@@ -2,8 +2,12 @@ package server_test
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +15,7 @@ import (
 	"time"
 
 	"keel/internal/auth"
+	"keel/internal/blob"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
@@ -193,4 +198,89 @@ func TestSite_StreamingFlush(t *testing.T) {
 		t.Fatal("first chunk not flushed before handler finished")
 	}
 	close(second)
+}
+
+func TestSite_AttachmentDownloadNoStore(t *testing.T) {
+	h := server.Site(server.New(testdb.New(t), auth.DevVerifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()})), "")
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	hd := textproto.MIMEHeader{}
+	hd.Set("Content-Disposition", `form-data; name="file"; filename="a.png"`)
+	hd.Set("Content-Type", "image/png")
+	p, _ := mw.CreatePart(hd)
+	p.Write([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"))
+	mw.Close()
+	req := httptest.NewRequest("POST", "/api/v1/attachments", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer dev:alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body)
+	}
+	var a struct{ ID string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &a); err != nil || a.ID == "" {
+		t.Fatalf("upload body %q", rec.Body)
+	}
+	rec = do(h, "GET", "/api/v1/attachments/"+a.ID, "dev:alice")
+	if rec.Code != 200 {
+		t.Fatalf("download = %d %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "no-store") {
+		t.Errorf("attachment cache-control = %q", got)
+	}
+}
+
+func TestSite_SymlinkCannotEscape(t *testing.T) {
+	root, static := siteFixture(t)
+	if err := os.Symlink(filepath.Join(root, "secret"), filepath.Join(static, "leak.txt")); err != nil {
+		t.Skipf("symlink 不可用: %v", err)
+	}
+	if err := os.Symlink(root, filepath.Join(static, "outdir")); err != nil {
+		t.Skipf("symlink 不可用: %v", err)
+	}
+	h := newSite(t, static)
+	for _, p := range []string{"/leak.txt", "/outdir/secret"} {
+		rec := do(h, "GET", p, "")
+		if strings.Contains(rec.Body.String(), "TOP-SECRET") {
+			t.Errorf("%s leaked via symlink: %d %q", p, rec.Code, rec.Body)
+		}
+	}
+	if rec := do(h, "GET", "/leak.txt", ""); rec.Code != 404 {
+		t.Errorf("/leak.txt = %d", rec.Code)
+	}
+}
+
+func TestSite_StaticEdgeCases(t *testing.T) {
+	_, static := siteFixture(t)
+	writeFile(t, static, "registerSW.js", "// reg")
+	writeFile(t, static, "workbox-abc.js", "// wb")
+	h := newSite(t, static)
+
+	rec := do(h, "HEAD", "/", "")
+	if rec.Code != 200 || rec.Body.Len() != 0 {
+		t.Errorf("HEAD / = %d body %q", rec.Code, rec.Body)
+	}
+	rec = do(h, "POST", "/index.html", "")
+	if rec.Code != 404 || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("POST /index.html = %d cc=%q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	for _, p := range []string{"/registerSW.js", "/workbox-abc.js"} {
+		rec := do(h, "GET", p, "")
+		if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s = %d cc=%q", p, rec.Code, rec.Header().Get("Cache-Control"))
+		}
+	}
+	for _, p := range []string{"/assets/missing.js", "/.env"} {
+		rec := do(h, "GET", p, "")
+		if rec.Code != 404 || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s = %d cc=%q", p, rec.Code, rec.Header().Get("Cache-Control"))
+		}
+	}
+	for _, p := range []string{`/..\x`, "//etc/passwd"} {
+		rec := do(h, "GET", p, "")
+		if strings.Contains(rec.Body.String(), "TOP-SECRET") || strings.Contains(rec.Body.String(), "root:") {
+			t.Errorf("%s leaked %q", p, rec.Body)
+		}
+	}
 }

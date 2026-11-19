@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -31,10 +32,6 @@ func setSecurityHeaders(h http.Header) {
 // 其餘路徑在 staticDir 非空時提供前端靜態檔並回退到 index.html。
 // 所有回應都帶安全標頭；後端不內含前端檔案。
 func Site(api http.Handler, staticDir string) http.Handler {
-	var static fs.FS
-	if staticDir != "" {
-		static = os.DirFS(staticDir)
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w.Header())
 		p := r.URL.Path
@@ -48,17 +45,18 @@ func Site(api http.Handler, staticDir string) http.Handler {
 			r2.URL.RawPath = ""
 			api.ServeHTTP(w, r2)
 		default:
-			serveStatic(w, r, static)
+			serveStatic(w, r, staticDir)
 		}
 	})
 }
 
 func notFound(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteError(w, apperr.NotFound("找不到此路徑"))
 }
 
-func serveStatic(w http.ResponseWriter, r *http.Request, static fs.FS) {
-	if static == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+func serveStatic(w http.ResponseWriter, r *http.Request, staticDir string) {
+	if staticDir == "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		notFound(w)
 		return
 	}
@@ -69,20 +67,28 @@ func serveStatic(w http.ResponseWriter, r *http.Request, static fs.FS) {
 			return
 		}
 	}
+	// 每個請求開啟一次 Root（不長期持有目錄控制代碼）；符號連結無法指到靜態目錄之外。
+	root, err := os.OpenRoot(staticDir)
+	if err != nil {
+		log.Printf("KEEL_STATIC_DIR 無法開啟: %v", err)
+		notFound(w)
+		return
+	}
+	defer root.Close()
+	static := root.FS()
 	name := strings.TrimPrefix(p, "/")
 	if name == "" {
 		name = "index.html"
 	}
-	if info, err := fs.Stat(static, name); err == nil && !info.IsDir() {
+	info, err := fs.Stat(static, name)
+	if err == nil && !info.IsDir() {
 		sendFile(w, r, static, name)
 		return
 	}
-	// 缺少的資源檔（有副檔名）回 404；其餘視為前端路由，回 index.html。
-	if path.Ext(name) != "" && name != "index.html" {
-		if info, err := fs.Stat(static, name); err != nil || !info.IsDir() {
-			notFound(w)
-			return
-		}
+	// 缺少的資源檔（有副檔名）回 404；其餘（含目錄）視為前端路由，回 index.html。
+	if err != nil && path.Ext(name) != "" {
+		notFound(w)
+		return
 	}
 	if _, err := fs.Stat(static, "index.html"); err != nil {
 		notFound(w)
