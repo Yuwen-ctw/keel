@@ -1,17 +1,21 @@
 // Package testdb 為測試建立隔離的 PostgreSQL 資料庫。
 //
-// 第一次使用時會建立並 migrate 範本資料庫 keel_template，之後每個測試以
-// CREATE DATABASE ... TEMPLATE 複製一份。migration 有變更時，開發者必須手動執行
-// DROP DATABASE keel_template（範本不會自動更新）。
+// 範本資料庫名稱為 keel_template_<migration 雜湊>，雜湊涵蓋 migrations.FS 內所有檔名與內容；
+// migration 一有變更就會自動建立新的範本。範本先在暫時名稱下 migrate，成功後才改名，
+// 因此 migrate 到一半失敗的資料庫不會被當成有效範本。之後每個測試以
+// CREATE DATABASE ... TEMPLATE 複製一份。
 package testdb
 
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
+	"sort"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,11 +23,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/platform/db"
+	"keel/migrations"
 )
 
 const (
 	defaultAdminURL = "postgres://postgres:postgres@localhost:5433/postgres"
-	templateName    = "keel_template"
+	templatePrefix  = "keel_template_"
 	lockID          = 727001
 )
 
@@ -37,6 +42,80 @@ func withCreds(raw, user, pass, dbname string) string {
 	return u.String()
 }
 
+// TemplateName 回傳依目前 migration 檔名與內容計算的範本資料庫名稱。
+func TemplateName() (string, error) {
+	entries, err := fs.ReadDir(migrations.FS, ".")
+	if err != nil {
+		return "", err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	h := sha256.New()
+	for _, n := range names {
+		b, err := fs.ReadFile(migrations.FS, n)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", n, len(b))
+		h.Write(b)
+	}
+	return templatePrefix + hex.EncodeToString(h.Sum(nil))[:12], nil
+}
+
+func randHex() string {
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	return hex.EncodeToString(rnd[:])
+}
+
+// ensureTemplate 確保目前版本的範本存在；呼叫端必須持有 advisory lock。
+func ensureTemplate(ctx context.Context, t *testing.T, admin *pgx.Conn, adminURL, templateName string) {
+	t.Helper()
+	var exists bool
+	err := admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname=$1)`, templateName).Scan(&exists)
+	Require(t, err == nil, "check template: %v", err)
+	if exists {
+		return
+	}
+
+	building := "keel_building_" + randHex()
+	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s OWNER keel_owner`, building))
+	Require(t, err == nil, "create template: %v", err)
+	err = db.Migrate(ctx, withCreds(adminURL, "keel_owner", "keel_owner", building))
+	if err == nil {
+		_, err = admin.Exec(ctx, fmt.Sprintf(`ALTER DATABASE %s RENAME TO %s`, building, templateName))
+	}
+	if err != nil {
+		if _, dropErr := admin.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, building)); dropErr != nil {
+			t.Logf("drop failed template build %s: %v", building, dropErr)
+		}
+	}
+	Require(t, err == nil, "build template: %v", err)
+
+	// 清掉舊版範本與先前中斷遺留的暫存資料庫。
+	rows, err := admin.Query(ctx, `SELECT datname FROM pg_database
+		WHERE (datname LIKE 'keel\_template%' OR datname LIKE 'keel\_building\_%') AND datname <> $1`, templateName)
+	if err != nil {
+		t.Logf("list old templates: %v", err)
+		return
+	}
+	old, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Logf("list old templates: %v", err)
+		return
+	}
+	for _, name := range old {
+		if _, err := admin.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, pgx.Identifier{name}.Sanitize())); err != nil {
+			t.Logf("drop old template %s: %v", name, err)
+		}
+	}
+}
+
 // New 回傳以 keel_app 連到全新資料庫的連線池。
 func New(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -45,6 +124,9 @@ func New(t *testing.T) *pgxpool.Pool {
 	if adminURL == "" {
 		adminURL = defaultAdminURL
 	}
+	templateName, err := TemplateName()
+	Require(t, err == nil, "template name: %v", err)
+
 	admin, err := pgx.Connect(ctx, adminURL)
 	Require(t, err == nil, "connect admin: %v", err)
 	defer admin.Close(ctx)
@@ -55,27 +137,16 @@ func New(t *testing.T) *pgxpool.Pool {
 	unlock := func() {
 		if !unlocked {
 			unlocked = true
-			_, _ = admin.Exec(ctx, `SELECT pg_advisory_unlock($1)`, lockID)
+			if _, err := admin.Exec(ctx, `SELECT pg_advisory_unlock($1)`, lockID); err != nil {
+				t.Logf("advisory unlock: %v", err)
+			}
 		}
 	}
 	defer unlock()
 
-	var exists bool
-	err = admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname=$1)`, templateName).Scan(&exists)
-	Require(t, err == nil, "check template: %v", err)
-	if !exists {
-		_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s OWNER keel_owner`, templateName))
-		Require(t, err == nil, "create template: %v", err)
-		err = db.Migrate(ctx, withCreds(adminURL, "keel_owner", "keel_owner", templateName))
-		if err != nil {
-			_, _ = admin.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, templateName))
-		}
-		Require(t, err == nil, "migrate template: %v", err)
-	}
+	ensureTemplate(ctx, t, admin, adminURL, templateName)
 
-	var rnd [6]byte
-	_, _ = rand.Read(rnd[:])
-	name := "test_" + hex.EncodeToString(rnd[:])
+	name := "test_" + randHex()
 	_, err = admin.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s TEMPLATE %s OWNER keel_owner`, name, templateName))
 	Require(t, err == nil, "create test db: %v", err)
 	unlock()
@@ -83,10 +154,13 @@ func New(t *testing.T) *pgxpool.Pool {
 	t.Cleanup(func() {
 		c, err := pgx.Connect(ctx, adminURL)
 		if err != nil {
+			t.Logf("cleanup connect admin: %v", err)
 			return
 		}
 		defer c.Close(ctx)
-		_, _ = c.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, name))
+		if _, err := c.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, name)); err != nil {
+			t.Logf("cleanup drop %s: %v", name, err)
+		}
 	})
 
 	pool, err := db.Open(ctx, withCreds(adminURL, "keel_app", "keel_app", name))

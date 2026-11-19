@@ -253,3 +253,21 @@ func TestEvaluate_ChildOfMergedParent(t *testing.T) {
 		testdb.Require(t, len(res.Unmapped) == 0, "%s unmapped %+v", d.Name, res.Unmapped)
 	}
 }
+
+// 上層 business_cost 分類合併到 consumption 分類後，未設性質的子類改跟隨合併目標的性質。
+func TestEvaluate_ChildNatureFollowsMergedParent(t *testing.T) {
+	s := setupSavings(t)
+	biz := categories.NatureBusinessCost
+	cloud := s.category(categories.KindExpense, "雲端", nil, &biz)
+	server := s.category(categories.KindExpense, "伺服器", &cloud, nil)
+	s.spend("2026-10-10", server, "2000")
+	// 合併前：子類繼承 business_cost，從分母扣除。
+	res := s.eval(s.def.ID, october())
+	wantRatio(t, res.Ratio[0], "24000", "67000", "0.3582")
+
+	_, err := s.cat.Merge(s.ctx, s.uid, cloud, s.food)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	// 合併後：子類跟隨伙食（consumption），改為消費。
+	res = s.eval(s.def.ID, october())
+	wantRatio(t, res.Ratio[0], "24000", "69000", "0.3478")
+}

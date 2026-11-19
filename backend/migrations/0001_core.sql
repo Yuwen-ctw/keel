@@ -41,6 +41,30 @@ CREATE TABLE core.events (
 );
 CREATE INDEX events_user_occurred_idx ON core.events (user_id, occurred_on);
 
+-- 事件狀態只能單向前進：草稿可修改並維持草稿、確認（須帶 confirmed_at）或作廢；
+-- 已確認與已作廢的事件不可再修改。避免把已確認事件改回草稿後繞過明細的 DELETE 政策。
+-- +goose StatementBegin
+CREATE FUNCTION core.guard_event_update() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, core
+AS $$
+BEGIN
+    IF OLD.status = 'draft' AND (
+           (NEW.status = 'draft' AND NEW.confirmed_at IS NULL)
+        OR (NEW.status = 'confirmed' AND NEW.confirmed_at IS NOT NULL)
+        OR (NEW.status = 'discarded' AND NEW.confirmed_at IS NULL)
+    ) THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'event % cannot change from % to %', OLD.id, OLD.status, NEW.status
+        USING ERRCODE = 'object_not_in_prerequisite_state';
+END;
+$$;
+-- +goose StatementEnd
+
+CREATE TRIGGER events_guard_update BEFORE UPDATE ON core.events
+    FOR EACH ROW EXECUTE FUNCTION core.guard_event_update();
+
 CREATE TABLE core.record_changes (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id      uuid NOT NULL REFERENCES core.users (id),
@@ -77,6 +101,7 @@ REVOKE UPDATE ON core.record_changes FROM keel_app;
 -- +goose Down
 DROP TABLE core.record_changes;
 DROP TABLE core.events;
+DROP FUNCTION core.guard_event_update();
 DROP FUNCTION core.ensure_user(text);
 DROP TABLE core.users;
 DROP SCHEMA core;

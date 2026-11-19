@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"keel/internal/auth"
 	"keel/internal/core/events"
@@ -317,4 +318,57 @@ func TestLines_GetReturnsLineIDsAndRoundTrips(t *testing.T) {
 	testdb.Require(t, len(pl.Expenses) == 1 && len(pl.Incomes) == 1 && len(pl.BudgetEntries) == 1 && len(pl.Transfers) == 1 && len(pl.Balances) == 1,
 		"after PUT %s", put.Payload["finance"])
 	testdb.Require(t, count(t, f, "expense_lines", ev.ID) == 1, "duplicate rows after PUT")
+}
+
+// 已確認的事件不能被改回草稿，因此也無法繞過 DELETE 政策刪除明細；已作廢的事件同樣不能再修改。
+func TestLines_ConfirmedEventCannotRevertToDraft(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	ev, err := f.draft(fmt.Sprintf(`{"incomes":[{"amount":"5","category_id":"%s"}]}`, f.pay))
+	testdb.Require(t, err == nil, "create: %v", err)
+	_, err = f.ev.Confirm(ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+
+	wantStateErr := func(err error) {
+		t.Helper()
+		var pe *pgconn.PgError
+		testdb.Require(t, errors.As(err, &pe) && pe.Code == "55000", "want SQLSTATE 55000, got %v", err)
+	}
+	err = db.WithUserTx(ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE core.events SET status='draft', confirmed_at=NULL WHERE id=$1`, ev.ID)
+		return err
+	})
+	wantStateErr(err)
+	err = db.WithUserTx(ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE core.events SET note='x' WHERE id=$1`, ev.ID)
+		return err
+	})
+	wantStateErr(err)
+	err = db.WithUserTx(ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM finance.income_lines WHERE event_id=$1`, ev.ID)
+		if err == nil && tag.RowsAffected() != 0 {
+			return fmt.Errorf("deleted %d confirmed lines", tag.RowsAffected())
+		}
+		return err
+	})
+	testdb.Require(t, err == nil, "delete: %v", err)
+	testdb.Require(t, count(t, f, "income_lines", ev.ID) == 1, "confirmed line deleted")
+
+	// 已作廢的草稿不能復活。
+	d, err := f.draft(fmt.Sprintf(`{"incomes":[{"amount":"5","category_id":"%s"}]}`, f.pay))
+	testdb.Require(t, err == nil, "create: %v", err)
+	testdb.Require(t, f.ev.Discard(ctx, f.uid, d.ID) == nil, "discard")
+	err = db.WithUserTx(ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE core.events SET status='draft' WHERE id=$1`, d.ID)
+		return err
+	})
+	wantStateErr(err)
+	// 草稿確認時必須帶 confirmed_at。
+	d2, err := f.draft(fmt.Sprintf(`{"incomes":[{"amount":"5","category_id":"%s"}]}`, f.pay))
+	testdb.Require(t, err == nil, "create: %v", err)
+	err = db.WithUserTx(ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE core.events SET status='confirmed' WHERE id=$1`, d2.ID)
+		return err
+	})
+	wantStateErr(err)
 }

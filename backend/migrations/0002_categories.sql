@@ -66,7 +66,7 @@ SET search_path = pg_catalog, finance
 AS $$
     SELECT coalesce(c.nature, p.nature, 'consumption')
     FROM finance.categories c
-    LEFT JOIN finance.categories p ON p.id = c.parent_id
+    LEFT JOIN finance.categories p ON p.id = finance.resolve_category(c.parent_id)
     WHERE c.id = finance.resolve_category(p_id);
 $$;
 -- +goose StatementEnd
