@@ -89,9 +89,25 @@ func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, i)
 }
 
-// Register 掛上所有投資標的路由。
+// Register 掛上投資標的與投資總覽路由。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/instruments", http.HandlerFunc(h.List))
 	authed("POST /v1/instruments", http.HandlerFunc(h.Create))
 	authed("PATCH /v1/instruments/{id}", http.HandlerFunc(h.Patch))
+	authed("GET /v1/investments/summary", http.HandlerFunc(h.Summary))
+}
+
+// Summary 回傳投資總覽；as_of 必填（YYYY-MM-DD）。
+func (h *Handler) Summary(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	res, err := h.Svc.Summary(r.Context(), u, r.URL.Query().Get("as_of"))
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }

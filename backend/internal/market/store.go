@@ -25,8 +25,8 @@ type Rate struct {
 
 // Quote 為查詢結果；Date 為實際資料日期，可能早於查詢日期。
 type Quote struct {
-	Value decimal.Decimal
-	Date  string
+	Value decimal.Decimal `json:"value"`
+	Date  string          `json:"date"`
 }
 
 type Store struct{ Pool *pgxpool.Pool }
