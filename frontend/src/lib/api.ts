@@ -105,3 +105,13 @@ export async function upload(path: string, file: File): Promise<unknown> {
   const text = await res.text()
   return text ? JSON.parse(text) : undefined
 }
+
+// 送出 JSON 並回傳原始 Response（供 SSE 串流讀取）；非 2xx 一樣丟 ApiError
+export async function apiStream(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  return send(path, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
+    body: JSON.stringify(body),
+    signal,
+  })
+}

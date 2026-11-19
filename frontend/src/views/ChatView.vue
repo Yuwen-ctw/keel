@@ -1,15 +1,533 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import AttachmentImg from '../components/AttachmentImg.vue'
+import DraftSlot from '../components/DraftSlot.vue'
+import RichText from '../components/RichText.vue'
+import { ApiError, api, upload } from '../lib/api'
+import type { Conversation, Message } from '../lib/chatTypes'
+import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
+import { formatMoney } from '../lib/money'
+import { showError } from '../lib/notice'
+import { sendMessage, type ChatEvent } from '../lib/sse'
+import ConversationList from './ConversationList.vue'
+
+const MAX_ATTACHMENTS = 5
+const PAGE_SIZE = 30
+
+const route = useRoute()
+const router = useRouter()
+
+const convId = computed(() => (route.params.id as string | undefined) || '')
+const title = ref('新對話')
+const messages = ref<Message[]>([]) // 由舊到新
+const next = ref('')
+const loadingOlder = ref(false)
+const input = ref('')
+const sending = ref(false)
+const uploading = ref(false)
+const streamingText = ref('')
+const errorText = ref('')
+const errorEventIds = ref<string[]>([])
+const attachments = ref<{ id: string }[]>([])
+const listOpen = ref(false)
+const scroller = ref<HTMLElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+
+let abort: AbortController | null = null
+
+const canSend = computed(
+  () => !sending.value && !uploading.value && (input.value.trim() !== '' || attachments.value.length > 0),
+)
+const noticeText = computed(() => {
+  const s = draftSummary.value
+  return s && s.count > 0 ? `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未入帳` : ''
+})
+
+function scrollToBottom() {
+  void nextTick(() => {
+    if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
+  })
+}
+
+async function newConversation(): Promise<string | null> {
+  try {
+    const c = await api<Conversation>('POST', '/v1/conversations')
+    return c.id
+  } catch (e) {
+    showError(e)
+    return null
+  }
+}
+
+async function startNew() {
+  const id = await newConversation()
+  if (id) void router.push(`/chat/${id}`)
+}
+
+// 沒有指定對話：接續最近一個，沒有就建立
+async function ensureConversation() {
+  try {
+    const res = await api<{ items: Conversation[] }>('GET', '/v1/conversations')
+    const id = res.items[0]?.id ?? (await newConversation())
+    if (id && !convId.value) void router.replace(`/chat/${id}`)
+  } catch (e) {
+    showError(e)
+  }
+}
+
+async function loadConversation(id: string) {
+  abort?.abort()
+  messages.value = []
+  next.value = ''
+  streamingText.value = ''
+  errorText.value = ''
+  errorEventIds.value = []
+  attachments.value = []
+  input.value = ''
+  sending.value = false
+  title.value = '新對話'
+  try {
+    const [conv, page] = await Promise.all([
+      api<Conversation>('GET', `/v1/conversations/${id}`),
+      api<{ items: Message[]; next?: string }>('GET', `/v1/conversations/${id}/messages?limit=${PAGE_SIZE}`),
+    ])
+    if (id !== convId.value) return
+    title.value = conv.title || '新對話'
+    messages.value = [...page.items].reverse()
+    next.value = page.next ?? ''
+    scrollToBottom()
+  } catch (e) {
+    showError(e)
+  }
+}
+
+async function loadOlder() {
+  const id = convId.value
+  if (!next.value || loadingOlder.value || !id) return
+  loadingOlder.value = true
+  const el = scroller.value
+  const prevHeight = el?.scrollHeight ?? 0
+  try {
+    const page = await api<{ items: Message[]; next?: string }>(
+      'GET',
+      `/v1/conversations/${id}/messages?before=${next.value}&limit=${PAGE_SIZE}`,
+    )
+    if (id !== convId.value) return
+    messages.value = [...[...page.items].reverse(), ...messages.value]
+    next.value = page.next ?? ''
+    await nextTick()
+    if (el) el.scrollTop = el.scrollHeight - prevHeight // 維持原本看的位置
+  } catch (e) {
+    showError(e)
+  } finally {
+    loadingOlder.value = false
+  }
+}
+
+function onScroll() {
+  if (scroller.value && scroller.value.scrollTop < 40) void loadOlder()
+}
+
+watch(
+  convId,
+  (id) => {
+    if (id) void loadConversation(id)
+    else void ensureConversation()
+  },
+  { immediate: true },
+)
+void refreshDraftSummary()
+
+async function onFiles(ev: Event) {
+  const el = ev.target as HTMLInputElement
+  const files = Array.from(el.files ?? [])
+  el.value = ''
+  const room = MAX_ATTACHMENTS - attachments.value.length
+  if (files.length > room) showError(new Error(`最多附 ${MAX_ATTACHMENTS} 張圖片`))
+  uploading.value = true
+  try {
+    for (const f of files.slice(0, Math.max(room, 0))) {
+      const a = (await upload('/v1/attachments', f)) as { id: string }
+      attachments.value.push({ id: a.id })
+    }
+  } catch (e) {
+    showError(e)
+  } finally {
+    uploading.value = false
+  }
+}
+
+function removeAttachment(id: string) {
+  attachments.value = attachments.value.filter((a) => a.id !== id)
+}
+
+function upsert(m: Message) {
+  if (!messages.value.some((x) => x.id === m.id)) messages.value.push(m)
+}
+
+function onEvent(e: ChatEvent) {
+  switch (e.type) {
+    case 'user':
+      upsert(e.message)
+      input.value = ''
+      attachments.value = []
+      break
+    case 'delta':
+      streamingText.value += e.text
+      break
+    case 'done':
+      streamingText.value = ''
+      upsert(e.message)
+      void refreshDraftSummary()
+      break
+    case 'error':
+      streamingText.value = ''
+      errorText.value = e.error.message
+      if (e.message) upsert(e.message)
+      else errorEventIds.value = e.event_ids
+      void refreshDraftSummary()
+      break
+  }
+  scrollToBottom()
+}
+
+async function submit() {
+  if (!canSend.value || !convId.value) return
+  sending.value = true
+  errorText.value = ''
+  errorEventIds.value = []
+  streamingText.value = ''
+  abort = new AbortController()
+  try {
+    await sendMessage(
+      convId.value,
+      { text: input.value.trim(), attachment_ids: attachments.value.map((a) => a.id) },
+      onEvent,
+      abort.signal,
+    )
+  } catch (e) {
+    // 串流開始前的錯誤：訊息尚未送出，保留輸入內容讓使用者修改
+    errorText.value = e instanceof ApiError ? e.message : '送出失敗，請稍後再試'
+  } finally {
+    sending.value = false
+    streamingText.value = ''
+  }
+}
+
+onBeforeUnmount(() => abort?.abort())
+</script>
+
 <template>
-  <section class="page">
-    <h1 class="title">對話</h1>
-  </section>
+  <div class="chat">
+    <header class="bar">
+      <button type="button" class="icon" aria-label="對話列表" @click="listOpen = true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+      <h1 class="title">{{ title }}</h1>
+      <button type="button" class="icon" aria-label="新對話" @click="startNew">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      </button>
+    </header>
+
+    <div v-if="noticeText" class="draft-notice">
+      <span>{{ noticeText }}</span>
+      <button type="button" class="link" @click="router.push('/review')">查看</button>
+    </div>
+
+    <div ref="scroller" class="messages" @scroll.passive="onScroll">
+      <button v-if="next" type="button" class="older" :disabled="loadingOlder" @click="loadOlder">
+        {{ loadingOlder ? '載入中…' : '載入更早的訊息' }}
+      </button>
+      <p v-if="messages.length === 0 && !sending" class="empty">說說今天的花費，例如「午餐 120」，或拍下收據。</p>
+
+      <div v-for="m in messages" :key="m.id" class="msg" :class="m.role === 'user' ? 'mine' : 'theirs'">
+        <template v-if="m.role === 'user'">
+          <div class="bubble user">
+            <div v-if="m.attachment_ids?.length" class="pics">
+              <AttachmentImg v-for="a in m.attachment_ids" :id="a" :key="a" :size="96" />
+            </div>
+            <span class="plain">{{ m.content }}</span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="bubble ai"><RichText :text="m.content" /></div>
+          <div v-if="m.event_ids?.length" class="cards">
+            <DraftSlot v-for="id in m.event_ids" :key="id" :event-id="id" />
+          </div>
+        </template>
+      </div>
+
+      <div v-if="streamingText" class="msg theirs">
+        <div class="bubble ai"><RichText :text="streamingText" /></div>
+      </div>
+      <div v-else-if="sending" class="msg theirs"><div class="bubble ai muted">思考中…</div></div>
+
+      <div v-if="errorEventIds.length" class="cards">
+        <DraftSlot v-for="id in errorEventIds" :key="id" :event-id="id" />
+      </div>
+      <div v-if="errorText" class="error" role="alert">{{ errorText }}</div>
+    </div>
+
+    <form class="composer" @submit.prevent="submit">
+      <div v-if="attachments.length || uploading" class="previews">
+        <div v-for="a in attachments" :key="a.id" class="preview">
+          <AttachmentImg :id="a.id" :size="56" />
+          <button type="button" class="remove" aria-label="移除圖片" @click="removeAttachment(a.id)">×</button>
+        </div>
+        <span v-if="uploading" class="muted">上傳中…</span>
+      </div>
+      <div class="row">
+        <button
+          type="button"
+          class="icon"
+          aria-label="拍照或選擇圖片"
+          :disabled="sending || attachments.length >= MAX_ATTACHMENTS"
+          @click="fileInput?.click()"
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+            <circle cx="12" cy="13" r="3.5" />
+          </svg>
+        </button>
+        <input
+          ref="fileInput"
+          class="sr-only"
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          capture="environment"
+          multiple
+          tabindex="-1"
+          @change="onFiles"
+        />
+        <textarea
+          v-model="input"
+          class="input"
+          rows="1"
+          placeholder="輸入訊息"
+          aria-label="訊息"
+          :disabled="sending"
+        />
+        <button type="submit" class="send" :disabled="!canSend">送出</button>
+      </div>
+    </form>
+
+    <ConversationList v-model="listOpen" :current-id="convId" @archived="(id) => id === convId && startNew()" />
+  </div>
 </template>
 
 <style scoped>
-.page {
-  padding: 20px;
+.chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
 }
 .title {
-  font-size: 22px;
+  flex: 1;
+  margin: 0;
+  font-size: 17px;
   font-weight: 700;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.icon {
+  width: var(--tap);
+  height: var(--tap);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-pill);
+  color: var(--text);
+  cursor: pointer;
+}
+.icon:disabled {
+  color: var(--border-strong);
+  cursor: not-allowed;
+}
+.draft-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 16px;
+  min-height: var(--tap);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 14px;
+}
+.link {
+  min-height: var(--tap);
+  padding: 0 8px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px var(--gutter);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.older {
+  align-self: center;
+  min-height: var(--tap);
+  padding: 0 16px;
+  background: none;
+  border: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.empty {
+  margin: auto;
+  color: var(--text-muted);
+  text-align: center;
+}
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 85%;
+}
+.msg.mine {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.msg.theirs {
+  align-self: flex-start;
+}
+.bubble {
+  padding: 10px 14px;
+  border-radius: var(--radius-card);
+  line-height: 1.5;
+}
+.bubble.user {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-bottom-right-radius: 4px;
+}
+.bubble.ai {
+  background: var(--bg-subtle);
+  color: var(--text);
+  border-bottom-left-radius: 4px;
+}
+.plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-self: stretch;
+}
+.muted {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.error {
+  align-self: stretch;
+  padding: 10px 14px;
+  border-radius: var(--radius-card-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 14px;
+}
+.composer {
+  border-top: 1px solid var(--border);
+  padding: 8px var(--gutter);
+  background: var(--bg);
+}
+.previews {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-bottom: 8px;
+  overflow-x: auto;
+}
+.preview {
+  position: relative;
+  flex: none;
+}
+.remove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+  line-height: 1;
+}
+.row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap);
+  max-height: 140px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-input);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: none;
+}
+.input:disabled {
+  background: var(--bg-subtle);
+}
+.send {
+  min-height: var(--tap);
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--radius-input);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.send:disabled {
+  background: var(--border-strong);
+  cursor: not-allowed;
 }
 </style>
