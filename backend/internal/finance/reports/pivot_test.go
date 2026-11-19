@@ -270,3 +270,21 @@ func TestPivot_RejectsTooManyDims(t *testing.T) {
 		testdb.Require(t, ok && ae.Code == "invalid", "%s: got %v", name, err)
 	}
 }
+
+// 上層分類「生活」合併到「日常」後，子類「伙食」的支出在 category 維度顯示為「日常」，
+// 以「生活」或「日常」篩選都包含它。
+func TestPivot_ChildOfMergedParent(t *testing.T) {
+	f := setup(t)
+	daily := f.category(categories.KindExpense, "日常", nil)
+	f.spend("2026-01-10", f.food, "100")
+	_, err := f.cat.Merge(f.ctx, f.uid, f.life, daily)
+	testdb.Require(t, err == nil, "merge: %v", err)
+
+	res := f.pivot(reports.PivotQuery{Rows: []reports.Dim{reports.DimCategory, reports.DimSubcategory}})
+	testdb.Require(t, len(res.Cells) == 1 && res.Cells[0].Row[0] == "日常" && res.Cells[0].Row[1] == "伙食" &&
+		res.Cells[0].Value.Equal(decimal.NewFromInt(100)), "cells %+v", res.Cells)
+	for _, id := range []uuid.UUID{f.life, daily} {
+		res = f.pivot(reports.PivotQuery{Rows: []reports.Dim{reports.DimYear}, CategoryIDs: []uuid.UUID{id}})
+		wantTotal(t, res, "100")
+	}
+}

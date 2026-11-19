@@ -36,7 +36,7 @@ const (
 	keySep            = "\x1f"
 )
 
-// 維度對應的 SQL 運算式；c 為 resolve 後的分類、p 為其上層、b 為 resolve 後的預算。
+// 維度對應的 SQL 運算式；c 為 resolve 後的分類、p 為其上層（也經 resolve）、b 為 resolve 後的預算。
 var dimSQL = map[Dim]string{
 	DimYear:        `to_char(l.occurred_on, 'YYYY')`,
 	DimMonth:       `to_char(l.occurred_on, 'YYYY-MM')`,
@@ -176,9 +176,9 @@ WITH f AS (
 SELECT ` + selSQL + `
 FROM l
 JOIN finance.categories c ON c.id = l.rc
-LEFT JOIN finance.categories p ON p.id = c.parent_id
+LEFT JOIN finance.categories p ON p.id = finance.resolve_category(c.parent_id)
 LEFT JOIN finance.categories b ON b.id = l.rb
-WHERE (cardinality($4::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR c.parent_id IN (SELECT id FROM f))
+WHERE (cardinality($4::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SELECT id FROM f))
   AND (cardinality($6::uuid[]) = 0 OR l.rb IN (SELECT id FROM fb))` +
 		groupBy + ` HAVING count(*) > 0` + orderBy
 	rows, err := tx.Query(ctx, sql, status, q.From, q.To,

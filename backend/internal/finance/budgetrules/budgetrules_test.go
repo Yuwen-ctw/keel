@@ -158,3 +158,25 @@ func TestLookup_FollowsMergedCategory(t *testing.T) {
 		testdb.Require(t, got != nil && *got == bud && *rule == r.ID, "lookup %s → %v %v", c, got, rule)
 	}
 }
+
+// 上層分類被合併後，子類的支出仍透過「解析後的上層」找到規則（設在合併目標或來源上都可以）。
+func TestLookup_ChildOfMergedParent(t *testing.T) {
+	ctx := context.Background()
+	for _, ruleOnSource := range []bool{false, true} {
+		f := setup(t)
+		a := f.category(categories.KindExpense, "生活", nil)
+		c := f.category(categories.KindExpense, "伙食", &a)
+		b := f.category(categories.KindExpense, "日常", nil)
+		bud := f.category(categories.KindBudget, "生活費", nil)
+		target := b
+		if ruleOnSource {
+			target = a
+		}
+		r, err := f.svc.Create(ctx, f.uid, target, bud, "2026-01-01")
+		testdb.Require(t, err == nil, "rule: %v", err)
+		_, err = f.cat.Merge(ctx, f.uid, a, b)
+		testdb.Require(t, err == nil, "merge: %v", err)
+		got, rule := f.lookup(c, "2026-09-01")
+		testdb.Require(t, got != nil && *got == bud && *rule == r.ID, "ruleOnSource=%v: lookup child → %v %v", ruleOnSource, got, rule)
+	}
+}

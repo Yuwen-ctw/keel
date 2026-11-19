@@ -70,7 +70,7 @@ var periodSQL = map[string]string{
 const confirmedSQL = `x.voided_at IS NULL AND e.status = 'confirmed' AND e.occurred_on BETWEEN $1::date AND $2::date`
 
 // 各資料來源的加總 SQL；%[1]s 為分組運算式、%[2]s 為 confirmedSQL。
-// 分類篩選：明細與篩選的分類都先 resolve，明細分類本身或其上層屬於篩選即計入。
+// 分類篩選：明細分類、其上層與篩選的分類都先 resolve，明細分類本身或其上層屬於篩選即計入。
 const incomeSQL = `
 WITH f AS (SELECT finance.resolve_category(id) AS id FROM unnest($3::uuid[]) id)
 SELECT %[1]s, sum(x.amount)
@@ -78,7 +78,7 @@ FROM finance.income_lines x
 JOIN core.events e ON e.id = x.event_id
 JOIN finance.categories c ON c.id = finance.resolve_category(x.category_id)
 WHERE %[2]s
-  AND (cardinality($3::uuid[]) = 0 OR EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = c.parent_id))
+  AND (cardinality($3::uuid[]) = 0 OR EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = finance.resolve_category(c.parent_id)))
   AND (cardinality($4::uuid[]) = 0 OR x.account_id = ANY($4::uuid[]))
 GROUP BY 1`
 
@@ -90,7 +90,7 @@ FROM finance.expense_lines x
 JOIN core.events e ON e.id = x.event_id
 JOIN finance.categories c ON c.id = finance.resolve_category(x.category_id)
 WHERE %[2]s
-  AND (cardinality($3::uuid[]) = 0 OR EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = c.parent_id))
+  AND (cardinality($3::uuid[]) = 0 OR EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = finance.resolve_category(c.parent_id)))
   AND (cardinality($4::uuid[]) = 0 OR EXISTS (
         SELECT 1 FROM finance.expense_line_tags t
         WHERE t.expense_line_id = x.id AND t.voided_at IS NULL
@@ -121,7 +121,7 @@ SELECT
   (SELECT coalesce(sum(x.amount), 0) FROM finance.income_lines x JOIN core.events e ON e.id = x.event_id
     WHERE x.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on BETWEEN $1::date AND $2::date)`
 
-// unmappedSQL 找出期間內有已確認明細、但本身與上層都不在 $3（resolve 後）的收入／支出分類。
+// unmappedSQL 找出期間內有已確認明細、但本身與上層（皆 resolve 後）都不在 $3（resolve 後）的收入／支出分類。
 var unmappedSQL = fmt.Sprintf(`
 WITH f AS (SELECT finance.resolve_category(id) AS id FROM unnest($3::uuid[]) id),
 l AS (
@@ -133,7 +133,7 @@ l AS (
 )
 SELECT c.id, c.kind, c.name, sum(l.amount)
 FROM l JOIN finance.categories c ON c.id = l.rc
-WHERE NOT EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = c.parent_id)
+WHERE NOT EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = finance.resolve_category(c.parent_id))
 GROUP BY c.id, c.kind, c.name
 ORDER BY c.kind, c.name, c.id`, confirmedSQL)
 

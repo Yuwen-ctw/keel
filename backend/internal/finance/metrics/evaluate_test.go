@@ -229,3 +229,27 @@ func TestEvaluate_TaxReportByYearWithUnmapped(t *testing.T) {
 		res.Unmapped[0].Kind == "income" && res.Unmapped[0].Amount.Equal(dec("60000")), "unmapped %+v", res.Unmapped)
 	testdb.Require(t, res.Ratio == nil || len(res.Ratio) == 0, "ratio %+v", res.Ratio)
 }
+
+// 上層分類 A 合併到 B 後，A 的子類 C 的明細：引用 A 或 B 的定義都計入，且不列為 Unmapped。
+func TestEvaluate_ChildOfMergedParent(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "生活", nil, nil)
+	c := f.category(categories.KindExpense, "伙食", &a, nil)
+	b := f.category(categories.KindExpense, "日常", nil, nil)
+	f.spend("2026-10-07", c, "400")
+	mk := func(name string, cat uuid.UUID) metrics.Definition {
+		d, err := f.svc.Create(f.ctx, f.uid, metrics.Definition{Kind: "report", Name: name, Items: []metrics.Item{{
+			Name: name, Terms: []metrics.Term{{Sign: 1, Source: metrics.SourceExpense, Filter: metrics.Filter{CategoryIDs: []uuid.UUID{cat}}}},
+		}}})
+		testdb.Require(t, err == nil, "create %s: %v", name, err)
+		return d
+	}
+	byA, byB := mk("引用A", a), mk("引用B", b)
+	_, err := f.cat.Merge(f.ctx, f.uid, a, b)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	for _, d := range []metrics.Definition{byA, byB} {
+		res := f.eval(d.ID, october())
+		testdb.Require(t, res.Items[0].Amount.Equal(dec("400")), "%s items %+v", d.Name, res.Items)
+		testdb.Require(t, len(res.Unmapped) == 0, "%s unmapped %+v", d.Name, res.Unmapped)
+	}
+}
