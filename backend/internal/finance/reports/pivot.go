@@ -139,8 +139,8 @@ type group struct {
 	count  int
 }
 
-// aggregate 依指定維度對某種事件狀態的支出明細分組。
-func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, status string, dims []Dim) ([]group, error) {
+// aggregate 依指定維度對支出明細分組：posted 為已入帳（finance.posted_* view），否則為草稿事件的支出。
+func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims []Dim) ([]group, error) {
 	var sel, grp []string
 	for i, d := range dims {
 		sel = append(sel, fmt.Sprintf("%s AS d%d", dimSQL[d], i+1))
@@ -152,25 +152,33 @@ func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, status string, dims
 		groupBy = " GROUP BY " + strings.Join(grp, ", ")
 		orderBy = " ORDER BY " + strings.Join(grp, ", ")
 	}
+	// 已入帳走 view；草稿事件的支出（不計入數字、只列於 Excluded）才直接查明細表。
+	lineSrc, lineCond := "finance.posted_expense_lines", "true"
+	tagSrc, tagCond := "finance.posted_expense_line_tags", ""
+	if !posted {
+		lineSrc = `(SELECT x.*, e.occurred_on FROM finance.expense_lines x JOIN core.events e ON e.id = x.event_id
+			WHERE e.status = 'draft')`
+		lineCond = "el.voided_at IS NULL"
+		tagSrc, tagCond = "finance.expense_line_tags", " AND t.voided_at IS NULL"
+	}
 	sql := `
 WITH f AS (
-    SELECT finance.resolve_category(x) AS id FROM unnest($4::uuid[]) x
+    SELECT finance.resolve_category(x) AS id FROM unnest($3::uuid[]) x
 ), fb AS (
-    SELECT finance.resolve_category(x) AS id FROM unnest($6::uuid[]) x
-), ft AS (
     SELECT finance.resolve_category(x) AS id FROM unnest($5::uuid[]) x
+), ft AS (
+    SELECT finance.resolve_category(x) AS id FROM unnest($4::uuid[]) x
 ), l AS (
-    SELECT el.id, el.amount, e.occurred_on,
+    SELECT el.id, el.amount, el.occurred_on,
            finance.resolve_category(el.category_id) AS rc,
            (SELECT finance.resolve_category(be.budget_id) FROM finance.budget_entries be
              WHERE be.expense_line_id = el.id AND be.kind = 'auto_deduction' AND be.voided_at IS NULL) AS rb
-    FROM finance.expense_lines el
-    JOIN core.events e ON e.id = el.event_id
-    WHERE el.voided_at IS NULL AND e.status = $1
-      AND e.occurred_on BETWEEN $2::date AND $3::date
-      AND (cardinality($5::uuid[]) = 0 OR EXISTS (
-            SELECT 1 FROM finance.expense_line_tags t
-            WHERE t.expense_line_id = el.id AND t.voided_at IS NULL
+    FROM ` + lineSrc + ` el
+    WHERE ` + lineCond + `
+      AND el.occurred_on BETWEEN $1::date AND $2::date
+      AND (cardinality($4::uuid[]) = 0 OR EXISTS (
+            SELECT 1 FROM ` + tagSrc + ` t
+            WHERE t.expense_line_id = el.id` + tagCond + `
               AND finance.resolve_category(t.tag_id) IN (SELECT id FROM ft)))
 )
 SELECT ` + selSQL + `
@@ -178,10 +186,10 @@ FROM l
 JOIN finance.categories c ON c.id = l.rc
 LEFT JOIN finance.categories p ON p.id = finance.resolve_category(c.parent_id)
 LEFT JOIN finance.categories b ON b.id = l.rb
-WHERE (cardinality($4::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SELECT id FROM f))
-  AND (cardinality($6::uuid[]) = 0 OR l.rb IN (SELECT id FROM fb))` +
+WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SELECT id FROM f))
+  AND (cardinality($5::uuid[]) = 0 OR l.rb IN (SELECT id FROM fb))` +
 		groupBy + ` HAVING count(*) > 0` + orderBy
-	rows, err := tx.Query(ctx, sql, status, q.From, q.To,
+	rows, err := tx.Query(ctx, sql, q.From, q.To,
 		idsOrEmpty(q.CategoryIDs), idsOrEmpty(q.TagIDs), idsOrEmpty(q.BudgetIDs))
 	if err != nil {
 		return nil, err
@@ -218,7 +226,7 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 	}
 	dims := append(append([]Dim{}, q.Rows...), q.Cols...)
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		groups, err := aggregate(ctx, tx, q, "confirmed", dims)
+		groups, err := aggregate(ctx, tx, q, true, dims)
 		if err != nil {
 			return err
 		}
@@ -235,7 +243,7 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 			res.Total = res.Total.Add(v)
 			res.Basis.LineCount += g.count
 		}
-		drafts, err := aggregate(ctx, tx, q, "draft", nil)
+		drafts, err := aggregate(ctx, tx, q, false, nil)
 		if err != nil {
 			return err
 		}

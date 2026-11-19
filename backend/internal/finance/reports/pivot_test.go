@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/core/events"
@@ -33,6 +34,7 @@ type fixture struct {
 	ctx   context.Context
 	bdgt  uuid.UUID // 預算：生活費
 	rules *budgetrules.Service
+	pool  *pgxpool.Pool
 }
 
 func setup(t *testing.T) *fixture {
@@ -40,6 +42,7 @@ func setup(t *testing.T) *fixture {
 	pool := testdb.New(t)
 	f := &fixture{
 		t:     t,
+		pool:  pool,
 		ev:    &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}},
 		cat:   &categories.Service{Pool: pool},
 		rep:   &reports.Service{Pool: pool},

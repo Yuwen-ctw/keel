@@ -54,9 +54,8 @@ func (s *Service) BudgetBalances(ctx context.Context, uid uuid.UUID, asOf string
 		rows, err := tx.Query(ctx, `
 WITH s AS (
     SELECT finance.resolve_category(be.budget_id) AS id, sum(be.amount) AS total
-    FROM finance.budget_entries be
-    JOIN core.events e ON e.id = be.event_id
-    WHERE be.voided_at IS NULL AND e.status = 'confirmed' AND e.occurred_on <= $1::date
+    FROM finance.posted_budget_entries be
+    WHERE be.occurred_on <= $1::date
     GROUP BY 1
 )
 SELECT c.id, c.name, coalesce(s.total, 0)
@@ -111,11 +110,10 @@ func (s *Service) LatestAccountBalances(ctx context.Context, uid uuid.UUID) (Acc
 SELECT a.id, a.name, a.type, a.currency, coalesce(l.amount, 0), coalesce(to_char(l.occurred_on, 'YYYY-MM-DD'), '')
 FROM finance.accounts a
 LEFT JOIN LATERAL (
-    SELECT bs.amount, e.occurred_on
-    FROM finance.balance_snapshots bs
-    JOIN core.events e ON e.id = bs.event_id
-    WHERE bs.account_id = a.id AND bs.voided_at IS NULL AND e.status = 'confirmed'
-    ORDER BY e.occurred_on DESC, e.confirmed_at DESC, bs.created_at DESC
+    SELECT bs.amount, bs.occurred_on
+    FROM finance.posted_balance_snapshots bs
+    WHERE bs.account_id = a.id
+    ORDER BY bs.occurred_on DESC, bs.confirmed_at DESC, bs.created_at DESC
     LIMIT 1
 ) l ON true
 WHERE a.status = 'active' AND a.type <> 'brokerage'

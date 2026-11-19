@@ -59,23 +59,22 @@ const (
 	maxDate     = "9999-12-31"
 )
 
-// periodSQL 是各分組方式對應的固定 SQL 運算式（e 為事件）。
+// periodSQL 是各分組方式對應的固定 SQL 運算式（x 為已入帳明細 view）。
 var periodSQL = map[string]string{
-	"month":     `to_char(e.occurred_on, 'YYYY-MM')`,
-	"year":      `to_char(e.occurred_on, 'YYYY')`,
+	"month":     `to_char(x.occurred_on, 'YYYY-MM')`,
+	"year":      `to_char(x.occurred_on, 'YYYY')`,
 	periodTotal: `'` + periodTotal + `'`,
 }
 
-// confirmedSQL 限定已確認、未作廢、在期間內的明細（x 為明細表別名，$1/$2 為期間）。
-const confirmedSQL = `x.voided_at IS NULL AND e.status = 'confirmed' AND e.occurred_on BETWEEN $1::date AND $2::date`
+// confirmedSQL 限定期間（x 為 finance.posted_* view，已確認、未作廢由 view 保證；$1/$2 為期間）。
+const confirmedSQL = `x.occurred_on BETWEEN $1::date AND $2::date`
 
 // 各資料來源的加總 SQL；%[1]s 為分組運算式、%[2]s 為 confirmedSQL。
 // 分類篩選：明細分類、其上層與篩選的分類都先 resolve，明細分類本身或其上層屬於篩選即計入。
 const incomeSQL = `
 WITH f AS (SELECT finance.resolve_category(id) AS id FROM unnest($3::uuid[]) id)
 SELECT %[1]s, sum(x.amount)
-FROM finance.income_lines x
-JOIN core.events e ON e.id = x.event_id
+FROM finance.posted_income_lines x
 JOIN finance.categories c ON c.id = finance.resolve_category(x.category_id)
 WHERE %[2]s
   AND (cardinality($3::uuid[]) = 0 OR EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = finance.resolve_category(c.parent_id)))
@@ -86,14 +85,13 @@ const expenseSQL = `
 WITH f AS (SELECT finance.resolve_category(id) AS id FROM unnest($3::uuid[]) id),
 ft AS (SELECT finance.resolve_category(id) AS id FROM unnest($4::uuid[]) id)
 SELECT %[1]s, sum(x.amount)
-FROM finance.expense_lines x
-JOIN core.events e ON e.id = x.event_id
+FROM finance.posted_expense_lines x
 JOIN finance.categories c ON c.id = finance.resolve_category(x.category_id)
 WHERE %[2]s
   AND (cardinality($3::uuid[]) = 0 OR EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = finance.resolve_category(c.parent_id)))
   AND (cardinality($4::uuid[]) = 0 OR EXISTS (
-        SELECT 1 FROM finance.expense_line_tags t
-        WHERE t.expense_line_id = x.id AND t.voided_at IS NULL
+        SELECT 1 FROM finance.posted_expense_line_tags t
+        WHERE t.expense_line_id = x.id
           AND finance.resolve_category(t.tag_id) IN (SELECT id FROM ft)))
   AND (cardinality($5::text[]) = 0 OR finance.effective_nature(x.category_id) = ANY($5::text[]))
 GROUP BY 1`
@@ -101,8 +99,7 @@ GROUP BY 1`
 // 轉入：取台幣那一邊的金額；兩邊都不是台幣則不計入。
 const transferInSQL = `
 SELECT %[1]s, sum(CASE WHEN ta.currency = 'TWD' THEN x.amount_to ELSE x.amount_from END)
-FROM finance.transfers x
-JOIN core.events e ON e.id = x.event_id
+FROM finance.posted_transfers x
 JOIN finance.accounts ta ON ta.id = x.to_account_id
 JOIN finance.accounts fa ON fa.id = x.from_account_id
 WHERE %[2]s
@@ -126,10 +123,10 @@ var unmappedSQL = fmt.Sprintf(`
 WITH f AS (SELECT finance.resolve_category(id) AS id FROM unnest($3::uuid[]) id),
 l AS (
     SELECT finance.resolve_category(x.category_id) AS rc, x.amount
-    FROM finance.income_lines x JOIN core.events e ON e.id = x.event_id WHERE %[1]s
+    FROM finance.posted_income_lines x WHERE %[1]s
     UNION ALL
     SELECT finance.resolve_category(x.category_id) AS rc, x.amount
-    FROM finance.expense_lines x JOIN core.events e ON e.id = x.event_id WHERE %[1]s
+    FROM finance.posted_expense_lines x WHERE %[1]s
 )
 SELECT c.id, c.kind, c.name, sum(l.amount)
 FROM l JOIN finance.categories c ON c.id = l.rc
