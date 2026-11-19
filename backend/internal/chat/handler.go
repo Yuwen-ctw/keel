@@ -1,0 +1,220 @@
+package chat
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/google/uuid"
+
+	"keel/internal/auth"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/httpx"
+)
+
+// Handler 提供對話與使用者指示的 HTTP 端點；訊息只能由代理程式端點新增。
+type Handler struct{ Svc *Service }
+
+func uidOf(r *http.Request) (uuid.UUID, error) {
+	p, ok := auth.FromContext(r.Context())
+	if !ok {
+		return uuid.Nil, apperr.Unauthorized()
+	}
+	return p.UserID, nil
+}
+
+func idOf(r *http.Request) (uuid.UUID, error) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		return uuid.Nil, apperr.Invalid("id", "ID 格式不正確")
+	}
+	return id, nil
+}
+
+func queryInt(r *http.Request, key string) (int, error) {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, apperr.Invalid(key, "數值格式不正確")
+	}
+	return n, nil
+}
+
+func (h *Handler) ListConversations(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	list, err := h.Svc.ListConversations(r.Context(), u, r.URL.Query().Get("include_archived") == "true")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, list)
+}
+
+func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	c, err := h.Svc.CreateConversation(r.Context(), u)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, c)
+}
+
+func (h *Handler) GetConversation(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := idOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	c, err := h.Svc.GetConversation(r.Context(), u, id)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, c)
+}
+
+func (h *Handler) PatchConversation(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := idOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var body struct {
+		Title    *string `json:"title"`
+		Archived *bool   `json:"archived"`
+	}
+	if err := httpx.DecodeJSON(r, &body); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	c, err := h.Svc.UpdateConversation(r.Context(), u, id, body.Title, body.Archived)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, c)
+}
+
+func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := idOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	before, err := queryInt(r, "before")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	limit, err := queryInt(r, "limit")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	list, err := h.Svc.ListMessages(r.Context(), u, id, int64(before), limit)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, list)
+}
+
+func (h *Handler) ListInstructions(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	list, err := h.Svc.ListInstructions(r.Context(), u, r.URL.Query().Get("include_archived") == "true")
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, list)
+}
+
+func (h *Handler) CreateInstruction(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := httpx.DecodeJSON(r, &body); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	in, err := h.Svc.CreateInstruction(r.Context(), u, body.Text)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, in)
+}
+
+func (h *Handler) PatchInstruction(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := idOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var body struct {
+		Text   *string `json:"text"`
+		Status *string `json:"status"`
+	}
+	if err := httpx.DecodeJSON(r, &body); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	in, err := h.Svc.UpdateInstruction(r.Context(), u, id, body.Text, body.Status)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, in)
+}
+
+// Register 掛上所有對話與指示路由。
+func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
+	authed("GET /v1/conversations", http.HandlerFunc(h.ListConversations))
+	authed("POST /v1/conversations", http.HandlerFunc(h.CreateConversation))
+	authed("GET /v1/conversations/{id}", http.HandlerFunc(h.GetConversation))
+	authed("PATCH /v1/conversations/{id}", http.HandlerFunc(h.PatchConversation))
+	authed("GET /v1/conversations/{id}/messages", http.HandlerFunc(h.ListMessages))
+	authed("GET /v1/instructions", http.HandlerFunc(h.ListInstructions))
+	authed("POST /v1/instructions", http.HandlerFunc(h.CreateInstruction))
+	authed("PATCH /v1/instructions/{id}", http.HandlerFunc(h.PatchInstruction))
+}

@@ -1,0 +1,113 @@
+// Package chat 管理對話、訊息與使用者自訂分析指示。
+package chat
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+type Conversation struct {
+	ID           uuid.UUID `json:"id"`
+	Title        string    `json:"title"`
+	Summary      string    `json:"summary"`
+	Archived     bool      `json:"archived"`
+	CreatedAt    time.Time `json:"created_at"`
+	LastActiveAt time.Time `json:"last_active_at"`
+}
+
+type Service struct{ Pool *pgxpool.Pool }
+
+const convCols = `id, title, summary, archived, created_at, last_active_at`
+
+func scanConv(row pgx.Row) (Conversation, error) {
+	var c Conversation
+	err := row.Scan(&c.ID, &c.Title, &c.Summary, &c.Archived, &c.CreatedAt, &c.LastActiveAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return c, apperr.NotFound("找不到對話")
+	}
+	return c, err
+}
+
+func (s *Service) CreateConversation(ctx context.Context, uid uuid.UUID) (Conversation, error) {
+	var out Conversation
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		out, err = scanConv(tx.QueryRow(ctx,
+			`INSERT INTO chat.conversations (user_id) VALUES ($1) RETURNING `+convCols, uid))
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) ListConversations(ctx context.Context, uid uuid.UUID, includeArchived bool) ([]Conversation, error) {
+	out := []Conversation{}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx,
+			`SELECT `+convCols+` FROM chat.conversations WHERE ($1 OR NOT archived) ORDER BY last_active_at DESC, id DESC`, includeArchived)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			c, err := scanConv(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, c)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *Service) GetConversation(ctx context.Context, uid, id uuid.UUID) (Conversation, error) {
+	var out Conversation
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		out, err = scanConv(tx.QueryRow(ctx, `SELECT `+convCols+` FROM chat.conversations WHERE id = $1`, id))
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, title *string, archived *bool) (Conversation, error) {
+	var out Conversation
+	if title != nil {
+		t := strings.TrimSpace(*title)
+		if utf8.RuneCountInString(t) > 60 {
+			return out, apperr.Invalid("title", "標題長度不得超過 60 字")
+		}
+		title = &t
+	}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		out, err = scanConv(tx.QueryRow(ctx,
+			`UPDATE chat.conversations SET title = coalesce($2, title), archived = coalesce($3, archived)
+			 WHERE id = $1 RETURNING `+convCols, id, title, archived))
+		return err
+	})
+	return out, err
+}
+
+func (s *Service) SetSummary(ctx context.Context, uid, id uuid.UUID, summary string) error {
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE chat.conversations SET summary = $2 WHERE id = $1`, id, summary)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return apperr.NotFound("找不到對話")
+		}
+		return nil
+	})
+}

@@ -1,0 +1,119 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+type Message struct {
+	ID             uuid.UUID   `json:"id"`
+	ConversationID uuid.UUID   `json:"conversation_id"`
+	Seq            int64       `json:"seq"`
+	Role           string      `json:"role"`
+	Content        string      `json:"content"`
+	AttachmentIDs  []uuid.UUID `json:"attachment_ids"`
+	EventIDs       []uuid.UUID `json:"event_ids"`
+	CreatedAt      time.Time   `json:"created_at"`
+}
+
+const msgCols = `id, conversation_id, seq, role, content, attachment_ids, event_ids, created_at`
+
+func scanMsg(row pgx.Row) (Message, error) {
+	var m Message
+	err := row.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.Role, &m.Content, &m.AttachmentIDs, &m.EventIDs, &m.CreatedAt)
+	if m.AttachmentIDs == nil {
+		m.AttachmentIDs = []uuid.UUID{}
+	}
+	if m.EventIDs == nil {
+		m.EventIDs = []uuid.UUID{}
+	}
+	return m, err
+}
+
+// AppendMessage 在呼叫端的交易中新增訊息：先鎖對話列，seq 為目前最大值 + 1，並更新 last_active_at。
+func AppendMessage(ctx context.Context, tx pgx.Tx, uid, convID uuid.UUID, role, content string, attachmentIDs, eventIDs []uuid.UUID) (Message, error) {
+	var m Message
+	if role != "user" && role != "assistant" {
+		return m, apperr.Invalid("role", "角色不正確")
+	}
+	if attachmentIDs == nil {
+		attachmentIDs = []uuid.UUID{}
+	}
+	if eventIDs == nil {
+		eventIDs = []uuid.UUID{}
+	}
+	var locked uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM chat.conversations WHERE id = $1 FOR UPDATE`, convID).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return m, apperr.NotFound("找不到對話")
+	}
+	if err != nil {
+		return m, err
+	}
+	m, err = scanMsg(tx.QueryRow(ctx,
+		`INSERT INTO chat.messages (user_id, conversation_id, seq, role, content, attachment_ids, event_ids)
+		 VALUES ($1, $2, (SELECT coalesce(max(seq), 0) + 1 FROM chat.messages WHERE conversation_id = $2), $3, $4, $5, $6)
+		 RETURNING `+msgCols, uid, convID, role, content, attachmentIDs, eventIDs))
+	if err != nil {
+		return m, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE chat.conversations SET last_active_at = now() WHERE id = $1`, convID)
+	return m, err
+}
+
+func queryMsgs(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]Message, error) {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		m, err := scanMsg(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ListMessages 依 seq 由新到舊；beforeSeq > 0 時只取 seq 小於它的訊息；limit 預設 50、上限 200。
+func (s *Service) ListMessages(ctx context.Context, uid, convID uuid.UUID, beforeSeq int64, limit int) ([]Message, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	var out []Message
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var one int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM chat.conversations WHERE id = $1`, convID).Scan(&one); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return apperr.NotFound("找不到對話")
+			}
+			return err
+		}
+		var err error
+		out, err = queryMsgs(ctx, tx,
+			`SELECT `+msgCols+` FROM chat.messages WHERE conversation_id = $1 AND ($2 <= 0 OR seq < $2)
+			 ORDER BY seq DESC LIMIT $3`, convID, beforeSeq, limit)
+		return err
+	})
+	return out, err
+}
+
+// RecentMessages 回傳最近 n 則，依 seq 由舊到新。
+func RecentMessages(ctx context.Context, tx pgx.Tx, convID uuid.UUID, n int) ([]Message, error) {
+	return queryMsgs(ctx, tx,
+		`SELECT `+msgCols+` FROM (SELECT `+msgCols+` FROM chat.messages WHERE conversation_id = $1 ORDER BY seq DESC LIMIT $2) r ORDER BY seq`,
+		convID, n)
+}

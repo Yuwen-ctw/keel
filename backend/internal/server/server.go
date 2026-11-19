@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/auth"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
 	"keel/internal/finance"
@@ -59,6 +60,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier) http.Handler {
 	}))
 	(&categories.Handler{Svc: &categories.Service{Pool: pool}}).Register(r.Authed)
 	(&accounts.Handler{Svc: &accounts.Service{Pool: pool}}).Register(r.Authed)
+	(&chat.Handler{Svc: &chat.Service{Pool: pool}}).Register(r.Authed)
 	(&investments.Handler{Svc: &investments.Service{Pool: pool}}).Register(r.Authed)
 	(&budgetrules.Handler{Svc: &budgetrules.Service{Pool: pool}}).Register(r.Authed)
 	evSvc := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
