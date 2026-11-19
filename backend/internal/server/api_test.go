@@ -1,0 +1,226 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/auth"
+	"keel/internal/chat"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+	"keel/internal/server"
+)
+
+type api struct {
+	t    *testing.T
+	h    http.Handler
+	pool *pgxpool.Pool
+}
+
+func newAPI(t *testing.T) *api {
+	t.Helper()
+	pool := testdb.New(t)
+	return &api{t: t, h: server.New(pool, auth.DevVerifier{}), pool: pool}
+}
+
+func (a *api) do(user, method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer dev:"+user)
+	rec := httptest.NewRecorder()
+	a.h.ServeHTTP(rec, req)
+	return rec
+}
+
+// create 以 HTTP 建立資源並回傳 id。
+func (a *api) create(user, path, body string) string {
+	a.t.Helper()
+	rec := a.do(user, "POST", path, body)
+	testdb.Require(a.t, rec.Code == http.StatusCreated, "POST %s = %d %s", path, rec.Code, rec.Body)
+	var v struct{ ID string }
+	testdb.Require(a.t, json.Unmarshal(rec.Body.Bytes(), &v) == nil && v.ID != "", "no id in %s", rec.Body)
+	return v.ID
+}
+
+func (a *api) draft(user, catID, amount, occurredOn string) string {
+	a.t.Helper()
+	return a.create(user, "/v1/events", fmt.Sprintf(
+		`{"kind":"general","occurred_on":"%s","payload":{"finance":{"expenses":[{"amount":"%s","category_id":"%s"}]}}}`, occurredOn, amount, catID))
+}
+
+func TestGetByID_OtherUserNotFound(t *testing.T) {
+	a := newAPI(t)
+	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)
+	bud := a.create("alice", "/v1/categories", `{"kind":"budget","name":"儲蓄"}`)
+	cases := []struct{ name, path, id string }{
+		{"accounts", "/v1/accounts", a.create("alice", "/v1/accounts", `{"name":"甲","type":"cash","currency":"TWD"}`)},
+		{"categories", "/v1/categories", exp},
+		{"budget-rules", "/v1/budget-rules", a.create("alice", "/v1/budget-rules",
+			fmt.Sprintf(`{"expense_category_id":"%s","budget_id":"%s","effective_from":"2026-01-01"}`, exp, bud))},
+		{"instruments", "/v1/instruments", a.create("alice", "/v1/instruments", `{"symbol":"vt","market":"US","currency":"USD","asset_class":"equity"}`)},
+		{"metrics", "/v1/metrics", a.create("alice", "/v1/metrics",
+			`{"kind":"ratio","name":"收入比","numerator":[{"sign":1,"source":"income"}],"denominator":[{"sign":1,"source":"income"}]}`)},
+		{"recurring", "/v1/recurring", a.create("alice", "/v1/recurring", fmt.Sprintf(
+			`{"name":"房租","event_kind":"general","every_months":1,"day_of_month":5,"next_on":"2026-11-05","payload":{"finance":{"expenses":[{"amount":"11000","category_id":"%s"}]}}}`, exp))},
+		{"instructions", "/v1/instructions", a.create("alice", "/v1/instructions", `{"text":"回答要簡短"}`)},
+		{"conversations", "/v1/conversations", a.create("alice", "/v1/conversations", ``)},
+		{"events", "/v1/events", a.draft("alice", exp, "100", "2026-11-01")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := c.path + "/" + c.id
+			rec := a.do("alice", "GET", p, "")
+			testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), c.id), "alice %s = %d %s", p, rec.Code, rec.Body)
+			rec = a.do("bob", "GET", p, "")
+			testdb.Require(t, rec.Code == http.StatusNotFound && strings.Contains(rec.Body.String(), `"not_found"`), "bob %s = %d %s", p, rec.Code, rec.Body)
+			rec = a.do("alice", "GET", c.path+"/11111111-1111-1111-1111-111111111111", "")
+			testdb.Require(t, rec.Code == http.StatusNotFound, "missing = %d %s", rec.Code, rec.Body)
+			rec = a.do("alice", "GET", c.path+"/not-a-uuid", "")
+			testdb.Require(t, rec.Code == http.StatusBadRequest, "bad id = %d %s", rec.Code, rec.Body)
+		})
+	}
+}
+
+func TestLists_ReturnItemsObject(t *testing.T) {
+	a := newAPI(t)
+	conv := a.create("alice", "/v1/conversations", ``)
+	paths := []string{
+		"/v1/accounts", "/v1/categories?kind=expense", "/v1/budget-rules", "/v1/instruments", "/v1/metrics",
+		"/v1/recurring", "/v1/conversations", "/v1/conversations/" + conv + "/messages", "/v1/instructions", "/v1/events",
+	}
+	for _, p := range paths {
+		rec := a.do("alice", "GET", p, "")
+		testdb.Require(t, rec.Code == http.StatusOK, "%s = %d %s", p, rec.Code, rec.Body)
+		var body map[string]json.RawMessage
+		testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &body) == nil, "%s not object: %s", p, rec.Body)
+		items := strings.TrimSpace(string(body["items"]))
+		testdb.Require(t, strings.HasPrefix(items, "["), "%s items = %q", p, items)
+		_, hasNext := body["next"]
+		testdb.Require(t, !hasNext, "%s unexpected next: %s", p, rec.Body)
+	}
+}
+
+func TestEventsList_Pagination(t *testing.T) {
+	a := newAPI(t)
+	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)
+	want := map[string]bool{}
+	for i := 0; i < 25; i++ {
+		want[a.draft("alice", exp, "10", "2026-11-01")] = true
+	}
+	seen := map[string]bool{}
+	var pages []int
+	path := "/v1/events?limit=10"
+	var last time.Time
+	for {
+		rec := a.do("alice", "GET", path, "")
+		testdb.Require(t, rec.Code == http.StatusOK, "page = %d %s", rec.Code, rec.Body)
+		var body struct {
+			Items []struct {
+				ID        string    `json:"id"`
+				CreatedAt time.Time `json:"created_at"`
+			} `json:"items"`
+			Next string `json:"next"`
+		}
+		testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &body) == nil, "decode %s", rec.Body)
+		pages = append(pages, len(body.Items))
+		for _, it := range body.Items {
+			testdb.Require(t, !seen[it.ID], "duplicate %s", it.ID)
+			testdb.Require(t, last.IsZero() || !it.CreatedAt.After(last), "not descending")
+			last = it.CreatedAt
+			seen[it.ID] = true
+		}
+		if body.Next == "" {
+			break
+		}
+		testdb.Require(t, len(pages) < 5, "too many pages")
+		path = "/v1/events?limit=10&before=" + body.Next
+	}
+	testdb.Require(t, fmt.Sprint(pages) == "[10 10 5]", "pages = %v", pages)
+	testdb.Require(t, len(seen) == 25, "seen %d", len(seen))
+	for id := range want {
+		testdb.Require(t, seen[id], "missing %s", id)
+	}
+	rec := a.do("alice", "GET", "/v1/events?limit=10&before=garbage", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"before"`), "bad cursor = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/events?limit=10&before=2026-01-01T00:00:00Z,not-a-uuid", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad cursor id = %d %s", rec.Code, rec.Body)
+}
+
+func TestMessagesList_EmptyHasNoNext(t *testing.T) {
+	a := newAPI(t)
+	conv := a.create("alice", "/v1/conversations", ``)
+	rec := a.do("alice", "GET", "/v1/conversations/"+conv+"/messages", "")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"items":[]`) && !strings.Contains(rec.Body.String(), `"next"`), "empty = %d %s", rec.Code, rec.Body)
+}
+
+func TestEventsSummary_DraftExpenseTotal(t *testing.T) {
+	a := newAPI(t)
+	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)
+	a.draft("alice", exp, "350", "2026-11-01")
+	a.draft("alice", exp, "-100", "2026-11-02")
+	discarded := a.draft("alice", exp, "999", "2026-11-03")
+	testdb.Require(t, a.do("alice", "POST", "/v1/events/"+discarded+"/discard", "").Code == http.StatusNoContent, "discard")
+	confirmed := a.draft("alice", exp, "777", "2026-11-04")
+	testdb.Require(t, a.do("alice", "POST", "/v1/events/"+confirmed+"/confirm", "").Code == http.StatusOK, "confirm")
+
+	rec := a.do("alice", "GET", "/v1/events/summary?status=draft", "")
+	testdb.Require(t, rec.Code == http.StatusOK, "summary = %d %s", rec.Code, rec.Body)
+	var got struct {
+		Count        int    `json:"count"`
+		ExpenseTotal string `json:"expense_total"`
+	}
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &got) == nil && got.Count == 2 && got.ExpenseTotal == "250", "summary = %s", rec.Body)
+
+	rec = a.do("bob", "GET", "/v1/events/summary?status=draft", "")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"count":0`) && strings.Contains(rec.Body.String(), `"expense_total":"0"`), "bob = %d %s", rec.Code, rec.Body)
+
+	for _, q := range []string{"", "?status=confirmed", "?status=bogus"} {
+		rec = a.do("alice", "GET", "/v1/events/summary"+q, "")
+		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"status"`), "summary%s = %d %s", q, rec.Code, rec.Body)
+	}
+}
+
+func TestMessagesList_NextIsOldestSeqWhenFull(t *testing.T) {
+	a := newAPI(t)
+	var uid uuid.UUID
+	testdb.Require(t, a.pool.QueryRow(context.Background(), `SELECT core.ensure_user($1)`, "alice").Scan(&uid) == nil, "ensure_user")
+	conv := a.create("alice", "/v1/conversations", ``)
+	convID := uuid.MustParse(conv)
+	err := db.WithUserTx(context.Background(), a.pool, uid, func(tx pgx.Tx) error {
+		for i := 0; i < 5; i++ {
+			if _, err := chat.AppendMessage(context.Background(), tx, uid, convID, "user", fmt.Sprintf("m%d", i), nil, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	testdb.Require(t, err == nil, "append: %v", err)
+
+	type page struct {
+		Items []struct {
+			Seq int64 `json:"seq"`
+		} `json:"items"`
+		Next string `json:"next"`
+	}
+	get := func(q string) page {
+		rec := a.do("alice", "GET", "/v1/conversations/"+conv+"/messages"+q, "")
+		var p page
+		testdb.Require(t, rec.Code == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &p) == nil, "messages%s = %d %s", q, rec.Code, rec.Body)
+		return p
+	}
+	p := get("?limit=2")
+	testdb.Require(t, len(p.Items) == 2 && p.Items[0].Seq == 5 && p.Items[1].Seq == 4 && p.Next == "4", "page1 %+v", p)
+	p = get("?limit=2&before=" + p.Next)
+	testdb.Require(t, len(p.Items) == 2 && p.Items[0].Seq == 3 && p.Next == "2", "page2 %+v", p)
+	p = get("?limit=2&before=" + p.Next)
+	testdb.Require(t, len(p.Items) == 1 && p.Items[0].Seq == 1 && p.Next == "", "page3 %+v", p)
+}

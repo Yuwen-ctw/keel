@@ -137,6 +137,20 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Account, error) {
 	return out, err
 }
 
+// Get 依 ID 取得帳戶；不存在或屬於其他使用者回 not_found。
+func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Account, error) {
+	var out Account
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		a, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM finance.accounts WHERE id=$1`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.NotFound("找不到此帳戶")
+		}
+		out = a
+		return err
+	})
+	return out, err
+}
+
 // Update 只能修改名稱、機構與狀態；類型與幣別建立後不可變更。
 func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, name, institution *string, status *string) (Account, error) {
 	var out Account

@@ -96,6 +96,17 @@ func listInstructions(ctx context.Context, tx pgx.Tx, includeArchived bool) ([]I
 	return out, rows.Err()
 }
 
+// GetInstruction 依 ID 取得指示；不存在或屬於其他使用者回 not_found。
+func (s *Service) GetInstruction(ctx context.Context, uid, id uuid.UUID) (Instruction, error) {
+	var out Instruction
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		out, err = scanInst(tx.QueryRow(ctx, `SELECT `+instCols+` FROM chat.user_instructions WHERE id = $1`, id))
+		return err
+	})
+	return out, err
+}
+
 func (s *Service) UpdateInstruction(ctx context.Context, uid, id uuid.UUID, text, status *string) (Instruction, error) {
 	var out Instruction
 	if text != nil {

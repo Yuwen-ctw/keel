@@ -168,3 +168,15 @@ GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```
 
 未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。
+
+## API 慣例
+
+- **列表格式**：所有列表端點回傳物件 `{"items": [...]}`，沒有資料時 `items` 為 `[]`；有分頁的端點另帶 `"next": "<游標>"`，沒有下一頁時省略 `next`。報表端點本來就回傳物件，維持原狀。
+- **依 ID 查詢**：`GET /v1/{資源}/{id}` 回傳單筆；不存在或屬於其他使用者一律回 `not_found`。
+- **分頁**：
+  - `GET /v1/events?status=&kind=&limit=&before=`：依建立時間由新到舊；`before` 與 `next` 格式為 `<RFC 3339 時間>,<事件 id>`，把上一頁的 `next` 原樣帶入 `before` 即取得下一頁。`limit` 預設 50、上限 200。
+  - `GET /v1/conversations/{id}/messages?before=&limit=`：依 seq 由新到舊；`before` 為 seq，`next` 為該頁最舊一筆的 seq。
+  - 整頁剛好取滿時 `next` 仍會出現，下一頁可能是空的（`items` 為 `[]` 且沒有 `next`）。
+- **草稿摘要**：`GET /v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_total": "250"}`，`expense_total` 為草稿中未作廢支出明細的有號合計（退款為負）；目前只支援 `status=draft`，其他值回 `invalid`。
+- **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`internal`，對應 HTTP 400、404、409、401、500。
+- **日期與金額都是字串**：日期為 `YYYY-MM-DD`，時間為 RFC 3339；金額與數量一律以十進位字串輸出（例如 `"250"`、`"1234.5"`），不使用 JSON 數字。

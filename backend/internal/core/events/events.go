@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -57,6 +58,48 @@ type CreateInput struct {
 type ListFilter struct {
 	Status, Kind string
 	Limit        int
+	// Before 為上一頁最後一筆的游標（見 Cursor）；nil 代表從最新開始。
+	Before *Cursor
+}
+
+// Cursor 標示 created_at 由新到舊排序中的位置；下一頁取排在它之後的事件。
+type Cursor struct {
+	CreatedAt time.Time
+	ID        uuid.UUID
+}
+
+// String 輸出 <RFC3339Nano>,<uuid>。
+func (c Cursor) String() string {
+	return c.CreatedAt.UTC().Format(time.RFC3339Nano) + "," + c.ID.String()
+}
+
+// ParseCursor 解析 String 輸出的游標；格式不正確回 invalid（field=before）。
+func ParseCursor(s string) (*Cursor, error) {
+	ts, id, ok := strings.Cut(s, ",")
+	bad := apperr.Invalid("before", "before 游標格式不正確")
+	if !ok {
+		return nil, bad
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return nil, bad
+	}
+	u, err := uuid.Parse(id)
+	if err != nil {
+		return nil, bad
+	}
+	return &Cursor{CreatedAt: t, ID: u}, nil
+}
+
+// DraftSummarizer 是 Module 的選用介面：回報該使用者所有草稿事件的支出合計（含退款的有號合計）。
+type DraftSummarizer interface {
+	DraftExpenseTotal(ctx context.Context, tx pgx.Tx) (decimal.Decimal, error)
+}
+
+// DraftSummary 是尚未入帳的草稿摘要。
+type DraftSummary struct {
+	Count        int             `json:"count"`
+	ExpenseTotal decimal.Decimal `json:"expense_total"`
 }
 
 type Service struct {
@@ -357,18 +400,18 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, f ListFilter) ([]Even
 	if f.Kind != "" && !validKinds[f.Kind] {
 		return nil, apperr.Invalid("kind", "事件類型不正確")
 	}
-	limit := f.Limit
-	if limit <= 0 {
-		limit = defaultLimit
-	}
-	if limit > maxLimit {
-		limit = maxLimit
+	limit := EffectiveLimit(f.Limit)
+	var before *time.Time
+	var beforeID *uuid.UUID
+	if f.Before != nil {
+		before, beforeID = &f.Before.CreatedAt, &f.Before.ID
 	}
 	out := []Event{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM core.events
 			WHERE ($1 = '' OR status = $1) AND ($2 = '' OR kind = $2)
-			ORDER BY created_at DESC, id DESC LIMIT $3`, f.Status, f.Kind, limit)
+			  AND ($4::timestamptz IS NULL OR (created_at, id) < ($4::timestamptz, $5::uuid))
+			ORDER BY created_at DESC, id DESC LIMIT $3`, f.Status, f.Kind, limit, before, beforeID)
 		if err != nil {
 			return err
 		}
@@ -381,6 +424,35 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, f ListFilter) ([]Even
 			out = append(out, e)
 		}
 		return rows.Err()
+	})
+	return out, err
+}
+
+// EffectiveLimit 套用事件列表的預設（50）與上限（200）。
+func EffectiveLimit(limit int) int {
+	if limit <= 0 {
+		return defaultLimit
+	}
+	return min(limit, maxLimit)
+}
+
+// DraftSummary 回傳該使用者草稿事件的筆數，與各模組回報的草稿支出合計。
+func (s *Service) DraftSummary(ctx context.Context, uid uuid.UUID) (DraftSummary, error) {
+	out := DraftSummary{ExpenseTotal: decimal.Zero}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM core.events WHERE status = 'draft'`).Scan(&out.Count); err != nil {
+			return err
+		}
+		for _, m := range s.Modules {
+			if ds, ok := m.(DraftSummarizer); ok {
+				t, err := ds.DraftExpenseTotal(ctx, tx)
+				if err != nil {
+					return err
+				}
+				out.ExpenseTotal = out.ExpenseTotal.Add(t)
+			}
+		}
+		return nil
 	})
 	return out, err
 }

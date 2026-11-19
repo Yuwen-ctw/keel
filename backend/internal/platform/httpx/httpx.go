@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"reflect"
 	"time"
 
 	"keel/internal/platform/apperr"
@@ -91,3 +92,16 @@ func (s *statusWriter) Flush() {
 
 // Unwrap 讓 http.ResponseController 找到底層的 ResponseWriter。
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+type listBody struct {
+	Items any    `json:"items"`
+	Next  string `json:"next,omitempty"`
+}
+
+// WriteList 以 {"items": [...]} 回應列表；items 為 nil（含 nil 切片）時輸出 []，next 為空時省略。
+func WriteList(w http.ResponseWriter, items any, next string) {
+	if v := reflect.ValueOf(items); items == nil || (v.Kind() == reflect.Slice && v.IsNil()) {
+		items = []any{}
+	}
+	WriteJSON(w, http.StatusOK, listBody{Items: items, Next: next})
+}

@@ -21,7 +21,10 @@ const ModuleName = "finance"
 // Module 把財務明細掛進事件生命週期。
 type Module struct{}
 
-var _ events.Module = Module{}
+var (
+	_ events.Module          = Module{}
+	_ events.DraftSummarizer = Module{}
+)
 
 func (Module) Name() string { return ModuleName }
 
@@ -50,6 +53,15 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 		return nil, err
 	}
 	return json.Marshal(l)
+}
+
+// DraftExpenseTotal 回傳所有草稿事件中未作廢支出明細的有號合計（退款為負）。
+func (Module) DraftExpenseTotal(ctx context.Context, tx pgx.Tx) (decimal.Decimal, error) {
+	var total decimal.Decimal
+	err := tx.QueryRow(ctx, `SELECT coalesce(sum(l.amount), 0) FROM finance.expense_lines l
+		JOIN core.events e ON e.id = l.event_id
+		WHERE e.status = 'draft' AND l.voided_at IS NULL`).Scan(&total)
+	return total, err
 }
 
 // Validate 在確認前重新驗證明細（分類可能已在草稿建立後封存），並核對加總：

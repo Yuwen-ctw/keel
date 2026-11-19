@@ -100,6 +100,20 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Rule, error) {
 	return out, err
 }
 
+// Get 依 ID 取得規則；不存在或屬於其他使用者回 not_found。
+func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Rule, error) {
+	var out Rule
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		r, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM finance.budget_rules WHERE id=$1`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.NotFound("找不到此預算規則")
+		}
+		out = r
+		return err
+	})
+	return out, err
+}
+
 // lookupSQL 找出解析後分類等於 $1、在 $2 當天已生效的最新規則。
 // 規則上的分類也經過 resolve_category，因此合併前後設定的規則都能對應；
 // 同一天有多筆時，直接設在該分類上的規則優先，其次是較新建立的。
