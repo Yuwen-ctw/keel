@@ -71,6 +71,8 @@ GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA core TO ledger_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA core GRANT SELECT, INSERT, UPDATE ON TABLES TO ledger_app;
 -- users 不是使用者資料表，只能經由 core.ensure_user 存取。
 REVOKE ALL ON core.users FROM ledger_app;
+-- 稽核紀錄不可修改。
+REVOKE UPDATE ON core.record_changes FROM ledger_app;
 
 -- +goose Down
 DROP TABLE core.record_changes;
