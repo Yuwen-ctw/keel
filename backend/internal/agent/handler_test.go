@@ -1,0 +1,174 @@
+package agent_test
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"keel/internal/agent"
+	"keel/internal/agent/agenttest"
+	"keel/internal/auth"
+	"keel/internal/chat"
+	"keel/internal/platform/testdb"
+	"keel/internal/server"
+)
+
+type sseEvent struct {
+	Name string
+	Data map[string]any
+}
+
+func (f *fixture) handler() http.Handler {
+	r := server.NewRouter(f.pool, auth.DevVerifier{})
+	(&chat.Handler{Svc: f.svc.Chat}).Register(r.Authed)
+	(&agent.Handler{Svc: f.svc}).Register(r.Authed)
+	r.Authed("GET /v1/ping", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		p, _ := auth.FromContext(req.Context())
+		_ = json.NewEncoder(w).Encode(map[string]string{"user_id": p.UserID.String()})
+	}))
+	return r.Handler()
+}
+
+func post(h http.Handler, convID any, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/v1/conversations/"+toString(convID)+"/messages", strings.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func toString(v any) string {
+	if s, ok := v.(interface{ String() string }); ok {
+		return s.String()
+	}
+	return v.(string)
+}
+
+func parseSSE(t *testing.T, body string) []sseEvent {
+	t.Helper()
+	var out []sseEvent
+	sc := bufio.NewScanner(strings.NewReader(body))
+	var cur sseEvent
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case strings.HasPrefix(line, "event: "):
+			cur = sseEvent{Name: strings.TrimPrefix(line, "event: ")}
+		case strings.HasPrefix(line, "data: "):
+			testdb.Require(t, json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &cur.Data) == nil, "bad data line %q", line)
+		case line == "":
+			if cur.Name != "" {
+				out = append(out, cur)
+				cur = sseEvent{}
+			}
+		}
+	}
+	return out
+}
+
+// devFixture 建立 fixture 與 handler；請求用 dev:alice 登入，對話由 createConv 在 handler 上建立。
+func devFixture(t *testing.T, steps ...agenttest.Step) (*fixture, http.Handler) {
+	f := setup(t, steps...)
+	return f, f.handler()
+}
+
+func TestSSE_StreamsUserDeltaDone(t *testing.T) {
+	_, h := devFixture(t, agenttest.Step{Text: "已建立草稿，請確認"})
+	conv := createConv(t, h)
+	rec := post(h, conv, "dev:alice", `{"text":"午餐"}`)
+	testdb.Require(t, rec.Code == 200, "status %d %s", rec.Code, rec.Body)
+	testdb.Require(t, rec.Header().Get("Content-Type") == "text/event-stream", "content-type %q", rec.Header().Get("Content-Type"))
+	testdb.Require(t, rec.Header().Get("Cache-Control") == "no-cache" && rec.Header().Get("X-Accel-Buffering") == "no", "headers %v", rec.Header())
+	testdb.Require(t, rec.Flushed, "沒有 flush")
+	evs := parseSSE(t, rec.Body.String())
+	testdb.Require(t, len(evs) >= 3, "events %v", evs)
+	testdb.Require(t, evs[0].Name == "user", "first %s", evs[0].Name)
+	um := evs[0].Data["message"].(map[string]any)
+	testdb.Require(t, um["role"] == "user" && um["content"] == "午餐", "user message %v", um)
+	var text strings.Builder
+	for _, e := range evs[1 : len(evs)-1] {
+		testdb.Require(t, e.Name == "delta", "middle event %s", e.Name)
+		text.WriteString(e.Data["text"].(string))
+	}
+	last := evs[len(evs)-1]
+	testdb.Require(t, last.Name == "done", "last %s", last.Name)
+	am := last.Data["message"].(map[string]any)
+	testdb.Require(t, am["role"] == "assistant" && am["content"] == text.String() && text.String() == "已建立草稿，請確認", "assistant %v text %q", am, text.String())
+	_, ok := last.Data["event_ids"].([]any)
+	testdb.Require(t, ok, "event_ids %v", last.Data["event_ids"])
+}
+
+func TestSSE_ModelErrorEmitsErrorEvent(t *testing.T) {
+	f, h := devFixture(t, agenttest.Step{Err: errors.New("secret upstream boom")})
+	conv := createConv(t, h)
+	rec := post(h, conv, "dev:alice", `{"text":"午餐"}`)
+	testdb.Require(t, rec.Code == 200, "status %d", rec.Code)
+	evs := parseSSE(t, rec.Body.String())
+	testdb.Require(t, len(evs) == 2 && evs[0].Name == "user" && evs[1].Name == "error", "events %v", evs)
+	e := evs[1].Data["error"].(map[string]any)
+	testdb.Require(t, e["code"] == "internal" && e["message"] == "AI 服務暫時無法回應，請稍後再試", "error %v", e)
+	testdb.Require(t, !strings.Contains(rec.Body.String(), "secret"), "洩漏內部錯誤: %s", rec.Body)
+	id, _ := uuid.Parse(conv)
+	ms, err := f.svc.Chat.ListMessages(f.ctx, userID(t, f, h), id, 0, 50)
+	testdb.Require(t, err == nil && len(ms) == 1 && ms[0].Role == "user", "messages %v %v", ms, err)
+}
+
+func TestSSE_ValidationErrorIsPlainJSON(t *testing.T) {
+	_, h := devFixture(t, agenttest.Step{Text: "x"})
+	rec := post(h, uuid.New(), "dev:alice", `{"text":"hi"}`)
+	testdb.Require(t, rec.Code == 404, "status %d %s", rec.Code, rec.Body)
+	testdb.Require(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"), "content-type %q", rec.Header().Get("Content-Type"))
+	testdb.Require(t, strings.Contains(rec.Body.String(), `"not_found"`), "body %s", rec.Body)
+	conv := createConv(t, h)
+	rec = post(h, conv, "dev:alice", `{"text":"  "}`)
+	testdb.Require(t, rec.Code == 400 && strings.Contains(rec.Body.String(), `"invalid"`), "empty text %d %s", rec.Code, rec.Body)
+}
+
+func TestSSE_ModelNotConfigured(t *testing.T) {
+	f, _ := devFixture(t)
+	f.svc.Model = nil
+	h := f.handler()
+	conv := createConv(t, h)
+	rec := post(h, conv, "dev:alice", `{"text":"hi"}`)
+	testdb.Require(t, rec.Code == 500 && strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"), "status %d %s", rec.Code, rec.Body)
+	testdb.Require(t, strings.Contains(rec.Body.String(), `"internal"`) && strings.Contains(rec.Body.String(), "AI 服務未設定"), "body %s", rec.Body)
+}
+
+func TestSSE_RequiresAuth(t *testing.T) {
+	_, h := devFixture(t)
+	rec := post(h, uuid.New(), "", `{"text":"hi"}`)
+	testdb.Require(t, rec.Code == 401, "status %d", rec.Code)
+}
+
+func createConv(t *testing.T, h http.Handler) string {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/v1/conversations", nil)
+	req.Header.Set("Authorization", "Bearer dev:alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var c struct{ ID string }
+	testdb.Require(t, rec.Code == 201 && json.Unmarshal(rec.Body.Bytes(), &c) == nil, "create conv %d %s", rec.Code, rec.Body)
+	return c.ID
+}
+
+func userID(t *testing.T, f *fixture, h http.Handler) uuid.UUID {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/v1/ping", nil)
+	req.Header.Set("Authorization", "Bearer dev:alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var p struct {
+		UserID string `json:"user_id"`
+	}
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &p) == nil, "ping %s", rec.Body)
+	id, _ := uuid.Parse(p.UserID)
+	return id
+}

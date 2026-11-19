@@ -93,3 +93,78 @@ go run ./cmd/job -task=market-tw
 ```
 
 只會抓有啟用標的的代號；每個代號從已存最新日期的隔天開始抓，沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗，或台股代號不在證交所回應中（例如上櫃的債券 ETF，記為 `missing`）時，工作會以 1 結束。
+
+### 6. AI 對話（Gemini on Vertex AI）
+
+對話端點 `POST /v1/conversations/{id}/messages` 使用 Vertex AI 上的 Gemini。沒有設定 `GOOGLE_CLOUD_PROJECT` 時，API 仍會啟動並記錄一行警告，只有此端點回 `internal`「AI 服務未設定」，其他 API 照常。
+
+本機使用真模型的步驟：
+
+1. 安裝 [Google Cloud CLI](https://cloud.google.com/sdk/docs/install)（`gcloud`）。
+2. 登入並建立應用程式預設憑證（ADC）：
+
+   ```bash
+   gcloud auth application-default login
+   ```
+
+3. 在你的 GCP 專案啟用 Vertex AI API：
+
+   ```bash
+   gcloud services enable aiplatform.googleapis.com --project your_project_id
+   ```
+
+4. 啟動 API 時設定環境變數（`your_project_id` 請換成你的專案 ID）：
+
+   ```bash
+   cd backend
+   APP_ENV=dev \
+   DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
+   MIGRATE_DATABASE_URL=postgres://keel_owner:keel_owner@localhost:5433/keel \
+   GOOGLE_CLOUD_PROJECT=your_project_id \
+   go run ./cmd/api
+   ```
+
+   | 環境變數 | 說明 | 預設 |
+   |---|---|---|
+   | `GOOGLE_CLOUD_PROJECT` | GCP 專案 ID，必填才會啟用 AI | 無 |
+   | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
+   | `KEEL_GEMINI_MODEL` | Gemini 模型名稱 | `gemini-3.5-flash` |
+
+#### 串流端點
+
+回應為 Server-Sent Events（`Content-Type: text/event-stream`），事件依序為：
+
+| 事件 | 資料 |
+|---|---|
+| `user` | `{"message": <使用者訊息>}`，使用者訊息保存後立即送出 |
+| `delta` | `{"text": "片段"}`，可有多個 |
+| `done` | `{"message": <assistant 訊息>, "event_ids": [...]}`，回覆完成 |
+| `error` | `{"error": {"code": "internal", "message": "..."}}`，串流開始後模型失敗；使用者訊息已保存，不保存半截回覆 |
+
+對話不存在、訊息為空等驗證錯誤會在串流開始前以一般 JSON 錯誤回應（4xx）。本文為 `{"text": "...", "attachment_ids": ["..."]}`，`attachment_ids` 可省略。
+
+先建立對話，再以 `curl -N` 送出訊息（Git Bash 請用 `--data-binary @-` 與 heredoc 傳送 UTF-8 本文）：
+
+```bash
+CONV=$(curl -s -X POST -H "Authorization: Bearer dev:alice" http://localhost:8080/v1/conversations | sed -E 's/.*"id":"([^"]+)".*/\1/')
+
+curl -N -X POST \
+  -H "Authorization: Bearer dev:alice" \
+  -H "Content-Type: application/json" \
+  --data-binary @- "http://localhost:8080/v1/conversations/$CONV/messages" <<'JSON'
+{"text": "今天午餐 120 元"}
+JSON
+```
+
+收到 `SIGINT` 或 `SIGTERM` 時，API 會等進行中的請求與背景的標題、摘要工作結束後才關閉。
+
+#### 真模型冒煙測試
+
+自動化測試不會連到真模型。設定好上述 ADC 與 `GOOGLE_CLOUD_PROJECT` 後，可手動執行：
+
+```bash
+cd backend
+GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
+```
+
+未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。

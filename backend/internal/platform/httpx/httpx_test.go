@@ -2,6 +2,7 @@ package httpx_test
 
 import (
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -46,4 +47,26 @@ func TestDecodeJSON_RejectsUnknownField(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Code != "invalid" {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+func TestStatusWriter_FlushesThrough(t *testing.T) {
+	rec := httptest.NewRecorder()
+	h := httpx.Logging(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		f, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("包裝後的 ResponseWriter 沒有實作 http.Flusher")
+		}
+		_, _ = w.Write([]byte("x"))
+		f.Flush()
+		if !rec.Flushed {
+			t.Error("Flush 沒有傳到底層")
+		}
+		if u, ok := w.(interface{ Unwrap() http.ResponseWriter }); !ok || u.Unwrap() != http.ResponseWriter(rec) {
+			t.Error("Unwrap 應回傳底層 ResponseWriter")
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("ResponseController.Flush: %v", err)
+		}
+	}))
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"keel/internal/agent"
 	"keel/internal/auth"
 	"keel/internal/blob"
 	"keel/internal/chat"
@@ -52,10 +53,16 @@ func (r *Router) Handler() http.Handler {
 // Option 調整 New 組裝的相依物件。
 type Option func(*options)
 
-type options struct{ blob blob.Store }
+type options struct {
+	blob  blob.Store
+	agent *agent.Service
+}
 
 // WithBlob 指定附件的檔案儲存；未指定時不掛附件路由。
 func WithBlob(b blob.Store) Option { return func(o *options) { o.blob = b } }
+
+// WithAgent 指定 AI 代理服務；未指定或沒有模型時，對話端點回「AI 服務未設定」。
+func WithAgent(a *agent.Service) Option { return func(o *options) { o.agent = a } }
 
 // New 建立 HTTP handler：/healthz 免驗證，/v1/ 底下全部需要驗證。
 func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
@@ -74,6 +81,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&categories.Handler{Svc: &categories.Service{Pool: pool}}).Register(r.Authed)
 	(&accounts.Handler{Svc: &accounts.Service{Pool: pool}}).Register(r.Authed)
 	(&chat.Handler{Svc: &chat.Service{Pool: pool}}).Register(r.Authed)
+	(&agent.Handler{Svc: o.agent}).Register(r.Authed)
 	if o.blob != nil {
 		(&chat.AttachmentHandler{Svc: &chat.AttachmentService{Pool: pool, Blob: o.blob}}).Register(r.Authed)
 	}

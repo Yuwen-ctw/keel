@@ -36,6 +36,7 @@ var statusByCode = map[string]int{
 	"not_found":    http.StatusNotFound,
 	"conflict":     http.StatusConflict,
 	"unauthorized": http.StatusUnauthorized,
+	"internal":     http.StatusInternalServerError, // 訊息為已寫好的繁體中文，可直接回給呼叫端
 }
 
 // WriteError 將 *apperr.Error 依 code 轉成對應狀態碼；其他錯誤一律回 500。
@@ -80,3 +81,13 @@ func Logging(next http.Handler) http.Handler {
 		log.Printf("%s %s %d %s", r.Method, r.Pattern, sw.status, time.Since(start))
 	})
 }
+
+// Flush 讓 SSE 等串流回應能送出已寫入的資料。
+func (s *statusWriter) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap 讓 http.ResponseController 找到底層的 ResponseWriter。
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }

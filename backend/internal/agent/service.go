@@ -64,6 +64,12 @@ type Service struct {
 // emit 以同步方式收到模型的文字片段（只有文字）。
 // 模型或 runner 失敗時只留下使用者訊息並回傳錯誤；工具錯誤由 ADK 以錯誤結果交給模型，不會中止回覆。
 func (s *Service) Reply(ctx context.Context, uid, convID uuid.UUID, text string, attachmentIDs []uuid.UUID, emit func(Delta)) (ReplyResult, error) {
+	return s.ReplyStream(ctx, uid, convID, text, attachmentIDs, nil, emit)
+}
+
+// ReplyStream 同 Reply；使用者訊息保存後、呼叫模型前會先以 onUser 通知（可為 nil）。
+// 驗證錯誤與使用者訊息保存失敗都在 onUser 之前回傳，所以呼叫端可據此決定是否已開始串流。
+func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text string, attachmentIDs []uuid.UUID, onUser func(chat.Message), emit func(Delta)) (ReplyResult, error) {
 	var res ReplyResult
 	text = strings.TrimSpace(text)
 	if utf8.RuneCountInString(text) > maxTextRunes {
@@ -111,6 +117,10 @@ func (s *Service) Reply(ctx context.Context, uid, convID uuid.UUID, text string,
 		return res, err
 	}
 
+	if onUser != nil {
+		onUser(res.UserMessage)
+	}
+
 	tb := s.NewToolbox(uid, res.UserMessage.ID)
 	tb.UserID = uid
 	tb.MessageID = res.UserMessage.ID
@@ -147,6 +157,11 @@ func (s *Service) Reply(ctx context.Context, uid, convID uuid.UUID, text string,
 		s.bg.Add(1)
 		go func() {
 			defer s.bg.Done()
+			defer func() {
+				if recover() != nil { // 只記錄代碼，不記錄 panic 內容
+					log.Printf("agent background conversation=%s code=panic", convID)
+				}
+			}()
 			if needTitle {
 				s.generateTitle(keep, uid, convID, first)
 			}
