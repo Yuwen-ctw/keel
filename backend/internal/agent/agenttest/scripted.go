@@ -15,10 +15,12 @@ import (
 var ErrScriptExhausted = errors.New("agenttest: 腳本已用完")
 
 // Step 是一次模型呼叫的回應：文字、工具呼叫，或錯誤（Err 不為 nil 時忽略其他欄位）。
+// Block 為 true 時這次呼叫一直等到 ctx 結束，再回傳 ctx 的錯誤（模擬卡住的模型）。
 type Step struct {
 	Text  string
 	Calls []genai.FunctionCall
 	Err   error
+	Block bool
 }
 
 // Scripted 依序以 Steps 回應每次 GenerateContent（用掉的步驟會移除，剩下的仍在 Steps），並記錄每次請求供斷言。
@@ -51,6 +53,11 @@ func (s *Scripted) GenerateContent(ctx context.Context, req *model.LLMRequest, s
 		st, ok := s.take(req)
 		if !ok {
 			yield(nil, ErrScriptExhausted)
+			return
+		}
+		if st.Block {
+			<-ctx.Done()
+			yield(nil, ctx.Err())
 			return
 		}
 		if st.Err != nil {

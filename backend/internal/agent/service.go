@@ -40,6 +40,7 @@ const (
 	summaryRunes   = 600 // 摘要長度上限（防止模型輸出過長）
 	maxLLMCalls    = 20  // 一次回覆最多的模型呼叫次數，避免模型一直呼叫工具
 	sideCallTime   = 30 * time.Second
+	replyTimeout   = 3 * time.Minute // 一次回覆（含所有模型與工具呼叫）的時間上限
 )
 
 // Delta 是串流中的一段模型文字。
@@ -56,8 +57,16 @@ type Service struct {
 	Attachments *chat.AttachmentService
 	NewToolbox  func(uid, messageID uuid.UUID) *tools.Toolbox
 	Now         func() time.Time
+	// ReplyTimeout 是一次回覆的時間上限；0 表示預設 3 分鐘。
+	ReplyTimeout time.Duration
 
-	bg sync.WaitGroup // 背景的標題與摘要工作
+	// 背景的標題與摘要工作。closing 與 bg.Add 由 mu 一起保護：關機開始後不再啟動新的背景工作，
+	// bg.Wait 才不會與 bg.Add 同時發生。背景工作使用 bgCtx，關機逾時時以 bgCancel 取消。
+	mu       sync.Mutex
+	closing  bool
+	bg       sync.WaitGroup
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
 }
 
 // Reply 保存使用者訊息後呼叫模型，回覆完成才保存 assistant 訊息。
@@ -129,7 +138,13 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 
 	start := time.Now()
 	prompt := systemPrompt(clock.TodayTaipei(s.now()), insts, conv.Summary)
-	final, err := s.run(ctx, uid, tb, prompt, history, userContent(text, atts), emit)
+	timeout := s.ReplyTimeout
+	if timeout <= 0 {
+		timeout = replyTimeout
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	final, err := s.run(rctx, uid, tb, prompt, history, userContent(text, atts), emit)
+	cancel()
 	if err != nil {
 		log.Printf("agent reply conversation=%s code=%s duration=%s", convID, errCode(err), time.Since(start).Round(time.Millisecond))
 		return res, err
@@ -154,27 +169,68 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	latest := res.AssistantMessage.Seq
 	needSummary := latest-historySize-conv.SummaryUpto >= summaryEvery
 	if needTitle || needSummary {
-		s.bg.Add(1)
-		go func() {
-			defer s.bg.Done()
-			defer func() {
-				if recover() != nil { // 只記錄代碼，不記錄 panic 內容
-					log.Printf("agent background conversation=%s code=panic", convID)
-				}
-			}()
+		s.goBackground(convID, func(bctx context.Context) {
 			if needTitle {
-				s.generateTitle(keep, uid, convID, first)
+				s.generateTitle(bctx, uid, convID, first)
 			}
 			if needSummary {
-				s.summarize(keep, uid, conv, latest)
+				s.summarize(bctx, uid, conv, latest)
 			}
-		}()
+		})
 	}
 	return res, nil
 }
 
-// Wait 等待背景的標題與摘要工作結束（測試與關機時使用）。
-func (s *Service) Wait() { s.bg.Wait() }
+// goBackground 啟動一個背景工作；關機已開始時不啟動，回傳 false。
+func (s *Service) goBackground(convID uuid.UUID, fn func(context.Context)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		log.Printf("agent background conversation=%s code=skipped_shutdown", convID)
+		return false
+	}
+	if s.bgCtx == nil {
+		s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
+	}
+	ctx := s.bgCtx
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		defer func() {
+			if recover() != nil { // 只記錄代碼，不記錄 panic 內容
+				log.Printf("agent background conversation=%s code=panic", convID)
+			}
+		}()
+		fn(ctx)
+	}()
+	return true
+}
+
+// Wait 開始關機：之後的回覆不再啟動背景工作，並等待進行中的背景工作結束。
+func (s *Service) Wait() { s.Shutdown(context.Background()) }
+
+// Shutdown 同 Wait，但 ctx 結束時取消進行中的背景工作，等它們收尾後返回。
+func (s *Service) Shutdown(ctx context.Context) {
+	s.mu.Lock()
+	s.closing = true
+	cancel := s.bgCancel
+	s.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() { s.bg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		if cancel != nil {
+			cancel()
+		}
+		<-done
+	}
+}
+
+// WaitIdle 等待目前的背景工作結束，但不停止接受新的背景工作。
+// 只能在沒有回覆同時進行時呼叫（測試用）。
+func (s *Service) WaitIdle() { s.bg.Wait() }
 
 func (s *Service) now() time.Time {
 	if s.Now != nil {

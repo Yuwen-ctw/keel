@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -73,10 +74,15 @@ func main() {
 		},
 	}
 
+	// 所有請求的 context 都來自 root；關機開始後經過寬限期即取消，讓長時間的 SSE 回覆結束。
+	// http.Server.Shutdown 本身不會取消進行中請求的 context。
+	root, cancelRoot := context.WithCancel(context.Background())
+	defer cancelRoot()
 	srv := &http.Server{
 		Addr:              ":" + port,
 		Handler:           server.New(pool, auth.DevVerifier{}, server.WithBlob(store), server.WithAgent(ag)),
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return root },
 	}
 	errc := make(chan error, 1)
 	go func() {
@@ -89,11 +95,23 @@ func main() {
 		log.Fatal(err)
 	case <-ctx.Done():
 	}
+	stop() // 恢復預設的訊號處理：再按一次 Ctrl+C 會立即結束
 	log.Printf("shutting down")
-	sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+
+	// Cloud Run 在 SIGTERM 後只給 10 秒：整個關機流程限制在 8 秒內。
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	grace := time.AfterFunc(requestGrace, cancelRoot)
 	if err := srv.Shutdown(sctx); err != nil {
 		log.Printf("shutdown: %v", err)
 	}
-	ag.Wait() // 等背景的標題與摘要結束，再關閉資料庫連線池
+	grace.Stop()
+	cancelRoot()
+	// 停止接受新的背景工作並等進行中的標題與摘要；期限到時取消它們，之後才關閉資料庫連線池。
+	ag.Shutdown(sctx)
 }
+
+const (
+	shutdownTimeout = 8 * time.Second
+	requestGrace    = 5 * time.Second // 關機開始後，進行中的請求可繼續的時間
+)

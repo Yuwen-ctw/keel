@@ -332,7 +332,7 @@ func TestReply_ModelErrorKeepsUserMessageOnly(t *testing.T) {
 func TestReply_GeneratesTitleOnce(t *testing.T) {
 	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Text: "「午餐記帳」\n"}, agenttest.Step{Text: "再次回覆"})
 	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(agent.Delta) {})
-	f.svc.Wait()
+	f.svc.WaitIdle()
 	testdb.Require(t, err == nil, "reply 1: %v", err)
 	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
 	testdb.Require(t, err == nil && c.Title == "午餐記帳", "title %q %v", c.Title, err)
@@ -348,7 +348,7 @@ func TestReply_GeneratesTitleOnce(t *testing.T) {
 	f.model.Steps = []agenttest.Step{{Text: "好的"}, {Err: errors.New("title failed")}}
 	text := "一二三四五六七八九十一二三四五六七八九十多出來的字"
 	_, err = f.svc.Reply(f.ctx, f.uid, conv.ID, text, nil, func(agent.Delta) {})
-	f.svc.Wait()
+	f.svc.WaitIdle()
 	testdb.Require(t, err == nil, "reply 3: %v", err)
 	c, _ = f.svc.Chat.GetConversation(f.ctx, f.uid, conv.ID)
 	testdb.Require(t, c.Title == "一二三四五六七八九十一二三四五六七八九十", "fallback title %q", c.Title)
@@ -388,7 +388,7 @@ func TestReply_SummarizesOlderMessages(t *testing.T) {
 	f.model.Steps = []agenttest.Step{{Text: "第 30 則"}, {Text: "使用者在記三月的帳"}, {Text: "第 32 則"}}
 
 	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 29 則", nil, func(agent.Delta) {})
-	f.svc.Wait()
+	f.svc.WaitIdle()
 	testdb.Require(t, err == nil, "reply: %v", err)
 	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
 	// 主要請求只帶最近 20 則歷史 + 本次訊息。
@@ -401,7 +401,7 @@ func TestReply_SummarizesOlderMessages(t *testing.T) {
 
 	// latest=32：未濃縮的只有 seq 11..12，不呼叫摘要。
 	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 31 則", nil, func(agent.Delta) {})
-	f.svc.Wait()
+	f.svc.WaitIdle()
 	testdb.Require(t, err == nil, "reply 2: %v", err)
 	testdb.Require(t, len(f.model.Requests) == 3, "requests %d", len(f.model.Requests))
 	testdb.Require(t, strings.Contains(systemText(f.model.Requests[2]), "使用者在記三月的帳"), "summary not in system instruction")
@@ -426,7 +426,7 @@ func TestReply_SummaryAfterFailedReply(t *testing.T) {
 	testdb.Require(t, err != nil, "want model error")
 
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 31 則", nil, func(agent.Delta) {})
-	f.svc.Wait()
+	f.svc.WaitIdle()
 	testdb.Require(t, err == nil && res.AssistantMessage.Seq == 32, "reply: %v seq %d", err, res.AssistantMessage.Seq)
 	testdb.Require(t, len(f.model.Requests) == 3, "requests %d", len(f.model.Requests))
 	sum := requestText(f.model.Requests[2])
@@ -435,7 +435,7 @@ func TestReply_SummaryAfterFailedReply(t *testing.T) {
 	testdb.Require(t, c.Summary == "先前摘要一" && c.SummaryUpto == 12, "summary %q upto %d", c.Summary, c.SummaryUpto)
 
 	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 33 則", nil, func(agent.Delta) {})
-	f.svc.Wait()
+	f.svc.WaitIdle()
 	testdb.Require(t, err == nil && len(f.model.Requests) == 4, "reply 3: %v requests %d", err, len(f.model.Requests))
 
 	// 補足 8 則（seq 35..42），回覆後 latest=44：濃縮 seq 13..24（不含 25 以後），帶入先前摘要。
@@ -449,7 +449,7 @@ func TestReply_SummaryAfterFailedReply(t *testing.T) {
 	})
 	testdb.Require(t, err == nil, "seed more: %v", err)
 	res, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 43 則", nil, func(agent.Delta) {})
-	f.svc.Wait()
+	f.svc.WaitIdle()
 	testdb.Require(t, err == nil && res.AssistantMessage.Seq == 44, "reply 4: %v seq %d", err, res.AssistantMessage.Seq)
 	sum = requestText(f.model.Requests[5])
 	testdb.Require(t, strings.Contains(sum, "先前摘要一") && strings.Contains(sum, "舊訊息13") && strings.Contains(sum, "舊訊息24") && !strings.Contains(sum, "舊訊息12") && !strings.Contains(sum, "舊訊息25"), "summary request %s", sum)
@@ -503,4 +503,37 @@ func TestNewModelFromEnv_RequiresProject(t *testing.T) {
 	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
 	_, err := agent.NewModelFromEnv(context.Background())
 	testdb.Require(t, errors.Is(err, agent.ErrModelNotConfigured), "got %v", err)
+}
+
+// 關機開始（Wait）後的回覆不再啟動背景的標題與摘要工作，也不會 panic。
+func TestReply_NoBackgroundWorkAfterWait(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Text: "不該產生的標題"})
+	f.svc.Wait()
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	f.svc.Wait()
+	testdb.Require(t, len(f.model.Requests) == 1, "requests %d", len(f.model.Requests))
+	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
+	testdb.Require(t, err == nil && c.Title == "", "title %q %v", c.Title, err)
+}
+
+// 卡住的模型：ctx 取消後回覆立即結束並回錯誤。
+func TestReply_BlockedModelReturnsOnCancel(t *testing.T) {
+	f := setup(t, agenttest.Step{Block: true})
+	f.setTitle(f.conv.ID, "卡住")
+	ctx, cancel := context.WithCancel(f.ctx)
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	_, err := f.svc.Reply(ctx, f.uid, f.conv.ID, "你好", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil && time.Since(start) < 5*time.Second, "err %v after %s", err, time.Since(start))
+}
+
+// 整次回覆有時間上限：卡住的模型在逾時後結束。
+func TestReply_OverallTimeout(t *testing.T) {
+	f := setup(t, agenttest.Step{Block: true})
+	f.setTitle(f.conv.ID, "卡住")
+	f.svc.ReplyTimeout = 100 * time.Millisecond
+	start := time.Now()
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "你好", nil, func(agent.Delta) {})
+	testdb.Require(t, errors.Is(err, context.DeadlineExceeded) && time.Since(start) < 5*time.Second, "err %v after %s", err, time.Since(start))
 }
