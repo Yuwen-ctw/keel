@@ -27,6 +27,8 @@ func main() {
 		if err := db.Migrate(ctx, url); err != nil {
 			log.Fatalf("migrate: %v", err)
 		}
+	} else {
+		log.Printf("MIGRATE_DATABASE_URL 未設定，略過 migration")
 	}
 	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
