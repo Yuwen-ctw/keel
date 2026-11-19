@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/platform/apperr"
 )
@@ -376,6 +377,7 @@ func validateAmendments(ctx context.Context, tx pgx.Tx, list []AmendmentInput, a
 // 呼叫前 validateAmendments(atConfirm=true) 已鎖住目標列；每一項仍以最新內容重新驗證，
 // 因此同一提案中先作廢、再修改同一筆時，後者回 conflict。
 func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, list []AmendmentInput) error {
+	var touched []uuid.UUID // 收入或預算異動被修改的原事件
 	for i, a := range list {
 		pa, err := prepareAmendment(ctx, tx, i, a, true)
 		if err != nil {
@@ -410,8 +412,33 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, lis
 			uid, eventID, amendTargets[a.Target].table, a.TargetID, before, after); err != nil {
 			return err
 		}
+		if a.Target == "income_line" || a.Target == "budget_entry" {
+			touched = append(touched, pa.before.eventID)
+		}
+	}
+	// 所有修改都套用後，重新核對被修改的原事件的加總（只計未作廢的明細），
+	// 所以需要成對修改時（例如移轉的兩邊、薪資的收入與分配）必須放在同一個提案中。
+	slices.SortFunc(touched, func(x, y uuid.UUID) int { return bytes.Compare(x[:], y[:]) })
+	for _, id := range slices.Compact(touched) {
+		if err := checkEventTotals(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// checkEventTotals 以資料庫中未作廢的明細重新核對事件的加總規則。
+func checkEventTotals(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
+	var kind string
+	var income, allocated, moved decimal.Decimal
+	if err := tx.QueryRow(ctx, `SELECT e.kind,
+		  (SELECT coalesce(sum(amount), 0) FROM finance.income_lines WHERE event_id = e.id AND voided_at IS NULL),
+		  (SELECT coalesce(sum(amount), 0) FROM finance.budget_entries WHERE event_id = e.id AND voided_at IS NULL AND kind = 'allocation'),
+		  (SELECT coalesce(sum(amount), 0) FROM finance.budget_entries WHERE event_id = e.id AND voided_at IS NULL AND kind = 'move')
+		FROM core.events e WHERE e.id = $1`, eventID).Scan(&kind, &income, &allocated, &moved); err != nil {
+		return err
+	}
+	return checkTotals("amendments", kind, income, allocated, moved)
 }
 
 // voidTarget 作廢目標；支出連同標籤與預算自動扣款一起作廢。
@@ -505,7 +532,7 @@ func insertAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, li
 			set = map[string]json.RawMessage{}
 		}
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO finance.amendment_drafts (user_id, event_id, position, target, target_id, action, set_fields)
+			`INSERT INTO finance.amendments (user_id, event_id, position, target, target_id, action, set_fields)
 			 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 			uid, eventID, i, a.Target, a.TargetID, a.Action, set); err != nil {
 			return err
@@ -514,10 +541,11 @@ func insertAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, li
 	return nil
 }
 
-// readAmendments 讀回事件的修改項目（依輸入順序）。
+// readAmendments 讀回事件的修改項目（依輸入順序），並為每一項附上目標目前的白名單欄位值（current），
+// 讓使用者在確認前看到修改前、後的內容。找不到目標（例如已不可見）時不附 current。
 func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]AmendmentInput, error) {
-	return collect(ctx, tx,
-		`SELECT target, target_id, action, set_fields FROM finance.amendment_drafts WHERE event_id=$1 ORDER BY position, id`, eventID,
+	list, err := collect(ctx, tx,
+		`SELECT target, target_id, action, set_fields FROM finance.amendments WHERE event_id=$1 ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (AmendmentInput, error) {
 			var x AmendmentInput
 			err := r.Scan(&x.Target, &x.TargetID, &x.Action, &x.Set)
@@ -526,6 +554,22 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 			}
 			return x, err
 		})
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		row, found, err := loadTarget(ctx, tx, list[i].Target, list[i].TargetID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		if list[i].Current, err = snapshot(list[i].Target, row); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
 }
 
 // checkKind 檢查事件類型與明細的搭配：amendment 事件只能有修改項目（確認時至少一項）；

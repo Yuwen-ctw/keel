@@ -280,3 +280,41 @@ func TestHTTP_EventRoutes(t *testing.T) {
 	rec = do("GET", "/v1/events?limit=abc", "")
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad limit = %d %s", rec.Code, rec.Body)
 }
+
+func TestLines_GetReturnsLineIDsAndRoundTrips(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	usd := f.account("美元帳戶", "USD", accounts.TypeCash)
+	twd := f.account("台幣帳戶", "TWD", accounts.TypeCash)
+	ev, err := f.draft(fmt.Sprintf(`{
+		"expenses":[{"amount":"350","category_id":"%s","tag_ids":["%s"]}],
+		"incomes":[{"amount":"100","category_id":"%s"}],
+		"budget_entries":[{"budget_id":"%s","amount":"500","kind":"allocation"}],
+		"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"10","amount_to":"320","fx_rate":"32"}],
+		"balances":[{"account_id":"%s","amount":"1000"}]}`, f.food, f.tag, f.pay, f.fund, usd, twd, twd))
+	testdb.Require(t, err == nil, "create: %v", err)
+
+	got, err := f.ev.Get(ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	l := readLines(t, got)
+	ids := map[string]*uuid.UUID{
+		"expense_lines": l.Expenses[0].ID, "income_lines": l.Incomes[0].ID, "budget_entries": l.BudgetEntries[0].ID,
+		"transfers": l.Transfers[0].ID, "balance_snapshots": l.Balances[0].ID,
+	}
+	for table, id := range ids {
+		var dbID uuid.UUID
+		err := db.WithUserTx(ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT id FROM finance.`+table+` WHERE event_id=$1`, ev.ID).Scan(&dbID)
+		})
+		testdb.Require(t, err == nil, "query %s: %v", table, err)
+		testdb.Require(t, id != nil && *id == dbID, "%s id %v, want %s", table, id, dbID)
+	}
+
+	// Get 的 payload 原樣 PUT 回去（id 為唯讀，輸入時忽略）。
+	put, err := f.ev.ReplaceDraft(ctx, f.uid, ev.ID, events.CreateInput{Kind: got.Kind, OccurredOn: got.OccurredOn, Payload: got.Payload})
+	testdb.Require(t, err == nil, "round-trip PUT: %v", err)
+	pl := readLines(t, put)
+	testdb.Require(t, len(pl.Expenses) == 1 && len(pl.Incomes) == 1 && len(pl.BudgetEntries) == 1 && len(pl.Transfers) == 1 && len(pl.Balances) == 1,
+		"after PUT %s", put.Payload["finance"])
+	testdb.Require(t, count(t, f, "expense_lines", ev.ID) == 1, "duplicate rows after PUT")
+}

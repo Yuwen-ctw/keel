@@ -30,12 +30,14 @@ type Lines struct {
 type AmendmentInput struct {
 	Target   string                     `json:"target"` // expense_line|income_line|budget_entry|transfer|balance_snapshot
 	TargetID uuid.UUID                  `json:"target_id"`
-	Action   string                     `json:"action"` // update|void
-	Set      map[string]json.RawMessage `json:"set"`    // 只用於 update；key 必須在該 Target 的白名單內
+	Action   string                     `json:"action"`            // update|void
+	Set      map[string]json.RawMessage `json:"set"`               // 只用於 update；key 必須在該 Target 的白名單內
+	Current  map[string]any             `json:"current,omitempty"` // 唯讀：讀回時為目標目前的白名單欄位值（與修改紀錄的 before 同格式），輸入時忽略
 }
 
 type ExpenseInput struct {
-	Amount           decimal.Decimal `json:"amount"` // 不得為 0；負數為退款、退貨或理賠
+	ID               *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
+	Amount           decimal.Decimal `json:"amount"`       // 不得為 0；負數為退款、退貨或理賠
 	Merchant         string          `json:"merchant"`
 	Item             string          `json:"item"`
 	Note             string          `json:"note"`
@@ -45,13 +47,15 @@ type ExpenseInput struct {
 }
 
 type IncomeInput struct {
-	Amount     decimal.Decimal `json:"amount"` // > 0
+	ID         *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
+	Amount     decimal.Decimal `json:"amount"`       // > 0
 	CategoryID uuid.UUID       `json:"category_id"`
 	AccountID  *uuid.UUID      `json:"account_id"`
 	Note       string          `json:"note"`
 }
 
 type BudgetEntryInput struct {
+	ID       *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
 	BudgetID uuid.UUID       `json:"budget_id"`
 	Amount   decimal.Decimal `json:"amount"`
 	Kind     string          `json:"kind"` // allocation|withdrawal|move（auto_deduction 由系統產生）
@@ -59,6 +63,7 @@ type BudgetEntryInput struct {
 }
 
 type TransferInput struct {
+	ID            *uuid.UUID       `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
 	FromAccountID uuid.UUID        `json:"from_account_id"`
 	ToAccountID   uuid.UUID        `json:"to_account_id"`
 	AmountFrom    decimal.Decimal  `json:"amount_from"`
@@ -68,6 +73,7 @@ type TransferInput struct {
 }
 
 type BalanceInput struct {
+	ID        *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
 	AccountID uuid.UUID       `json:"account_id"`
 	Amount    decimal.Decimal `json:"amount"` // 負債帳戶為未繳或剩餘本金，存正數
 }
@@ -380,7 +386,7 @@ func checkText(has func(string) bool, prefix, field, v string, max int) error {
 
 // deleteDraftLines 刪除事件的所有明細；RLS 只允許刪除草稿事件的明細。
 func deleteDraftLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
-	for _, t := range []string{"amendment_drafts", "budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots"} {
+	for _, t := range []string{"amendments", "budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM finance.`+t+` WHERE event_id=$1`, eventID); err != nil {
 			return err
 		}
@@ -494,42 +500,44 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 		if ts, ok := byLine[x.id]; ok {
 			x.in.TagIDs = ts
 		}
+		id := x.id
+		x.in.ID = &id
 		l.Expenses = append(l.Expenses, x.in)
 	}
 
 	if l.Incomes, err = collect(ctx, tx,
-		`SELECT amount, category_id, account_id, note FROM finance.income_lines
+		`SELECT id, amount, category_id, account_id, note FROM finance.income_lines
 		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (IncomeInput, error) {
 			var x IncomeInput
-			return x, r.Scan(&x.Amount, &x.CategoryID, &x.AccountID, &x.Note)
+			return x, r.Scan(&x.ID, &x.Amount, &x.CategoryID, &x.AccountID, &x.Note)
 		}); err != nil {
 		return l, err
 	}
 	if l.BudgetEntries, err = collect(ctx, tx,
-		`SELECT budget_id, amount, kind, note FROM finance.budget_entries
+		`SELECT id, budget_id, amount, kind, note FROM finance.budget_entries
 		 WHERE event_id=$1 AND voided_at IS NULL AND kind <> 'auto_deduction' ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (BudgetEntryInput, error) {
 			var x BudgetEntryInput
-			return x, r.Scan(&x.BudgetID, &x.Amount, &x.Kind, &x.Note)
+			return x, r.Scan(&x.ID, &x.BudgetID, &x.Amount, &x.Kind, &x.Note)
 		}); err != nil {
 		return l, err
 	}
 	if l.Transfers, err = collect(ctx, tx,
-		`SELECT from_account_id, to_account_id, amount_from, amount_to, fx_rate, note FROM finance.transfers
+		`SELECT id, from_account_id, to_account_id, amount_from, amount_to, fx_rate, note FROM finance.transfers
 		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (TransferInput, error) {
 			var x TransferInput
-			return x, r.Scan(&x.FromAccountID, &x.ToAccountID, &x.AmountFrom, &x.AmountTo, &x.FxRate, &x.Note)
+			return x, r.Scan(&x.ID, &x.FromAccountID, &x.ToAccountID, &x.AmountFrom, &x.AmountTo, &x.FxRate, &x.Note)
 		}); err != nil {
 		return l, err
 	}
 	if l.Balances, err = collect(ctx, tx,
-		`SELECT account_id, amount FROM finance.balance_snapshots
+		`SELECT id, account_id, amount FROM finance.balance_snapshots
 		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (BalanceInput, error) {
 			var x BalanceInput
-			return x, r.Scan(&x.AccountID, &x.Amount)
+			return x, r.Scan(&x.ID, &x.AccountID, &x.Amount)
 		}); err != nil {
 		return l, err
 	}

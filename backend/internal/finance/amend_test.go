@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -173,7 +174,10 @@ func TestAmend_RecordsBeforeAfter(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","merchant":"全聯","category_id":"%s"}]}`, f.food))
-	line := f.lineID("expense_lines", exp.ID, "")
+	// 修改目標的 id 由 Get 讀回的明細取得。
+	testdb.Require(t, len(readLines(t, exp).Expenses) == 1 && readLines(t, exp).Expenses[0].ID != nil, "no line id in %s", exp.Payload["finance"])
+	line := *readLines(t, exp).Expenses[0].ID
+	testdb.Require(t, line == f.lineID("expense_lines", exp.ID, ""), "line id mismatch")
 	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
 	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
 	testdb.Require(t, err == nil, "confirm: %v", err)
@@ -216,6 +220,10 @@ func TestAmend_DraftDoesNotChangeData(t *testing.T) {
 	testdb.Require(t, a.Target == "expense_line" && a.TargetID == line && a.Action == "update", "amendment %+v", a)
 	var amount decimal.Decimal
 	testdb.Require(t, json.Unmarshal(a.Set["amount"], &amount) == nil && amount.Equal(decimal.RequireFromString("380")), "set %s", a.Set["amount"])
+	// 確認前可以看到目標目前的值（修改前）。
+	testdb.Require(t, a.Current["amount"] == "350" && a.Current["voided_at"] == nil, "current %v", a.Current)
+	_, hasID := a.Current["event_id"]
+	testdb.Require(t, !hasID, "current should only hold whitelisted fields: %v", a.Current)
 
 	// 作廢草稿後資料仍不變。
 	testdb.Require(t, f.ev.Discard(ctx, f.uid, am.ID) == nil, "discard")
@@ -512,4 +520,65 @@ func TestAmend_ConcurrentConfirmsOnSameTarget(t *testing.T) {
 	}
 	testdb.Require(t, ok == 1 && conflicts == 1, "ok=%d conflicts=%d errs=%v", ok, conflicts, errs)
 	testdb.Require(t, len(f.changes(ids[0]))+len(f.changes(ids[1])) == 1, "want exactly one record_change")
+}
+
+func TestAmend_KeepsSalaryAndMoveTotalsBalanced(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	invest := f.category(categories.KindBudget, "投資儲蓄")
+	fun := f.category(categories.KindBudget, "娛樂學習")
+	moves := f.confirmed("2026-09-01", fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"-5000","kind":"move"},{"budget_id":"%s","amount":"5000","kind":"move"}]}`, invest, fun))
+	legs := readLines(t, moves).BudgetEntries
+	testdb.Require(t, len(legs) == 2 && legs[0].ID != nil && legs[1].ID != nil, "legs %+v", legs)
+
+	// 只作廢移轉的一邊 → 合計不為 0。
+	am := f.mustAmendDraft("2026-11-15", one("budget_entry", *legs[1].ID, "void", ""))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	wantApp(t, err, "invalid", "amendments")
+	testdb.Require(t, contains(err, "5,000"), "message %v", err)
+	// 只改一邊的金額 → 合計不為 0。
+	am = f.mustAmendDraft("2026-11-15", one("budget_entry", *legs[1].ID, "update", `{"amount":"4000"}`))
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	wantApp(t, err, "invalid", "amendments")
+	// 兩邊一起改 → 通過。
+	am = f.mustAmendDraft("2026-11-15", fmt.Sprintf(`[
+		{"target":"budget_entry","target_id":"%s","action":"update","set":{"amount":"-4000"}},
+		{"target":"budget_entry","target_id":"%s","action":"update","set":{"amount":"4000"}}]`, *legs[0].ID, *legs[1].ID))
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "paired move change: %v", err)
+	// 兩邊一起作廢 → 通過。
+	am = f.mustAmendDraft("2026-11-15", fmt.Sprintf(`[
+		{"target":"budget_entry","target_id":"%s","action":"void"},
+		{"target":"budget_entry","target_id":"%s","action":"void"}]`, *legs[0].ID, *legs[1].ID))
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "paired move void: %v", err)
+
+	salary := f.draftOn("salary", "2026-11-05", salaryLines(f, "1000", "1000"))
+	salary, err = f.ev.Confirm(ctx, f.uid, salary.ID)
+	testdb.Require(t, err == nil, "confirm salary: %v", err)
+	sl := readLines(t, salary)
+	income, alloc := *sl.Incomes[0].ID, *sl.BudgetEntries[0].ID
+
+	// 只改收入 → 分配合計不等於收入。
+	am = f.mustAmendDraft("2026-11-15", one("income_line", income, "update", `{"amount":"1200"}`))
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	wantApp(t, err, "invalid", "amendments")
+	testdb.Require(t, contains(err, "1,200"), "message %v", err)
+	// 只作廢分配 → 失敗。
+	am = f.mustAmendDraft("2026-11-15", one("budget_entry", alloc, "void", ""))
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	wantApp(t, err, "invalid", "amendments")
+	got, _ := f.ev.Get(ctx, f.uid, salary.ID)
+	testdb.Require(t, readLines(t, got).Incomes[0].Amount.Equal(decimal.NewFromInt(1000)) && len(readLines(t, got).BudgetEntries) == 1, "data changed by failed amendment: %s", got.Payload["finance"])
+	// 收入與分配一起改 → 通過。
+	am = f.mustAmendDraft("2026-11-15", fmt.Sprintf(`[
+		{"target":"income_line","target_id":"%s","action":"update","set":{"amount":"1200"}},
+		{"target":"budget_entry","target_id":"%s","action":"update","set":{"amount":"1200"}}]`, income, alloc))
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "paired salary change: %v", err)
+}
+
+func contains(err error, s string) bool {
+	ae, ok := err.(*apperr.Error)
+	return ok && strings.Contains(ae.Message, s)
 }

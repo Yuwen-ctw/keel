@@ -69,7 +69,10 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.
 	if err := validateAmendments(ctx, tx, l.Amendments, true); err != nil {
 		return err
 	}
-	var allocated, moved decimal.Decimal
+	var income, allocated, moved decimal.Decimal
+	for _, in := range l.Incomes {
+		income = income.Add(in.Amount)
+	}
 	for _, b := range l.BudgetEntries {
 		switch b.Kind {
 		case "allocation":
@@ -78,18 +81,18 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.
 			moved = moved.Add(b.Amount)
 		}
 	}
-	if ev.Kind == "salary" {
-		var income decimal.Decimal
-		for _, in := range l.Incomes {
-			income = income.Add(in.Amount)
-		}
-		if !allocated.Equal(income) {
-			return apperr.Invalid("budget_entries",
-				fmt.Sprintf("預算分配合計 %s 元，不等於收入 %s 元", formatAmount(allocated), formatAmount(income)))
-		}
+	return checkTotals("budget_entries", ev.Kind, income, allocated, moved)
+}
+
+// checkTotals 核對加總規則：薪資事件的預算分配合計必須等於收入合計；任何事件的預算移轉合計必須為 0。
+// 確認新事件時 field 為 budget_entries；修改提案重新核對原事件時為 amendments。
+func checkTotals(field, kind string, income, allocated, moved decimal.Decimal) error {
+	if kind == "salary" && !allocated.Equal(income) {
+		return apperr.Invalid(field,
+			fmt.Sprintf("預算分配合計 %s 元，不等於收入 %s 元", formatAmount(allocated), formatAmount(income)))
 	}
 	if !moved.IsZero() {
-		return apperr.Invalid("budget_entries", fmt.Sprintf("預算移轉合計應為 0，目前為 %s 元", formatAmount(moved)))
+		return apperr.Invalid(field, fmt.Sprintf("預算移轉合計應為 0，目前為 %s 元", formatAmount(moved)))
 	}
 	return nil
 }
