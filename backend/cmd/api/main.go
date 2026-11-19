@@ -80,7 +80,7 @@ func main() {
 	defer cancelRoot()
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(pool, auth.DevVerifier{}, server.WithBlob(store), server.WithAgent(ag)),
+		Handler:           server.Site(server.New(pool, auth.DevVerifier{}, server.WithBlob(store), server.WithAgent(ag)), os.Getenv("KEEL_STATIC_DIR")),
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return root },
 	}

@@ -42,6 +42,8 @@ go run ./cmd/api
 - 啟動時以 `MIGRATE_DATABASE_URL`（`keel_owner`）執行 migration；未設定時會記錄一行訊息並略過 migration。
 - `APP_ENV` 必須是 `dev`（目前只有開發用的身分驗證）。
 - 預設埠為 `8080`，可用 `PORT` 變更。
+- API 的路徑都在 `/api` 前綴下（例如 `/api/v1/events`），只有 `/healthz` 維持在根路徑。
+- `KEEL_STATIC_DIR`：設定為前端建置輸出目錄（例如 `frontend/dist`）時，服務會一併提供靜態檔並以 `index.html` 作為前端路由的回退；未設定時只提供 API。所有回應都帶安全標頭。
 
 確認服務正常：
 
@@ -52,7 +54,7 @@ curl http://localhost:8080/healthz
 開發用身分驗證以 `Authorization: Bearer dev:<subject>` 指定使用者，例如：
 
 ```bash
-curl -H "Authorization: Bearer dev:alice" http://localhost:8080/v1/events
+curl -H "Authorization: Bearer dev:alice" http://localhost:8080/api/v1/events
 ```
 
 ### 3. 執行測試
@@ -96,7 +98,7 @@ go run ./cmd/job -task=market-tw
 
 ### 6. AI 對話（Gemini on Vertex AI）
 
-對話端點 `POST /v1/conversations/{id}/messages` 使用 Vertex AI 上的 Gemini。沒有設定 `GOOGLE_CLOUD_PROJECT` 時，API 仍會啟動並記錄一行警告，只有此端點回 `internal`「AI 服務未設定」，其他 API 照常。
+對話端點 `POST /api/v1/conversations/{id}/messages` 使用 Vertex AI 上的 Gemini。沒有設定 `GOOGLE_CLOUD_PROJECT` 時，API 仍會啟動並記錄一行警告，只有此端點回 `internal`「AI 服務未設定」，其他 API 照常。
 
 本機使用真模型的步驟：
 
@@ -146,12 +148,12 @@ go run ./cmd/job -task=market-tw
 先建立對話，再以 `curl -N` 送出訊息（Git Bash 請用 `--data-binary @-` 與 heredoc 傳送 UTF-8 本文）：
 
 ```bash
-CONV=$(curl -s -X POST -H "Authorization: Bearer dev:alice" http://localhost:8080/v1/conversations | sed -E 's/.*"id":"([^"]+)".*/\1/')
+CONV=$(curl -s -X POST -H "Authorization: Bearer dev:alice" http://localhost:8080/api/v1/conversations | sed -E 's/.*"id":"([^"]+)".*/\1/')
 
 curl -N -X POST \
   -H "Authorization: Bearer dev:alice" \
   -H "Content-Type: application/json" \
-  --data-binary @- "http://localhost:8080/v1/conversations/$CONV/messages" <<'JSON'
+  --data-binary @- "http://localhost:8080/api/v1/conversations/$CONV/messages" <<'JSON'
 {"text": "今天午餐 120 元"}
 JSON
 ```
@@ -176,7 +178,7 @@ GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```bash
 cd frontend
 pnpm install
-pnpm dev          # http://localhost:5173，/api 會代理到 http://localhost:8080（去掉 /api 前綴）
+pnpm dev          # http://localhost:5173，/api 會代理到 http://localhost:8080（原樣轉送，後端自行處理 /api 前綴）
 ```
 
 測試與建置：
@@ -207,11 +209,11 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 ## API 慣例
 
 - **列表格式**：所有列表端點回傳物件 `{"items": [...]}`，沒有資料時 `items` 為 `[]`；有分頁的端點另帶 `"next": "<游標>"`，沒有下一頁時省略 `next`。報表端點本來就回傳物件，維持原狀。
-- **依 ID 查詢**：`GET /v1/{資源}/{id}` 回傳單筆；不存在或屬於其他使用者一律回 `not_found`。
+- **依 ID 查詢**：`GET /api/v1/{資源}/{id}` 回傳單筆；不存在或屬於其他使用者一律回 `not_found`。
 - **分頁**：
-  - `GET /v1/events?status=&kind=&limit=&before=`：依建立時間由新到舊；`before` 與 `next` 格式為 `<RFC 3339 時間>,<事件 id>`，把上一頁的 `next` 原樣帶入 `before` 即取得下一頁。`limit` 預設 50、上限 200。
-  - `GET /v1/conversations/{id}/messages?before=&limit=`：依 seq 由新到舊；`before` 為 seq，`next` 為該頁最舊一筆的 seq。
+  - `GET /api/v1/events?status=&kind=&limit=&before=`：依建立時間由新到舊；`before` 與 `next` 格式為 `<RFC 3339 時間>,<事件 id>`，把上一頁的 `next` 原樣帶入 `before` 即取得下一頁。`limit` 預設 50、上限 200。
+  - `GET /api/v1/conversations/{id}/messages?before=&limit=`：依 seq 由新到舊；`before` 為 seq，`next` 為該頁最舊一筆的 seq。
   - 整頁剛好取滿時 `next` 仍會出現，下一頁可能是空的（`items` 為 `[]` 且沒有 `next`）。
-- **草稿摘要**：`GET /v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_total": "250"}`，`expense_total` 為草稿中未作廢支出明細的有號合計（退款為負）；目前只支援 `status=draft`，其他值回 `invalid`。
+- **草稿摘要**：`GET /api/v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_total": "250"}`，`expense_total` 為草稿中未作廢支出明細的有號合計（退款為負）；目前只支援 `status=draft`，其他值回 `invalid`。
 - **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`internal`，對應 HTTP 400、404、409、401、500。
 - **日期與金額都是字串**：日期為 `YYYY-MM-DD`，時間為 RFC 3339；金額與數量一律以十進位字串輸出（例如 `"250"`、`"1234.5"`），不使用 JSON 數字。
