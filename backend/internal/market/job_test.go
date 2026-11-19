@@ -1,0 +1,146 @@
+package market_test
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/market"
+	"keel/internal/platform/testdb"
+)
+
+type fakeUS struct {
+	calls map[string][2]string
+	fail  map[string]error
+}
+
+func (f *fakeUS) DailyClose(_ context.Context, sym, from, to string) ([]market.Price, error) {
+	if f.calls == nil {
+		f.calls = map[string][2]string{}
+	}
+	f.calls[sym] = [2]string{from, to}
+	if err := f.fail[sym]; err != nil {
+		return nil, err
+	}
+	return []market.Price{{Market: "US", Symbol: sym, Date: to, Close: d("100"), Source: "fake"}}, nil
+}
+
+type fakeFX struct{ from, to string }
+
+func (f *fakeFX) FxDaily(_ context.Context, from, to string) ([]market.Rate, error) {
+	f.from, f.to = from, to
+	return []market.Rate{{Pair: "USDTWD", Date: to, Rate: d("31.5"), Source: "fake"}}, nil
+}
+
+type fakeTW struct{ got []string }
+
+func (f *fakeTW) DailyClose(_ context.Context, syms []string) ([]market.Price, error) {
+	f.got = syms
+	var out []market.Price
+	for _, s := range syms {
+		out = append(out, market.Price{Market: "TW", Symbol: s, Date: "2026-11-18", Close: d("50"), Source: "fake"})
+	}
+	return out, nil
+}
+
+func addInstrument(t *testing.T, pool *pgxpool.Pool, mk, sym, status string) {
+	t.Helper()
+	ctx := context.Background()
+	uid := testdb.NewUser(t, pool)
+	cur := map[string]string{"TW": "TWD", "US": "USD"}[mk]
+	tx, err := pool.Begin(ctx)
+	testdb.Require(t, err == nil, "begin: %v", err)
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `SELECT set_config('app.user_id', $1, true)`, uid.String())
+	testdb.Require(t, err == nil, "set uid: %v", err)
+	_, err = tx.Exec(ctx, `INSERT INTO finance.instruments (user_id, symbol, market, currency, asset_class, status)
+VALUES ($1,$2,$3,$4,'equity',$5)`, uid, sym, mk, cur, status)
+	testdb.Require(t, err == nil, "insert instrument: %v", err)
+	testdb.Require(t, tx.Commit(ctx) == nil, "commit")
+}
+
+func newJob(pool *pgxpool.Pool) (*market.Job, *fakeUS, *fakeFX, *fakeTW) {
+	us, fx, tw := &fakeUS{}, &fakeFX{}, &fakeTW{}
+	return &market.Job{Pool: pool, Store: &market.Store{Pool: pool}, US: us, FX: fx, TW: tw}, us, fx, tw
+}
+
+func TestRunUS_FetchesFromDayAfterLatest(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "US", "VT", "active")
+	j, us, fx, _ := newJob(pool)
+	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-11-14", Close: d("90"), Source: "x"}})
+	testdb.Require(t, err == nil, "%v", err)
+	_, err = j.Store.UpsertRates(context.Background(), []market.Rate{{Pair: "USDTWD", Date: "2026-11-16", Rate: d("31"), Source: "x"}})
+	testdb.Require(t, err == nil, "%v", err)
+	res, err := j.RunUS(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil && len(res.Failures) == 0, "err=%v res=%+v", err, res)
+	testdb.Require(t, us.calls["VT"] == [2]string{"2026-11-15", "2026-11-18"}, "calls=%v", us.calls)
+	testdb.Require(t, fx.from == "2026-11-17" && fx.to == "2026-11-18", "fx=%+v", fx)
+	testdb.Require(t, res.Written == 2, "written=%d", res.Written)
+}
+
+func TestRunUS_NoHistoryStarts30DaysBack(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "US", "VT", "active")
+	j, us, fx, _ := newJob(pool)
+	_, err := j.RunUS(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	testdb.Require(t, us.calls["VT"] == [2]string{"2026-10-19", "2026-11-18"}, "calls=%v", us.calls)
+	testdb.Require(t, fx.from == "2026-10-19", "fx=%+v", fx)
+}
+
+func TestRunUS_SkipsWhenUpToDate(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "US", "VT", "active")
+	j, us, _, _ := newJob(pool)
+	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-11-18", Close: d("90"), Source: "x"}})
+	testdb.Require(t, err == nil, "%v", err)
+	_, err = j.RunUS(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	_, called := us.calls["VT"]
+	testdb.Require(t, !called, "不應送出請求")
+}
+
+func TestRunUS_OneSymbolFailsOthersWritten(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "US", "VT", "active")
+	addInstrument(t, pool, "US", "BWX", "active")
+	j, us, _, _ := newJob(pool)
+	us.fail = map[string]error{"VT": &market.HTTPError{Status: 500}}
+	res, err := j.RunUS(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	testdb.Require(t, res.Written > 0, "written=%d", res.Written)
+	want := []market.Failure{{Market: "US", Symbol: "VT", Code: "http_500"}}
+	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
+	_, ok, _ := j.Store.LatestPriceDate(context.Background(), "US", "BWX")
+	testdb.Require(t, ok, "BWX 應已寫入")
+	_, ok, _ = j.Store.LatestPriceDate(context.Background(), "US", "VT")
+	testdb.Require(t, !ok, "VT 不應寫入")
+}
+
+func TestRunUS_NoTokenAndParseCodes(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "US", "VT", "active")
+	addInstrument(t, pool, "US", "BWX", "active")
+	j, us, _, _ := newJob(pool)
+	us.fail = map[string]error{"VT": market.ErrNoToken, "BWX": market.ErrParse}
+	res, err := j.RunUS(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	want := []market.Failure{{Market: "US", Symbol: "BWX", Code: "parse"}, {Market: "US", Symbol: "VT", Code: "no_token"}}
+	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
+}
+
+func TestRunTW_WritesOnlyActiveSymbols(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "TW", "006208", "active")
+	addInstrument(t, pool, "TW", "2330", "archived")
+	addInstrument(t, pool, "US", "VT", "active")
+	j, _, _, tw := newJob(pool)
+	res, err := j.RunTW(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil && len(res.Failures) == 0, "err=%v res=%+v", err, res)
+	testdb.Require(t, slices.Equal(tw.got, []string{"006208"}) && res.Written == 1, "got=%v written=%d", tw.got, res.Written)
+	_, ok, _ := j.Store.LatestPriceDate(context.Background(), "TW", "2330")
+	testdb.Require(t, !ok, "封存標的不應寫入")
+}

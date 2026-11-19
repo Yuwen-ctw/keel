@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"keel/internal/core/recurring"
+	"keel/internal/market"
 )
 
 func TestExitCode(t *testing.T) {
@@ -28,6 +29,55 @@ func TestExitCode(t *testing.T) {
 	for _, c := range cases {
 		if got := exitCode(c.res, c.err); got != c.want {
 			t.Errorf("%s: exitCode = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestMarketJob_FetchErrorExits1(t *testing.T) {
+	cases := []struct {
+		name string
+		res  market.RunResult
+		err  error
+		want int
+	}{
+		{"全部成功", market.RunResult{Written: 3}, nil, 0},
+		{"沒有標的", market.RunResult{}, nil, 0},
+		{"有代號抓取失敗", market.RunResult{Written: 1, Failures: []market.Failure{{Market: "US", Symbol: "VT", Code: "http_500"}}}, nil, 1},
+		{"缺少 token", market.RunResult{Failures: []market.Failure{{Market: "FX", Symbol: "USDTWD", Code: "no_token"}}}, nil, 1},
+		{"執行本身出錯", market.RunResult{}, errors.New("boom"), 1},
+	}
+	for _, c := range cases {
+		if got := marketExitCode(c.res, c.err); got != c.want {
+			t.Errorf("%s: marketExitCode = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestExitCode_DailyCombinesRecurringAndMarket(t *testing.T) {
+	inv := recurring.GenerateResult{Failed: 1, Failures: []recurring.Failure{{Code: "invalid"}}}
+	bad := recurring.GenerateResult{Failed: 1, Failures: []recurring.Failure{{Code: "error"}}}
+	mkOK := market.RunResult{Written: 2}
+	mkBad := market.RunResult{Failures: []market.Failure{{Market: "US", Symbol: "VT", Code: "parse"}}}
+	boom := errors.New("boom")
+	cases := []struct {
+		name  string
+		rec   recurring.GenerateResult
+		recEr error
+		mk    market.RunResult
+		mkEr  error
+		want  int
+	}{
+		{"都成功", recurring.GenerateResult{Created: 1}, nil, mkOK, nil, 0},
+		{"草稿只有 invalid 且市場成功", inv, nil, mkOK, nil, 0},
+		{"草稿有失敗", bad, nil, mkOK, nil, 1},
+		{"草稿執行出錯", recurring.GenerateResult{}, boom, mkOK, nil, 1},
+		{"市場有失敗", recurring.GenerateResult{}, nil, mkBad, nil, 1},
+		{"市場執行出錯", recurring.GenerateResult{}, nil, market.RunResult{}, boom, 1},
+		{"兩者都失敗", bad, nil, mkBad, nil, 1},
+	}
+	for _, c := range cases {
+		if got := dailyExitCode(c.rec, c.recEr, c.mk, c.mkEr); got != c.want {
+			t.Errorf("%s: dailyExitCode = %d, want %d", c.name, got, c.want)
 		}
 	}
 }

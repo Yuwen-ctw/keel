@@ -45,11 +45,11 @@ func (c TWSE) DailyClose(ctx context.Context, symbols []string) ([]Price, error)
 		}
 		date, err := rocToISO(r.Date)
 		if err != nil {
-			return nil, fmt.Errorf("twse: %s 日期格式錯誤", r.Code)
+			return nil, fmt.Errorf("%w: twse %s 日期格式錯誤", ErrParse, r.Code)
 		}
 		close, err := decimal.NewFromString(r.ClosingPrice)
 		if err != nil {
-			return nil, fmt.Errorf("twse: %s 收盤價格式錯誤", r.Code)
+			return nil, fmt.Errorf("%w: twse %s 收盤價格式錯誤", ErrParse, r.Code)
 		}
 		if !close.IsPositive() {
 			continue

@@ -16,6 +16,9 @@ const defaultTiingoBaseURL = "https://api.tiingo.com"
 
 var ErrNoToken = errors.New("market: TIINGO_TOKEN 未設定")
 
+// ErrParse 表示外部 API 回應內容無法解析。
+var ErrParse = errors.New("market: 回應 JSON 解析失敗")
+
 // HTTPError 表示外部 API 回應非 200；不含回應內容。
 type HTTPError struct{ Status int }
 
@@ -82,7 +85,7 @@ func (c Tiingo) fetch(ctx context.Context, path, from, to string, extra url.Valu
 	}
 	for i := range rows {
 		if len(rows[i].Date) < 10 {
-			return nil, errors.New("tiingo: 日期格式錯誤")
+			return nil, fmt.Errorf("%w: 日期格式錯誤", ErrParse)
 		}
 		rows[i].Date = rows[i].Date[:10]
 	}
@@ -111,7 +114,7 @@ func getJSON(ctx context.Context, client *http.Client, rawURL, token string, v a
 		return &HTTPError{Status: resp.StatusCode}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
-		return errors.New("market: 回應 JSON 解析失敗")
+		return ErrParse
 	}
 	return nil
 }

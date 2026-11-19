@@ -1,0 +1,175 @@
+package market
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type PriceSource interface {
+	DailyClose(ctx context.Context, symbol, from, to string) ([]Price, error)
+}
+
+type FxSource interface {
+	FxDaily(ctx context.Context, from, to string) ([]Rate, error)
+}
+
+type TWSource interface {
+	DailyClose(ctx context.Context, symbols []string) ([]Price, error)
+}
+
+// Failure 記錄單一代號的失敗；Code 為 http_<status>、no_token、parse、db 或 error，不含任何回應內容。
+type Failure struct{ Market, Symbol, Code string }
+
+type RunResult struct {
+	Written  int
+	Failures []Failure
+}
+
+type Job struct {
+	Pool  *pgxpool.Pool
+	Store *Store
+	US    PriceSource
+	FX    FxSource
+	TW    TWSource
+}
+
+const backfillDays = 30
+
+func errCode(err error) string {
+	var he *HTTPError
+	switch {
+	case errors.As(err, &he):
+		return fmt.Sprintf("http_%d", he.Status)
+	case errors.Is(err, ErrNoToken):
+		return "no_token"
+	case errors.Is(err, ErrParse):
+		return "parse"
+	default:
+		return "error"
+	}
+}
+
+func (j *Job) activeSymbols(ctx context.Context, mk string) ([]string, error) {
+	rows, err := j.Pool.Query(ctx, `SELECT symbol FROM finance.active_symbols($1)`, mk)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// fetchFrom 算出抓取起日：最新已存日期的隔天；沒有資料時為 today 往前 30 天。
+func fetchFrom(latest string, ok bool, today string) (string, error) {
+	if ok {
+		d, err := time.Parse(dateFmt, latest)
+		if err != nil {
+			return "", err
+		}
+		return d.AddDate(0, 0, 1).Format(dateFmt), nil
+	}
+	d, err := time.Parse(dateFmt, today)
+	if err != nil {
+		return "", err
+	}
+	return d.AddDate(0, 0, -backfillDays).Format(dateFmt), nil
+}
+
+// RunUS 抓美股（active_symbols('US')）與 USDTWD；單一項目失敗只記入 Failures。
+func (j *Job) RunUS(ctx context.Context, today string) (RunResult, error) {
+	var res RunResult
+	syms, err := j.activeSymbols(ctx, "US")
+	if err != nil {
+		return res, err
+	}
+	for _, sym := range syms {
+		from, skip, err := j.priceFrom(ctx, "US", sym, today)
+		if err != nil {
+			return res, err
+		}
+		if skip {
+			continue
+		}
+		ps, err := j.US.DailyClose(ctx, sym, from, today)
+		if err != nil {
+			res.Failures = append(res.Failures, Failure{"US", sym, errCode(err)})
+			continue
+		}
+		n, err := j.Store.UpsertPrices(ctx, ps)
+		if err != nil {
+			res.Failures = append(res.Failures, Failure{"US", sym, "db"})
+			continue
+		}
+		res.Written += n
+	}
+
+	latest, ok, err := j.Store.LatestRateDate(ctx, "USDTWD")
+	if err != nil {
+		return res, err
+	}
+	from, err := fetchFrom(latest, ok, today)
+	if err != nil {
+		return res, err
+	}
+	if from <= today {
+		rs, err := j.FX.FxDaily(ctx, from, today)
+		if err != nil {
+			res.Failures = append(res.Failures, Failure{"FX", "USDTWD", errCode(err)})
+			return res, nil
+		}
+		n, err := j.Store.UpsertRates(ctx, rs)
+		if err != nil {
+			res.Failures = append(res.Failures, Failure{"FX", "USDTWD", "db"})
+			return res, nil
+		}
+		res.Written += n
+	}
+	return res, nil
+}
+
+func (j *Job) priceFrom(ctx context.Context, mk, sym, today string) (from string, skip bool, err error) {
+	latest, ok, err := j.Store.LatestPriceDate(ctx, mk, sym)
+	if err != nil {
+		return "", false, err
+	}
+	from, err = fetchFrom(latest, ok, today)
+	if err != nil {
+		return "", false, err
+	}
+	return from, from > today, nil
+}
+
+// RunTW 抓台股（active_symbols('TW')）；證交所端點一次回傳全市場最新交易日，故只呼叫一次。
+func (j *Job) RunTW(ctx context.Context, today string) (RunResult, error) {
+	var res RunResult
+	syms, err := j.activeSymbols(ctx, "TW")
+	if err != nil {
+		return res, err
+	}
+	if len(syms) == 0 {
+		return res, nil
+	}
+	ps, err := j.TW.DailyClose(ctx, syms)
+	if err != nil {
+		res.Failures = append(res.Failures, Failure{"TW", "*", errCode(err)})
+		return res, nil
+	}
+	n, err := j.Store.UpsertPrices(ctx, ps)
+	if err != nil {
+		res.Failures = append(res.Failures, Failure{"TW", "*", "db"})
+		return res, nil
+	}
+	res.Written = n
+	return res, nil
+}

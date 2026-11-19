@@ -1,4 +1,4 @@
-// Command job 執行排程工作，例如：go run ./cmd/job -task=recurring [-today=2006-01-02]
+// Command job 執行排程工作，例如：go run ./cmd/job -task=daily|market-tw|recurring [-today=2006-01-02]
 package main
 
 import (
@@ -8,20 +8,23 @@ import (
 	"os"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
 	"keel/internal/finance"
+	"keel/internal/market"
 	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
 )
 
 func main() {
-	task := flag.String("task", "", "要執行的工作：recurring")
+	task := flag.String("task", "", "要執行的工作：recurring、daily、market-tw")
 	today := flag.String("today", clock.TodayTaipei(time.Now()), "以哪一天為今天（YYYY-MM-DD，預設為 Asia/Taipei 今天）")
 	flag.Parse()
 
-	if *task != "recurring" {
-		log.Fatalf("未知的工作：-task 只能是 recurring")
+	if *task != "recurring" && *task != "daily" && *task != "market-tw" {
+		log.Fatalf("未知的工作：-task 只能是 recurring、daily 或 market-tw")
 	}
 	if _, err := time.Parse(time.DateOnly, *today); err != nil {
 		log.Fatalf("-today 格式須為 YYYY-MM-DD")
@@ -34,23 +37,60 @@ func main() {
 	}
 	defer pool.Close()
 
+	mj := &market.Job{
+		Pool:  pool,
+		Store: &market.Store{Pool: pool},
+		TW:    market.TWSE{},
+	}
+	tiingo := market.Tiingo{Token: os.Getenv("TIINGO_TOKEN")}
+	mj.US, mj.FX = tiingo, tiingo
+
+	var code int
+	switch *task {
+	case "recurring":
+		res, err := runRecurring(ctx, pool, *today)
+		code = exitCode(res, err)
+	case "daily":
+		res, err := runRecurring(ctx, pool, *today)
+		mres, merr := runMarket("market-us", func() (market.RunResult, error) { return mj.RunUS(ctx, *today) })
+		code = dailyExitCode(res, err, mres, merr)
+	case "market-tw":
+		mres, merr := runMarket("market-tw", func() (market.RunResult, error) { return mj.RunTW(ctx, *today) })
+		code = marketExitCode(mres, merr)
+	}
+	pool.Close()
+	os.Exit(code)
+}
+
+func runRecurring(ctx context.Context, pool *pgxpool.Pool, today string) (recurring.GenerateResult, error) {
 	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
 	svc := &recurring.Service{Pool: pool, Events: ev}
-	res, err := svc.GenerateDue(ctx, *today)
+	res, err := svc.GenerateDue(ctx, today)
 	// 日誌只記錄筆數、範本 ID 與錯誤代碼，不記錄範本或草稿內容。
-	log.Printf("recurring: today=%s created=%d failed=%d", *today, res.Created, res.Failed)
+	log.Printf("recurring: today=%s created=%d failed=%d", today, res.Created, res.Failed)
 	for _, f := range res.Failures {
 		log.Printf("recurring: failed template_id=%s code=%s", f.TemplateID, f.Code)
 	}
 	if err != nil {
 		log.Printf("recurring: 執行失敗 code=%s", recurring.ErrorCode(err))
 	}
-	code := exitCode(res, err)
-	pool.Close()
-	os.Exit(code)
+	return res, err
 }
 
-// exitCode 決定 job 的結束代碼：執行本身出錯，或有 invalid 以外的範本失敗 → 1。
+// runMarket 執行價格工作並記錄；日誌只含工作名稱、寫入筆數，以及失敗的市場、代號與代碼。
+func runMarket(name string, run func() (market.RunResult, error)) (market.RunResult, error) {
+	res, err := run()
+	log.Printf("%s: written=%d failed=%d", name, res.Written, len(res.Failures))
+	for _, f := range res.Failures {
+		log.Printf("%s: failed market=%s symbol=%s code=%s", name, f.Market, f.Symbol, f.Code)
+	}
+	if err != nil {
+		log.Printf("%s: 執行失敗", name)
+	}
+	return res, err
+}
+
+// exitCode 決定週期性草稿的結束代碼：執行本身出錯，或有 invalid 以外的範本失敗 → 1。
 // invalid（例如範本引用的分類已封存）是使用者資料的問題，只記錄、不讓每天的排程都變成失敗。
 func exitCode(res recurring.GenerateResult, err error) int {
 	if err != nil {
@@ -60,6 +100,22 @@ func exitCode(res recurring.GenerateResult, err error) int {
 		if f.Code != "invalid" {
 			return 1
 		}
+	}
+	return 0
+}
+
+// marketExitCode：價格工作執行本身出錯，或任何代號失敗 → 1。
+func marketExitCode(res market.RunResult, err error) int {
+	if err != nil || len(res.Failures) > 0 {
+		return 1
+	}
+	return 0
+}
+
+// dailyExitCode：週期性草稿與價格工作任一方要求失敗就是 1。
+func dailyExitCode(rec recurring.GenerateResult, recErr error, mk market.RunResult, mkErr error) int {
+	if exitCode(rec, recErr) != 0 || marketExitCode(mk, mkErr) != 0 {
+		return 1
 	}
 	return 0
 }
