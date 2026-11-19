@@ -65,3 +65,51 @@ func TestRateLimit_UnauthPerIP_OnlyAPI(t *testing.T) {
 		}
 	}
 }
+
+func tokenGet(site http.Handler, path, token, xff string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("GET", path, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Forwarded-For", xff)
+	rec := httptest.NewRecorder()
+	site.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestRateLimit_InvalidTokenCountsAgainstStrictIP(t *testing.T) {
+	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	for i := 1; i <= 30; i++ {
+		if rec := tokenGet(site, "/api/v1/ping", "garbage", "8.8.8.8"); rec.Code != 401 {
+			t.Fatalf("第 %d 次 = %d", i, rec.Code)
+		}
+	}
+	rec := tokenGet(site, "/api/v1/ping", "garbage", "8.8.8.8")
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" || errCode(t, rec) != "rate_limited" {
+		t.Fatalf("第 31 次 = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestRateLimit_ValidUserBehindSameIPNotBlockedByInvalidTokens(t *testing.T) {
+	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	for i := 0; i < 40; i++ { // 另一個用戶端用無效 token 耗盡嚴格額度
+		tokenGet(site, "/api/v1/ping", "garbage", "8.8.8.8")
+	}
+	if rec := tokenGet(site, "/api/v1/ping", "dev:alice", "8.8.8.8"); rec.Code != 200 {
+		t.Fatalf("有效使用者 = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestRateLimit_LooseIPCapAt601(t *testing.T) {
+	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	// 用 /api 底下不存在的路徑（帶 token，不經驗證、不扣每人額度）只觸發寬鬆上限。
+	for i := 1; i <= 600; i++ {
+		if rec := tokenGet(site, "/api/nope", "dev:alice", "8.8.8.8"); rec.Code == 429 {
+			t.Fatalf("第 %d 次不應被限制", i)
+		}
+	}
+	if rec := tokenGet(site, "/api/nope", "dev:alice", "8.8.8.8"); rec.Code != 429 {
+		t.Fatalf("第 601 次 = %d", rec.Code)
+	}
+	if rec := tokenGet(site, "/api/nope", "dev:alice", "8.8.4.4"); rec.Code == 429 {
+		t.Fatal("其他 IP 不受影響")
+	}
+}

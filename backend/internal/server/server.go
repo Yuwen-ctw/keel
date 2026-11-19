@@ -29,7 +29,8 @@ import (
 
 // 速率限制（每分鐘）。服務直接面對網際網路、前面沒有 WAF，這些是唯一的濫用防護。
 const (
-	unauthPerIPPerMinute   = 30  // 驗證之前的所有 /api 請求，依用戶端 IP
+	unauthPerIPPerMinute   = 30  // 未登入與 token 驗證失敗的請求，依用戶端 IP
+	anyPerIPPerMinute      = 600 // 所有 /api 請求，依用戶端 IP（NAT 友善的寬鬆上限）
 	authedPerUserPerMinute = 120 // 已登入請求，依使用者
 	heavyPerUserPerMinute  = 10  // 對話送出與上傳，依使用者
 )
@@ -42,20 +43,22 @@ var heavyPatterns = map[string]bool{
 
 // Router 以單一 ServeMux 註冊路由；後續任務透過 Public／Authed 掛上自己的路由。
 type Router struct {
-	mux   *http.ServeMux
-	auth  func(http.Handler) http.Handler
-	ip    *ratelimit.Limiter // 未登入：每 IP
-	user  *ratelimit.Limiter // 已登入：每使用者
-	heavy *ratelimit.Limiter // 對話送出與上傳：每使用者
+	mux     *http.ServeMux
+	auth    func(http.Handler) http.Handler
+	ip      *ratelimit.Limiter // 嚴格：未登入與驗證失敗，每 IP
+	ipLoose *ratelimit.Limiter // 寬鬆：所有 /api 請求，每 IP
+	user    *ratelimit.Limiter // 已登入：每使用者
+	heavy   *ratelimit.Limiter // 對話送出與上傳：每使用者
 }
 
 func NewRouter(pool *pgxpool.Pool, v auth.Verifier) *Router {
 	return &Router{
-		mux:   http.NewServeMux(),
-		auth:  auth.Middleware(v, pool),
-		ip:    ratelimit.New(unauthPerIPPerMinute, time.Minute, time.Now),
-		user:  ratelimit.New(authedPerUserPerMinute, time.Minute, time.Now),
-		heavy: ratelimit.New(heavyPerUserPerMinute, time.Minute, time.Now),
+		mux:     http.NewServeMux(),
+		auth:    auth.Middleware(v, pool),
+		ip:      ratelimit.New(unauthPerIPPerMinute, time.Minute, time.Now),
+		ipLoose: ratelimit.New(anyPerIPPerMinute, time.Minute, time.Now),
+		user:    ratelimit.New(authedPerUserPerMinute, time.Minute, time.Now),
+		heavy:   ratelimit.New(heavyPerUserPerMinute, time.Minute, time.Now),
 	}
 }
 
@@ -83,19 +86,63 @@ func (r *Router) limitUser(l *ratelimit.Limiter, next http.Handler) http.Handler
 	})
 }
 
-// limitIP 依用戶端 IP 計數，套在驗證之前，只計沒帶 Authorization 的（未登入）請求；/healthz 不受限。
-// 帶 token 的請求改由驗證後的每人限制管：同一個 NAT 後的已登入使用者不該共用每 IP 30 次。
+// limitIP 依用戶端 IP 計數，套在驗證之前；/healthz 不受限。
+//   - 所有 /api 請求先計入寬鬆的每 IP 上限（600/min，NAT 友善）。
+//   - 沒帶 Authorization 的請求，以及 token 驗證失敗（驗證中介層回 401）的請求，另計入嚴格的每 IP 30/min。
+//     沒帶 token 時在進入前就檢查；帶 token 時要驗證過才知道是否有效，所以驗證失敗那一刻才扣額度，
+//     額度已用完則改回 429。有效 token 不受嚴格額度影響，只受每人限制。
 func (r *Router) limitIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/healthz" && req.Header.Get("Authorization") == "" {
-			if allowed, retry := r.ip.Allow(ratelimit.ClientIP(req)); !allowed {
+		if req.URL.Path == "/healthz" {
+			next.ServeHTTP(w, req)
+			return
+		}
+		ip := ratelimit.ClientIP(req)
+		if allowed, retry := r.ipLoose.Allow(ip); !allowed {
+			tooMany(w, retry)
+			return
+		}
+		if req.Header.Get("Authorization") == "" {
+			if allowed, retry := r.ip.Allow(ip); !allowed {
 				tooMany(w, retry)
 				return
 			}
+			next.ServeHTTP(w, req)
+			return
 		}
-		next.ServeHTTP(w, req)
+		next.ServeHTTP(&authFailGuard{ResponseWriter: w, strict: r.ip, ip: ip}, req)
 	})
 }
+
+// authFailGuard 攔截驗證失敗的 401：從嚴格的每 IP 額度扣一次，額度用完就改回 429。
+type authFailGuard struct {
+	http.ResponseWriter
+	strict  *ratelimit.Limiter
+	ip      string
+	swallow bool
+}
+
+func (g *authFailGuard) WriteHeader(code int) {
+	if code == http.StatusUnauthorized {
+		if allowed, retry := g.strict.Allow(g.ip); !allowed {
+			g.Header().Del("Content-Length")
+			tooMany(g.ResponseWriter, retry)
+			g.swallow = true
+			return
+		}
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *authFailGuard) Write(b []byte) (int, error) {
+	if g.swallow {
+		return len(b), nil
+	}
+	return g.ResponseWriter.Write(b)
+}
+
+// Unwrap 讓 http.NewResponseController 找得到底層的 Flusher（SSE 需要）。
+func (g *authFailGuard) Unwrap() http.ResponseWriter { return g.ResponseWriter }
 
 // tooMany 回 429，Retry-After 為無條件進位的整數秒。
 func tooMany(w http.ResponseWriter, retry time.Duration) {
@@ -107,7 +154,7 @@ func tooMany(w http.ResponseWriter, retry time.Duration) {
 	httpx.WriteError(w, apperr.RateLimited())
 }
 
-// Handler 回傳完整的 handler：先依 IP 限速（僅未登入請求），再套用存取日誌；未匹配的路徑或方法回 JSON 404。
+// Handler 回傳完整的 handler：先依 IP 限速，再套用存取日誌；未匹配的路徑或方法回 JSON 404。
 func (r *Router) Handler() http.Handler {
 	return r.limitIP(httpx.Logging(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if _, pattern := r.mux.Handler(req); pattern == "" {
@@ -162,3 +209,6 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&metrics.Handler{Svc: &metrics.Service{Pool: pool}}).Register(r.Authed)
 	return r.Handler()
 }
+
+// Flush 讓 SSE 串流經過本包裝層後仍能送出（內層的日誌包裝以 http.Flusher 斷言找 Flush）。
+func (g *authFailGuard) Flush() { _ = http.NewResponseController(g.ResponseWriter).Flush() }
