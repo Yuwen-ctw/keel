@@ -166,7 +166,8 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	testdb.Require(t, err == nil, "ADKTools: %v", err)
 	want := []string{"list_categories", "list_accounts", "list_instruments", "list_budget_rules", "list_events",
 		"get_event", "search_records", "pivot", "budget_balances", "account_balances", "investments_summary",
-		"net_worth", "net_worth_change", "unallocated", "list_metrics", "evaluate_metric"}
+		"net_worth", "net_worth_change", "unallocated", "list_metrics", "evaluate_metric",
+		"create_draft", "replace_draft", "discard_draft", "propose_amendment", "propose_metric_definition"}
 	byName := map[string]bool{}
 	for _, tl := range ts {
 		testdb.Require(t, !byName[tl.Name()], "duplicate tool %s", tl.Name())

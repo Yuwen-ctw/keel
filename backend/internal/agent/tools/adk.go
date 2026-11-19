@@ -3,11 +3,14 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
+
+	"keel/internal/platform/apperr"
 )
 
 const dateHint = "日期格式一律為 YYYY-MM-DD。"
@@ -20,18 +23,20 @@ type builder struct {
 
 // add 以 functiontool.New 包裝一個方法：參數的 JSON Schema 由 A 推導（欄位說明來自 jsonschema tag）。
 // 結果型別含 uuid、decimal 等自訂 JSON 編碼的欄位，推導出的 schema 與實際輸出不符，
-// 因此輸出 schema 一律設為不限制（{}），模型看到的是 encoding/json 的實際輸出。
+// 因此輸出 schema 只限定為 object，模型看到的是 encoding/json 的實際輸出。
+// 錯誤經 forModel 把欄位名稱放進訊息，因為 ADK 只把 err.Error() 交給模型。
 func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R, error)) {
 	if b.err != nil {
 		return
 	}
 	cfg := functiontool.Config{Name: name, Description: desc}
-	if err := json.Unmarshal([]byte(`{}`), &cfg.OutputSchema); err != nil {
+	if err := json.Unmarshal([]byte(`{"type":"object"}`), &cfg.OutputSchema); err != nil {
 		b.err = err
 		return
 	}
 	t, err := functiontool.New(cfg, func(ctx agent.Context, args A) (R, error) {
-		return fn(ctx, args)
+		r, err := fn(ctx, args)
+		return r, forModel(err)
 	})
 	if err != nil {
 		b.err = fmt.Errorf("build tool %s: %w", name, err)
@@ -40,7 +45,24 @@ func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R
 	b.tools = append(b.tools, t)
 }
 
-// ADKTools 把查詢工具包成 ADK function tool；工具描述為繁體中文。
+// forModel 讓錯誤訊息帶上欄位名稱（apperr.Error.Error() 不含 Field），模型才能修正參數；
+// 非 apperr 的錯誤一律轉成 internal。
+func forModel(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ae *apperr.Error
+	if !errors.As(err, &ae) {
+		return appErr(err)
+	}
+	if ae.Field == "" {
+		return ae
+	}
+	return &apperr.Error{Code: ae.Code, Message: "欄位 " + ae.Field + "：" + ae.Message, Field: ae.Field}
+}
+
+// ADKTools 把查詢與寫入工具包成 ADK function tool；工具描述為繁體中文。
+// 寫入工具只能產生草稿與提案，沒有任何確認入帳或直接儲存的工具。
 func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	b := &builder{}
 	add(b, "list_categories", "列出分類（支出、收入、預算、標籤），含上層分類 parent_id、狀態 status 與合併目標 merged_into。記帳前用來找分類 ID。", tb.ListCategories)
@@ -59,6 +81,11 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "unallocated", "截止日當天未分配的錢：現金存款合計 − 信用卡未繳合計 − 預算餘額合計。"+dateHint, tb.Unallocated)
 	add(b, "list_metrics", "列出指標與報表定義（例如儲蓄率），含 ID、類型與計算方式。", tb.ListMetrics)
 	add(b, "evaluate_metric", "計算一個指標或報表定義在期間內的結果，可依月或年分組；草稿另列於 excluded。"+dateHint, tb.EvaluateMetric)
+	add(b, "create_draft", "建立記帳草稿（不會入帳，使用者在介面確認後才入帳）。finance 為"+financeShape+"。回傳的事件含各明細 id。"+dateHint, tb.CreateDraft)
+	add(b, "replace_draft", "以新內容整份替換一筆草稿（只能改草稿；已入帳的紀錄請用 propose_amendment）。finance 格式同 create_draft。"+dateHint, tb.ReplaceDraft)
+	add(b, "discard_draft", "捨棄一筆草稿（只能捨棄草稿）。", tb.DiscardDraft)
+	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。回傳的提案含各目標目前的值 current。"+dateHint, tb.ProposeAmendment)
+	add(b, "propose_metric_definition", "驗證新的或修改後的指標／報表定義，回傳整理後的內容與目前定義，不會儲存；由使用者在介面確認後儲存。新建時回傳的 id 為全零。"+metricShape, tb.ProposeMetricDefinition)
 	if b.err != nil {
 		return nil, b.err
 	}

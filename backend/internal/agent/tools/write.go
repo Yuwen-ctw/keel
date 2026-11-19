@@ -1,0 +1,240 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"keel/internal/core/events"
+	"keel/internal/finance"
+	"keel/internal/finance/metrics"
+	"keel/internal/platform/apperr"
+)
+
+// 寫入工具只能建立、替換、捨棄草稿，以及建立修改提案草稿與驗證指標定義；
+// Toolbox 沒有任何會確認事件、直接修改已入帳明細或儲存指標定義的方法。
+
+const financeShape = "財務明細（物件），只能包含這些陣列欄位：expenses（支出：amount、merchant、item、note、category_id、tag_ids、budget_override_id）、" +
+	"incomes（收入：amount、category_id、account_id、note、basket_account_id）、budget_entries（預算異動：budget_id、amount、kind=allocation|withdrawal|move、note）、" +
+	"transfers（轉移：from_account_id、to_account_id、amount_from、amount_to、fx_rate、note）、balances（餘額：account_id、amount）、" +
+	"trades（投資交易：account_id、instrument_id、quantity、price、fee、tax、note）。金額請用十進位字串（例如 \"350\"），ID 為 UUID 字串；不得有其他欄位"
+
+// DraftArgs 是 create_draft 的參數。
+type DraftArgs struct {
+	Kind       string         `json:"kind" jsonschema:"事件類型：general（一般）或 salary（薪資分配）；修改已入帳的紀錄請改用 propose_amendment"`
+	OccurredOn string         `json:"occurred_on" jsonschema:"發生日期，格式 YYYY-MM-DD"`
+	Note       string         `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
+	Finance    map[string]any `json:"finance" jsonschema:"財務明細（物件），欄位說明見工具描述"`
+}
+
+// ReplaceDraftArgs 是 replace_draft 的參數：以新內容整份替換草稿。
+type ReplaceDraftArgs struct {
+	ID         string         `json:"id" jsonschema:"要替換的草稿事件 ID（UUID）"`
+	Kind       string         `json:"kind" jsonschema:"事件類型：general（一般）或 salary（薪資分配）"`
+	OccurredOn string         `json:"occurred_on" jsonschema:"發生日期，格式 YYYY-MM-DD"`
+	Note       string         `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
+	Finance    map[string]any `json:"finance" jsonschema:"完整的新財務明細（物件），會整份取代原本的明細；欄位說明見工具描述"`
+}
+
+type DiscardDraftArgs struct {
+	ID string `json:"id" jsonschema:"要捨棄的草稿事件 ID（UUID）"`
+}
+
+// DraftResult 是寫入工具回傳的事件（含明細 id；修改提案含 current）。
+type DraftResult struct {
+	Event events.Event `json:"event"`
+}
+
+// AmendmentArg 是修改提案中的一項修改。
+type AmendmentArg struct {
+	Target   string         `json:"target" jsonschema:"目標明細種類：expense_line、income_line、budget_entry、transfer、balance_snapshot、investment_trade"`
+	TargetID string         `json:"target_id" jsonschema:"目標明細 ID（UUID），由 get_event 的明細 id 取得"`
+	Action   string         `json:"action" jsonschema:"update（修改欄位）或 void（作廢）"`
+	Set      map[string]any `json:"set,omitempty" jsonschema:"只用於 update：要修改的欄位與新值（物件），例如 {\"amount\":\"380\"}；金額請用十進位字串"`
+}
+
+type ProposeAmendmentArgs struct {
+	OccurredOn string         `json:"occurred_on" jsonschema:"提案日期，格式 YYYY-MM-DD"`
+	Note       string         `json:"note,omitempty" jsonschema:"修改原因，最多 500 字"`
+	Amendments []AmendmentArg `json:"amendments" jsonschema:"要修改的已入帳明細，至少一項"`
+}
+
+type ProposeMetricArgs struct {
+	ID         string         `json:"id,omitempty" jsonschema:"要修改的既有指標定義 ID（UUID）；省略表示新建"`
+	Definition map[string]any `json:"definition" jsonschema:"指標定義（物件），欄位說明見工具描述"`
+}
+
+// ProposeMetricResult 是驗證後、尚未儲存的定義；Current 為修改前的定義（新建時為 null）。
+type ProposeMetricResult struct {
+	Definition metrics.Definition  `json:"definition"`
+	Current    *metrics.Definition `json:"current"`
+}
+
+// touch 記錄這次回覆建立或影響的事件（不重複）。
+func (tb *Toolbox) touch(id uuid.UUID) {
+	if !slices.Contains(tb.Touched, id) {
+		tb.Touched = append(tb.Touched, id)
+	}
+}
+
+func (tb *Toolbox) source() events.Source {
+	return events.Source{Type: "chat", Ref: tb.MessageID.String()}
+}
+
+// decodeStrict 把模型給的物件轉成 v；未知欄位或型別不符回 invalid（field）。
+func decodeStrict(field, msg string, in any, v any) error {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return apperr.Invalid(field, msg)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return apperr.Invalid(field, msg)
+	}
+	return nil
+}
+
+// financePayload 驗證 finance 只含 finance.Lines 的欄位，回傳事件 payload。
+func financePayload(in map[string]any) (map[string]json.RawMessage, error) {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil, apperr.Invalid("finance", "財務明細格式錯誤")
+	}
+	l, err := finance.DecodeLines(raw)
+	if err != nil {
+		return nil, apperr.Invalid("finance", "財務明細格式錯誤：只能包含 expenses、incomes、budget_entries、transfers、balances、trades，且不得有其他欄位")
+	}
+	if len(l.Amendments) > 0 {
+		return nil, apperr.Invalid("finance", "修改已入帳的紀錄請改用 propose_amendment")
+	}
+	return map[string]json.RawMessage{"finance": raw}, nil
+}
+
+func draftInput(kind, on, note string, fin map[string]any, src events.Source) (events.CreateInput, error) {
+	if kind != "general" && kind != "salary" {
+		return events.CreateInput{}, apperr.Invalid("kind", "事件類型只能是 general 或 salary；修改已入帳的紀錄請改用 propose_amendment")
+	}
+	payload, err := financePayload(fin)
+	if err != nil {
+		return events.CreateInput{}, err
+	}
+	return events.CreateInput{Kind: kind, OccurredOn: on, Note: note, Source: src, Payload: payload}, nil
+}
+
+// CreateDraft 建立草稿，來源為觸發這次回覆的訊息。
+func (tb *Toolbox) CreateDraft(ctx context.Context, args DraftArgs) (DraftResult, error) {
+	in, err := draftInput(args.Kind, args.OccurredOn, args.Note, args.Finance, tb.source())
+	if err != nil {
+		return DraftResult{}, err
+	}
+	ev, err := tb.Events.CreateDraft(ctx, tb.UserID, in)
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	tb.touch(ev.ID)
+	return DraftResult{Event: ev}, nil
+}
+
+// ReplaceDraft 以新內容整份替換草稿；來源改為目前的訊息。非草稿回 conflict。
+func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (DraftResult, error) {
+	id, err := parseID("id", args.ID)
+	if err != nil {
+		return DraftResult{}, err
+	}
+	in, err := draftInput(args.Kind, args.OccurredOn, args.Note, args.Finance, tb.source())
+	if err != nil {
+		return DraftResult{}, err
+	}
+	ev, err := tb.Events.ReplaceDraft(ctx, tb.UserID, id, in)
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	tb.touch(ev.ID)
+	return DraftResult{Event: ev}, nil
+}
+
+// DiscardDraft 捨棄草稿（狀態改為 discarded）。非草稿回 conflict。
+func (tb *Toolbox) DiscardDraft(ctx context.Context, args DiscardDraftArgs) (DraftResult, error) {
+	id, err := parseID("id", args.ID)
+	if err != nil {
+		return DraftResult{}, err
+	}
+	if err := tb.Events.Discard(ctx, tb.UserID, id); err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	tb.touch(id)
+	ev, err := tb.Events.Get(ctx, tb.UserID, id)
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	return DraftResult{Event: ev}, nil
+}
+
+// ProposeAmendment 建立 kind=amendment 的修改提案草稿；回傳的提案含各目標目前的值（current）。
+func (tb *Toolbox) ProposeAmendment(ctx context.Context, args ProposeAmendmentArgs) (DraftResult, error) {
+	if len(args.Amendments) == 0 {
+		return DraftResult{}, apperr.Invalid("amendments", "至少需要一項修改")
+	}
+	list := make([]map[string]any, 0, len(args.Amendments))
+	for i, a := range args.Amendments {
+		id, err := parseID(fmt.Sprintf("amendments[%d].target_id", i), a.TargetID)
+		if err != nil {
+			return DraftResult{}, err
+		}
+		item := map[string]any{"target": a.Target, "target_id": id, "action": a.Action}
+		if a.Set != nil {
+			item["set"] = a.Set
+		}
+		list = append(list, item)
+	}
+	raw, err := json.Marshal(map[string]any{"amendments": list})
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	if _, err := finance.DecodeLines(raw); err != nil {
+		return DraftResult{}, apperr.Invalid("amendments", "修改提案格式錯誤")
+	}
+	ev, err := tb.Events.CreateDraft(ctx, tb.UserID, events.CreateInput{
+		Kind: "amendment", OccurredOn: args.OccurredOn, Note: args.Note, Source: tb.source(),
+		Payload: map[string]json.RawMessage{"finance": raw},
+	})
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	tb.touch(ev.ID)
+	return DraftResult{Event: ev}, nil
+}
+
+// ProposeMetricDefinition 驗證指標定義但不儲存；使用者確認後由介面以既有 API 儲存。
+func (tb *Toolbox) ProposeMetricDefinition(ctx context.Context, args ProposeMetricArgs) (ProposeMetricResult, error) {
+	var d metrics.Definition
+	if err := decodeStrict("definition", "指標定義格式錯誤：只能包含 kind、name、year、numerator、denominator、items", args.Definition, &d); err != nil {
+		return ProposeMetricResult{}, err
+	}
+	d.ID, d.Status = uuid.Nil, ""
+	var cur *metrics.Definition
+	if args.ID != "" {
+		id, err := parseID("id", args.ID)
+		if err != nil {
+			return ProposeMetricResult{}, err
+		}
+		c, err := tb.Metrics.Get(ctx, tb.UserID, id)
+		if err != nil {
+			return ProposeMetricResult{}, appErr(err)
+		}
+		d.ID, cur = id, &c
+	}
+	out, err := tb.Metrics.Validate(ctx, tb.UserID, d)
+	if err != nil {
+		return ProposeMetricResult{}, appErr(err)
+	}
+	return ProposeMetricResult{Definition: out, Current: cur}, nil
+}
+
+const metricShape = "definition 欄位：kind 為 ratio（比率）或 report（報表）、name、year（只限 report）、numerator 與 denominator（ratio 用）、" +
+	"items（report 用，每項含 name 與 terms）。每個 term 為 {sign: 1 或 -1, source: income、expense 或 transfer_in, filter: {category_ids, tag_ids, natures, account_ids}}，ID 為 UUID 字串。"

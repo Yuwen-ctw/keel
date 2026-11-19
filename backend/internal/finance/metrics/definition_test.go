@@ -328,3 +328,58 @@ func TestHTTP_MetricsRoutes(t *testing.T) {
 	rec = do("alice", "POST", "/v1/metrics/"+d.ID.String()+"/archive", "")
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"archived"`), "archive = %d %s", rec.Code, rec.Body)
 }
+
+func (f *fixture) changeCount() int {
+	f.t.Helper()
+	var n int
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(f.ctx, `SELECT count(*) FROM finance.metric_definition_changes`).Scan(&n)
+	})
+	testdb.Require(f.t, err == nil, "count changes: %v", err)
+	return n
+}
+
+// Validate 執行與 Create／Update 相同的驗證，但不寫入任何資料。
+func TestValidate_DoesNotPersist(t *testing.T) {
+	f := setup(t)
+	existing, err := f.svc.Create(f.ctx, f.uid, simpleRatio("A"))
+	testdb.Require(t, err == nil, "create: %v", err)
+	changes := f.changeCount()
+
+	// 新建：回傳正規化定義（ID 為空、status active），不寫入。
+	got, err := f.svc.Validate(f.ctx, f.uid, simpleRatio("  B  "))
+	testdb.Require(t, err == nil, "validate new: %v", err)
+	testdb.Require(t, got.ID == uuid.Nil && got.Name == "B" && got.Status == "active" && got.Numerator[0].Filter.TagIDs != nil, "got %+v", got)
+
+	// 修改既有定義：回傳新內容，原定義不變。
+	got, err = f.svc.Validate(f.ctx, f.uid, metrics.Definition{ID: existing.ID, Name: "C",
+		Numerator: []metrics.Term{incomeAll()}, Denominator: []metrics.Term{incomeAll()}})
+	testdb.Require(t, err == nil && got.ID == existing.ID && got.Name == "C" && got.Kind == "ratio", "validate update: %+v %v", got, err)
+	cur, err := f.svc.Get(f.ctx, f.uid, existing.ID)
+	testdb.Require(t, err == nil && cur.Name == "A", "persisted: %+v %v", cur, err)
+
+	list, err := f.svc.List(f.ctx, f.uid)
+	testdb.Require(t, err == nil && len(list) == 1, "list %+v %v", list, err)
+	testdb.Require(t, f.changeCount() == changes, "changes logged by Validate")
+
+	// 與 Create 相同的錯誤：格式、他人分類、重複名稱；修改時：類型不可變、他人定義。
+	d := simpleRatio("D")
+	d.Denominator = nil
+	_, err = f.svc.Validate(f.ctx, f.uid, d)
+	wantApp(t, err, "invalid")
+	ub := testdb.NewUser(t, f.pool)
+	cat, err := f.cat.Create(f.ctx, ub, categories.CreateInput{Kind: categories.KindIncome, Name: "薪資"})
+	testdb.Require(t, err == nil, "other category: %v", err)
+	d = simpleRatio("D")
+	d.Numerator = []metrics.Term{{Sign: 1, Source: metrics.SourceIncome, Filter: metrics.Filter{CategoryIDs: []uuid.UUID{cat.ID}}}}
+	_, err = f.svc.Validate(f.ctx, f.uid, d)
+	wantApp(t, err, "invalid")
+	_, err = f.svc.Validate(f.ctx, f.uid, simpleRatio("A"))
+	wantApp(t, err, "conflict")
+	_, err = f.svc.Validate(f.ctx, f.uid, metrics.Definition{ID: existing.ID, Kind: "report", Name: "A",
+		Items: []metrics.Item{{Name: "x", Terms: []metrics.Term{incomeAll()}}}})
+	wantApp(t, err, "invalid")
+	_, err = f.svc.Validate(f.ctx, ub, metrics.Definition{ID: existing.ID, Name: "X",
+		Numerator: []metrics.Term{incomeAll()}, Denominator: []metrics.Term{incomeAll()}})
+	wantApp(t, err, "not_found")
+}

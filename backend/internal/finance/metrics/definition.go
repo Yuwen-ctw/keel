@@ -389,54 +389,89 @@ func insert(ctx context.Context, tx pgx.Tx, uid uuid.UUID, d Definition) (Defini
 
 // Create 新增定義（status 一律為 active）。
 func (s *Service) Create(ctx context.Context, uid uuid.UUID, d Definition) (Definition, error) {
-	d, err := validate(d)
-	if err != nil {
-		return Definition{}, err
-	}
 	var out Definition
-	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if err := checkRefs(ctx, tx, d); err != nil {
-			return err
-		}
-		out, err = insert(ctx, tx, uid, d)
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = createTx(ctx, tx, uid, d)
 		return err
 	})
 	return out, err
 }
 
+func createTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, d Definition) (Definition, error) {
+	d, err := validate(d)
+	if err != nil {
+		return Definition{}, err
+	}
+	if err := checkRefs(ctx, tx, d); err != nil {
+		return Definition{}, err
+	}
+	return insert(ctx, tx, uid, d)
+}
+
 // Update 以 d 取代定義內容；類型不可變更（d.Kind 空白時沿用原類型），已封存的定義不可修改。
 func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, d Definition) (Definition, error) {
 	var out Definition
-	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		cur, err := load(ctx, tx, id, true)
-		if err != nil {
-			return err
-		}
-		if cur.Status == "archived" {
-			return apperr.Conflict("已封存的指標定義不可修改")
-		}
-		if d.Kind == "" {
-			d.Kind = cur.Kind
-		}
-		if d.Kind != cur.Kind {
-			return apperr.Invalid("kind", "定義類型不可變更")
-		}
-		d, err = validate(d)
-		if err != nil {
-			return err
-		}
-		if err := checkRefs(ctx, tx, d); err != nil {
-			return err
-		}
-		out, err = scan(tx.QueryRow(ctx,
-			`UPDATE finance.metric_definitions SET name=$2, year=$3, spec=$4, updated_at=now() WHERE id=$1 RETURNING `+cols,
-			id, d.Name, d.Year, specJSON(d)))
-		if err != nil {
-			return mapErr(err)
-		}
-		return logChange(ctx, tx, uid, id, "update", &cur, &out)
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = updateTx(ctx, tx, uid, id, d)
+		return err
 	})
 	return out, err
+}
+
+func updateTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, d Definition) (Definition, error) {
+	cur, err := load(ctx, tx, id, true)
+	if err != nil {
+		return Definition{}, err
+	}
+	if cur.Status == "archived" {
+		return Definition{}, apperr.Conflict("已封存的指標定義不可修改")
+	}
+	if d.Kind == "" {
+		d.Kind = cur.Kind
+	}
+	if d.Kind != cur.Kind {
+		return Definition{}, apperr.Invalid("kind", "定義類型不可變更")
+	}
+	d, err = validate(d)
+	if err != nil {
+		return Definition{}, err
+	}
+	if err := checkRefs(ctx, tx, d); err != nil {
+		return Definition{}, err
+	}
+	out, err := scan(tx.QueryRow(ctx,
+		`UPDATE finance.metric_definitions SET name=$2, year=$3, spec=$4, updated_at=now() WHERE id=$1 RETURNING `+cols,
+		id, d.Name, d.Year, specJSON(d)))
+	if err != nil {
+		return Definition{}, mapErr(err)
+	}
+	return out, logChange(ctx, tx, uid, id, "update", &cur, &out)
+}
+
+var errValidateRollback = errors.New("validate metric definition rollback")
+
+// Validate 執行與 Create（d.ID 為空）或 Update（d.ID 為既有定義）相同的驗證、引用檢查與寫入，
+// 最後一律 rollback，回傳整理後的定義（新建時 ID 為空）；不留下任何資料或修改紀錄。
+func (s *Service) Validate(ctx context.Context, uid uuid.UUID, d Definition) (Definition, error) {
+	var out Definition
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		if d.ID == uuid.Nil {
+			out, err = createTx(ctx, tx, uid, d)
+		} else {
+			out, err = updateTx(ctx, tx, uid, d.ID, d)
+		}
+		if err != nil {
+			return err
+		}
+		return errValidateRollback
+	})
+	if !errors.Is(err, errValidateRollback) {
+		return Definition{}, err
+	}
+	if d.ID == uuid.Nil {
+		out.ID = uuid.Nil
+	}
+	return out, nil
 }
 
 // Archive 封存定義；封存後仍可計算歷史數字，但不可再修改。
