@@ -59,10 +59,10 @@ func NewRouter(pool *pgxpool.Pool, v auth.Verifier) *Router {
 	return &Router{
 		mux:             http.NewServeMux(),
 		auth:            auth.Middleware(v, pool),
-		ip:              ratelimit.New(unauthPerIPPerMinute, time.Minute, time.Now),
-		ipLoose:         ratelimit.New(anyPerIPPerMinute, time.Minute, time.Now),
-		user:            ratelimit.New(authedPerUserPerMinute, time.Minute, time.Now),
-		heavy:           ratelimit.New(heavyPerUserPerMinute, time.Minute, time.Now),
+		ip:              ratelimit.New(unauthPerIPPerMinute, time.Minute, time.Now).Named("ip").EvictWhenFull(),
+		ipLoose:         ratelimit.New(anyPerIPPerMinute, time.Minute, time.Now).Named("ip_loose").EvictWhenFull(),
+		user:            ratelimit.New(authedPerUserPerMinute, time.Minute, time.Now).Named("user"),
+		heavy:           ratelimit.New(heavyPerUserPerMinute, time.Minute, time.Now).Named("heavy"),
 		heavyRegistered: map[string]bool{},
 	}
 }

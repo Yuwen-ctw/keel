@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"reflect"
+	"sync"
 	"time"
 
 	"keel/internal/platform/apperr"
@@ -74,12 +75,52 @@ func (s *statusWriter) WriteHeader(code int) {
 	s.ResponseWriter.WriteHeader(code)
 }
 
+// logThrottle 限制 429 存取日誌的量（被洪水攻擊時避免日誌費用暴增）：每秒最多一筆，
+// 被抑制的筆數每分鐘以一行摘要回報。
+type logThrottle struct {
+	now         func() time.Time
+	mu          sync.Mutex
+	lastLine    time.Time
+	lastSummary time.Time
+	suppressed  int
+}
+
+var throttle429 = &logThrottle{now: time.Now}
+
+// check 回傳這一筆 429 是否要記錄，以及（每分鐘一次）需要回報的被抑制筆數。
+func (t *logThrottle) check() (logIt bool, summary int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	if t.lastSummary.IsZero() {
+		t.lastSummary = now
+	}
+	if now.Sub(t.lastSummary) >= time.Minute {
+		summary, t.suppressed, t.lastSummary = t.suppressed, 0, now
+	}
+	if now.Sub(t.lastLine) >= time.Second {
+		t.lastLine = now
+		return true, summary
+	}
+	t.suppressed++
+	return false, summary
+}
+
 // Logging 只記錄方法、路徑樣式、狀態碼與耗時，不記錄請求或回應內容。
 func Logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
+		if sw.status == http.StatusTooManyRequests {
+			logIt, summary := throttle429.check()
+			if summary > 0 {
+				log.Printf("429 已抑制 %d 筆（每秒最多記錄一筆 429）", summary)
+			}
+			if !logIt {
+				return
+			}
+		}
 		log.Printf("%s %s %d %s", r.Method, r.Pattern, sw.status, time.Since(start))
 	})
 }

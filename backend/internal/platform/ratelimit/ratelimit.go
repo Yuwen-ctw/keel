@@ -13,6 +13,7 @@ import (
 const (
 	idleTTL        = 10 * time.Minute
 	sweepBudget    = 200 // 每次 Allow 最多順帶檢查的 key 數，讓清除成本平均分攤
+	evictScan      = 32  // 踢除時最多比較的 key 數
 	fullSweepEvery = time.Second
 	logEvery       = time.Minute
 	DefaultMaxKeys = 100_000
@@ -32,6 +33,8 @@ type Limiter struct {
 	per     time.Duration
 	now     func() time.Time
 	maxKeys int
+	name    string
+	evict   bool // 滿了時踢掉一個 key 並放行新 key（IP 限制器用）；否則拒絕新 key（fail closed）
 
 	mu            sync.Mutex
 	buckets       map[string]*bucket
@@ -45,6 +48,13 @@ func New(rate int, per time.Duration, now func() time.Time) *Limiter {
 	}
 	return &Limiter{rate: float64(rate), per: per, now: now, maxKeys: DefaultMaxKeys, buckets: map[string]*bucket{}}
 }
+
+// Named 設定名稱，出現在 key 上限的日誌裡。
+func (l *Limiter) Named(name string) *Limiter { l.name = name; return l }
+
+// EvictWhenFull 讓限制器在滿了（完整清除後仍滿）時，從有限的掃描範圍踢掉最久沒用的 key 並放行新 key。
+// 適合以 IP 為 key 的限制器：攻擊者灌滿 key 表時，fail closed 只會把合法的新 IP 鎖在外面，沒有額外的安全性。
+func (l *Limiter) EvictWhenFull() *Limiter { l.evict = true; return l }
 
 // SetMaxKeys 調整 key 數量上限；須在開始使用前呼叫。
 func (l *Limiter) SetMaxKeys(n int) *Limiter { l.maxKeys = n; return l }
@@ -63,6 +73,25 @@ func (l *Limiter) sweep(now time.Time, budget int) {
 	}
 }
 
+// evictOne 在有限的掃描範圍內踢掉最久沒用的 key。呼叫者須持有鎖。
+func (l *Limiter) evictOne() {
+	var oldest string
+	var oldestAt time.Time
+	n := 0
+	for k, b := range l.buckets {
+		if n == 0 || b.last.Before(oldestAt) {
+			oldest, oldestAt = k, b.last
+		}
+		n++
+		if n >= evictScan {
+			break
+		}
+	}
+	if n > 0 {
+		delete(l.buckets, oldest)
+	}
+}
+
 // Allow 消耗一個權杖；不足時回傳 false 與需等待的時間。
 func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	l.mu.Lock()
@@ -76,10 +105,13 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 				l.lastFullSweep = now
 				l.sweep(now, 0)
 			}
+			if len(l.buckets) >= l.maxKeys && l.evict {
+				l.evictOne()
+			}
 			if len(l.buckets) >= l.maxKeys {
 				if now.Sub(l.lastLog) >= logEvery {
 					l.lastLog = now
-					log.Printf("ratelimit: key 數量已達上限 %d，拒絕新 key", l.maxKeys)
+					log.Printf("ratelimit[%s]: key 數量已達上限 %d，拒絕新 key", l.name, l.maxKeys)
 				}
 				return false, l.per
 			}

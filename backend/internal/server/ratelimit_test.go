@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"keel/internal/auth"
 	"keel/internal/blob"
@@ -146,6 +147,7 @@ func TestRateLimit_429AppearsInAccessLog(t *testing.T) {
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
 	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	time.Sleep(1100 * time.Millisecond) // 429 日誌每秒最多一筆；避開前面測試剛記過的那一秒
 	for i := 0; i < 31; i++ {
 		tokenGet(site, "/api/v1/ping", "garbage", "8.8.8.8")
 	}

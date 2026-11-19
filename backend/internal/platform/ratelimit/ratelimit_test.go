@@ -159,3 +159,30 @@ func TestClientIP_ForgedPrefixCannotBypass(t *testing.T) {
 		t.Fatalf("denied = %d, want 3", denied)
 	}
 }
+
+func TestLimiter_FullIPLimiterEvictsAndAdmits(t *testing.T) {
+	c := &clock{t: time.Unix(1000, 0)}
+	l := ratelimit.New(5, time.Minute, c.now).Named("ip").SetMaxKeys(3).EvictWhenFull()
+	for _, k := range []string{"a", "b", "c"} {
+		l.Allow(k)
+		c.add(time.Millisecond)
+	}
+	for _, k := range []string{"d", "e", "f"} {
+		if ok, _ := l.Allow(k); !ok {
+			t.Fatalf("IP 限制器滿了應踢掉一個 key 並放行新 key %s", k)
+		}
+		if l.Len() != 3 {
+			t.Fatalf("len = %d, want 3（維持在上限）", l.Len())
+		}
+	}
+}
+
+func TestClientIP_MultipleXFFHeaderLines(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.1:1"
+	r.Header.Add("X-Forwarded-For", "1.1.1.1, 2.2.2.2")
+	r.Header.Add("X-Forwarded-For", "3.3.3.3, 4.4.4.4")
+	if got := ratelimit.ClientIP(r); got != "4.4.4.4" {
+		t.Fatalf("got %q, want 最後一行的最後一段 4.4.4.4", got)
+	}
+}
