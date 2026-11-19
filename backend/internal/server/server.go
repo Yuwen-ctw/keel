@@ -8,6 +8,7 @@ import (
 
 	"keel/internal/auth"
 	"keel/internal/core/events"
+	"keel/internal/core/recurring"
 	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
@@ -60,6 +61,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier) http.Handler {
 	(&budgetrules.Handler{Svc: &budgetrules.Service{Pool: pool}}).Register(r.Authed)
 	evSvc := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
 	(&events.Handler{Svc: evSvc}).Register(r.Authed)
+	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
 	(&metrics.Handler{Svc: &metrics.Service{Pool: pool}}).Register(r.Authed)
 	return r.Handler()
