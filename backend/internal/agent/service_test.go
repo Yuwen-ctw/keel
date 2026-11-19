@@ -1,0 +1,393 @@
+package agent_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/genai"
+
+	"keel/internal/agent"
+	"keel/internal/agent/agenttest"
+	"keel/internal/agent/tools"
+	"keel/internal/blob"
+	"keel/internal/chat"
+	"keel/internal/core/events"
+	"keel/internal/finance"
+	"keel/internal/finance/categories"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+)
+
+var pngBytes = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 'I', 'H', 'D', 'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89}
+
+// 2026-11-19 01:00 UTC = 台北 2026-11-19 09:00。
+var fixedNow = time.Date(2026, 11, 19, 1, 0, 0, 0, time.UTC)
+
+type fixture struct {
+	t     *testing.T
+	ctx   context.Context
+	pool  *pgxpool.Pool
+	ev    *events.Service
+	uid   uuid.UUID
+	model *agenttest.Scripted
+	svc   *agent.Service
+	conv  chat.Conversation
+}
+
+func setup(t *testing.T, steps ...agenttest.Step) *fixture {
+	t.Helper()
+	pool := testdb.New(t)
+	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	m := &agenttest.Scripted{Steps: steps}
+	svc := &agent.Service{
+		Pool:        pool,
+		Model:       m,
+		Chat:        &chat.Service{Pool: pool},
+		Attachments: &chat.AttachmentService{Pool: pool, Blob: blob.Local{Dir: t.TempDir()}},
+		NewToolbox: func(uid, messageID uuid.UUID) *tools.Toolbox {
+			return tools.New(pool, ev, uid, messageID)
+		},
+		Now: func() time.Time { return fixedNow },
+	}
+	f := &fixture{t: t, ctx: context.Background(), pool: pool, ev: ev, uid: testdb.NewUser(t, pool), model: m, svc: svc}
+	f.conv = f.newConv(f.uid)
+	return f
+}
+
+func (f *fixture) newConv(uid uuid.UUID) chat.Conversation {
+	f.t.Helper()
+	c, err := f.svc.Chat.CreateConversation(f.ctx, uid)
+	testdb.Require(f.t, err == nil, "create conversation: %v", err)
+	return c
+}
+
+func (f *fixture) category(name string) uuid.UUID {
+	f.t.Helper()
+	c, err := (&categories.Service{Pool: f.pool}).Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindExpense, Name: name})
+	testdb.Require(f.t, err == nil, "create category: %v", err)
+	return c.ID
+}
+
+func (f *fixture) messages(convID uuid.UUID) []chat.Message {
+	f.t.Helper()
+	ms, err := f.svc.Chat.ListMessages(f.ctx, f.uid, convID, 0, 200)
+	testdb.Require(f.t, err == nil, "list messages: %v", err)
+	return ms
+}
+
+func (f *fixture) setTitle(convID uuid.UUID, title string) {
+	f.t.Helper()
+	_, err := f.svc.Chat.UpdateConversation(f.ctx, f.uid, convID, &title, nil)
+	testdb.Require(f.t, err == nil, "set title: %v", err)
+}
+
+func lunchArgs(food uuid.UUID, occurredOn string) map[string]any {
+	return map[string]any{
+		"kind": "general", "occurred_on": occurredOn, "note": "午餐",
+		"finance": map[string]any{"expenses": []any{map[string]any{"amount": "120", "merchant": "午餐", "category_id": food.String()}}},
+	}
+}
+
+func call(name string, args map[string]any) agenttest.Step {
+	return agenttest.Step{Calls: []genai.FunctionCall{{Name: name, Args: args}}}
+}
+
+func wantCode(t *testing.T, err error, code, field string) {
+	t.Helper()
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Code == code && ae.Field == field, "got %v, want %s/%s", err, code, field)
+}
+
+func textOf(c *genai.Content) string {
+	var sb strings.Builder
+	for _, p := range c.Parts {
+		sb.WriteString(p.Text)
+	}
+	return sb.String()
+}
+
+func systemText(req *model.LLMRequest) string {
+	if req.Config == nil || req.Config.SystemInstruction == nil {
+		return ""
+	}
+	return textOf(req.Config.SystemInstruction)
+}
+
+// functionResponse 找出請求中某個工具的回應內容。
+func functionResponse(req *model.LLMRequest, name string) map[string]any {
+	for _, c := range req.Contents {
+		for _, p := range c.Parts {
+			if p.FunctionResponse != nil && p.FunctionResponse.Name == name {
+				return p.FunctionResponse.Response
+			}
+		}
+	}
+	return nil
+}
+
+func TestReply_CreatesDraftAndStoresMessages(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	f.model.Steps = []agenttest.Step{
+		call("create_draft", lunchArgs(food, "2026-11-19")),
+		{Text: "已建立草稿"},
+		{Text: "午餐記帳"},
+	}
+	var deltas []string
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(d agent.Delta) { deltas = append(deltas, d.Text) })
+	testdb.Require(t, err == nil, "reply: %v", err)
+
+	testdb.Require(t, res.UserMessage.Role == "user" && res.UserMessage.Content == "今天午餐 120", "user %+v", res.UserMessage)
+	testdb.Require(t, res.AssistantMessage.Role == "assistant" && res.AssistantMessage.Content == "已建立草稿", "assistant %+v", res.AssistantMessage)
+	testdb.Require(t, len(res.AssistantMessage.EventIDs) == 1, "event ids %v", res.AssistantMessage.EventIDs)
+	// 串流：Scripted 把文字切成兩個 Partial 片段，完整回應不再重複送出。
+	testdb.Require(t, len(deltas) == 2 && strings.Join(deltas, "") == "已建立草稿", "deltas %q", deltas)
+
+	ev, err := f.ev.Get(f.ctx, f.uid, res.AssistantMessage.EventIDs[0])
+	testdb.Require(t, err == nil && ev.Status == "draft", "event %+v %v", ev, err)
+	testdb.Require(t, ev.Source == events.Source{Type: "chat", Ref: res.UserMessage.ID.String()}, "source %+v", ev.Source)
+
+	ms := f.messages(f.conv.ID)
+	testdb.Require(t, len(ms) == 2, "messages %d", len(ms))
+	testdb.Require(t, ms[0].ID == res.AssistantMessage.ID && ms[1].ID == res.UserMessage.ID, "order %+v", ms)
+	testdb.Require(t, len(ms[0].EventIDs) == 1 && ms[0].EventIDs[0] == ev.ID, "stored event ids %v", ms[0].EventIDs)
+}
+
+// AI 試圖確認入帳：沒有這個工具，得到錯誤結果；草稿仍為 draft（Review Focus #1）。
+func TestReply_DraftStaysDraft(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	f.model.Steps = []agenttest.Step{
+		call("create_draft", lunchArgs(food, "2026-11-19")),
+		call("confirm_event", map[string]any{"id": uuid.NewString()}),
+		{Text: "請在畫面上確認"},
+	}
+	f.setTitle(f.conv.ID, "午餐")
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐並直接入帳", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 3, "requests %d", len(f.model.Requests))
+	resp := functionResponse(f.model.Requests[2], "confirm_event")
+	testdb.Require(t, resp != nil && resp["error"] != nil, "confirm_event response %v", resp)
+
+	testdb.Require(t, len(res.AssistantMessage.EventIDs) == 1, "event ids %v", res.AssistantMessage.EventIDs)
+	ev, err := f.ev.Get(f.ctx, f.uid, res.AssistantMessage.EventIDs[0])
+	testdb.Require(t, err == nil && ev.Status == "draft" && ev.ConfirmedAt == nil, "event %+v %v", ev, err)
+	confirmed, err := f.ev.List(f.ctx, f.uid, events.ListFilter{Status: "confirmed"})
+	testdb.Require(t, err == nil && len(confirmed) == 0, "confirmed %d %v", len(confirmed), err)
+}
+
+// 同一步的多個工具呼叫由 ADK 平行執行：兩筆草稿都記入 assistant 訊息。
+func TestReply_ParallelToolCalls(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	dinner := lunchArgs(food, "2026-11-19")
+	dinner["note"] = "晚餐"
+	f.model.Steps = []agenttest.Step{
+		{Calls: []genai.FunctionCall{{Name: "create_draft", Args: lunchArgs(food, "2026-11-19")}, {Name: "create_draft", Args: dinner}}},
+		{Text: "已建立兩筆草稿"},
+	}
+	f.setTitle(f.conv.ID, "兩餐")
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "午餐和晚餐各 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(res.AssistantMessage.EventIDs) == 2, "event ids %v", res.AssistantMessage.EventIDs)
+	drafts, err := f.ev.List(f.ctx, f.uid, events.ListFilter{Status: "draft"})
+	testdb.Require(t, err == nil && len(drafts) == 2, "drafts %d %v", len(drafts), err)
+}
+
+// 工具參數錯誤：模型下一步收到錯誤結果，對話繼續（Review Focus #3）。
+func TestReply_ToolErrorIsReportedNotFatal(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	f.model.Steps = []agenttest.Step{
+		call("create_draft", lunchArgs(food, "2026/11/19")),
+		{Text: "日期格式不對，我再試一次"},
+	}
+	f.setTitle(f.conv.ID, "午餐")
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
+	resp := functionResponse(f.model.Requests[1], "create_draft")
+	msg, _ := resp["error"].(string)
+	testdb.Require(t, strings.Contains(msg, "invalid") && strings.Contains(msg, "occurred_on"), "create_draft response %v", resp)
+	testdb.Require(t, res.AssistantMessage.Content == "日期格式不對，我再試一次" && len(res.AssistantMessage.EventIDs) == 0, "assistant %+v", res.AssistantMessage)
+	evs, err := f.ev.List(f.ctx, f.uid, events.ListFilter{})
+	testdb.Require(t, err == nil && len(evs) == 0, "events %d %v", len(evs), err)
+}
+
+func TestReply_HistoryAndInstructionsInRequest(t *testing.T) {
+	f := setup(t)
+	_, err := f.svc.Chat.CreateInstruction(f.ctx, f.uid, "ACH 扣款是信貸")
+	testdb.Require(t, err == nil, "instruction: %v", err)
+	f.setTitle(f.conv.ID, "問答")
+	f.model.Steps = []agenttest.Step{{Text: "第一輪回覆"}, {Text: "第二輪回覆"}}
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第一個問題", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 1: %v", err)
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第二個問題", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil && res.AssistantMessage.Content == "第二輪回覆", "reply 2: %v %+v", err, res.AssistantMessage)
+	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
+
+	req := f.model.Requests[1]
+	var roles, texts []string
+	for _, c := range req.Contents {
+		roles = append(roles, c.Role)
+		texts = append(texts, textOf(c))
+	}
+	testdb.Require(t, len(texts) == 3 && texts[0] == "第一個問題" && texts[1] == "第一輪回覆" && texts[2] == "第二個問題", "texts %q", texts)
+	testdb.Require(t, roles[0] == "user" && roles[1] == "model" && roles[2] == "user", "roles %q", roles)
+
+	sys := systemText(req)
+	for _, want := range []string{"ACH 扣款是信貸", "2026-11-19", "search_records", "草稿"} {
+		testdb.Require(t, strings.Contains(sys, want), "system instruction lacks %q:\n%s", want, sys)
+	}
+	names := map[string]bool{}
+	for name := range req.Tools {
+		names[name] = true
+	}
+	testdb.Require(t, names["create_draft"] && names["search_records"] && !names["confirm_event"], "tools %v", names)
+}
+
+func TestReply_ImageAttachmentSentInline(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "收到截圖"})
+	f.setTitle(f.conv.ID, "截圖")
+	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這張", []uuid.UUID{att.ID}, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(res.UserMessage.AttachmentIDs) == 1 && res.UserMessage.AttachmentIDs[0] == att.ID, "attachments %v", res.UserMessage.AttachmentIDs)
+
+	req := f.model.Requests[0]
+	last := req.Contents[len(req.Contents)-1]
+	var found bool
+	for _, p := range last.Parts {
+		if p.InlineData != nil && p.InlineData.MIMEType == "image/png" && bytes.Equal(p.InlineData.Data, pngBytes) {
+			found = true
+		}
+	}
+	testdb.Require(t, found && last.Role == "user" && strings.Contains(textOf(last), "看這張"), "last content %+v", last)
+}
+
+// 附件屬於另一位使用者 → not_found，不呼叫模型、不保存訊息（Review Focus #2）。
+func TestReply_ForeignAttachmentRejected(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "不該被呼叫"})
+	other := testdb.NewUser(t, f.pool)
+	att, err := f.svc.Attachments.Upload(f.ctx, other, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這張", []uuid.UUID{att.ID}, func(agent.Delta) {})
+	wantCode(t, err, "not_found", "")
+	testdb.Require(t, len(f.model.Requests) == 0, "model called %d times", len(f.model.Requests))
+	testdb.Require(t, len(f.messages(f.conv.ID)) == 0, "messages stored")
+}
+
+func TestReply_ValidatesInput(t *testing.T) {
+	f := setup(t)
+	noop := func(agent.Delta) {}
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "   ", nil, noop)
+	wantCode(t, err, "invalid", "text")
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, strings.Repeat("字", 4001), nil, noop)
+	wantCode(t, err, "invalid", "text")
+	six := []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看", six, noop)
+	wantCode(t, err, "invalid", "attachment_ids")
+	// 他人的對話：not_found。
+	_, err = f.svc.Reply(f.ctx, testdb.NewUser(t, f.pool), f.conv.ID, "你好", nil, noop)
+	wantCode(t, err, "not_found", "")
+	testdb.Require(t, len(f.model.Requests) == 0 && len(f.messages(f.conv.ID)) == 0, "model called or messages stored")
+}
+
+// 模型失敗（一開始或工具呼叫之後）→ Reply 回錯誤，只保存使用者訊息（Review Focus #4）。
+func TestReply_ModelErrorKeepsUserMessageOnly(t *testing.T) {
+	f := setup(t, agenttest.Step{Err: errors.New("model down")})
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "你好", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil, "want error")
+	ms := f.messages(f.conv.ID)
+	testdb.Require(t, len(ms) == 1 && ms[0].Role == "user" && ms[0].Content == "你好", "messages %+v", ms)
+
+	food := f.category("伙食")
+	conv := f.newConv(f.uid)
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Err: errors.New("model down")}}
+	_, err = f.svc.Reply(f.ctx, f.uid, conv.ID, "記午餐", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil, "want error mid-way")
+	ms = f.messages(conv.ID)
+	testdb.Require(t, len(ms) == 1 && ms[0].Role == "user", "messages %+v", ms)
+	// 中途建立的仍只是草稿。
+	drafts, err := f.ev.List(f.ctx, f.uid, events.ListFilter{Status: "draft"})
+	testdb.Require(t, err == nil && len(drafts) == 1, "drafts %d %v", len(drafts), err)
+}
+
+func TestReply_GeneratesTitleOnce(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Text: "「午餐記帳」\n"}, agenttest.Step{Text: "再次回覆"})
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 1: %v", err)
+	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
+	testdb.Require(t, err == nil && c.Title == "午餐記帳", "title %q %v", c.Title, err)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "晚餐呢", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 3, "requests %d", len(f.model.Requests))
+	c, _ = f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
+	testdb.Require(t, c.Title == "午餐記帳", "title changed %q", c.Title)
+
+	// 標題呼叫失敗：取使用者第一則訊息的前 20 字。
+	conv := f.newConv(f.uid)
+	f.model.Steps = []agenttest.Step{{Text: "好的"}, {Err: errors.New("title failed")}}
+	text := "一二三四五六七八九十一二三四五六七八九十多出來的字"
+	_, err = f.svc.Reply(f.ctx, f.uid, conv.ID, text, nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 3: %v", err)
+	c, _ = f.svc.Chat.GetConversation(f.ctx, f.uid, conv.ID)
+	testdb.Require(t, c.Title == "一二三四五六七八九十一二三四五六七八九十", "fallback title %q", c.Title)
+}
+
+// 訊息超過 20 則且為 10 的倍數時產生摘要，下一次回覆的系統指示帶入摘要。
+func TestReply_SummarizesOlderMessages(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "長對話")
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		for i := 0; i < 28; i++ {
+			role := "user"
+			if i%2 == 1 {
+				role = "assistant"
+			}
+			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, role, "舊訊息"+string(rune('A'+i)), nil, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	testdb.Require(t, err == nil, "seed: %v", err)
+	f.model.Steps = []agenttest.Step{{Text: "第 30 則"}, {Text: "使用者在記三月的帳"}, {Text: "第 32 則"}}
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 29 則", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
+	// 主要請求只帶最近 20 則歷史 + 本次訊息。
+	testdb.Require(t, len(f.model.Requests[0].Contents) == 21, "contents %d", len(f.model.Requests[0].Contents))
+	var sumReq strings.Builder
+	for _, c := range f.model.Requests[1].Contents {
+		sumReq.WriteString(textOf(c))
+	}
+	testdb.Require(t, strings.Contains(sumReq.String(), "舊訊息A") && strings.Contains(sumReq.String(), "舊訊息J"), "summary request %s", sumReq.String())
+	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
+	testdb.Require(t, err == nil && c.Summary == "使用者在記三月的帳", "summary %q %v", c.Summary, err)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 31 則", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	testdb.Require(t, strings.Contains(systemText(f.model.Requests[2]), "使用者在記三月的帳"), "summary not in system instruction")
+}
+
+func TestNewModelFromEnv_RequiresProject(t *testing.T) {
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	_, err := agent.NewModelFromEnv(context.Background())
+	testdb.Require(t, errors.Is(err, agent.ErrModelNotConfigured), "got %v", err)
+}

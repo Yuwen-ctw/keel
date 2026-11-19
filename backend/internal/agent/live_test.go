@@ -1,0 +1,59 @@
+//go:build live
+
+package agent_test
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"keel/internal/agent"
+	"keel/internal/agent/tools"
+	"keel/internal/blob"
+	"keel/internal/chat"
+	"keel/internal/core/events"
+	"keel/internal/finance"
+	"keel/internal/finance/categories"
+	"keel/internal/platform/testdb"
+)
+
+// 冒煙測試：連到真正的 Gemini。未設定 GOOGLE_CLOUD_PROJECT 時略過。
+// 執行：go test -tags=live ./internal/agent/ -run Live -v
+func TestLive_RecordsLunchAsDraft(t *testing.T) {
+	if os.Getenv("GOOGLE_CLOUD_PROJECT") == "" {
+		t.Skip("GOOGLE_CLOUD_PROJECT 未設定，略過真模型測試")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	m, err := agent.NewModelFromEnv(ctx)
+	testdb.Require(t, err == nil, "model: %v", err)
+
+	pool := testdb.New(t)
+	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	uid := testdb.NewUser(t, pool)
+	_, err = (&categories.Service{Pool: pool}).Create(ctx, uid, categories.CreateInput{Kind: categories.KindExpense, Name: "伙食"})
+	testdb.Require(t, err == nil, "category: %v", err)
+	svc := &agent.Service{
+		Pool: pool, Model: m,
+		Chat:        &chat.Service{Pool: pool},
+		Attachments: &chat.AttachmentService{Pool: pool, Blob: blob.Local{Dir: t.TempDir()}},
+		NewToolbox: func(uid, messageID uuid.UUID) *tools.Toolbox {
+			return tools.New(pool, ev, uid, messageID)
+		},
+		Now: time.Now,
+	}
+	conv, err := svc.Chat.CreateConversation(ctx, uid)
+	testdb.Require(t, err == nil, "conversation: %v", err)
+
+	res, err := svc.Reply(ctx, uid, conv.ID, "今天午餐 120 元", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	t.Logf("assistant: %s", res.AssistantMessage.Content)
+
+	drafts, err := ev.List(ctx, uid, events.ListFilter{Status: "draft"})
+	testdb.Require(t, err == nil && len(drafts) == 1, "drafts %d %v", len(drafts), err)
+	confirmed, err := ev.List(ctx, uid, events.ListFilter{Status: "confirmed"})
+	testdb.Require(t, err == nil && len(confirmed) == 0, "confirmed %d %v", len(confirmed), err)
+}

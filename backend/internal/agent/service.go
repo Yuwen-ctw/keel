@@ -1,0 +1,403 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/agent/llmagent"
+	"google.golang.org/adk/v2/model"
+	"google.golang.org/adk/v2/runner"
+	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
+
+	"keel/internal/agent/tools"
+	"keel/internal/chat"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
+	"keel/internal/platform/db"
+)
+
+const (
+	appName        = "keel"
+	agentName      = "keel"
+	maxTextRunes   = 4000
+	maxAttachments = 5
+	historySize    = 20  // 帶給模型的最近訊息數
+	titleRunes     = 20  // 自動標題長度上限
+	summaryEvery   = 10  // 訊息數超過 historySize 後，每 10 則濃縮一次摘要
+	summaryRunes   = 600 // 摘要長度上限（防止模型輸出過長）
+	maxLLMCalls    = 20  // 一次回覆最多的模型呼叫次數，避免模型一直呼叫工具
+	sideCallTime   = 30 * time.Second
+)
+
+// Delta 是串流中的一段模型文字。
+type Delta struct{ Text string }
+
+// ReplyResult 是一次回覆保存的使用者訊息與 assistant 訊息。
+type ReplyResult struct{ UserMessage, AssistantMessage chat.Message }
+
+// Service 產生 AI 回覆。使用者身分只來自 Reply 的 uid（登入身分），工具一律綁定該使用者。
+type Service struct {
+	Pool        *pgxpool.Pool
+	Model       model.LLM
+	Chat        *chat.Service
+	Attachments *chat.AttachmentService
+	NewToolbox  func(uid, messageID uuid.UUID) *tools.Toolbox
+	Now         func() time.Time
+}
+
+// Reply 保存使用者訊息後呼叫模型，回覆完成才保存 assistant 訊息。
+// emit 以同步方式收到模型的文字片段（只有文字）。
+// 模型或 runner 失敗時只留下使用者訊息並回傳錯誤；工具錯誤由 ADK 以錯誤結果交給模型，不會中止回覆。
+func (s *Service) Reply(ctx context.Context, uid, convID uuid.UUID, text string, attachmentIDs []uuid.UUID, emit func(Delta)) (ReplyResult, error) {
+	var res ReplyResult
+	text = strings.TrimSpace(text)
+	if utf8.RuneCountInString(text) > maxTextRunes {
+		return res, apperr.Invalid("text", "訊息不得超過 4,000 字")
+	}
+	if len(attachmentIDs) > maxAttachments {
+		return res, apperr.Invalid("attachment_ids", "每則訊息最多 5 個附件")
+	}
+	if text == "" && len(attachmentIDs) == 0 {
+		return res, apperr.Invalid("text", "請輸入訊息或附加圖片")
+	}
+	if emit == nil {
+		emit = func(Delta) {}
+	}
+
+	conv, err := s.Chat.GetConversation(ctx, uid, convID)
+	if err != nil {
+		return res, err
+	}
+	var atts []chat.LoadedAttachment
+	if len(attachmentIDs) > 0 {
+		if s.Attachments == nil {
+			return res, errors.New("agent: 未設定附件儲存")
+		}
+		if atts, err = s.Attachments.Load(ctx, uid, attachmentIDs); err != nil {
+			return res, err
+		}
+	}
+
+	// 使用者訊息在自己的交易中提交後才呼叫模型，模型失敗時訊息仍保存。
+	var history []chat.Message
+	var insts []chat.Instruction
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		if history, err = chat.RecentMessages(ctx, tx, convID, historySize); err != nil {
+			return err
+		}
+		if insts, err = chat.ActiveInstructions(ctx, tx); err != nil {
+			return err
+		}
+		res.UserMessage, err = chat.AppendMessage(ctx, tx, uid, convID, "user", text, attachmentIDs, nil)
+		return err
+	})
+	if err != nil {
+		return res, err
+	}
+
+	tb := s.NewToolbox(uid, res.UserMessage.ID)
+	tb.UserID = uid
+	tb.MessageID = res.UserMessage.ID
+	tb.ConversationID = convID
+	tb.Attachments = s.Attachments
+
+	start := time.Now()
+	prompt := systemPrompt(clock.TodayTaipei(s.now()), insts, conv.Summary)
+	final, err := s.run(ctx, uid, tb, prompt, history, userContent(text, atts), emit)
+	if err != nil {
+		log.Printf("agent reply conversation=%s code=%s duration=%s", convID, errCode(err), time.Since(start).Round(time.Millisecond))
+		return res, err
+	}
+	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
+
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		res.AssistantMessage, err = chat.AppendMessage(ctx, tx, uid, convID, "assistant", final, nil, tb.Touched)
+		return err
+	})
+	if err != nil {
+		return res, err
+	}
+
+	// 標題與摘要是額外的模型呼叫，失敗不影響回覆；不受用戶端中斷影響。
+	side := context.WithoutCancel(ctx)
+	if conv.Title == "" {
+		s.generateTitle(side, uid, convID, firstUserText(history, text))
+	}
+	if seq := res.AssistantMessage.Seq; seq > historySize && seq%summaryEvery == 0 {
+		s.summarize(side, uid, conv, seq)
+	}
+	return res, nil
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// run 以 ADK runner 執行一次回覆，回傳完整的回覆文字。
+//
+// 每次回覆建立新的記憶體 session，依序放入最近的歷史訊息（只帶文字），
+// 再以 runner.Run 送出本次訊息。串流模式下 ADK 先送出 Partial 文字片段，
+// 每次模型呼叫結束後再送出一個非 Partial 的完整回應；只有後者計入回覆文字，避免重複。
+func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, prompt string, history []chat.Message, msg *genai.Content, emit func(Delta)) (string, error) {
+	tls, err := tb.ADKTools()
+	if err != nil {
+		return "", err
+	}
+	ag, err := llmagent.New(llmagent.Config{
+		Name:        agentName,
+		Description: "Keel 記帳與財務分析助理",
+		Model:       s.Model,
+		// 使用 InstructionProvider：固定字串的 Instruction 會把 {…} 當成 session state 範本代換，
+		// 使用者自訂指示或摘要中的大括號會出錯。
+		InstructionProvider: func(agent.ReadonlyContext) (string, error) { return prompt, nil },
+		Tools:               tls,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	sessions := session.InMemoryService()
+	created, err := sessions.Create(ctx, &session.CreateRequest{AppName: appName, UserID: uid.String()})
+	if err != nil {
+		return "", err
+	}
+	sess := created.Session
+	for _, m := range history {
+		ev := session.NewEvent(ctx, "history")
+		if m.Role == "assistant" {
+			ev.Author = agentName
+			ev.Content = genai.NewContentFromText(historyText(m), genai.RoleModel)
+		} else {
+			ev.Author = "user"
+			ev.Content = genai.NewContentFromText(historyText(m), genai.RoleUser)
+		}
+		if err := sessions.AppendEvent(ctx, sess, ev); err != nil {
+			return "", err
+		}
+	}
+
+	r, err := runner.New(runner.Config{AppName: appName, Agent: ag, SessionService: sessions})
+	if err != nil {
+		return "", err
+	}
+	cfg := agent.RunConfig{StreamingMode: agent.StreamingModeSSE, MaxLLMCalls: maxLLMCalls}
+
+	var final strings.Builder
+	streamed := false // 目前這次模型呼叫是否已送出 Partial 片段
+	for ev, err := range r.Run(ctx, uid.String(), sess.ID(), msg, cfg) {
+		if err != nil {
+			return "", err
+		}
+		if ev == nil || ev.Author != agentName {
+			continue
+		}
+		if !ev.Partial && ev.ErrorCode != "" {
+			return "", fmt.Errorf("agent: 模型回應中止 (%s)", ev.ErrorCode)
+		}
+		t := modelText(ev.Content)
+		if ev.Partial {
+			if t != "" {
+				emit(Delta{Text: t})
+				streamed = true
+			}
+			continue
+		}
+		if t != "" {
+			if !streamed {
+				emit(Delta{Text: t})
+			}
+			final.WriteString(t)
+		}
+		streamed = false
+	}
+	return final.String(), nil
+}
+
+// modelText 取出模型回應中給使用者看的文字（不含思考內容）。
+func modelText(c *genai.Content) string {
+	if c == nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, p := range c.Parts {
+		if p != nil && !p.Thought {
+			sb.WriteString(p.Text)
+		}
+	}
+	return sb.String()
+}
+
+func historyText(m chat.Message) string {
+	if m.Content != "" {
+		return m.Content
+	}
+	if n := len(m.AttachmentIDs); n > 0 {
+		return fmt.Sprintf("（傳送了 %d 張圖片）", n)
+	}
+	return "（空白訊息）"
+}
+
+// userContent 是本次送給模型的使用者內容：文字加上每個附件的 inline 圖片。
+func userContent(text string, atts []chat.LoadedAttachment) *genai.Content {
+	c := &genai.Content{Role: genai.RoleUser}
+	if text != "" {
+		c.Parts = append(c.Parts, genai.NewPartFromText(text))
+	}
+	for _, a := range atts {
+		c.Parts = append(c.Parts, genai.NewPartFromBytes(a.Data, a.ContentType))
+	}
+	return c
+}
+
+// firstUserText 回傳對話中第一則有文字的使用者訊息（在帶入的歷史範圍內），沒有則為本次訊息。
+func firstUserText(history []chat.Message, current string) string {
+	for _, m := range history {
+		if m.Role == "user" && m.Content != "" {
+			return m.Content
+		}
+	}
+	return current
+}
+
+// generate 呼叫一次模型（不帶工具、不串流），回傳文字。
+func (s *Service) generate(ctx context.Context, system string, contents []*genai.Content) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, sideCallTime)
+	defer cancel()
+	req := &model.LLMRequest{
+		Contents: contents,
+		Config:   &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText(system, genai.RoleUser)},
+	}
+	var sb strings.Builder
+	for resp, err := range s.Model.GenerateContent(ctx, req, false) {
+		if err != nil {
+			return "", err
+		}
+		if resp == nil {
+			continue
+		}
+		if resp.ErrorCode != "" {
+			return "", fmt.Errorf("agent: 模型回應中止 (%s)", resp.ErrorCode)
+		}
+		if !resp.Partial {
+			sb.WriteString(modelText(resp.Content))
+		}
+	}
+	return sb.String(), nil
+}
+
+// generateTitle 以模型產生 20 字以內的標題；失敗或空白時取使用者第一則訊息的前 20 字。
+func (s *Service) generateTitle(ctx context.Context, uid, convID uuid.UUID, first string) {
+	title := ""
+	if first != "" {
+		out, err := s.generate(ctx, titlePrompt, []*genai.Content{genai.NewContentFromText(first, genai.RoleUser)})
+		if err != nil {
+			log.Printf("agent title conversation=%s code=%s", convID, errCode(err))
+		} else {
+			title = cleanTitle(out)
+		}
+		if title == "" {
+			title = truncate(strings.Join(strings.Fields(first), " "), titleRunes)
+		}
+	}
+	if title == "" {
+		return
+	}
+	if _, err := s.Chat.UpdateConversation(ctx, uid, convID, &title, nil); err != nil {
+		log.Printf("agent title conversation=%s code=%s", convID, errCode(err))
+	}
+}
+
+// cleanTitle 取模型輸出的第一行，去掉引號與前後空白，限制長度。
+func cleanTitle(out string) string {
+	line := strings.TrimSpace(out)
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = line[:i]
+	}
+	line = strings.Trim(line, " \t\"'「」『』“”《》。")
+	return truncate(strings.TrimSpace(line), titleRunes)
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+// summarize 把移出上下文範圍的較早訊息（seq ≤ seq-historySize 的最後 summaryEvery 則）與先前摘要濃縮成新摘要。
+func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conversation, seq int64) {
+	older, err := s.Chat.ListMessages(ctx, uid, conv.ID, seq-historySize+1, summaryEvery)
+	if err != nil {
+		log.Printf("agent summary conversation=%s code=%s", conv.ID, errCode(err))
+		return
+	}
+	var sb strings.Builder
+	sb.WriteString("先前摘要：\n")
+	if conv.Summary != "" {
+		sb.WriteString(conv.Summary)
+	} else {
+		sb.WriteString("（無）")
+	}
+	sb.WriteString("\n\n較早的訊息：")
+	for i := len(older) - 1; i >= 0; i-- { // ListMessages 由新到舊
+		m := older[i]
+		who := "使用者"
+		if m.Role == "assistant" {
+			who = "助理"
+		}
+		sb.WriteString("\n" + who + "：" + historyText(m))
+	}
+	out, err := s.generate(ctx, summaryPrompt, []*genai.Content{genai.NewContentFromText(sb.String(), genai.RoleUser)})
+	if err == nil && strings.TrimSpace(out) == "" {
+		err = errors.New("empty summary")
+	}
+	if err != nil {
+		log.Printf("agent summary conversation=%s code=%s", conv.ID, errCode(err))
+		return
+	}
+	if err := s.Chat.SetSummary(ctx, uid, conv.ID, truncate(strings.TrimSpace(out), summaryRunes)); err != nil {
+		log.Printf("agent summary conversation=%s code=%s", conv.ID, errCode(err))
+	}
+}
+
+// errCode 把錯誤轉成可記錄的代碼，不含訊息內容：apperr 代碼、SQLSTATE 或錯誤型別。
+func errCode(err error) string {
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		return ae.Code
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return "sqlstate_" + pg.Code
+	}
+	var api genai.APIError
+	if errors.As(err, &api) {
+		return fmt.Sprintf("model_http_%d", api.Code)
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, agent.ErrLLMCallsLimitExceeded):
+		return "llm_calls_limit"
+	}
+	return fmt.Sprintf("%T", err)
+}

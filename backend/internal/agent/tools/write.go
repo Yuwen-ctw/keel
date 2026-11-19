@@ -76,8 +76,10 @@ type ProposeMetricResult struct {
 	Current    *metrics.Definition `json:"current"`
 }
 
-// touch 記錄這次回覆建立或影響的事件（不重複）。
+// touch 記錄這次回覆建立或影響的事件（不重複）。ADK 會以多個 goroutine 平行執行同一步的工具呼叫，因此加鎖。
 func (tb *Toolbox) touch(id uuid.UUID) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
 	if !slices.Contains(tb.Touched, id) {
 		tb.Touched = append(tb.Touched, id)
 	}

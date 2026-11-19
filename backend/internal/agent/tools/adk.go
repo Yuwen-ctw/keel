@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/functiontool"
@@ -17,6 +20,7 @@ const dateHint = "日期格式一律為 YYYY-MM-DD。"
 
 // builder 依序把 Toolbox 方法包成 ADK function tool，遇到第一個錯誤就停止。
 type builder struct {
+	tb    *Toolbox
 	tools []tool.Tool
 	err   error
 }
@@ -34,8 +38,11 @@ func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R
 		b.err = err
 		return
 	}
+	tb := b.tb
 	t, err := functiontool.New(cfg, func(ctx agent.Context, args A) (R, error) {
+		start := time.Now()
 		r, err := fn(ctx, args)
+		tb.logCall(name, err, time.Since(start))
 		return r, forModel(err)
 	})
 	if err != nil {
@@ -43,6 +50,28 @@ func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R
 		return
 	}
 	b.tools = append(b.tools, t)
+}
+
+// logCall 記錄一次工具呼叫：只記對話 ID、工具名稱、錯誤代碼與耗時；
+// 非預期錯誤（internal）另記原始錯誤的型別與 PostgreSQL SQLSTATE。不記參數、結果或錯誤訊息。
+func (tb *Toolbox) logCall(name string, err error, d time.Duration) {
+	code, detail := "ok", ""
+	if err != nil {
+		code = "internal"
+		cause := err
+		var ae *apperr.Error
+		if errors.As(err, &ae) {
+			code, cause = ae.Code, ae.Cause
+		}
+		if cause != nil {
+			detail = fmt.Sprintf(" error_type=%T", cause)
+			var pg *pgconn.PgError
+			if errors.As(cause, &pg) {
+				detail += " sqlstate=" + pg.Code
+			}
+		}
+	}
+	log.Printf("agent tool conversation=%s tool=%s code=%s duration=%s%s", tb.ConversationID, name, code, d.Round(time.Millisecond), detail)
 }
 
 // forModel 讓錯誤訊息帶上欄位名稱（apperr.Error.Error() 不含 Field），模型才能修正參數；
@@ -64,7 +93,7 @@ func forModel(err error) error {
 // ADKTools 把查詢與寫入工具包成 ADK function tool；工具描述為繁體中文。
 // 寫入工具只能產生草稿與提案，沒有任何確認入帳或直接儲存的工具。
 func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
-	b := &builder{}
+	b := &builder{tb: tb}
 	add(b, "list_categories", "列出分類（支出、收入、預算、標籤），含上層分類 parent_id、狀態 status 與合併目標 merged_into。記帳前用來找分類 ID。", tb.ListCategories)
 	add(b, "list_accounts", "列出帳戶（現金、證券、估值資產、貸款、信用卡），含幣別與狀態。", tb.ListAccounts)
 	add(b, "list_instruments", "列出投資標的（代號、市場、幣別、股債類別）。", tb.ListInstruments)

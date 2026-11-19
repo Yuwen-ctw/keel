@@ -4,6 +4,7 @@ package tools
 
 import (
 	"errors"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,6 +26,8 @@ type Toolbox struct {
 	MessageID uuid.UUID // 觸發這次回覆的使用者訊息，作為草稿來源
 	Pool      *pgxpool.Pool
 
+	ConversationID uuid.UUID // 只用於工具呼叫日誌
+
 	Categories  *categories.Service
 	Accounts    *accounts.Service
 	Investments *investments.Service
@@ -35,6 +38,7 @@ type Toolbox struct {
 	Attachments *chat.AttachmentService // 需要 blob 儲存，由呼叫端設定；查詢工具不使用
 
 	Touched []uuid.UUID // 這次回覆建立或修改的事件（寫入工具記錄）
+	mu      sync.Mutex  // 保護 Touched：同一步的多個工具呼叫會平行執行
 }
 
 // New 以連線池建立各 Service；events 需帶有業務模組，由呼叫端傳入。
@@ -62,7 +66,7 @@ func appErr(err error) error {
 	if errors.As(err, &ae) {
 		return ae
 	}
-	return &apperr.Error{Code: "internal", Message: "系統錯誤，請稍後再試"}
+	return &apperr.Error{Code: "internal", Message: "系統錯誤，請稍後再試", Cause: err}
 }
 
 // parseID 解析模型給的 ID。

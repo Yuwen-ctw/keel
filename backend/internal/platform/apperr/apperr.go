@@ -6,9 +6,13 @@ type Error struct {
 	Code    string
 	Message string
 	Field   string
+	// Cause 是轉成本錯誤前的原始錯誤，只供日誌判斷錯誤類型；不回給呼叫端，也不出現在 Error()。
+	Cause error
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+func (e *Error) Unwrap() error { return e.Cause }
 
 func NotFound(msg string) *Error { return &Error{Code: "not_found", Message: msg} }
 
