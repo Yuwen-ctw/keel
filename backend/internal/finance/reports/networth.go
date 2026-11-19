@@ -58,11 +58,15 @@ type NetWorthChange struct {
 	Start  decimal.Decimal `json:"start"`  // from 當天的淨值
 	End    decimal.Decimal `json:"end"`    // to 當天的淨值
 	Change decimal.Decimal `json:"change"` // End − Start
-	// InvestmentChange = Σ 籃子（期末總值 − 期初總值 − 期間淨流入），以 To 的匯率換算台幣。
+	// InvestmentChange = Σ 籃子（期末總值 × To 匯率 − 期初總值 × From 匯率 − 期間淨流入 × To 匯率）；
+	// 台幣籃子匯率為 1，期間流量一律以 To 的匯率換算。美元籃子缺 To 匯率，或期初總值不為 0 而缺 From 匯率時不計入並標記 incomplete。
 	InvestmentChange decimal.Decimal `json:"investment_change"`
 	Other            decimal.Decimal `json:"other"` // Change − InvestmentChange
 	// Incomplete 表示期初或期末淨值不完整，或有籃子因缺價格或缺匯率而未計入投資市值變動。
 	Incomplete bool `json:"incomplete"`
+	Excluded   struct {
+		DraftCount int `json:"draft_count"` // to 以前的草稿餘額快照與草稿投資交易筆數
+	} `json:"excluded"`
 }
 
 // NetWorthPoint 是淨值趨勢的一個點。
@@ -70,6 +74,17 @@ type NetWorthPoint struct {
 	Date       string          `json:"date"`
 	NetWorth   decimal.Decimal `json:"net_worth"`
 	Incomplete bool            `json:"incomplete"`
+}
+
+// maxSeriesPoints 是淨值趨勢一次最多計算的點數。
+const maxSeriesPoints = 600
+
+// NetWorthSeriesResult 是淨值趨勢；Excluded 為 to 以前未計入的草稿筆數。
+type NetWorthSeriesResult struct {
+	Points   []NetWorthPoint `json:"points"`
+	Excluded struct {
+		DraftCount int `json:"draft_count"`
+	} `json:"excluded"`
 }
 
 // Unallocated 是未分配的錢：現金存款台幣合計 − 信用卡未繳合計 − 預算餘額合計。
@@ -81,6 +96,9 @@ type Unallocated struct {
 	Amount        decimal.Decimal `json:"amount"`
 	Accounts      []AssetLine     `json:"accounts"` // 現金與信用卡帳戶，含最後更新日期
 	Incomplete    bool            `json:"incomplete"`
+	Excluded      struct {
+		DraftCount int `json:"draft_count"` // as_of 以前淨值與預算餘額未計入的草稿筆數合計
+	} `json:"excluded"`
 }
 
 func validDate(field, v string) (time.Time, error) {
@@ -105,18 +123,22 @@ func (s *Service) NetWorth(ctx context.Context, uid uuid.UUID, asOf string) (Net
 	return out, err
 }
 
-// NetWorthSeries 回傳 from 所在月份到 to 前一個月的每月最後一天，加上 to 當天的淨值。
-func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to string) ([]NetWorthPoint, error) {
+// NetWorthSeries 回傳 from 所在月份到 to 前一個月的每月最後一天，加上 to 當天的淨值；最多 600 點。
+func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to string) (NetWorthSeriesResult, error) {
+	out := NetWorthSeriesResult{Points: []NetWorthPoint{}}
 	f, err := validDate("from", from)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	t, err := validDate("to", to)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	if f.After(t) {
-		return nil, apperr.Invalid("from", "起始日期不得晚於結束日期")
+		return out, apperr.Invalid("from", "起始日期不得晚於結束日期")
+	}
+	if months := (t.Year()-f.Year())*12 + int(t.Month()) - int(f.Month()); months+1 > maxSeriesPoints {
+		return out, apperr.Invalid("from", "淨值趨勢最多 600 個點，請縮短日期範圍")
 	}
 	var dates []string
 	for m := time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC); m.Year() < t.Year() || (m.Year() == t.Year() && m.Month() < t.Month()); m = m.AddDate(0, 1, 0) {
@@ -124,18 +146,19 @@ func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to st
 	}
 	dates = append(dates, to)
 
-	pts := make([]NetWorthPoint, 0, len(dates))
+	out.Points = make([]NetWorthPoint, 0, len(dates))
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		for _, d := range dates {
 			nw, _, err := s.netWorth(ctx, tx, d)
 			if err != nil {
 				return err
 			}
-			pts = append(pts, NetWorthPoint{Date: d, NetWorth: nw.NetWorth, Incomplete: nw.Incomplete})
+			out.Points = append(out.Points, NetWorthPoint{Date: d, NetWorth: nw.NetWorth, Incomplete: nw.Incomplete})
+			out.Excluded.DraftCount = nw.Excluded.DraftCount // 最後一點為 to
 		}
 		return nil
 	})
-	return pts, err
+	return out, err
 }
 
 // NetWorthChange 計算 from 到 to 的淨值變化；期間淨流入只計 from < occurred_on <= to 的籃子流量。
@@ -163,6 +186,7 @@ func (s *Service) NetWorthChange(ctx context.Context, uid uuid.UUID, from, to st
 		}
 		out.Start, out.End = start.NetWorth, end.NetWorth
 		out.Incomplete = start.Incomplete || end.Incomplete
+		out.Excluded.DraftCount = end.Excluded.DraftCount
 
 		rows, err := tx.Query(ctx, `SELECT id FROM finance.accounts WHERE type = $1 ORDER BY id`, string(accounts.TypeBrokerage))
 		if err != nil {
@@ -192,11 +216,15 @@ func (s *Service) NetWorthChange(ctx context.Context, uid uuid.UUID, from, to st
 			}
 			d := b1.TotalValue.Sub(*b0.TotalValue).Sub(net)
 			if b1.Currency == "USD" {
-				if end.Fx == nil {
+				// 期初總值以 from 的匯率、期末總值與期間流量以 to 的匯率換算，與期初、期末淨值一致。
+				if end.Fx == nil || (!b0.TotalValue.IsZero() && start.Fx == nil) {
 					out.Incomplete = true
 					continue
 				}
-				d = d.Mul(end.Fx.Value)
+				d = b1.TotalValue.Sub(net).Mul(end.Fx.Value)
+				if !b0.TotalValue.IsZero() {
+					d = d.Sub(b0.TotalValue.Mul(start.Fx.Value))
+				}
 			}
 			out.InvestmentChange = out.InvestmentChange.Add(d)
 		}
@@ -242,6 +270,7 @@ func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (
 		for _, b := range bb.Budgets {
 			out.BudgetTotal = out.BudgetTotal.Add(b.Balance)
 		}
+		out.Excluded.DraftCount = nw.Excluded.DraftCount + bb.Excluded.DraftCount
 		return nil
 	})
 	out.Amount = out.CashTWD.Sub(out.CreditCardTWD).Sub(out.BudgetTotal)

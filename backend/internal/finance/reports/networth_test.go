@@ -244,8 +244,9 @@ func TestNetWorth_InvalidAsOf(t *testing.T) {
 func TestNetWorthSeries_MonthEnds(t *testing.T) {
 	f := setup(t)
 	f.scenarioC(true)
-	pts, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-15", "2026-11-18")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-15", "2026-11-18")
 	testdb.Require(t, err == nil, "series: %v", err)
+	pts := res.Points
 	testdb.Require(t, len(pts) == 3 && pts[0].Date == "2026-09-30" && pts[1].Date == "2026-10-31" && pts[2].Date == "2026-11-18", "points %+v", pts)
 	deq(t, "last", pts[2].NetWorth, "192800")
 	testdb.Require(t, !pts[2].Incomplete, "last incomplete")
@@ -253,9 +254,11 @@ func TestNetWorthSeries_MonthEnds(t *testing.T) {
 	testdb.Require(t, pts[0].Incomplete && pts[1].Incomplete, "early points %+v", pts)
 	deq(t, "09-30", pts[0].NetWorth, "0")
 
-	pts, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-02", "2026-11-18")
+	res, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-02", "2026-11-18")
+	pts = res.Points
 	testdb.Require(t, err == nil && len(pts) == 1 && pts[0].Date == "2026-11-18", "same month %v %+v", err, pts)
-	pts, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2025-12-31", "2026-02-01")
+	res, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2025-12-31", "2026-02-01")
+	pts = res.Points
 	testdb.Require(t, err == nil && len(pts) == 3 && pts[0].Date == "2025-12-31" && pts[1].Date == "2026-01-31" && pts[2].Date == "2026-02-01", "year boundary %v %+v", err, pts)
 
 	_, err = f.rep.NetWorthSeries(f.ctx, f.uid, "bad", "2026-11-18")
@@ -323,11 +326,20 @@ func TestNetWorth_Handlers(t *testing.T) {
 
 	rec = get("/v1/reports/net-worth/series?from=2026-09-15&to=2026-11-18")
 	testdb.Require(t, rec.Code == http.StatusOK, "series = %d %s", rec.Code, rec.Body)
-	var pts []map[string]any
-	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &pts) == nil && len(pts) == 3 && pts[2]["date"] == "2026-11-18", "series %s", rec.Body)
+	var series struct {
+		Points   []map[string]any `json:"points"`
+		Excluded *struct {
+			DraftCount *int `json:"draft_count"`
+		} `json:"excluded"`
+	}
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &series) == nil && len(series.Points) == 3 && series.Points[2]["date"] == "2026-11-18" &&
+		series.Excluded != nil && series.Excluded.DraftCount != nil, "series %s", rec.Body)
+	rec = get("/v1/reports/net-worth/series?from=1976-01-01&to=2026-01-01")
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`), "series too long = %d %s", rec.Code, rec.Body)
 
 	rec = get("/v1/reports/unallocated?as_of=2026-11-18")
-	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"budget_total"`), "unallocated = %d %s", rec.Code, rec.Body)
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"budget_total"`) &&
+		strings.Contains(rec.Body.String(), `"excluded":{"draft_count":0}`), "unallocated = %d %s", rec.Code, rec.Body)
 }
 
 func (f *fixture) netWorthChange(from, to string) reports.NetWorthChange {
@@ -400,7 +412,7 @@ func TestNetWorthChange_Handler(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusOK, "change = %d %s", rec.Code, rec.Body)
 	var body map[string]json.RawMessage
 	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &body) == nil, "decode %s", rec.Body)
-	for _, k := range []string{"from", "to", "start", "end", "change", "investment_change", "other", "incomplete"} {
+	for _, k := range []string{"from", "to", "start", "end", "change", "investment_change", "other", "incomplete", "excluded"} {
 		_, ok := body[k]
 		testdb.Require(t, ok, "missing key %s in %s", k, rec.Body)
 	}
@@ -414,4 +426,79 @@ func TestNetWorthChange_FromBoundaryAndDividend(t *testing.T) {
 	// 期初 200 × 110 = 22,000、期末 24,000、淨流入 −600 → 2,600。
 	ch := f.netWorthChange("2026-04-10", "2026-11-18")
 	deq(t, "InvestmentChange", ch.InvestmentChange, "2600")
+}
+
+func TestNetWorthSeries_RangeLimit(t *testing.T) {
+	f := setup(t)
+	// 1976-01 到 2026-01：600 個月底加上 to 當天共 601 點，超過上限。
+	_, err := f.rep.NetWorthSeries(f.ctx, f.uid, "1976-01-01", "2026-01-01")
+	wantInvalid(t, err, "from")
+	// 剛好 600 點仍可計算。
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "1976-02-01", "2026-01-01")
+	testdb.Require(t, err == nil && len(res.Points) == 600, "600 points %v %d", err, len(res.Points))
+}
+
+// 報表回應附上被排除的草稿筆數：未分配的錢、淨值變化與淨值趨勢。
+func TestNetWorthReports_ExcludedDrafts(t *testing.T) {
+	f := setup(t)
+	c := f.scenarioC(true)
+	f.price("TW", "006208", "2026-10-31", "115")
+	f.draftLines("2026-11-10", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"99999"}]}`, c.cashTWD))
+	f.draft("2026-11-12", f.food, "500")
+	f.draftLines("2026-11-30", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1"}]}`, c.cashTWD)) // to 之後：不列入
+
+	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
+	testdb.Require(t, err == nil, "unallocated: %v", err)
+	// 淨值草稿 1（餘額快照）+ 預算草稿 1（支出）。
+	testdb.Require(t, u.Excluded.DraftCount == 2, "unallocated excluded %+v", u.Excluded)
+
+	ch := f.netWorthChange("2026-10-31", "2026-11-18")
+	testdb.Require(t, ch.Excluded.DraftCount == 1, "change excluded %+v", ch.Excluded)
+
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-10-01", "2026-11-18")
+	testdb.Require(t, err == nil && len(res.Points) == 2, "series %v %+v", err, res)
+	testdb.Require(t, res.Excluded.DraftCount == 1, "series excluded %+v", res.Excluded)
+}
+
+func (f *fixture) usdAccountBasket() uuid.UUID {
+	f.t.Helper()
+	mode := accounts.BasketAccount
+	a, err := (&accounts.Service{Pool: f.pool}).Create(f.ctx, f.uid, accounts.Account{Name: "Firstrade", Type: accounts.TypeBrokerage, Currency: "USD", BasketMode: &mode})
+	testdb.Require(f.t, err == nil, "create account: %v", err)
+	return a.ID
+}
+
+// USD 籃子期初與期末匯率不同：匯率造成的台幣變動屬於投資市值變動，不落在其餘變化。
+func TestNetWorthChange_USDBasketFxEffect(t *testing.T) {
+	f := setup(t)
+	bank := f.acct("台幣活存", "TWD", accounts.TypeCash)
+	ft := f.usdAccountBasket()
+	f.confirmLines("general", "2026-10-01", fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"160000","amount_to":"5000","fx_rate":"32"}]}`, bank, ft))
+	f.snapshot("2026-10-31", bank, "100000")
+	f.snapshot("2026-10-31", ft, "5000")
+	f.rate("2026-10-31", "32")
+	f.confirmLines("general", "2026-11-05", fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"31500","amount_to":"1000","fx_rate":"31.5"}]}`, bank, ft))
+	f.snapshot("2026-11-18", bank, "68500")
+	f.snapshot("2026-11-18", ft, "6200")
+	f.rate("2026-11-18", "31.5")
+
+	ch := f.netWorthChange("2026-10-31", "2026-11-18")
+	testdb.Require(t, !ch.Incomplete, "change %+v", ch)
+	deq(t, "Start", ch.Start, "260000") // 100,000 + 5,000 × 32
+	deq(t, "End", ch.End, "263800")     // 68,500 + 6,200 × 31.5
+	// 6,200 × 31.5 − 5,000 × 32 − 1,000 × 31.5 = 3,800（含 5,000 × (31.5 − 32) = −2,500 的匯率影響）。
+	deq(t, "InvestmentChange", ch.InvestmentChange, "3800")
+	deq(t, "Other", ch.Other, "0")
+}
+
+// USD 籃子期初有價值但期初無匯率：不計入投資市值變動，標記 incomplete。
+func TestNetWorthChange_USDBasketMissingStartFx(t *testing.T) {
+	f := setup(t)
+	ft := f.usdAccountBasket()
+	f.snapshot("2026-10-31", ft, "5000")
+	f.snapshot("2026-11-18", ft, "6200")
+	f.rate("2026-11-18", "31.5")
+	ch := f.netWorthChange("2026-10-31", "2026-11-18")
+	testdb.Require(t, ch.Incomplete, "change %+v", ch)
+	deq(t, "InvestmentChange", ch.InvestmentChange, "0")
 }
