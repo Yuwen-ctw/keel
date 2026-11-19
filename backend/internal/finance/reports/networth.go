@@ -1,0 +1,277 @@
+package reports
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/finance/accounts"
+	"keel/internal/finance/investments"
+	"keel/internal/market"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+const (
+	dateLayout = "2006-01-02"
+	usdTWD     = "USDTWD"
+)
+
+// AssetLine 是淨值中的一個帳戶項目。
+type AssetLine struct {
+	AccountID uuid.UUID `json:"account_id"`
+	Name      string    `json:"name"`
+	Type      string    `json:"type"`
+	Currency  string    `json:"currency"`
+	// Amount 為帳戶幣別金額；從未更新或缺價格時為 nil。AmountTWD 另在缺匯率時為 nil。
+	Amount    *decimal.Decimal `json:"amount"`
+	AmountTWD *decimal.Decimal `json:"amount_twd"`
+	// AsOfDate 為餘額快照或價格的日期；從未更新為空字串。
+	AsOfDate string `json:"as_of_date"`
+}
+
+// NetWorth 是 as_of 當天即時計算的資產負債；合計只加總可計算的項目。
+type NetWorth struct {
+	AsOf             string          `json:"as_of"`
+	Assets           []AssetLine     `json:"assets"`
+	Liabilities      []AssetLine     `json:"liabilities"`
+	TotalAssets      decimal.Decimal `json:"total_assets"`
+	TotalLiabilities decimal.Decimal `json:"total_liabilities"`
+	NetWorth         decimal.Decimal `json:"net_worth"`
+	// Incomplete 表示有項目因缺價格或缺匯率而未計入；Missing 列出缺價格的代號與缺匯率時的 "USDTWD"。
+	Incomplete bool          `json:"incomplete"`
+	Missing    []string      `json:"missing"`
+	Fx         *market.Quote `json:"fx"`
+	Excluded   struct {
+		DraftCount int `json:"draft_count"` // as_of 以前的草稿餘額快照與草稿投資交易筆數
+	} `json:"excluded"`
+}
+
+// NetWorthPoint 是淨值趨勢的一個點。
+type NetWorthPoint struct {
+	Date       string          `json:"date"`
+	NetWorth   decimal.Decimal `json:"net_worth"`
+	Incomplete bool            `json:"incomplete"`
+}
+
+// Unallocated 是未分配的錢：現金存款台幣合計 − 信用卡未繳合計 − 預算餘額合計。
+type Unallocated struct {
+	AsOf          string          `json:"as_of"`
+	CashTWD       decimal.Decimal `json:"cash_twd"`
+	CreditCardTWD decimal.Decimal `json:"credit_card_twd"`
+	BudgetTotal   decimal.Decimal `json:"budget_total"`
+	Amount        decimal.Decimal `json:"amount"`
+	Accounts      []AssetLine     `json:"accounts"` // 現金與信用卡帳戶，含最後更新日期
+	Incomplete    bool            `json:"incomplete"`
+}
+
+func validDate(field, v string) (time.Time, error) {
+	d, err := time.Parse(dateLayout, v)
+	if err != nil {
+		return d, apperr.Invalid(field, "日期格式必須是 YYYY-MM-DD")
+	}
+	return d, nil
+}
+
+// NetWorth 以 asOf 當天或之前最新的已入帳餘額快照、籃子市值與匯率即時計算淨值，不儲存結果。
+func (s *Service) NetWorth(ctx context.Context, uid uuid.UUID, asOf string) (NetWorth, error) {
+	if _, err := validDate("as_of", asOf); err != nil {
+		return NetWorth{}, err
+	}
+	var out NetWorth
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		out, _, err = s.netWorth(ctx, tx, asOf)
+		return err
+	})
+	return out, err
+}
+
+// NetWorthSeries 回傳 from 所在月份到 to 前一個月的每月最後一天，加上 to 當天的淨值。
+func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to string) ([]NetWorthPoint, error) {
+	f, err := validDate("from", from)
+	if err != nil {
+		return nil, err
+	}
+	t, err := validDate("to", to)
+	if err != nil {
+		return nil, err
+	}
+	if f.After(t) {
+		return nil, apperr.Invalid("from", "起始日期不得晚於結束日期")
+	}
+	var dates []string
+	for m := time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC); m.Year() < t.Year() || (m.Year() == t.Year() && m.Month() < t.Month()); m = m.AddDate(0, 1, 0) {
+		dates = append(dates, m.AddDate(0, 1, -1).Format(dateLayout))
+	}
+	dates = append(dates, to)
+
+	pts := make([]NetWorthPoint, 0, len(dates))
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		for _, d := range dates {
+			nw, _, err := s.netWorth(ctx, tx, d)
+			if err != nil {
+				return err
+			}
+			pts = append(pts, NetWorthPoint{Date: d, NetWorth: nw.NetWorth, Incomplete: nw.Incomplete})
+		}
+		return nil
+	})
+	return pts, err
+}
+
+// Unallocated 計算 asOf 當天未分配的錢；現金或信用卡缺匯率時標記 incomplete，該項不計入。
+func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (Unallocated, error) {
+	if _, err := validDate("as_of", asOf); err != nil {
+		return Unallocated{}, err
+	}
+	out := Unallocated{AsOf: asOf, Accounts: []AssetLine{}}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		nw, broken, err := s.netWorth(ctx, tx, asOf)
+		if err != nil {
+			return err
+		}
+		for _, l := range slices.Concat(nw.Assets, nw.Liabilities) {
+			if l.Type != string(accounts.TypeCash) && l.Type != string(accounts.TypeCreditCard) {
+				continue
+			}
+			out.Accounts = append(out.Accounts, l)
+			if broken[l.AccountID] {
+				out.Incomplete = true
+			}
+			if l.AmountTWD == nil {
+				continue
+			}
+			if l.Type == string(accounts.TypeCash) {
+				out.CashTWD = out.CashTWD.Add(*l.AmountTWD)
+			} else {
+				out.CreditCardTWD = out.CreditCardTWD.Add(*l.AmountTWD)
+			}
+		}
+		bb, err := budgetBalances(ctx, tx, asOf)
+		if err != nil {
+			return err
+		}
+		for _, b := range bb.Budgets {
+			out.BudgetTotal = out.BudgetTotal.Add(b.Balance)
+		}
+		return nil
+	})
+	out.Amount = out.CashTWD.Sub(out.CreditCardTWD).Sub(out.BudgetTotal)
+	return out, err
+}
+
+// netWorth 在呼叫端的 RLS 交易內計算淨值；另回傳因缺價格或缺匯率而無法計算的帳戶。
+// 所有帳戶（含已關閉）都計入；asOf 需已驗證。
+func (s *Service) netWorth(ctx context.Context, tx pgx.Tx, asOf string) (NetWorth, map[uuid.UUID]bool, error) {
+	out := NetWorth{AsOf: asOf, Assets: []AssetLine{}, Liabilities: []AssetLine{}, Missing: []string{}}
+	broken := map[uuid.UUID]bool{}
+	rows, err := tx.Query(ctx, `
+SELECT a.id, a.name, a.type, a.currency, l.amount, coalesce(to_char(l.occurred_on, 'YYYY-MM-DD'), '')
+FROM finance.accounts a
+LEFT JOIN LATERAL (
+    SELECT bs.amount, bs.occurred_on
+    FROM finance.posted_balance_snapshots bs
+    WHERE bs.account_id = a.id AND bs.occurred_on <= $1::date
+    ORDER BY bs.occurred_on DESC, bs.confirmed_at DESC, bs.created_at DESC
+    LIMIT 1
+) l ON a.type <> 'brokerage'
+ORDER BY a.name, a.id`, asOf)
+	if err != nil {
+		return out, nil, err
+	}
+	lines, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (AssetLine, error) {
+		var l AssetLine
+		err := r.Scan(&l.AccountID, &l.Name, &l.Type, &l.Currency, &l.Amount, &l.AsOfDate)
+		return l, err
+	})
+	if err != nil {
+		return out, nil, err
+	}
+
+	inv := investments.Service{Pool: s.Pool}
+	var fx *decimal.Decimal
+	fxLooked := false
+	missing := func(sym string) {
+		if !slices.Contains(out.Missing, sym) {
+			out.Missing = append(out.Missing, sym)
+		}
+	}
+	for i := range lines {
+		l := &lines[i]
+		if l.Type == string(accounts.TypeBrokerage) {
+			b, err := inv.Basket(ctx, tx, l.AccountID, asOf)
+			if err != nil {
+				return out, nil, err
+			}
+			l.Amount = b.TotalValue
+			for _, h := range b.Holdings {
+				l.AsOfDate = max(l.AsOfDate, h.PriceDate)
+			}
+			l.AsOfDate = max(l.AsOfDate, b.CashDate)
+			for _, sym := range b.MissingPrices {
+				missing(sym)
+			}
+			if b.TotalValue == nil {
+				broken[l.AccountID] = true
+			}
+		}
+		if l.Amount == nil {
+			continue
+		}
+		if l.Currency != "USD" {
+			v := *l.Amount
+			l.AmountTWD = &v
+			continue
+		}
+		if !fxLooked {
+			fxLooked = true
+			q, ok, err := market.RateAsOf(ctx, tx, usdTWD, asOf)
+			if err != nil {
+				return out, nil, err
+			}
+			if ok {
+				out.Fx, fx = &q, &q.Value
+			}
+		}
+		if fx == nil {
+			missing(usdTWD)
+			broken[l.AccountID] = true
+			continue
+		}
+		v := l.Amount.Mul(*fx)
+		l.AmountTWD = &v
+	}
+
+	for _, l := range lines {
+		liability := accounts.Type(l.Type).IsLiability()
+		if liability {
+			out.Liabilities = append(out.Liabilities, l)
+		} else {
+			out.Assets = append(out.Assets, l)
+		}
+		if l.AmountTWD == nil {
+			continue
+		}
+		if liability {
+			out.TotalLiabilities = out.TotalLiabilities.Add(*l.AmountTWD)
+		} else {
+			out.TotalAssets = out.TotalAssets.Add(*l.AmountTWD)
+		}
+	}
+	out.NetWorth = out.TotalAssets.Sub(out.TotalLiabilities)
+	out.Incomplete = len(broken) > 0
+	slices.Sort(out.Missing)
+
+	err = tx.QueryRow(ctx, `
+SELECT
+  (SELECT count(*) FROM finance.balance_snapshots bs JOIN core.events e ON e.id = bs.event_id
+   WHERE bs.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on <= $1::date)
++ (SELECT count(*) FROM finance.investment_trades t JOIN core.events e ON e.id = t.event_id
+   WHERE t.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on <= $1::date)`, asOf).Scan(&out.Excluded.DraftCount)
+	return out, broken, err
+}

@@ -49,9 +49,19 @@ func (s *Service) BudgetBalances(ctx context.Context, uid uuid.UUID, asOf string
 	if _, err := time.Parse("2006-01-02", asOf); err != nil {
 		return BudgetBalancesResult{}, apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
 	}
-	out := BudgetBalancesResult{AsOf: asOf, Budgets: []BudgetBalance{}}
+	var out BudgetBalancesResult
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
+		var err error
+		out, err = budgetBalances(ctx, tx, asOf)
+		return err
+	})
+	return out, err
+}
+
+// budgetBalances 在呼叫端的 RLS 交易內計算預算餘額；asOf 需已驗證。
+func budgetBalances(ctx context.Context, tx pgx.Tx, asOf string) (BudgetBalancesResult, error) {
+	out := BudgetBalancesResult{AsOf: asOf, Budgets: []BudgetBalance{}}
+	rows, err := tx.Query(ctx, `
 WITH s AS (
     SELECT finance.resolve_category(be.budget_id) AS id, sum(be.amount) AS total
     FROM finance.posted_budget_entries be
@@ -64,22 +74,19 @@ LEFT JOIN s ON s.id = c.id
 WHERE c.kind = 'budget' AND c.merged_into IS NULL
   AND (c.status = 'active' OR coalesce(s.total, 0) <> 0)
 ORDER BY c.name, c.id`, asOf)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var b BudgetBalance
-			if err := rows.Scan(&b.BudgetID, &b.Name, &b.Balance); err != nil {
-				return err
-			}
-			out.Budgets = append(out.Budgets, b)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, budgetDraftsSQL, asOf).Scan(&out.Excluded.DraftCount, &out.Excluded.DraftAmount)
+	if err != nil {
+		return out, err
+	}
+	bs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (BudgetBalance, error) {
+		var b BudgetBalance
+		err := r.Scan(&b.BudgetID, &b.Name, &b.Balance)
+		return b, err
 	})
+	if err != nil {
+		return out, err
+	}
+	out.Budgets = append(out.Budgets, bs...)
+	err = tx.QueryRow(ctx, budgetDraftsSQL, asOf).Scan(&out.Excluded.DraftCount, &out.Excluded.DraftAmount)
 	return out, err
 }
 
