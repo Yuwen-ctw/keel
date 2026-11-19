@@ -23,12 +23,13 @@ type Lines struct {
 	BudgetEntries []BudgetEntryInput `json:"budget_entries"`
 	Transfers     []TransferInput    `json:"transfers"`
 	Balances      []BalanceInput     `json:"balances"`
+	Trades        []TradeInput       `json:"trades"`
 	Amendments    []AmendmentInput   `json:"amendments"` // 只出現在 kind=amendment 的事件
 }
 
 // AmendmentInput 是修改提案中的一項修改：針對一筆已確認入帳的明細，修改白名單內的欄位或作廢。
 type AmendmentInput struct {
-	Target   string                     `json:"target"` // expense_line|income_line|budget_entry|transfer|balance_snapshot
+	Target   string                     `json:"target"` // expense_line|income_line|budget_entry|transfer|balance_snapshot|investment_trade
 	TargetID uuid.UUID                  `json:"target_id"`
 	Action   string                     `json:"action"`            // update|void
 	Set      map[string]json.RawMessage `json:"set"`               // 只用於 update；key 必須在該 Target 的白名單內
@@ -52,6 +53,8 @@ type IncomeInput struct {
 	CategoryID uuid.UUID       `json:"category_id"`
 	AccountID  *uuid.UUID      `json:"account_id"`
 	Note       string          `json:"note"`
+	// BasketAccountID 標記配息來自哪個證券帳戶（basket_mode=holdings、TWD）：同時是被動收入與該籃子的流出。
+	BasketAccountID *uuid.UUID `json:"basket_account_id"`
 }
 
 type BudgetEntryInput struct {
@@ -78,11 +81,24 @@ type BalanceInput struct {
 	Amount    decimal.Decimal `json:"amount"` // 負債帳戶為未繳或剩餘本金，存正數
 }
 
+// TradeInput 是一筆投資交易；幣別為證券帳戶的幣別（TWD 或 USD）。
+type TradeInput struct {
+	ID           *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
+	AccountID    uuid.UUID       `json:"account_id"`
+	InstrumentID uuid.UUID       `json:"instrument_id"`
+	Quantity     decimal.Decimal `json:"quantity"` // 負數為賣出；最多 6 位小數
+	Price        decimal.Decimal `json:"price"`    // > 0；最多 6 位小數
+	Fee          decimal.Decimal `json:"fee"`      // >= 0
+	Tax          decimal.Decimal `json:"tax"`      // >= 0
+	Note         string          `json:"note"`
+}
+
 const (
 	maxShortText = 100
 	maxNoteText  = 500
 	linePlaces   = 2 // 支出、收入、預算金額（TWD）
-	acctPlaces   = 4 // 轉移與餘額（欄位精度）
+	acctPlaces   = 4 // 轉移、餘額、交易手續費與交易稅（欄位精度）
+	unitPlaces   = 6 // 股數與成交價（欄位精度）
 )
 
 // DecodeLines 解碼 payload；nil 或 null 視為沒有明細，未知欄位回 Invalid。
@@ -105,6 +121,7 @@ func places(d decimal.Decimal, n int32) bool { return d.Equal(d.Round(n)) }
 var (
 	maxAmount = decimal.New(1, 14)
 	maxFxRate = decimal.New(1, 10)
+	maxUnits  = decimal.New(1, 12) // 股數與成交價為 numeric(18,6)
 )
 
 // inRange 檢查金額絕對值小於上限。
@@ -120,7 +137,12 @@ func textLen(field, v string, max int) error {
 }
 
 type catInfo struct{ kind, status string }
-type acctInfo struct{ typ, currency string }
+type acctInfo struct {
+	typ, currency, status string
+	basketMode            *string
+}
+
+type instInfo struct{ currency, status string }
 
 func loadCategories(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]catInfo, error) {
 	out := map[uuid.UUID]catInfo{}
@@ -148,7 +170,7 @@ func loadAccounts(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUI
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT id, type, currency FROM finance.accounts WHERE id = ANY($1)`, ids)
+	rows, err := tx.Query(ctx, `SELECT id, type, currency, status, basket_mode FROM finance.accounts WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -156,10 +178,31 @@ func loadAccounts(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUI
 	for rows.Next() {
 		var id uuid.UUID
 		var a acctInfo
-		if err := rows.Scan(&id, &a.typ, &a.currency); err != nil {
+		if err := rows.Scan(&id, &a.typ, &a.currency, &a.status, &a.basketMode); err != nil {
 			return nil, err
 		}
 		out[id] = a
+	}
+	return out, rows.Err()
+}
+
+func loadInstruments(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]instInfo, error) {
+	out := map[uuid.UUID]instInfo{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id, currency, status FROM finance.instruments WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var i instInfo
+		if err := rows.Scan(&id, &i.currency, &i.status); err != nil {
+			return nil, err
+		}
+		out[id] = i
 	}
 	return out, rows.Err()
 }
@@ -203,7 +246,7 @@ func allFields(string) bool { return true }
 // validateLines 檢查一般明細；has 回傳 false 的欄位略過不檢查（修改提案只檢查有修改的欄位）。
 // 帳戶是否存在一律檢查，因為轉移的匯率規則與餘額的負債規則需要帳戶資料。
 func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bool) error {
-	var catIDs, acctIDs []uuid.UUID
+	var catIDs, acctIDs, instIDs []uuid.UUID
 	for _, e := range l.Expenses {
 		catIDs = append(catIDs, e.CategoryID)
 		catIDs = append(catIDs, e.TagIDs...)
@@ -216,6 +259,9 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 		if in.AccountID != nil {
 			acctIDs = append(acctIDs, *in.AccountID)
 		}
+		if in.BasketAccountID != nil {
+			acctIDs = append(acctIDs, *in.BasketAccountID)
+		}
 	}
 	for _, b := range l.BudgetEntries {
 		catIDs = append(catIDs, b.BudgetID)
@@ -226,11 +272,19 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 	for _, b := range l.Balances {
 		acctIDs = append(acctIDs, b.AccountID)
 	}
+	for _, t := range l.Trades {
+		acctIDs = append(acctIDs, t.AccountID)
+		instIDs = append(instIDs, t.InstrumentID)
+	}
 	cats, err := loadCategories(ctx, tx, catIDs)
 	if err != nil {
 		return err
 	}
 	accts, err := loadAccounts(ctx, tx, acctIDs)
+	if err != nil {
+		return err
+	}
+	insts, err := loadInstruments(ctx, tx, instIDs)
 	if err != nil {
 		return err
 	}
@@ -303,6 +357,15 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 		if has("account_id") && in.AccountID != nil {
 			if _, err := checkAccount(accts, p+"account_id", *in.AccountID); err != nil {
 				return err
+			}
+		}
+		if has("basket_account_id") && in.BasketAccountID != nil {
+			a, err := checkAccount(accts, p+"basket_account_id", *in.BasketAccountID)
+			if err != nil {
+				return err
+			}
+			if a.typ != string(accounts.TypeBrokerage) || a.basketMode == nil || *a.basketMode != accounts.BasketHoldings || a.currency != "TWD" {
+				return apperr.Invalid(p+"basket_account_id", "配息來源必須是以持有標的為籃子（holdings）的台幣證券帳戶")
 			}
 		}
 		if err := checkText(has, p, "note", in.Note, maxNoteText); err != nil {
@@ -396,7 +459,62 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 			}
 		}
 	}
+
+	for i, t := range l.Trades {
+		if err := validateTrade(t, fmt.Sprintf("trades[%d].", i), has, accts, insts); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// validateTrade 檢查一筆投資交易：帳戶必須是使用中的證券帳戶，標的使用中且幣別與帳戶相同。
+func validateTrade(t TradeInput, p string, has func(string) bool, accts map[uuid.UUID]acctInfo, insts map[uuid.UUID]instInfo) error {
+	if has("account_id") {
+		a, err := checkAccount(accts, p+"account_id", t.AccountID)
+		if err != nil {
+			return err
+		}
+		if a.typ != string(accounts.TypeBrokerage) {
+			return apperr.Invalid(p+"account_id", "交易帳戶必須是證券帳戶")
+		}
+		if a.status != "active" {
+			return apperr.Invalid(p+"account_id", "帳戶已關閉")
+		}
+	}
+	if has("instrument_id") {
+		in, ok := insts[t.InstrumentID]
+		if !ok {
+			return apperr.Invalid(p+"instrument_id", "標的不存在")
+		}
+		if in.status != "active" {
+			return apperr.Invalid(p+"instrument_id", "標的已封存")
+		}
+		if a, ok := accts[t.AccountID]; ok && a.currency != in.currency {
+			return apperr.Invalid(p+"instrument_id", "標的幣別必須與證券帳戶幣別相同")
+		}
+	}
+	if has("quantity") && (t.Quantity.IsZero() || !t.Quantity.Abs().LessThan(maxUnits) || !places(t.Quantity, unitPlaces)) {
+		return apperr.Invalid(p+"quantity", "股數不得為 0，絕對值須小於 1 兆，最多 6 位小數")
+	}
+	if has("price") && (!t.Price.IsPositive() || !t.Price.LessThan(maxUnits) || !places(t.Price, unitPlaces)) {
+		return apperr.Invalid(p+"price", "成交價必須大於 0 且小於 1 兆，最多 6 位小數")
+	}
+	for _, x := range []struct {
+		field, label string
+		v            decimal.Decimal
+	}{{"fee", "手續費", t.Fee}, {"tax", "交易稅", t.Tax}} {
+		if !has(x.field) {
+			continue
+		}
+		if x.v.IsNegative() || !places(x.v, acctPlaces) {
+			return apperr.Invalid(p+x.field, x.label+"不得為負數，最多 4 位小數")
+		}
+		if !inRange(x.v) {
+			return apperr.Invalid(p+x.field, msgTooLarge)
+		}
+	}
+	return checkText(has, p, "note", t.Note, maxNoteText)
 }
 
 // checkText 在 has(field) 時檢查文字長度。
@@ -409,7 +527,7 @@ func checkText(has func(string) bool, prefix, field, v string, max int) error {
 
 // deleteDraftLines 刪除事件的所有明細；RLS 只允許刪除草稿事件的明細。
 func deleteDraftLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
-	for _, t := range []string{"amendments", "budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots"} {
+	for _, t := range []string{"amendments", "budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots", "investment_trades"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM finance.`+t+` WHERE event_id=$1`, eventID); err != nil {
 			return err
 		}
@@ -437,8 +555,9 @@ func (l Lines) insert(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) er
 	}
 	for i, in := range l.Incomes {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO finance.income_lines (user_id, event_id, position, amount, category_id, account_id, note) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-			uid, eventID, i, in.Amount, in.CategoryID, in.AccountID, in.Note); err != nil {
+			`INSERT INTO finance.income_lines (user_id, event_id, position, amount, category_id, account_id, note, basket_account_id)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+			uid, eventID, i, in.Amount, in.CategoryID, in.AccountID, in.Note, in.BasketAccountID); err != nil {
 			return err
 		}
 	}
@@ -461,6 +580,14 @@ func (l Lines) insert(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) er
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO finance.balance_snapshots (user_id, event_id, position, account_id, amount) VALUES ($1,$2,$3,$4,$5)`,
 			uid, eventID, i, b.AccountID, b.Amount); err != nil {
+			return err
+		}
+	}
+	for i, t := range l.Trades {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO finance.investment_trades (user_id, event_id, position, account_id, instrument_id, quantity, price, fee, tax, note)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+			uid, eventID, i, t.AccountID, t.InstrumentID, t.Quantity, t.Price, t.Fee, t.Tax, t.Note); err != nil {
 			return err
 		}
 	}
@@ -529,11 +656,11 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 	}
 
 	if l.Incomes, err = collect(ctx, tx,
-		`SELECT id, amount, category_id, account_id, note FROM finance.income_lines
+		`SELECT id, amount, category_id, account_id, note, basket_account_id FROM finance.income_lines
 		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (IncomeInput, error) {
 			var x IncomeInput
-			return x, r.Scan(&x.ID, &x.Amount, &x.CategoryID, &x.AccountID, &x.Note)
+			return x, r.Scan(&x.ID, &x.Amount, &x.CategoryID, &x.AccountID, &x.Note, &x.BasketAccountID)
 		}); err != nil {
 		return l, err
 	}
@@ -561,6 +688,15 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 		func(r pgx.Rows) (BalanceInput, error) {
 			var x BalanceInput
 			return x, r.Scan(&x.ID, &x.AccountID, &x.Amount)
+		}); err != nil {
+		return l, err
+	}
+	if l.Trades, err = collect(ctx, tx,
+		`SELECT id, account_id, instrument_id, quantity, price, fee, tax, note FROM finance.investment_trades
+		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
+		func(r pgx.Rows) (TradeInput, error) {
+			var x TradeInput
+			return x, r.Scan(&x.ID, &x.AccountID, &x.InstrumentID, &x.Quantity, &x.Price, &x.Fee, &x.Tax, &x.Note)
 		}); err != nil {
 		return l, err
 	}

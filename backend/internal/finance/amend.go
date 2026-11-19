@@ -27,14 +27,15 @@ type amendTarget struct {
 
 var amendTargets = map[string]amendTarget{
 	"expense_line":     {"finance.expense_lines", []string{"amount", "merchant", "item", "note", "category_id", "tag_ids", "budget_override_id"}},
-	"income_line":      {"finance.income_lines", []string{"amount", "category_id", "account_id", "note"}},
+	"income_line":      {"finance.income_lines", []string{"amount", "category_id", "account_id", "note", "basket_account_id"}},
 	"budget_entry":     {"finance.budget_entries", []string{"amount", "budget_id", "note"}},
 	"transfer":         {"finance.transfers", []string{"amount_from", "amount_to", "fx_rate", "note"}},
 	"balance_snapshot": {"finance.balance_snapshots", []string{"amount"}},
+	"investment_trade": {"finance.investment_trades", []string{"quantity", "price", "fee", "tax", "note"}},
 }
 
 // nullableFields 可以設為 null 的欄位；其餘欄位設為 null 回 Invalid。
-var nullableFields = map[string]bool{"budget_override_id": true, "account_id": true, "fx_rate": true}
+var nullableFields = map[string]bool{"budget_override_id": true, "account_id": true, "fx_rate": true, "basket_account_id": true}
 
 // deductionFields 支出的這些欄位變更時，預算自動扣款要重算。
 var deductionFields = []string{"amount", "category_id", "budget_override_id"}
@@ -73,7 +74,8 @@ func loadTarget(ctx context.Context, tx pgx.Tx, target string, id uuid.UUID) (r 
 		r.lines.Expenses = []ExpenseInput{x}
 	case "income_line":
 		var x IncomeInput
-		err = query(`l.amount, l.category_id, l.account_id, l.note`, &x.Amount, &x.CategoryID, &x.AccountID, &x.Note)
+		err = query(`l.amount, l.category_id, l.account_id, l.note, l.basket_account_id`,
+			&x.Amount, &x.CategoryID, &x.AccountID, &x.Note, &x.BasketAccountID)
 		r.lines.Incomes = []IncomeInput{x}
 	case "budget_entry":
 		var x BudgetEntryInput
@@ -89,6 +91,11 @@ func loadTarget(ctx context.Context, tx pgx.Tx, target string, id uuid.UUID) (r 
 		var x BalanceInput
 		err = query(`l.account_id, l.amount`, &x.AccountID, &x.Amount)
 		r.lines.Balances = []BalanceInput{x}
+	case "investment_trade":
+		var x TradeInput
+		err = query(`l.account_id, l.instrument_id, l.quantity, l.price, l.fee, l.tax, l.note`,
+			&x.AccountID, &x.InstrumentID, &x.Quantity, &x.Price, &x.Fee, &x.Tax, &x.Note)
+		r.lines.Trades = []TradeInput{x}
 	default:
 		return r, false, fmt.Errorf("unknown amendment target %q", target)
 	}
@@ -112,6 +119,8 @@ func snapshot(target string, r targetRow) (map[string]any, error) {
 		line = r.lines.Transfers[0]
 	case "balance_snapshot":
 		line = r.lines.Balances[0]
+	case "investment_trade":
+		line = r.lines.Trades[0]
 	}
 	raw, err := json.Marshal(line)
 	if err != nil {
@@ -159,6 +168,7 @@ func applySet(target string, cur Lines, set map[string]json.RawMessage, prefix s
 	var b BudgetEntryInput
 	var t TransferInput
 	var bal BalanceInput
+	var tr TradeInput
 	switch target {
 	case "expense_line":
 		e = cur.Expenses[0]
@@ -170,6 +180,8 @@ func applySet(target string, cur Lines, set map[string]json.RawMessage, prefix s
 		t = cur.Transfers[0]
 	case "balance_snapshot":
 		bal = cur.Balances[0]
+	case "investment_trade":
+		tr = cur.Trades[0]
 	}
 	for _, k := range sortedKeys(set) {
 		raw, nullable := set[k], nullableFields[k]
@@ -197,6 +209,8 @@ func applySet(target string, cur Lines, set map[string]json.RawMessage, prefix s
 			err = decodeField(raw, &in.AccountID, nullable)
 		case "income_line.note":
 			err = decodeField(raw, &in.Note, nullable)
+		case "income_line.basket_account_id":
+			err = decodeField(raw, &in.BasketAccountID, nullable)
 		case "budget_entry.amount":
 			err = decodeField(raw, &b.Amount, nullable)
 		case "budget_entry.budget_id":
@@ -213,6 +227,16 @@ func applySet(target string, cur Lines, set map[string]json.RawMessage, prefix s
 			err = decodeField(raw, &t.Note, nullable)
 		case "balance_snapshot.amount":
 			err = decodeField(raw, &bal.Amount, nullable)
+		case "investment_trade.quantity":
+			err = decodeField(raw, &tr.Quantity, nullable)
+		case "investment_trade.price":
+			err = decodeField(raw, &tr.Price, nullable)
+		case "investment_trade.fee":
+			err = decodeField(raw, &tr.Fee, nullable)
+		case "investment_trade.tax":
+			err = decodeField(raw, &tr.Tax, nullable)
+		case "investment_trade.note":
+			err = decodeField(raw, &tr.Note, nullable)
 		default:
 			err = errors.New("field not in whitelist") // 呼叫前已檢查白名單，不應發生
 		}
@@ -237,6 +261,8 @@ func applySet(target string, cur Lines, set map[string]json.RawMessage, prefix s
 		out.Transfers = []TransferInput{t}
 	case "balance_snapshot":
 		out.Balances = []BalanceInput{bal}
+	case "investment_trade":
+		out.Trades = []TradeInput{tr}
 	}
 	return out, nil
 }
@@ -378,6 +404,8 @@ func validateAmendments(ctx context.Context, tx pgx.Tx, list []AmendmentInput, a
 // 因此同一提案中先作廢、再修改同一筆時，後者回 conflict。
 func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, list []AmendmentInput) error {
 	var touched []uuid.UUID // 收入或預算異動被修改的原事件
+	var holdings []holdingKey
+	holdingField := map[holdingKey]string{} // 影響該持股的第一個修改項目
 	for i, a := range list {
 		pa, err := prepareAmendment(ctx, tx, i, a, true)
 		if err != nil {
@@ -415,6 +443,22 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, lis
 		if a.Target == "income_line" || a.Target == "budget_entry" {
 			touched = append(touched, pa.before.eventID)
 		}
+		_, qtyChanged := a.Set["quantity"]
+		if a.Target == "investment_trade" && (a.Action == "void" || qtyChanged) {
+			tr := pa.before.lines.Trades[0]
+			k := holdingKey{tr.AccountID, tr.InstrumentID}
+			if _, seen := holdingField[k]; !seen {
+				holdings = append(holdings, k)
+				holdingField[k] = fmt.Sprintf("amendments[%d].action", i)
+				if qtyChanged {
+					holdingField[k] = fmt.Sprintf("amendments[%d].set.quantity", i)
+				}
+			}
+		}
+	}
+	// 交易股數變更或作廢後，以已入帳交易重新核對受影響的持股在任何日期都不為負。
+	if err := checkPostedHoldings(ctx, tx, holdings, holdingField); err != nil {
+		return err
 	}
 	// 所有修改都套用後，重新核對被修改的原事件的加總（只計未作廢的明細），
 	// 所以需要成對修改時（例如移轉的兩邊、薪資的收入與分配）必須放在同一個提案中。
@@ -514,8 +558,9 @@ func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInpu
 		}
 	case "income_line":
 		in := m.Incomes[0]
-		_, err = tx.Exec(ctx, `UPDATE finance.income_lines SET amount=$2, category_id=$3, account_id=$4, note=$5 WHERE id=$1`,
-			a.TargetID, in.Amount, in.CategoryID, in.AccountID, in.Note)
+		_, err = tx.Exec(ctx,
+			`UPDATE finance.income_lines SET amount=$2, category_id=$3, account_id=$4, note=$5, basket_account_id=$6 WHERE id=$1`,
+			a.TargetID, in.Amount, in.CategoryID, in.AccountID, in.Note, in.BasketAccountID)
 	case "budget_entry":
 		b := m.BudgetEntries[0]
 		_, err = tx.Exec(ctx, `UPDATE finance.budget_entries SET amount=$2, budget_id=$3, note=$4 WHERE id=$1`,
@@ -526,6 +571,10 @@ func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInpu
 			a.TargetID, t.AmountFrom, t.AmountTo, t.FxRate, t.Note)
 	case "balance_snapshot":
 		_, err = tx.Exec(ctx, `UPDATE finance.balance_snapshots SET amount=$2 WHERE id=$1`, a.TargetID, m.Balances[0].Amount)
+	case "investment_trade":
+		tr := m.Trades[0]
+		_, err = tx.Exec(ctx, `UPDATE finance.investment_trades SET quantity=$2, price=$3, fee=$4, tax=$5, note=$6 WHERE id=$1`,
+			a.TargetID, tr.Quantity, tr.Price, tr.Fee, tr.Tax, tr.Note)
 	}
 	return err
 }
@@ -625,7 +674,7 @@ func checkKind(kind string, l Lines, confirming bool) error {
 		n     int
 	}{
 		{"expenses", len(l.Expenses)}, {"incomes", len(l.Incomes)}, {"budget_entries", len(l.BudgetEntries)},
-		{"transfers", len(l.Transfers)}, {"balances", len(l.Balances)},
+		{"transfers", len(l.Transfers)}, {"balances", len(l.Balances)}, {"trades", len(l.Trades)},
 	} {
 		if x.n > 0 {
 			return apperr.Invalid(x.field, "修改提案只能包含修改項目，不可新增明細")

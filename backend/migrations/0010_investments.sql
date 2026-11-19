@@ -52,7 +52,73 @@ GRANT EXECUTE ON FUNCTION finance.active_symbols(text) TO keel_app;
 REVOKE ALL ON finance.instruments FROM keel_app;
 GRANT SELECT, INSERT, UPDATE ON finance.instruments TO keel_app;
 
+-- 投資交易：股數負數為賣出；幣別跟著證券帳戶（TWD 或 USD）。
+CREATE TABLE finance.investment_trades (
+    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id       uuid NOT NULL REFERENCES core.users (id),
+    event_id      uuid NOT NULL REFERENCES core.events (id),
+    position      int NOT NULL DEFAULT 0,
+    account_id    uuid NOT NULL REFERENCES finance.accounts (id),
+    instrument_id uuid NOT NULL REFERENCES finance.instruments (id),
+    quantity      numeric(18,6) NOT NULL CHECK (quantity <> 0),
+    price         numeric(18,6) NOT NULL CHECK (price > 0),
+    fee           numeric(18,4) NOT NULL DEFAULT 0 CHECK (fee >= 0),
+    tax           numeric(18,4) NOT NULL DEFAULT 0 CHECK (tax >= 0),
+    note          text NOT NULL DEFAULT '',
+    voided_at     timestamptz,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX investment_trades_event_idx ON finance.investment_trades (event_id);
+CREATE INDEX investment_trades_holding_idx ON finance.investment_trades (account_id, instrument_id);
+
+-- RLS 與草稿限定 DELETE 政策同其他明細表。
+ALTER TABLE finance.investment_trades ENABLE ROW LEVEL SECURITY;
+ALTER TABLE finance.investment_trades FORCE ROW LEVEL SECURITY;
+CREATE POLICY investment_trades_isolation ON finance.investment_trades
+    USING (user_id = current_setting('app.user_id')::uuid)
+    WITH CHECK (user_id = current_setting('app.user_id')::uuid
+                AND EXISTS (SELECT 1 FROM core.events e WHERE e.id = event_id));
+CREATE POLICY investment_trades_delete_draft_only ON finance.investment_trades AS RESTRICTIVE FOR DELETE
+    USING (EXISTS (SELECT 1 FROM core.events e WHERE e.id = event_id AND e.status = 'draft'));
+GRANT DELETE ON finance.investment_trades TO keel_app;
+
+CREATE VIEW finance.posted_investment_trades WITH (security_invoker = true) AS
+SELECT x.*, e.occurred_on, e.confirmed_at
+FROM finance.investment_trades x
+JOIN core.events e ON e.id = x.event_id
+WHERE e.status = 'confirmed' AND x.voided_at IS NULL;
+GRANT SELECT ON finance.posted_investment_trades TO keel_app;
+
+-- 配息：同時是被動收入與籃子流出；basket_account_id 標記配息來自哪個證券帳戶（holdings 模式）。
+-- posted_income_lines 以 x.* 定義，欄位在建立時就固定，因此重建以納入新欄位。
+ALTER TABLE finance.income_lines ADD COLUMN basket_account_id uuid REFERENCES finance.accounts (id);
+DROP VIEW finance.posted_income_lines;
+CREATE VIEW finance.posted_income_lines WITH (security_invoker = true) AS
+SELECT x.*, e.occurred_on, e.confirmed_at
+FROM finance.income_lines x
+JOIN core.events e ON e.id = x.event_id
+WHERE e.status = 'confirmed' AND x.voided_at IS NULL;
+GRANT SELECT ON finance.posted_income_lines TO keel_app;
+
+-- 修改提案可以修改投資交易。
+ALTER TABLE finance.amendments DROP CONSTRAINT amendments_target_check;
+ALTER TABLE finance.amendments ADD CONSTRAINT amendments_target_check
+    CHECK (target IN ('expense_line', 'income_line', 'budget_entry', 'transfer', 'balance_snapshot', 'investment_trade'));
+
 -- +goose Down
+ALTER TABLE finance.amendments DROP CONSTRAINT amendments_target_check;
+ALTER TABLE finance.amendments ADD CONSTRAINT amendments_target_check
+    CHECK (target IN ('expense_line', 'income_line', 'budget_entry', 'transfer', 'balance_snapshot'));
+DROP VIEW finance.posted_income_lines;
+ALTER TABLE finance.income_lines DROP COLUMN basket_account_id;
+CREATE VIEW finance.posted_income_lines WITH (security_invoker = true) AS
+SELECT x.*, e.occurred_on, e.confirmed_at
+FROM finance.income_lines x
+JOIN core.events e ON e.id = x.event_id
+WHERE e.status = 'confirmed' AND x.voided_at IS NULL;
+GRANT SELECT ON finance.posted_income_lines TO keel_app;
+DROP VIEW finance.posted_investment_trades;
+DROP TABLE finance.investment_trades;
 DROP FUNCTION finance.active_symbols(text);
 DROP TABLE finance.instruments;
 ALTER TABLE finance.accounts DROP CONSTRAINT accounts_basket_mode_brokerage;
