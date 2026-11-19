@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"iter"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +61,7 @@ func setup(t *testing.T, steps ...agenttest.Step) *fixture {
 		Now: func() time.Time { return fixedNow },
 	}
 	f := &fixture{t: t, ctx: context.Background(), pool: pool, ev: ev, uid: testdb.NewUser(t, pool), model: m, svc: svc}
+	t.Cleanup(svc.Wait) // 在關閉連線池之前等背景的標題與摘要結束
 	f.conv = f.newConv(f.uid)
 	return f
 }
@@ -329,6 +332,7 @@ func TestReply_ModelErrorKeepsUserMessageOnly(t *testing.T) {
 func TestReply_GeneratesTitleOnce(t *testing.T) {
 	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Text: "「午餐記帳」\n"}, agenttest.Step{Text: "再次回覆"})
 	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(agent.Delta) {})
+	f.svc.Wait()
 	testdb.Require(t, err == nil, "reply 1: %v", err)
 	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
 	testdb.Require(t, err == nil && c.Title == "午餐記帳", "title %q %v", c.Title, err)
@@ -344,46 +348,155 @@ func TestReply_GeneratesTitleOnce(t *testing.T) {
 	f.model.Steps = []agenttest.Step{{Text: "好的"}, {Err: errors.New("title failed")}}
 	text := "一二三四五六七八九十一二三四五六七八九十多出來的字"
 	_, err = f.svc.Reply(f.ctx, f.uid, conv.ID, text, nil, func(agent.Delta) {})
+	f.svc.Wait()
 	testdb.Require(t, err == nil, "reply 3: %v", err)
 	c, _ = f.svc.Chat.GetConversation(f.ctx, f.uid, conv.ID)
 	testdb.Require(t, c.Title == "一二三四五六七八九十一二三四五六七八九十", "fallback title %q", c.Title)
 }
 
-// 訊息超過 20 則且為 10 的倍數時產生摘要，下一次回覆的系統指示帶入摘要。
-func TestReply_SummarizesOlderMessages(t *testing.T) {
-	f := setup(t)
-	f.setTitle(f.conv.ID, "長對話")
+// seed 直接新增 n 則訊息（user／assistant 交替），內容為「舊訊息<seq>」。
+func (f *fixture) seed(n int) {
+	f.t.Helper()
 	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
-		for i := 0; i < 28; i++ {
+		for i := 1; i <= n; i++ {
 			role := "user"
-			if i%2 == 1 {
+			if i%2 == 0 {
 				role = "assistant"
 			}
-			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, role, "舊訊息"+string(rune('A'+i)), nil, nil); err != nil {
+			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, role, fmt.Sprintf("舊訊息%02d", i), nil, nil); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	testdb.Require(t, err == nil, "seed: %v", err)
+	testdb.Require(f.t, err == nil, "seed: %v", err)
+}
+
+func requestText(req *model.LLMRequest) string {
+	var sb strings.Builder
+	for _, c := range req.Contents {
+		sb.WriteString(textOf(c))
+	}
+	return sb.String()
+}
+
+// 移出上下文範圍、尚未濃縮的訊息累積到 10 則就濃縮；涵蓋範圍（summary_upto_seq）隨之前進。
+func TestReply_SummarizesOlderMessages(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "長對話")
+	f.seed(28)
 	f.model.Steps = []agenttest.Step{{Text: "第 30 則"}, {Text: "使用者在記三月的帳"}, {Text: "第 32 則"}}
 
-	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 29 則", nil, func(agent.Delta) {})
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 29 則", nil, func(agent.Delta) {})
+	f.svc.Wait()
 	testdb.Require(t, err == nil, "reply: %v", err)
 	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
 	// 主要請求只帶最近 20 則歷史 + 本次訊息。
 	testdb.Require(t, len(f.model.Requests[0].Contents) == 21, "contents %d", len(f.model.Requests[0].Contents))
-	var sumReq strings.Builder
-	for _, c := range f.model.Requests[1].Contents {
-		sumReq.WriteString(textOf(c))
-	}
-	testdb.Require(t, strings.Contains(sumReq.String(), "舊訊息A") && strings.Contains(sumReq.String(), "舊訊息J"), "summary request %s", sumReq.String())
+	// latest=30：濃縮 seq 1..10。
+	sum := requestText(f.model.Requests[1])
+	testdb.Require(t, strings.Contains(sum, "舊訊息01") && strings.Contains(sum, "舊訊息10") && !strings.Contains(sum, "舊訊息11"), "summary request %s", sum)
 	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
-	testdb.Require(t, err == nil && c.Summary == "使用者在記三月的帳", "summary %q %v", c.Summary, err)
+	testdb.Require(t, err == nil && c.Summary == "使用者在記三月的帳" && c.SummaryUpto == 10, "summary %q upto %d %v", c.Summary, c.SummaryUpto, err)
 
+	// latest=32：未濃縮的只有 seq 11..12，不呼叫摘要。
 	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 31 則", nil, func(agent.Delta) {})
+	f.svc.Wait()
 	testdb.Require(t, err == nil, "reply 2: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 3, "requests %d", len(f.model.Requests))
 	testdb.Require(t, strings.Contains(systemText(f.model.Requests[2]), "使用者在記三月的帳"), "summary not in system instruction")
+	c, _ = f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
+	testdb.Require(t, c.SummaryUpto == 10, "upto %d", c.SummaryUpto)
+}
+
+// 中途一次失敗的回覆讓 assistant 的 seq 變成奇數，之後仍會濃縮（不依賴 seq 為 10 的倍數）。
+func TestReply_SummaryAfterFailedReply(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "長對話")
+	f.seed(29)
+	f.model.Steps = []agenttest.Step{
+		{Err: errors.New("model down")}, // 使用者訊息 seq 30，沒有 assistant 訊息
+		{Text: "第 32 則"},                // 使用者 31、assistant 32
+		{Text: "先前摘要一"},
+		{Text: "第 34 則"}, // 使用者 33、assistant 34：未濃縮的只有 13..14
+		{Text: "第 44 則"},
+		{Text: "先前摘要二"},
+	}
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 30 則", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil, "want model error")
+
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 31 則", nil, func(agent.Delta) {})
+	f.svc.Wait()
+	testdb.Require(t, err == nil && res.AssistantMessage.Seq == 32, "reply: %v seq %d", err, res.AssistantMessage.Seq)
+	testdb.Require(t, len(f.model.Requests) == 3, "requests %d", len(f.model.Requests))
+	sum := requestText(f.model.Requests[2])
+	testdb.Require(t, strings.Contains(sum, "舊訊息01") && strings.Contains(sum, "舊訊息12") && !strings.Contains(sum, "舊訊息13"), "summary request %s", sum)
+	c, _ := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
+	testdb.Require(t, c.Summary == "先前摘要一" && c.SummaryUpto == 12, "summary %q upto %d", c.Summary, c.SummaryUpto)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 33 則", nil, func(agent.Delta) {})
+	f.svc.Wait()
+	testdb.Require(t, err == nil && len(f.model.Requests) == 4, "reply 3: %v requests %d", err, len(f.model.Requests))
+
+	// 補足 8 則（seq 35..42），回覆後 latest=44：濃縮 seq 13..24（不含 25 以後），帶入先前摘要。
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		for i := 35; i <= 42; i++ {
+			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", fmt.Sprintf("新訊息%02d", i), nil, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	testdb.Require(t, err == nil, "seed more: %v", err)
+	res, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 43 則", nil, func(agent.Delta) {})
+	f.svc.Wait()
+	testdb.Require(t, err == nil && res.AssistantMessage.Seq == 44, "reply 4: %v seq %d", err, res.AssistantMessage.Seq)
+	sum = requestText(f.model.Requests[5])
+	testdb.Require(t, strings.Contains(sum, "先前摘要一") && strings.Contains(sum, "舊訊息13") && strings.Contains(sum, "舊訊息24") && !strings.Contains(sum, "舊訊息12") && !strings.Contains(sum, "舊訊息25"), "summary request %s", sum)
+	c, _ = f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
+	testdb.Require(t, c.Summary == "先前摘要二" && c.SummaryUpto == 24, "summary %q upto %d", c.Summary, c.SummaryUpto)
+}
+
+// cancelAfter 在第 n 次模型呼叫送出完整回應後取消 context，模擬用戶端在模型完成後斷線。
+type cancelAfter struct {
+	*agenttest.Scripted
+	n      int
+	calls  int
+	cancel context.CancelFunc
+}
+
+func (c *cancelAfter) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
+	c.calls++
+	call := c.calls
+	inner := c.Scripted.GenerateContent(ctx, req, stream)
+	return func(yield func(*model.LLMResponse, error) bool) {
+		for resp, err := range inner {
+			if !yield(resp, err) {
+				return
+			}
+		}
+		if call == c.n {
+			c.cancel()
+		}
+	}
+}
+
+// 模型完成後用戶端斷線：assistant 訊息與草稿 ID 仍保存。
+func TestReply_AssistantStoredWhenClientDisconnects(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	f.setTitle(f.conv.ID, "午餐")
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}}
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	f.svc.Model = &cancelAfter{Scripted: f.model, n: 2, cancel: cancel}
+
+	res, err := f.svc.Reply(ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, ctx.Err() != nil, "context not cancelled")
+	testdb.Require(t, err == nil, "reply: %v", err)
+	ms := f.messages(f.conv.ID)
+	testdb.Require(t, len(ms) == 2 && ms[0].Role == "assistant" && ms[0].Content == "已建立草稿" && ms[0].ID == res.AssistantMessage.ID, "messages %+v", ms)
+	testdb.Require(t, len(ms[0].EventIDs) == 1, "event ids %v", ms[0].EventIDs)
 }
 
 func TestNewModelFromEnv_RequiresProject(t *testing.T) {

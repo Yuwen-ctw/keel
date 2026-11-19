@@ -20,6 +20,7 @@ type Conversation struct {
 	ID           uuid.UUID `json:"id"`
 	Title        string    `json:"title"`
 	Summary      string    `json:"summary"`
+	SummaryUpto  int64     `json:"-"` // 摘要已涵蓋到的訊息 seq（含）
 	Archived     bool      `json:"archived"`
 	CreatedAt    time.Time `json:"created_at"`
 	LastActiveAt time.Time `json:"last_active_at"`
@@ -27,11 +28,11 @@ type Conversation struct {
 
 type Service struct{ Pool *pgxpool.Pool }
 
-const convCols = `id, title, summary, archived, created_at, last_active_at`
+const convCols = `id, title, summary, summary_upto_seq, archived, created_at, last_active_at`
 
 func scanConv(row pgx.Row) (Conversation, error) {
 	var c Conversation
-	err := row.Scan(&c.ID, &c.Title, &c.Summary, &c.Archived, &c.CreatedAt, &c.LastActiveAt)
+	err := row.Scan(&c.ID, &c.Title, &c.Summary, &c.SummaryUpto, &c.Archived, &c.CreatedAt, &c.LastActiveAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, apperr.NotFound("找不到對話")
 	}
@@ -99,15 +100,27 @@ func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, tit
 	return out, err
 }
 
-func (s *Service) SetSummary(ctx context.Context, uid, id uuid.UUID, summary string) error {
+// SetSummary 同時保存摘要與它涵蓋到的訊息 seq（uptoSeq）。
+// 涵蓋範圍只能前進：uptoSeq 不大於目前值時回 conflict（例如兩次濃縮同時進行），不覆寫較新的摘要。
+func (s *Service) SetSummary(ctx context.Context, uid, id uuid.UUID, summary string, uptoSeq int64) error {
 	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE chat.conversations SET summary = $2 WHERE id = $1`, id, summary)
+		tag, err := tx.Exec(ctx,
+			`UPDATE chat.conversations SET summary = $2, summary_upto_seq = $3 WHERE id = $1 AND summary_upto_seq < $3`,
+			id, summary, uptoSeq)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		if tag.RowsAffected() > 0 {
+			return nil
+		}
+		var one int
+		err = tx.QueryRow(ctx, `SELECT 1 FROM chat.conversations WHERE id = $1`, id).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.NotFound("找不到對話")
 		}
-		return nil
+		if err != nil {
+			return err
+		}
+		return apperr.Conflict("摘要已涵蓋到更新的訊息")
 	})
 }

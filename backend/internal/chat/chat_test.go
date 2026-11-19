@@ -62,9 +62,14 @@ func TestConversations_CreateListArchive(t *testing.T) {
 	testdb.Require(t, err == nil && len(list) == 1 && list[0].ID == b.ID, "default list: %v %+v", err, list)
 	list, err = s.ListConversations(ctx, uid, true)
 	testdb.Require(t, err == nil && len(list) == 2, "all list: %v %+v", err, list)
-	testdb.Require(t, s.SetSummary(ctx, uid, b.ID, "摘要") == nil, "summary")
+	testdb.Require(t, s.SetSummary(ctx, uid, b.ID, "摘要", 10) == nil, "summary")
 	g, err := s.GetConversation(ctx, uid, b.ID)
-	testdb.Require(t, err == nil && g.Summary == "摘要", "get: %v %+v", err, g)
+	testdb.Require(t, err == nil && g.Summary == "摘要" && g.SummaryUpto == 10, "get: %v %+v", err, g)
+	// 涵蓋範圍只能前進。
+	wantApp(t, s.SetSummary(ctx, uid, b.ID, "舊摘要", 10), "conflict", "")
+	g, _ = s.GetConversation(ctx, uid, b.ID)
+	testdb.Require(t, g.Summary == "摘要" && g.SummaryUpto == 10, "regressed: %+v", g)
+	wantApp(t, s.SetSummary(ctx, uid, uuid.New(), "x", 20), "not_found", "")
 }
 
 func TestAppendMessage_SeqIncrementsAndTouchesConversation(t *testing.T) {

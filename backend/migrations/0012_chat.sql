@@ -6,6 +6,8 @@ CREATE TABLE chat.conversations (
     user_id        uuid NOT NULL REFERENCES core.users (id),
     title          text NOT NULL DEFAULT '' CHECK (char_length(title) <= 60),
     summary        text NOT NULL DEFAULT '',
+    -- summary 已涵蓋到的訊息 seq（含）；之後的訊息尚未濃縮。
+    summary_upto_seq bigint NOT NULL DEFAULT 0 CHECK (summary_upto_seq >= 0),
     archived       boolean NOT NULL DEFAULT false,
     created_at     timestamptz NOT NULL DEFAULT now(),
     last_active_at timestamptz NOT NULL DEFAULT now()

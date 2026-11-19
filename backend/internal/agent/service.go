@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -34,7 +35,8 @@ const (
 	maxAttachments = 5
 	historySize    = 20  // 帶給模型的最近訊息數
 	titleRunes     = 20  // 自動標題長度上限
-	summaryEvery   = 10  // 訊息數超過 historySize 後，每 10 則濃縮一次摘要
+	summaryEvery   = 10  // 移出上下文範圍、尚未濃縮的訊息累積到 10 則時濃縮一次摘要
+	summaryBatch   = 200 // 一次濃縮最多帶入的訊息數
 	summaryRunes   = 600 // 摘要長度上限（防止模型輸出過長）
 	maxLLMCalls    = 20  // 一次回覆最多的模型呼叫次數，避免模型一直呼叫工具
 	sideCallTime   = 30 * time.Second
@@ -54,6 +56,8 @@ type Service struct {
 	Attachments *chat.AttachmentService
 	NewToolbox  func(uid, messageID uuid.UUID) *tools.Toolbox
 	Now         func() time.Time
+
+	bg sync.WaitGroup // 背景的標題與摘要工作
 }
 
 // Reply 保存使用者訊息後呼叫模型，回覆完成才保存 assistant 訊息。
@@ -122,25 +126,40 @@ func (s *Service) Reply(ctx context.Context, uid, convID uuid.UUID, text string,
 	}
 	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
 
-	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+	// 模型已完成：用戶端此時斷線也要保存 assistant 訊息與它建立的草稿 ID。
+	keep := context.WithoutCancel(ctx)
+	err = db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
-		res.AssistantMessage, err = chat.AppendMessage(ctx, tx, uid, convID, "assistant", final, nil, tb.Touched)
+		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Touched)
 		return err
 	})
 	if err != nil {
+		log.Printf("agent reply conversation=%s store_assistant code=%s", convID, errCode(err))
 		return res, err
 	}
 
-	// 標題與摘要是額外的模型呼叫，失敗不影響回覆；不受用戶端中斷影響。
-	side := context.WithoutCancel(ctx)
-	if conv.Title == "" {
-		s.generateTitle(side, uid, convID, firstUserText(history, text))
-	}
-	if seq := res.AssistantMessage.Seq; seq > historySize && seq%summaryEvery == 0 {
-		s.summarize(side, uid, conv, seq)
+	// 標題與摘要是額外的模型呼叫，在背景執行，不延遲回覆；失敗只記錄錯誤代碼。
+	needTitle := conv.Title == ""
+	first := firstUserText(history, text)
+	latest := res.AssistantMessage.Seq
+	needSummary := latest-historySize-conv.SummaryUpto >= summaryEvery
+	if needTitle || needSummary {
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			if needTitle {
+				s.generateTitle(keep, uid, convID, first)
+			}
+			if needSummary {
+				s.summarize(keep, uid, conv, latest)
+			}
+		}()
 	}
 	return res, nil
 }
+
+// Wait 等待背景的標題與摘要工作結束（測試與關機時使用）。
+func (s *Service) Wait() { s.bg.Wait() }
 
 func (s *Service) now() time.Time {
 	if s.Now != nil {
@@ -200,8 +219,13 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 
 	var final strings.Builder
 	streamed := false // 目前這次模型呼叫是否已送出 Partial 片段
+	done := false     // 已收到本 agent 的最終回應（沒有待執行的工具呼叫）
 	for ev, err := range r.Run(ctx, uid.String(), sess.ID(), msg, cfg) {
 		if err != nil {
+			// 模型已給出最終回應後用戶端才斷線：ADK 收尾時會回 context 錯誤，回覆本身已完整，照常保存。
+			if done && ctx.Err() != nil {
+				break
+			}
 			return "", err
 		}
 		if ev == nil || ev.Author != agentName {
@@ -225,6 +249,7 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 			final.WriteString(t)
 		}
 		streamed = false
+		done = ev.IsFinalResponse()
 	}
 	return final.String(), nil
 }
@@ -341,12 +366,20 @@ func truncate(s string, n int) string {
 	return s
 }
 
-// summarize 把移出上下文範圍的較早訊息（seq ≤ seq-historySize 的最後 summaryEvery 則）與先前摘要濃縮成新摘要。
-func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conversation, seq int64) {
-	older, err := s.Chat.ListMessages(ctx, uid, conv.ID, seq-historySize+1, summaryEvery)
+// summarize 把先前摘要與 seq 在 (conv.SummaryUpto, latest-historySize] 的訊息（已移出上下文範圍、尚未濃縮）
+// 濃縮成新摘要，並與涵蓋範圍 latest-historySize 一起保存。超過 summaryBatch 則時只帶最新的 summaryBatch 則。
+func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conversation, latest int64) {
+	upto := latest - historySize
+	msgs, err := s.Chat.ListMessages(ctx, uid, conv.ID, upto+1, summaryBatch)
 	if err != nil {
 		log.Printf("agent summary conversation=%s code=%s", conv.ID, errCode(err))
 		return
+	}
+	var older []chat.Message // 由新到舊
+	for _, m := range msgs {
+		if m.Seq > conv.SummaryUpto {
+			older = append(older, m)
+		}
 	}
 	var sb strings.Builder
 	sb.WriteString("先前摘要：\n")
@@ -372,7 +405,7 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 		log.Printf("agent summary conversation=%s code=%s", conv.ID, errCode(err))
 		return
 	}
-	if err := s.Chat.SetSummary(ctx, uid, conv.ID, truncate(strings.TrimSpace(out), summaryRunes)); err != nil {
+	if err := s.Chat.SetSummary(ctx, uid, conv.ID, truncate(strings.TrimSpace(out), summaryRunes), upto); err != nil {
 		log.Printf("agent summary conversation=%s code=%s", conv.ID, errCode(err))
 	}
 }
