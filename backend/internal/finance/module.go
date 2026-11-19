@@ -25,10 +25,13 @@ var _ events.Module = Module{}
 
 func (Module) Name() string { return ModuleName }
 
-// WriteDraft 驗證明細後整份替換該草稿的明細。
+// WriteDraft 驗證明細後整份替換該草稿的明細。amendment 事件只能有修改項目，其他事件不能有。
 func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, kind string, payload json.RawMessage) error {
 	l, err := DecodeLines(payload)
 	if err != nil {
+		return err
+	}
+	if err := checkKind(kind, l, false); err != nil {
 		return err
 	}
 	if err := l.Validate(ctx, tx, uid); err != nil {
@@ -51,12 +54,19 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 
 // Validate 在確認前重新驗證明細（分類可能已在草稿建立後封存），並核對加總：
 // 薪資事件的預算分配合計必須等於收入合計；任何事件的預算移轉合計必須為 0。
+// 修改提案則鎖住目標列後重新驗證（目標已被其他修改作廢時回 conflict）。
 func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
 	l, err := DecodeLines(ev.Payload[ModuleName])
 	if err != nil {
 		return err
 	}
-	if err := l.Validate(ctx, tx, uid); err != nil {
+	if err := checkKind(ev.Kind, l, true); err != nil {
+		return err
+	}
+	if err := l.validateLines(ctx, tx, allFields); err != nil {
+		return err
+	}
+	if err := validateAmendments(ctx, tx, l.Amendments, true); err != nil {
 		return err
 	}
 	var allocated, moved decimal.Decimal
@@ -84,7 +94,7 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.
 	return nil
 }
 
-// OnConfirm 為事件中每一筆未作廢的支出產生預算自動扣款。
+// OnConfirm 為事件中每一筆未作廢的支出產生預算自動扣款，並依序套用修改提案的修改項目。
 func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
 	rows, err := tx.Query(ctx,
 		`SELECT id FROM finance.expense_lines WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, ev.ID)
@@ -100,7 +110,11 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 			return err
 		}
 	}
-	return nil
+	l, err := DecodeLines(ev.Payload[ModuleName])
+	if err != nil {
+		return err
+	}
+	return applyAmendments(ctx, tx, uid, ev.ID, l.Amendments)
 }
 
 // applyAutoDeduction 為一筆支出產生一筆 auto_deduction，金額為支出的相反數（退款因此把預算加回去）。

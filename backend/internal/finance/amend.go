@@ -1,0 +1,555 @@
+package finance
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"keel/internal/platform/apperr"
+)
+
+// 修改提案：已確認入帳的明細不直接修改，而是以 kind=amendment 的事件提出修改項目，
+// 確認時才套用，並把每一筆修改的前後內容寫入 core.record_changes。
+
+type amendTarget struct {
+	table  string   // 實際資料表，也是 record_changes.target_table
+	fields []string // 允許修改的欄位（白名單），也是修改紀錄快照的欄位
+}
+
+var amendTargets = map[string]amendTarget{
+	"expense_line":     {"finance.expense_lines", []string{"amount", "merchant", "item", "note", "category_id", "tag_ids", "budget_override_id"}},
+	"income_line":      {"finance.income_lines", []string{"amount", "category_id", "account_id", "note"}},
+	"budget_entry":     {"finance.budget_entries", []string{"amount", "budget_id", "note"}},
+	"transfer":         {"finance.transfers", []string{"amount_from", "amount_to", "fx_rate", "note"}},
+	"balance_snapshot": {"finance.balance_snapshots", []string{"amount"}},
+}
+
+// nullableFields 可以設為 null 的欄位；其餘欄位設為 null 回 Invalid。
+var nullableFields = map[string]bool{"budget_override_id": true, "account_id": true, "fx_rate": true}
+
+// deductionFields 支出的這些欄位變更時，預算自動扣款要重算。
+var deductionFields = []string{"amount", "category_id", "budget_override_id"}
+
+// targetRow 是修改目標目前的內容；lines 中只有對應種類的陣列有一筆資料。
+type targetRow struct {
+	eventID     uuid.UUID
+	eventStatus string
+	occurredOn  string // 目標所屬事件的日期
+	voidedAt    *time.Time
+	kind        string // 只用於 budget_entry
+	lines       Lines
+}
+
+const targetHead = `SELECT l.event_id, e.status, to_char(e.occurred_on, 'YYYY-MM-DD'), l.voided_at, `
+
+// loadTarget 讀取修改目標；找不到（含他人資料，RLS 擋掉）時 found 為 false。
+func loadTarget(ctx context.Context, tx pgx.Tx, target string, id uuid.UUID) (r targetRow, found bool, err error) {
+	query := func(cols string, dest ...any) error {
+		sql := targetHead + cols + ` FROM ` + amendTargets[target].table + ` l JOIN core.events e ON e.id = l.event_id WHERE l.id = $1`
+		return tx.QueryRow(ctx, sql, id).Scan(append([]any{&r.eventID, &r.eventStatus, &r.occurredOn, &r.voidedAt}, dest...)...)
+	}
+	switch target {
+	case "expense_line":
+		var x ExpenseInput
+		err = query(`l.amount, l.merchant, l.item, l.note, l.category_id, l.budget_override_id`,
+			&x.Amount, &x.Merchant, &x.Item, &x.Note, &x.CategoryID, &x.BudgetOverrideID)
+		if err == nil {
+			var rows pgx.Rows
+			rows, err = tx.Query(ctx, `SELECT tag_id FROM finance.expense_line_tags
+				WHERE expense_line_id = $1 AND voided_at IS NULL ORDER BY position, tag_id`, id)
+			if err == nil {
+				x.TagIDs, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+			}
+		}
+		r.lines.Expenses = []ExpenseInput{x}
+	case "income_line":
+		var x IncomeInput
+		err = query(`l.amount, l.category_id, l.account_id, l.note`, &x.Amount, &x.CategoryID, &x.AccountID, &x.Note)
+		r.lines.Incomes = []IncomeInput{x}
+	case "budget_entry":
+		var x BudgetEntryInput
+		err = query(`l.amount, l.budget_id, l.kind, l.note`, &x.Amount, &x.BudgetID, &x.Kind, &x.Note)
+		r.kind = x.Kind
+		r.lines.BudgetEntries = []BudgetEntryInput{x}
+	case "transfer":
+		var x TransferInput
+		err = query(`l.from_account_id, l.to_account_id, l.amount_from, l.amount_to, l.fx_rate, l.note`,
+			&x.FromAccountID, &x.ToAccountID, &x.AmountFrom, &x.AmountTo, &x.FxRate, &x.Note)
+		r.lines.Transfers = []TransferInput{x}
+	case "balance_snapshot":
+		var x BalanceInput
+		err = query(`l.account_id, l.amount`, &x.AccountID, &x.Amount)
+		r.lines.Balances = []BalanceInput{x}
+	default:
+		return r, false, fmt.Errorf("unknown amendment target %q", target)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, false, nil
+	}
+	return r, err == nil, err
+}
+
+// snapshot 把目標內容轉成修改紀錄用的 JSON：白名單欄位（金額為字串）加上 voided_at。
+func snapshot(target string, r targetRow) (map[string]any, error) {
+	var line any
+	switch target {
+	case "expense_line":
+		line = r.lines.Expenses[0]
+	case "income_line":
+		line = r.lines.Incomes[0]
+	case "budget_entry":
+		line = r.lines.BudgetEntries[0]
+	case "transfer":
+		line = r.lines.Transfers[0]
+	case "balance_snapshot":
+		line = r.lines.Balances[0]
+	}
+	raw, err := json.Marshal(line)
+	if err != nil {
+		return nil, err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return nil, err
+	}
+	out := map[string]any{"voided_at": r.voidedAt}
+	for _, f := range amendTargets[target].fields {
+		out[f] = all[f]
+	}
+	return out, nil
+}
+
+// decodeField 解碼 set 中的一個值；不可為 null 的欄位遇到 null 回 errNullField。
+func decodeField[T any](raw json.RawMessage, dst *T, nullable bool) error {
+	if string(bytes.TrimSpace(raw)) == "null" {
+		if !nullable {
+			return errNullField
+		}
+		var zero T
+		*dst = zero
+		return nil
+	}
+	var v T
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return errBadField
+	}
+	*dst = v
+	return nil
+}
+
+var (
+	errNullField = errors.New("null field")
+	errBadField  = errors.New("bad field")
+)
+
+// applySet 把 set 套用到目標目前的內容上，回傳修改後的內容（不寫入資料庫）。
+func applySet(target string, cur Lines, set map[string]json.RawMessage, prefix string) (Lines, error) {
+	var out Lines
+	var e ExpenseInput
+	var in IncomeInput
+	var b BudgetEntryInput
+	var t TransferInput
+	var bal BalanceInput
+	switch target {
+	case "expense_line":
+		e = cur.Expenses[0]
+	case "income_line":
+		in = cur.Incomes[0]
+	case "budget_entry":
+		b = cur.BudgetEntries[0]
+	case "transfer":
+		t = cur.Transfers[0]
+	case "balance_snapshot":
+		bal = cur.Balances[0]
+	}
+	for _, k := range sortedKeys(set) {
+		raw, nullable := set[k], nullableFields[k]
+		var err error
+		switch target + "." + k {
+		case "expense_line.amount":
+			err = decodeField(raw, &e.Amount, nullable)
+		case "expense_line.merchant":
+			err = decodeField(raw, &e.Merchant, nullable)
+		case "expense_line.item":
+			err = decodeField(raw, &e.Item, nullable)
+		case "expense_line.note":
+			err = decodeField(raw, &e.Note, nullable)
+		case "expense_line.category_id":
+			err = decodeField(raw, &e.CategoryID, nullable)
+		case "expense_line.tag_ids":
+			err = decodeField(raw, &e.TagIDs, nullable)
+		case "expense_line.budget_override_id":
+			err = decodeField(raw, &e.BudgetOverrideID, nullable)
+		case "income_line.amount":
+			err = decodeField(raw, &in.Amount, nullable)
+		case "income_line.category_id":
+			err = decodeField(raw, &in.CategoryID, nullable)
+		case "income_line.account_id":
+			err = decodeField(raw, &in.AccountID, nullable)
+		case "income_line.note":
+			err = decodeField(raw, &in.Note, nullable)
+		case "budget_entry.amount":
+			err = decodeField(raw, &b.Amount, nullable)
+		case "budget_entry.budget_id":
+			err = decodeField(raw, &b.BudgetID, nullable)
+		case "budget_entry.note":
+			err = decodeField(raw, &b.Note, nullable)
+		case "transfer.amount_from":
+			err = decodeField(raw, &t.AmountFrom, nullable)
+		case "transfer.amount_to":
+			err = decodeField(raw, &t.AmountTo, nullable)
+		case "transfer.fx_rate":
+			err = decodeField(raw, &t.FxRate, nullable)
+		case "transfer.note":
+			err = decodeField(raw, &t.Note, nullable)
+		case "balance_snapshot.amount":
+			err = decodeField(raw, &bal.Amount, nullable)
+		default:
+			err = errors.New("field not in whitelist") // 呼叫前已檢查白名單，不應發生
+		}
+		switch {
+		case errors.Is(err, errNullField):
+			return out, apperr.Invalid(prefix+"set."+k, "此欄位不可為空值")
+		case err != nil:
+			return out, apperr.Invalid(prefix+"set."+k, "欄位格式錯誤")
+		}
+	}
+	switch target {
+	case "expense_line":
+		if e.TagIDs == nil {
+			e.TagIDs = []uuid.UUID{}
+		}
+		out.Expenses = []ExpenseInput{e}
+	case "income_line":
+		out.Incomes = []IncomeInput{in}
+	case "budget_entry":
+		out.BudgetEntries = []BudgetEntryInput{b}
+	case "transfer":
+		out.Transfers = []TransferInput{t}
+	case "balance_snapshot":
+		out.Balances = []BalanceInput{bal}
+	}
+	return out, nil
+}
+
+func sortedKeys(m map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// remapField 把一般明細驗證的欄位路徑（例如 expenses[0].amount）換成修改項目的路徑（amendments[i].set.amount）。
+func remapField(err error, prefix string) error {
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != "invalid" {
+		return err
+	}
+	if _, rest, ok := strings.Cut(ae.Field, "]."); ok {
+		return apperr.Invalid(prefix+"set."+rest, ae.Message)
+	}
+	return err
+}
+
+type preparedAmendment struct {
+	before targetRow
+	merged Lines // 只用於 update
+}
+
+// prepareAmendment 驗證一項修改並讀取目標目前的內容。
+// atConfirm 為 true 時（確認階段），目標已作廢回 conflict；草稿階段則回 invalid。
+func prepareAmendment(ctx context.Context, tx pgx.Tx, i int, a AmendmentInput, atConfirm bool) (preparedAmendment, error) {
+	var pa preparedAmendment
+	p := fmt.Sprintf("amendments[%d].", i)
+	spec, ok := amendTargets[a.Target]
+	if !ok {
+		return pa, apperr.Invalid(p+"target", "修改目標類型不正確")
+	}
+	switch a.Action {
+	case "update":
+		if len(a.Set) == 0 {
+			return pa, apperr.Invalid(p+"set", "請指定要修改的欄位")
+		}
+	case "void":
+		if len(a.Set) > 0 {
+			return pa, apperr.Invalid(p+"set", "作廢時不可指定修改欄位")
+		}
+	default:
+		return pa, apperr.Invalid(p+"action", "修改動作必須是 update 或 void")
+	}
+	for _, k := range sortedKeys(a.Set) {
+		if !slices.Contains(spec.fields, k) {
+			return pa, apperr.Invalid(p+"set."+k, "此欄位不可修改")
+		}
+	}
+
+	row, found, err := loadTarget(ctx, tx, a.Target, a.TargetID)
+	if err != nil {
+		return pa, err
+	}
+	if !found {
+		return pa, apperr.Invalid(p+"target_id", "找不到修改目標")
+	}
+	if row.eventStatus != "confirmed" {
+		return pa, apperr.Invalid(p+"target_id", "只能修改已確認入帳的紀錄")
+	}
+	if a.Target == "budget_entry" && row.kind == "auto_deduction" {
+		return pa, apperr.Invalid(p+"target_id", "自動扣款跟著支出變動，請改為修改對應的支出")
+	}
+	if row.voidedAt != nil {
+		if atConfirm {
+			return pa, apperr.Conflict("修改目標已被作廢，請重新提出修改")
+		}
+		return pa, apperr.Invalid(p+"target_id", "修改目標已作廢")
+	}
+	pa.before = row
+	if a.Action == "void" {
+		return pa, nil
+	}
+
+	merged, err := applySet(a.Target, row.lines, a.Set, p)
+	if err != nil {
+		return pa, err
+	}
+	has := func(f string) bool { _, ok := a.Set[f]; return ok }
+	if err := merged.validateLines(ctx, tx, has); err != nil {
+		return pa, remapField(err, p)
+	}
+	pa.merged = merged
+	return pa, nil
+}
+
+// lockTargets 依 (資料表, id) 排序後以 FOR UPDATE 鎖住所有修改目標，
+// 讓同時確認、修改同一筆資料的提案依序執行（後者會看到前者的作廢而得到 conflict）。
+func lockTargets(ctx context.Context, tx pgx.Tx, list []AmendmentInput) error {
+	type key struct {
+		table string
+		id    uuid.UUID
+	}
+	var keys []key
+	for _, a := range list {
+		if spec, ok := amendTargets[a.Target]; ok {
+			keys = append(keys, key{spec.table, a.TargetID})
+		}
+	}
+	slices.SortFunc(keys, func(x, y key) int {
+		if c := strings.Compare(x.table, y.table); c != 0 {
+			return c
+		}
+		return bytes.Compare(x.id[:], y.id[:])
+	})
+	keys = slices.Compact(keys)
+	for _, k := range keys {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM `+k.table+` WHERE id = $1 FOR UPDATE`, k.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateAmendments 驗證所有修改項目；atConfirm 時先鎖住目標列。
+func validateAmendments(ctx context.Context, tx pgx.Tx, list []AmendmentInput, atConfirm bool) error {
+	if atConfirm {
+		if err := lockTargets(ctx, tx, list); err != nil {
+			return err
+		}
+	}
+	for i, a := range list {
+		if _, err := prepareAmendment(ctx, tx, i, a, atConfirm); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyAmendments 依序套用修改：讀取 before → 更新或作廢 → 讀取 after → 寫入 core.record_changes。
+// 呼叫前 validateAmendments(atConfirm=true) 已鎖住目標列；每一項仍以最新內容重新驗證，
+// 因此同一提案中先作廢、再修改同一筆時，後者回 conflict。
+func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, list []AmendmentInput) error {
+	for i, a := range list {
+		pa, err := prepareAmendment(ctx, tx, i, a, true)
+		if err != nil {
+			return err
+		}
+		before, err := snapshot(a.Target, pa.before)
+		if err != nil {
+			return err
+		}
+		if a.Action == "void" {
+			err = voidTarget(ctx, tx, a.Target, a.TargetID)
+		} else {
+			err = updateTarget(ctx, tx, uid, a, pa)
+		}
+		if err != nil {
+			return err
+		}
+		row, found, err := loadTarget(ctx, tx, a.Target, a.TargetID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("amendment target %s disappeared", a.TargetID)
+		}
+		after, err := snapshot(a.Target, row)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO core.record_changes (user_id, event_id, target_table, target_id, before, after)
+			 VALUES ($1, $2, $3, $4, $5, $6)`,
+			uid, eventID, amendTargets[a.Target].table, a.TargetID, before, after); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// voidTarget 作廢目標；支出連同標籤與預算自動扣款一起作廢。
+func voidTarget(ctx context.Context, tx pgx.Tx, target string, id uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `UPDATE `+amendTargets[target].table+` SET voided_at = now() WHERE id = $1`, id); err != nil {
+		return err
+	}
+	if target != "expense_line" {
+		return nil
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE finance.expense_line_tags SET voided_at = now() WHERE expense_line_id = $1 AND voided_at IS NULL`, id); err != nil {
+		return err
+	}
+	return voidDeduction(ctx, tx, id)
+}
+
+func voidDeduction(ctx context.Context, tx pgx.Tx, expenseLineID uuid.UUID) error {
+	_, err := tx.Exec(ctx,
+		`UPDATE finance.budget_entries SET voided_at = now()
+		 WHERE expense_line_id = $1 AND kind = 'auto_deduction' AND voided_at IS NULL`, expenseLineID)
+	return err
+}
+
+// updateTarget 以修改後的內容更新白名單欄位。支出的金額、分類或預算指定變更時，
+// 作廢舊的自動扣款，並以支出原本的日期重新產生（扣款仍掛在支出所屬的事件）。
+func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInput, pa preparedAmendment) error {
+	m := pa.merged
+	var err error
+	switch a.Target {
+	case "expense_line":
+		e := m.Expenses[0]
+		_, err = tx.Exec(ctx,
+			`UPDATE finance.expense_lines SET amount=$2, merchant=$3, item=$4, note=$5, category_id=$6, budget_override_id=$7 WHERE id=$1`,
+			a.TargetID, e.Amount, e.Merchant, e.Item, e.Note, e.CategoryID, e.BudgetOverrideID)
+		if err == nil {
+			if _, ok := a.Set["tag_ids"]; ok {
+				err = replaceTags(ctx, tx, uid, pa.before.eventID, a.TargetID, e.TagIDs)
+			}
+		}
+		if err == nil && slices.ContainsFunc(deductionFields, func(f string) bool { _, ok := a.Set[f]; return ok }) {
+			if err = voidDeduction(ctx, tx, a.TargetID); err == nil {
+				err = applyAutoDeduction(ctx, tx, uid, a.TargetID, pa.before.occurredOn)
+			}
+		}
+	case "income_line":
+		in := m.Incomes[0]
+		_, err = tx.Exec(ctx, `UPDATE finance.income_lines SET amount=$2, category_id=$3, account_id=$4, note=$5 WHERE id=$1`,
+			a.TargetID, in.Amount, in.CategoryID, in.AccountID, in.Note)
+	case "budget_entry":
+		b := m.BudgetEntries[0]
+		_, err = tx.Exec(ctx, `UPDATE finance.budget_entries SET amount=$2, budget_id=$3, note=$4 WHERE id=$1`,
+			a.TargetID, b.Amount, b.BudgetID, b.Note)
+	case "transfer":
+		t := m.Transfers[0]
+		_, err = tx.Exec(ctx, `UPDATE finance.transfers SET amount_from=$2, amount_to=$3, fx_rate=$4, note=$5 WHERE id=$1`,
+			a.TargetID, t.AmountFrom, t.AmountTo, t.FxRate, t.Note)
+	case "balance_snapshot":
+		_, err = tx.Exec(ctx, `UPDATE finance.balance_snapshots SET amount=$2 WHERE id=$1`, a.TargetID, m.Balances[0].Amount)
+	}
+	return err
+}
+
+// replaceTags 把支出的標籤換成 tags：移除的標籤設 voided_at；新的標籤寫入，
+// 曾被作廢的同一標籤（主鍵相同）則重新啟用並更新順序。
+func replaceTags(ctx context.Context, tx pgx.Tx, uid, eventID, lineID uuid.UUID, tags []uuid.UUID) error {
+	if tags == nil {
+		tags = []uuid.UUID{}
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE finance.expense_line_tags SET voided_at = now()
+		 WHERE expense_line_id = $1 AND voided_at IS NULL AND tag_id <> ALL($2)`, lineID, tags); err != nil {
+		return err
+	}
+	for j, tag := range tags {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO finance.expense_line_tags (user_id, event_id, expense_line_id, tag_id, position) VALUES ($1,$2,$3,$4,$5)
+			 ON CONFLICT (expense_line_id, tag_id) DO UPDATE SET voided_at = NULL, position = EXCLUDED.position`,
+			uid, eventID, lineID, tag, j); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertAmendments 寫入草稿的修改項目。
+func insertAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, list []AmendmentInput) error {
+	for i, a := range list {
+		set := a.Set
+		if set == nil {
+			set = map[string]json.RawMessage{}
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO finance.amendment_drafts (user_id, event_id, position, target, target_id, action, set_fields)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			uid, eventID, i, a.Target, a.TargetID, a.Action, set); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readAmendments 讀回事件的修改項目（依輸入順序）。
+func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]AmendmentInput, error) {
+	return collect(ctx, tx,
+		`SELECT target, target_id, action, set_fields FROM finance.amendment_drafts WHERE event_id=$1 ORDER BY position, id`, eventID,
+		func(r pgx.Rows) (AmendmentInput, error) {
+			var x AmendmentInput
+			err := r.Scan(&x.Target, &x.TargetID, &x.Action, &x.Set)
+			if x.Set == nil {
+				x.Set = map[string]json.RawMessage{}
+			}
+			return x, err
+		})
+}
+
+// checkKind 檢查事件類型與明細的搭配：amendment 事件只能有修改項目（確認時至少一項）；
+// 其他事件不能有修改項目。
+func checkKind(kind string, l Lines, confirming bool) error {
+	if kind != "amendment" {
+		if len(l.Amendments) > 0 {
+			return apperr.Invalid("amendments", "只有修改提案（kind=amendment）可以包含修改項目")
+		}
+		return nil
+	}
+	for _, x := range []struct {
+		field string
+		n     int
+	}{
+		{"expenses", len(l.Expenses)}, {"incomes", len(l.Incomes)}, {"budget_entries", len(l.BudgetEntries)},
+		{"transfers", len(l.Transfers)}, {"balances", len(l.Balances)},
+	} {
+		if x.n > 0 {
+			return apperr.Invalid(x.field, "修改提案只能包含修改項目，不可新增明細")
+		}
+	}
+	if confirming && len(l.Amendments) == 0 {
+		return apperr.Invalid("amendments", "修改提案至少要有一項修改")
+	}
+	return nil
+}

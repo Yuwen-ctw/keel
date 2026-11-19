@@ -23,11 +23,16 @@ type Lines struct {
 	BudgetEntries []BudgetEntryInput `json:"budget_entries"`
 	Transfers     []TransferInput    `json:"transfers"`
 	Balances      []BalanceInput     `json:"balances"`
-	Amendments    []AmendmentInput   `json:"amendments"` // 尚未支援；非空值回 Invalid
+	Amendments    []AmendmentInput   `json:"amendments"` // 只出現在 kind=amendment 的事件
 }
 
-// AmendmentInput 的結構之後才定義；目前只保留原始 JSON。
-type AmendmentInput = json.RawMessage
+// AmendmentInput 是修改提案中的一項修改：針對一筆已確認入帳的明細，修改白名單內的欄位或作廢。
+type AmendmentInput struct {
+	Target   string                     `json:"target"` // expense_line|income_line|budget_entry|transfer|balance_snapshot
+	TargetID uuid.UUID                  `json:"target_id"`
+	Action   string                     `json:"action"` // update|void
+	Set      map[string]json.RawMessage `json:"set"`    // 只用於 update；key 必須在該 Target 的白名單內
+}
 
 type ExpenseInput struct {
 	Amount           decimal.Decimal `json:"amount"` // 不得為 0；負數為退款、退貨或理賠
@@ -166,11 +171,21 @@ func checkAccount(accts map[uuid.UUID]acctInfo, field string, id uuid.UUID) (acc
 	return a, nil
 }
 
-// Validate 檢查金額、正負號、精度，以及分類與帳戶（在同一交易中查詢，RLS 限定為目前使用者）。
+// Validate 檢查金額、正負號、精度，以及分類與帳戶（在同一交易中查詢，RLS 限定為目前使用者）；
+// 修改項目另檢查目標是否存在、已確認入帳、尚未作廢，以及欄位是否在白名單內且值合法。
+// 事件類型與明細種類的搭配（amendment 事件只能有修改項目）由 Module 檢查。
 func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
-	if len(l.Amendments) > 0 {
-		return apperr.Invalid("amendments", "目前不支援修正明細")
+	if err := l.validateLines(ctx, tx, allFields); err != nil {
+		return err
 	}
+	return validateAmendments(ctx, tx, l.Amendments, false)
+}
+
+func allFields(string) bool { return true }
+
+// validateLines 檢查一般明細；has 回傳 false 的欄位略過不檢查（修改提案只檢查有修改的欄位）。
+// 帳戶是否存在一律檢查，因為轉移的匯率規則與餘額的負債規則需要帳戶資料。
+func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bool) error {
 	var catIDs, acctIDs []uuid.UUID
 	for _, e := range l.Expenses {
 		catIDs = append(catIDs, e.CategoryID)
@@ -205,59 +220,69 @@ func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 
 	for i, e := range l.Expenses {
 		p := fmt.Sprintf("expenses[%d].", i)
-		if e.Amount.IsZero() {
-			return apperr.Invalid(p+"amount", "支出金額不得為 0")
-		}
-		if !places(e.Amount, linePlaces) {
-			return apperr.Invalid(p+"amount", "金額最多 2 位小數")
-		}
-		if err := checkCategory(cats, p+"category_id", e.CategoryID, "expense"); err != nil {
-			return err
-		}
-		seen := map[uuid.UUID]bool{}
-		for j, tag := range e.TagIDs {
-			f := fmt.Sprintf("%stag_ids[%d]", p, j)
-			if seen[tag] {
-				return apperr.Invalid(f, "標籤重複")
+		if has("amount") {
+			if e.Amount.IsZero() {
+				return apperr.Invalid(p+"amount", "支出金額不得為 0")
 			}
-			seen[tag] = true
-			if err := checkCategory(cats, f, tag, "tag"); err != nil {
+			if !places(e.Amount, linePlaces) {
+				return apperr.Invalid(p+"amount", "金額最多 2 位小數")
+			}
+		}
+		if has("category_id") {
+			if err := checkCategory(cats, p+"category_id", e.CategoryID, "expense"); err != nil {
 				return err
 			}
 		}
-		if e.BudgetOverrideID != nil {
+		if has("tag_ids") {
+			seen := map[uuid.UUID]bool{}
+			for j, tag := range e.TagIDs {
+				f := fmt.Sprintf("%stag_ids[%d]", p, j)
+				if seen[tag] {
+					return apperr.Invalid(f, "標籤重複")
+				}
+				seen[tag] = true
+				if err := checkCategory(cats, f, tag, "tag"); err != nil {
+					return err
+				}
+			}
+		}
+		if has("budget_override_id") && e.BudgetOverrideID != nil {
 			if err := checkCategory(cats, p+"budget_override_id", *e.BudgetOverrideID, "budget"); err != nil {
 				return err
 			}
 		}
-		if err := textLen(p+"merchant", e.Merchant, maxShortText); err != nil {
+		if err := checkText(has, p, "merchant", e.Merchant, maxShortText); err != nil {
 			return err
 		}
-		if err := textLen(p+"item", e.Item, maxShortText); err != nil {
+		if err := checkText(has, p, "item", e.Item, maxShortText); err != nil {
 			return err
 		}
-		if err := textLen(p+"note", e.Note, maxNoteText); err != nil {
+		if err := checkText(has, p, "note", e.Note, maxNoteText); err != nil {
 			return err
 		}
 	}
 
 	for i, in := range l.Incomes {
 		p := fmt.Sprintf("incomes[%d].", i)
-		if !in.Amount.IsPositive() {
-			return apperr.Invalid(p+"amount", "收入金額必須大於 0")
+		if has("amount") {
+			if !in.Amount.IsPositive() {
+				return apperr.Invalid(p+"amount", "收入金額必須大於 0")
+			}
+			if !places(in.Amount, linePlaces) {
+				return apperr.Invalid(p+"amount", "金額最多 2 位小數")
+			}
 		}
-		if !places(in.Amount, linePlaces) {
-			return apperr.Invalid(p+"amount", "金額最多 2 位小數")
+		if has("category_id") {
+			if err := checkCategory(cats, p+"category_id", in.CategoryID, "income"); err != nil {
+				return err
+			}
 		}
-		if err := checkCategory(cats, p+"category_id", in.CategoryID, "income"); err != nil {
-			return err
-		}
-		if in.AccountID != nil {
+		if has("account_id") && in.AccountID != nil {
 			if _, err := checkAccount(accts, p+"account_id", *in.AccountID); err != nil {
 				return err
 			}
 		}
-		if err := textLen(p+"note", in.Note, maxNoteText); err != nil {
+		if err := checkText(has, p, "note", in.Note, maxNoteText); err != nil {
 			return err
 		}
 	}
@@ -266,15 +291,15 @@ func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 		p := fmt.Sprintf("budget_entries[%d].", i)
 		switch b.Kind {
 		case "allocation":
-			if !b.Amount.IsPositive() {
+			if has("amount") && !b.Amount.IsPositive() {
 				return apperr.Invalid(p+"amount", "分配金額必須大於 0")
 			}
 		case "withdrawal":
-			if !b.Amount.IsNegative() {
+			if has("amount") && !b.Amount.IsNegative() {
 				return apperr.Invalid(p+"amount", "提領金額必須小於 0")
 			}
 		case "move":
-			if b.Amount.IsZero() {
+			if has("amount") && b.Amount.IsZero() {
 				return apperr.Invalid(p+"amount", "移轉金額不得為 0")
 			}
 		case "auto_deduction":
@@ -282,13 +307,15 @@ func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 		default:
 			return apperr.Invalid(p+"kind", "預算異動類型不正確")
 		}
-		if !places(b.Amount, linePlaces) {
+		if has("amount") && !places(b.Amount, linePlaces) {
 			return apperr.Invalid(p+"amount", "金額最多 2 位小數")
 		}
-		if err := checkCategory(cats, p+"budget_id", b.BudgetID, "budget"); err != nil {
-			return err
+		if has("budget_id") {
+			if err := checkCategory(cats, p+"budget_id", b.BudgetID, "budget"); err != nil {
+				return err
+			}
 		}
-		if err := textLen(p+"note", b.Note, maxNoteText); err != nil {
+		if err := checkText(has, p, "note", b.Note, maxNoteText); err != nil {
 			return err
 		}
 	}
@@ -306,19 +333,21 @@ func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 		if t.FromAccountID == t.ToAccountID {
 			return apperr.Invalid(p+"to_account_id", "轉出與轉入帳戶不得相同")
 		}
-		if !t.AmountFrom.IsPositive() || !places(t.AmountFrom, acctPlaces) {
+		if has("amount_from") && (!t.AmountFrom.IsPositive() || !places(t.AmountFrom, acctPlaces)) {
 			return apperr.Invalid(p+"amount_from", "轉出金額必須大於 0，最多 4 位小數")
 		}
-		if !t.AmountTo.IsPositive() || !places(t.AmountTo, acctPlaces) {
+		if has("amount_to") && (!t.AmountTo.IsPositive() || !places(t.AmountTo, acctPlaces)) {
 			return apperr.Invalid(p+"amount_to", "轉入金額必須大於 0，最多 4 位小數")
 		}
-		if from.currency != to.currency && t.FxRate == nil {
-			return apperr.Invalid(p+"fx_rate", "幣別不同的轉移必須提供匯率")
+		if has("fx_rate") {
+			if from.currency != to.currency && t.FxRate == nil {
+				return apperr.Invalid(p+"fx_rate", "幣別不同的轉移必須提供匯率")
+			}
+			if t.FxRate != nil && (!t.FxRate.IsPositive() || !places(*t.FxRate, 8)) {
+				return apperr.Invalid(p+"fx_rate", "匯率必須大於 0，最多 8 位小數")
+			}
 		}
-		if t.FxRate != nil && (!t.FxRate.IsPositive() || !places(*t.FxRate, 8)) {
-			return apperr.Invalid(p+"fx_rate", "匯率必須大於 0，最多 8 位小數")
-		}
-		if err := textLen(p+"note", t.Note, maxNoteText); err != nil {
+		if err := checkText(has, p, "note", t.Note, maxNoteText); err != nil {
 			return err
 		}
 	}
@@ -329,19 +358,29 @@ func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		if !places(b.Amount, acctPlaces) {
-			return apperr.Invalid(p+"amount", "金額最多 4 位小數")
-		}
-		if accounts.Type(a.typ).IsLiability() && b.Amount.IsNegative() {
-			return apperr.Invalid(p+"amount", "負債帳戶請以正數表示未繳或剩餘本金")
+		if has("amount") {
+			if !places(b.Amount, acctPlaces) {
+				return apperr.Invalid(p+"amount", "金額最多 4 位小數")
+			}
+			if accounts.Type(a.typ).IsLiability() && b.Amount.IsNegative() {
+				return apperr.Invalid(p+"amount", "負債帳戶請以正數表示未繳或剩餘本金")
+			}
 		}
 	}
 	return nil
 }
 
+// checkText 在 has(field) 時檢查文字長度。
+func checkText(has func(string) bool, prefix, field, v string, max int) error {
+	if !has(field) {
+		return nil
+	}
+	return textLen(prefix+field, v, max)
+}
+
 // deleteDraftLines 刪除事件的所有明細；RLS 只允許刪除草稿事件的明細。
 func deleteDraftLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
-	for _, t := range []string{"budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots"} {
+	for _, t := range []string{"amendment_drafts", "budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM finance.`+t+` WHERE event_id=$1`, eventID); err != nil {
 			return err
 		}
@@ -396,7 +435,7 @@ func (l Lines) insert(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) er
 			return err
 		}
 	}
-	return nil
+	return insertAmendments(ctx, tx, uid, eventID, l.Amendments)
 }
 
 func collect[T any](ctx context.Context, tx pgx.Tx, sql string, eventID uuid.UUID, scan func(pgx.Rows) (T, error)) ([]T, error) {
@@ -418,7 +457,7 @@ func collect[T any](ctx context.Context, tx pgx.Tx, sql string, eventID uuid.UUI
 
 // readLines 讀回事件未作廢的明細；系統產生的 auto_deduction 不列入。
 func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error) {
-	l := Lines{Amendments: []AmendmentInput{}}
+	var l Lines
 	type expenseRow struct {
 		id uuid.UUID
 		in ExpenseInput
@@ -492,6 +531,9 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 			var x BalanceInput
 			return x, r.Scan(&x.AccountID, &x.Amount)
 		}); err != nil {
+		return l, err
+	}
+	if l.Amendments, err = readAmendments(ctx, tx, eventID); err != nil {
 		return l, err
 	}
 	return l, nil

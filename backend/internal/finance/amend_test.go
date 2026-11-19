@@ -1,0 +1,515 @@
+package finance_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/core/events"
+	"keel/internal/finance/accounts"
+	"keel/internal/finance/categories"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+)
+
+// confirmed 建立並確認一筆一般事件，回傳事件。
+func (f *fixture) confirmed(on, lines string) events.Event {
+	f.t.Helper()
+	ev := f.draftOn("general", on, lines)
+	got, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(f.t, err == nil, "confirm: %v", err)
+	return got
+}
+
+// lineID 回傳事件在指定明細表中的第一筆 id。
+func (f *fixture) lineID(table string, eventID uuid.UUID, extra string) uuid.UUID {
+	f.t.Helper()
+	var id uuid.UUID
+	err := db.WithUserTx(context.Background(), f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(),
+			`SELECT id FROM finance.`+table+` WHERE event_id=$1 `+extra+` ORDER BY position LIMIT 1`, eventID).Scan(&id)
+	})
+	testdb.Require(f.t, err == nil, "line id %s: %v", table, err)
+	return id
+}
+
+func (f *fixture) amendDraft(on, amendments string) (events.Event, error) {
+	return f.ev.CreateDraft(context.Background(), f.uid, events.CreateInput{
+		Kind: "amendment", OccurredOn: on, Note: "修正金額", Source: events.Source{Type: "chat", Ref: "conv-1"},
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"amendments":` + amendments + `}`)},
+	})
+}
+
+func (f *fixture) mustAmendDraft(on, amendments string) events.Event {
+	f.t.Helper()
+	ev, err := f.amendDraft(on, amendments)
+	testdb.Require(f.t, err == nil, "amendment draft: %v", err)
+	return ev
+}
+
+func one(target string, id uuid.UUID, action, set string) string {
+	if set == "" {
+		return fmt.Sprintf(`[{"target":"%s","target_id":"%s","action":"%s"}]`, target, id, action)
+	}
+	return fmt.Sprintf(`[{"target":"%s","target_id":"%s","action":"%s","set":%s}]`, target, id, action, set)
+}
+
+// liveDeductions 回傳某筆支出未作廢的 auto_deduction。
+func (f *fixture) liveDeductions(lineID uuid.UUID) []deduction {
+	f.t.Helper()
+	var out []deduction
+	err := db.WithUserTx(context.Background(), f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(context.Background(),
+			`SELECT budget_id, amount, expense_line_id, rule_id, event_id FROM finance.budget_entries
+			 WHERE expense_line_id=$1 AND kind='auto_deduction' AND voided_at IS NULL`, lineID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var d deduction
+			if err := rows.Scan(&d.budget, &d.amount, &d.line, &d.ruleID, &d.eventID); err != nil {
+				return err
+			}
+			out = append(out, d)
+		}
+		return rows.Err()
+	})
+	testdb.Require(f.t, err == nil, "live deductions: %v", err)
+	return out
+}
+
+func (f *fixture) expenseAmount(lineID uuid.UUID) (decimal.Decimal, bool) {
+	f.t.Helper()
+	var amt decimal.Decimal
+	var voided bool
+	err := db.WithUserTx(context.Background(), f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(),
+			`SELECT amount, voided_at IS NOT NULL FROM finance.expense_lines WHERE id=$1`, lineID).Scan(&amt, &voided)
+	})
+	testdb.Require(f.t, err == nil, "expense amount: %v", err)
+	return amt, voided
+}
+
+type change struct {
+	table         string
+	target        uuid.UUID
+	before, after map[string]any
+}
+
+func (f *fixture) changes(eventID uuid.UUID) []change {
+	f.t.Helper()
+	var out []change
+	err := db.WithUserTx(context.Background(), f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(context.Background(),
+			`SELECT target_table, target_id, before, after FROM core.record_changes WHERE event_id=$1 ORDER BY changed_at, id`, eventID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c change
+			if err := rows.Scan(&c.table, &c.target, &c.before, &c.after); err != nil {
+				return err
+			}
+			out = append(out, c)
+		}
+		return rows.Err()
+	})
+	testdb.Require(f.t, err == nil, "record changes: %v", err)
+	return out
+}
+
+func TestAmend_ExpenseAmountRecomputesDeduction(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.rule(f.food, f.fund, "2026-01-01")
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	wantOneDeduction(t, f.liveDeductions(line), f.fund, "-350")
+
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
+	got, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil && got.Status == "confirmed", "confirm amendment: %v", err)
+
+	amt, voided := f.expenseAmount(line)
+	testdb.Require(t, amt.Equal(decimal.RequireFromString("380")) && !voided, "expense now %s voided=%v", amt, voided)
+	d := wantOneDeduction(t, f.liveDeductions(line), f.fund, "-380")
+	testdb.Require(t, d.eventID == exp.ID, "deduction event %s, want expense event %s", d.eventID, exp.ID)
+	testdb.Require(t, len(f.deductions(exp.ID)) == 2, "want old (voided) + new deduction, got %d", len(f.deductions(exp.ID)))
+	testdb.Require(t, len(f.deductions(am.ID)) == 0, "deduction attached to amendment event")
+}
+
+func TestAmend_VoidExpenseVoidsDeduction(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.rule(f.food, f.fund, "2026-01-01")
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s","tag_ids":["%s"]}]}`, f.food, f.tag))
+	line := f.lineID("expense_lines", exp.ID, "")
+
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "void", ""))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm void: %v", err)
+
+	_, voided := f.expenseAmount(line)
+	testdb.Require(t, voided, "expense not voided")
+	testdb.Require(t, len(f.liveDeductions(line)) == 0, "deduction still live: %+v", f.liveDeductions(line))
+	orig, err := f.ev.Get(ctx, f.uid, exp.ID)
+	testdb.Require(t, err == nil && len(readLines(t, orig).Expenses) == 0, "original event still shows expense: %s", orig.Payload["finance"])
+
+	cs := f.changes(am.ID)
+	testdb.Require(t, len(cs) == 1 && cs[0].before["voided_at"] == nil && cs[0].after["voided_at"] != nil, "changes %+v", cs)
+}
+
+func TestAmend_RecordsBeforeAfter(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","merchant":"全聯","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+
+	cs := f.changes(am.ID)
+	testdb.Require(t, len(cs) == 1, "want 1 record_change, got %d", len(cs))
+	c := cs[0]
+	testdb.Require(t, c.table == "finance.expense_lines" && c.target == line, "target %s %s", c.table, c.target)
+	testdb.Require(t, c.before["amount"] == "350" && c.after["amount"] == "380", "before %v after %v", c.before, c.after)
+	testdb.Require(t, c.before["merchant"] == "全聯" && c.after["merchant"] == "全聯", "merchant before %v after %v", c.before, c.after)
+	_, hasEvent := c.after["event_id"]
+	testdb.Require(t, !hasEvent, "snapshot should only hold whitelisted fields: %v", c.after)
+
+	// 修改提案事件本身記錄原因與來源對話，並可讀回修改項目。
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	testdb.Require(t, got.Note == "修正金額" && got.Source.Type == "chat" && got.Source.Ref == "conv-1", "event %+v", got)
+	l := readLines(t, got)
+	testdb.Require(t, len(l.Amendments) == 1 && l.Amendments[0].TargetID == line, "amendments %s", got.Payload["finance"])
+}
+
+func TestAmend_DraftDoesNotChangeData(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.rule(f.food, f.fund, "2026-01-01")
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
+	amt, voided := f.expenseAmount(line)
+	testdb.Require(t, amt.Equal(decimal.RequireFromString("350")) && !voided, "expense changed by draft: %s", amt)
+	wantOneDeduction(t, f.liveDeductions(line), f.fund, "-350")
+	testdb.Require(t, len(f.changes(am.ID)) == 0, "record_changes written for draft")
+
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	l := readLines(t, got)
+	testdb.Require(t, len(l.Amendments) == 1, "amendments %s", got.Payload["finance"])
+	a := l.Amendments[0]
+	testdb.Require(t, a.Target == "expense_line" && a.TargetID == line && a.Action == "update", "amendment %+v", a)
+	var amount decimal.Decimal
+	testdb.Require(t, json.Unmarshal(a.Set["amount"], &amount) == nil && amount.Equal(decimal.RequireFromString("380")), "set %s", a.Set["amount"])
+
+	// 作廢草稿後資料仍不變。
+	testdb.Require(t, f.ev.Discard(ctx, f.uid, am.ID) == nil, "discard")
+	amt, _ = f.expenseAmount(line)
+	testdb.Require(t, amt.Equal(decimal.RequireFromString("350")), "expense changed after discard: %s", amt)
+}
+
+func TestAmend_RejectsFieldOutsideWhitelist(t *testing.T) {
+	f := setup(t)
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	_, err := f.amendDraft("2026-11-15", one("expense_line", line, "update", fmt.Sprintf(`{"event_id":"%s"}`, uuid.New())))
+	wantApp(t, err, "invalid", "amendments[0].set.event_id")
+	_, err = f.amendDraft("2026-11-15", one("expense_line", line, "update", `{"merchant":"x","position":3}`))
+	wantApp(t, err, "invalid", "amendments[0].set.position")
+}
+
+func TestAmend_ValidatesValuesWithLineRules(t *testing.T) {
+	f := setup(t)
+	usd := f.account("美元帳戶", "USD", accounts.TypeCash)
+	twd := f.account("台幣帳戶", "TWD", accounts.TypeCash)
+	card := f.account("信用卡", "TWD", accounts.TypeCreditCard)
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{
+		"expenses":[{"amount":"350","category_id":"%s"}],
+		"incomes":[{"amount":"100","category_id":"%s"}],
+		"budget_entries":[{"budget_id":"%s","amount":"500","kind":"allocation"}],
+		"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"10","amount_to":"320","fx_rate":"32"}],
+		"balances":[{"account_id":"%s","amount":"1000"}]}`, f.food, f.pay, f.fund, usd, twd, card))
+	expense := f.lineID("expense_lines", exp.ID, "")
+	income := f.lineID("income_lines", exp.ID, "")
+	budget := f.lineID("budget_entries", exp.ID, "")
+	transfer := f.lineID("transfers", exp.ID, "")
+	balance := f.lineID("balance_snapshots", exp.ID, "")
+
+	cases := []struct {
+		target string
+		id     uuid.UUID
+		set    string
+		field  string
+	}{
+		{"expense_line", expense, `{"amount":"0"}`, "amendments[0].set.amount"},
+		{"expense_line", expense, `{"amount":"1.234"}`, "amendments[0].set.amount"},
+		{"expense_line", expense, fmt.Sprintf(`{"category_id":"%s"}`, f.pay), "amendments[0].set.category_id"},
+		{"expense_line", expense, fmt.Sprintf(`{"tag_ids":["%s","%s"]}`, f.tag, f.tag), "amendments[0].set.tag_ids[1]"},
+		{"expense_line", expense, fmt.Sprintf(`{"budget_override_id":"%s"}`, f.food), "amendments[0].set.budget_override_id"},
+		{"expense_line", expense, `{"amount":null}`, "amendments[0].set.amount"},
+		{"expense_line", expense, `{"amount":"abc"}`, "amendments[0].set.amount"},
+		{"income_line", income, `{"amount":"-5"}`, "amendments[0].set.amount"},
+		{"income_line", income, fmt.Sprintf(`{"account_id":"%s"}`, uuid.New()), "amendments[0].set.account_id"},
+		{"budget_entry", budget, `{"amount":"-500"}`, "amendments[0].set.amount"},
+		{"budget_entry", budget, fmt.Sprintf(`{"budget_id":"%s"}`, f.food), "amendments[0].set.budget_id"},
+		{"transfer", transfer, `{"fx_rate":null}`, "amendments[0].set.fx_rate"},
+		{"transfer", transfer, `{"amount_to":"0"}`, "amendments[0].set.amount_to"},
+		{"balance_snapshot", balance, `{"amount":"-1"}`, "amendments[0].set.amount"},
+		{"balance_snapshot", balance, `{"account_id":"%s"}`, "amendments[0].set.account_id"},
+		{"expense_line", expense, `{}`, "amendments[0].set"},
+	}
+	for _, c := range cases {
+		_, err := f.amendDraft("2026-11-15", one(c.target, c.id, "update", c.set))
+		wantApp(t, err, "invalid", c.field)
+	}
+
+	// 只檢查有修改的欄位：分類封存後仍可修改金額。
+	_, err := f.cat.Archive(context.Background(), f.uid, f.food)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = f.amendDraft("2026-11-15", one("expense_line", expense, "update", `{"amount":"360"}`))
+	testdb.Require(t, err == nil, "amount change on archived category: %v", err)
+
+	// 結構規則
+	_, err = f.amendDraft("2026-11-15", one("expense_line", expense, "void", `{"amount":"1"}`))
+	wantApp(t, err, "invalid", "amendments[0].set")
+	_, err = f.amendDraft("2026-11-15", one("expense_line", expense, "delete", ""))
+	wantApp(t, err, "invalid", "amendments[0].action")
+	_, err = f.amendDraft("2026-11-15", one("category", expense, "void", ""))
+	wantApp(t, err, "invalid", "amendments[0].target")
+	_, err = f.amendDraft("2026-11-15", one("income_line", expense, "void", ""))
+	wantApp(t, err, "invalid", "amendments[0].target_id")
+
+	// amendment 事件只能有 amendments；其他事件不能有 amendments。
+	_, err = f.ev.CreateDraft(context.Background(), f.uid, events.CreateInput{
+		Kind: "amendment", OccurredOn: "2026-11-15",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(
+			`{"amendments":%s,"incomes":[{"amount":"5","category_id":"%s"}]}`, one("income_line", income, "void", ""), f.pay))},
+	})
+	wantApp(t, err, "invalid", "incomes")
+	_, err = f.ev.CreateDraft(context.Background(), f.uid, events.CreateInput{
+		Kind: "general", OccurredOn: "2026-11-15",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"amendments":` + one("income_line", income, "void", "") + `}`)},
+	})
+	wantApp(t, err, "invalid", "amendments")
+
+	// 沒有任何修改項目的提案不能確認。
+	empty := f.mustAmendDraft("2026-11-15", `[]`)
+	_, err = f.ev.Confirm(context.Background(), f.uid, empty.ID)
+	wantApp(t, err, "invalid", "amendments")
+}
+
+func TestAmend_RejectsTargetInDraftEvent(t *testing.T) {
+	f := setup(t)
+	draft := f.draftOn("general", "2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", draft.ID, "")
+	_, err := f.amendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
+	wantApp(t, err, "invalid", "amendments[0].target_id")
+
+	_, err = f.amendDraft("2026-11-15", one("expense_line", uuid.New(), "void", ""))
+	wantApp(t, err, "invalid", "amendments[0].target_id")
+
+	// 他人的紀錄視為不存在。
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	mine := f.lineID("expense_lines", exp.ID, "")
+	other := testdb.NewUser(t, f.ev.Pool)
+	_, err = f.ev.CreateDraft(context.Background(), other, events.CreateInput{
+		Kind: "amendment", OccurredOn: "2026-11-15",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"amendments":` + one("expense_line", mine, "void", "") + `}`)},
+	})
+	wantApp(t, err, "invalid", "amendments[0].target_id")
+}
+
+func TestAmend_RejectsAutoDeductionTarget(t *testing.T) {
+	f := setup(t)
+	f.rule(f.food, f.fund, "2026-01-01")
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	ded := f.lineID("budget_entries", exp.ID, "AND kind='auto_deduction'")
+	_, err := f.amendDraft("2026-11-15", one("budget_entry", ded, "update", `{"amount":"-1"}`))
+	wantApp(t, err, "invalid", "amendments[0].target_id")
+	_, err = f.amendDraft("2026-11-15", one("budget_entry", ded, "void", ""))
+	wantApp(t, err, "invalid", "amendments[0].target_id")
+}
+
+func TestAmend_CategoryChangeUsesRuleAtOriginalDate(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	meal := f.category(categories.KindExpense, "伙食")
+	living := f.category(categories.KindBudget, "生活伙食")
+	fun := f.category(categories.KindBudget, "娛樂學習")
+	f.rule(meal, living, "2026-01-01")
+	f.rule(meal, fun, "2026-10-01")
+	exp := f.confirmed("2026-09-30", fmt.Sprintf(`{"expenses":[{"amount":"180","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	testdb.Require(t, len(f.liveDeductions(line)) == 0, "unexpected deduction before amendment")
+
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", fmt.Sprintf(`{"category_id":"%s"}`, meal)))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	d := wantOneDeduction(t, f.liveDeductions(line), living, "-180")
+	testdb.Require(t, d.eventID == exp.ID, "deduction event %s", d.eventID)
+
+	// 改成 override 後改用 override 的預算，且舊扣款被作廢。
+	am2 := f.mustAmendDraft("2026-11-16", one("expense_line", line, "update", fmt.Sprintf(`{"budget_override_id":"%s"}`, fun)))
+	_, err = f.ev.Confirm(ctx, f.uid, am2.ID)
+	testdb.Require(t, err == nil, "confirm override: %v", err)
+	d = wantOneDeduction(t, f.liveDeductions(line), fun, "-180")
+	testdb.Require(t, d.ruleID == nil, "override deduction has rule %v", d.ruleID)
+}
+
+func TestAmend_TagsAndOtherTargets(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	usd := f.account("美元帳戶", "USD", accounts.TypeCash)
+	twd := f.account("台幣帳戶", "TWD", accounts.TypeCash)
+	trip := f.category(categories.KindTag, "出差")
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{
+		"expenses":[{"amount":"350","category_id":"%s","tag_ids":["%s"]}],
+		"incomes":[{"amount":"100","category_id":"%s"}],
+		"budget_entries":[{"budget_id":"%s","amount":"500","kind":"allocation"}],
+		"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"10","amount_to":"320","fx_rate":"32"}],
+		"balances":[{"account_id":"%s","amount":"1000"}]}`, f.food, f.tag, f.pay, f.fund, usd, twd, twd))
+	expense := f.lineID("expense_lines", exp.ID, "")
+
+	amendments := fmt.Sprintf(`[
+		{"target":"expense_line","target_id":"%s","action":"update","set":{"tag_ids":["%s"],"note":"改標籤"}},
+		{"target":"income_line","target_id":"%s","action":"update","set":{"amount":"120","account_id":"%s"}},
+		{"target":"budget_entry","target_id":"%s","action":"update","set":{"amount":"600"}},
+		{"target":"transfer","target_id":"%s","action":"update","set":{"amount_to":"325","fx_rate":"32.5"}},
+		{"target":"balance_snapshot","target_id":"%s","action":"void"}]`,
+		expense, trip,
+		f.lineID("income_lines", exp.ID, ""), twd,
+		f.lineID("budget_entries", exp.ID, ""),
+		f.lineID("transfers", exp.ID, ""),
+		f.lineID("balance_snapshots", exp.ID, ""))
+	am := f.mustAmendDraft("2026-11-15", amendments)
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+
+	got, err := f.ev.Get(ctx, f.uid, exp.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	l := readLines(t, got)
+	testdb.Require(t, len(l.Expenses) == 1 && len(l.Expenses[0].TagIDs) == 1 && l.Expenses[0].TagIDs[0] == trip && l.Expenses[0].Note == "改標籤", "expense %+v", l.Expenses)
+	testdb.Require(t, l.Incomes[0].Amount.Equal(decimal.NewFromInt(120)) && l.Incomes[0].AccountID != nil && *l.Incomes[0].AccountID == twd, "income %+v", l.Incomes)
+	testdb.Require(t, l.BudgetEntries[0].Amount.Equal(decimal.NewFromInt(600)), "budget %+v", l.BudgetEntries)
+	testdb.Require(t, l.Transfers[0].AmountTo.Equal(decimal.NewFromInt(325)) && l.Transfers[0].FxRate.Equal(decimal.RequireFromString("32.5")), "transfer %+v", l.Transfers)
+	testdb.Require(t, len(l.Balances) == 0, "balance not voided %+v", l.Balances)
+
+	cs := f.changes(am.ID)
+	testdb.Require(t, len(cs) == 5, "want 5 record_changes, got %d", len(cs))
+	tables := map[string]change{}
+	for _, c := range cs {
+		tables[c.table] = c
+	}
+	ec := tables["finance.expense_lines"]
+	testdb.Require(t, fmt.Sprint(ec.before["tag_ids"]) == fmt.Sprintf("[%s]", f.tag) && fmt.Sprint(ec.after["tag_ids"]) == fmt.Sprintf("[%s]", trip), "tags %v → %v", ec.before["tag_ids"], ec.after["tag_ids"])
+	testdb.Require(t, tables["finance.transfers"].before["fx_rate"] == "32" && tables["finance.transfers"].after["fx_rate"] == "32.5", "fx %+v", tables["finance.transfers"])
+
+	// 改回原本的標籤（曾被作廢的標籤列重新啟用）。
+	back := f.mustAmendDraft("2026-11-16", one("expense_line", expense, "update", fmt.Sprintf(`{"tag_ids":["%s","%s"]}`, f.tag, trip)))
+	_, err = f.ev.Confirm(ctx, f.uid, back.ID)
+	testdb.Require(t, err == nil, "confirm tags back: %v", err)
+	got, _ = f.ev.Get(ctx, f.uid, exp.ID)
+	tags := readLines(t, got).Expenses[0].TagIDs
+	testdb.Require(t, len(tags) == 2 && tags[0] == f.tag && tags[1] == trip, "tags %v", tags)
+}
+
+func TestAmend_TargetVoidedByOtherAmendmentIsConflict(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	voidIt := f.mustAmendDraft("2026-11-15", one("expense_line", line, "void", ""))
+	update := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
+
+	_, err := f.ev.Confirm(ctx, f.uid, voidIt.ID)
+	testdb.Require(t, err == nil, "confirm void: %v", err)
+	_, err = f.ev.Confirm(ctx, f.uid, update.ID)
+	wantApp(t, err, "conflict", "")
+	got, _ := f.ev.Get(ctx, f.uid, update.ID)
+	testdb.Require(t, got.Status == "draft", "status %s", got.Status)
+	testdb.Require(t, len(f.changes(update.ID)) == 0, "changes recorded for failed amendment")
+
+	// 同一個提案中先作廢再修改同一筆，也是 conflict。
+	exp2 := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"10","category_id":"%s"}]}`, f.food))
+	line2 := f.lineID("expense_lines", exp2.ID, "")
+	both := f.mustAmendDraft("2026-11-15", fmt.Sprintf(`[{"target":"expense_line","target_id":"%s","action":"void"},
+		{"target":"expense_line","target_id":"%s","action":"update","set":{"amount":"20"}}]`, line2, line2))
+	_, err = f.ev.Confirm(ctx, f.uid, both.ID)
+	wantApp(t, err, "conflict", "")
+	_, voided := f.expenseAmount(line2)
+	testdb.Require(t, !voided, "partial amendment applied")
+}
+
+func TestAmend_ConcurrentConfirmsOnSameTarget(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.rule(f.food, f.fund, "2026-01-01")
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	ids := []uuid.UUID{
+		f.mustAmendDraft("2026-11-15", one("expense_line", line, "void", "")).ID,
+		f.mustAmendDraft("2026-11-15", one("expense_line", line, "void", "")).ID,
+	}
+
+	// 另一個交易先鎖住目標列，等兩個確認都卡在鎖上之後才放開，讓兩者確實重疊。
+	blocker, err := f.ev.Pool.Begin(ctx)
+	testdb.Require(t, err == nil, "begin blocker: %v", err)
+	defer func() { _ = blocker.Rollback(ctx) }()
+	_, err = blocker.Exec(ctx, `SELECT set_config('app.user_id', $1, true)`, f.uid.String())
+	testdb.Require(t, err == nil, "set user: %v", err)
+	_, err = blocker.Exec(ctx, `SELECT 1 FROM finance.expense_lines WHERE id=$1 FOR UPDATE`, line)
+	testdb.Require(t, err == nil, "lock target: %v", err)
+
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id uuid.UUID) {
+			defer wg.Done()
+			_, errs[i] = f.ev.Confirm(ctx, f.uid, id)
+		}(i, id)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		// pg_stat_activity 在同一交易內是固定快照，所以用另一條連線查詢。
+		err := f.ev.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		testdb.Require(t, err == nil, "count waiters: %v", err)
+		if waiting >= 2 {
+			break
+		}
+		testdb.Require(t, time.Now().Before(deadline), "confirms never blocked on the target row (waiting=%d)", waiting)
+		time.Sleep(20 * time.Millisecond)
+	}
+	testdb.Require(t, blocker.Commit(ctx) == nil, "release blocker")
+	wg.Wait()
+
+	var ok, conflicts int
+	for _, err := range errs {
+		if err == nil {
+			ok++
+			continue
+		}
+		ae, isApp := err.(*apperr.Error)
+		testdb.Require(t, isApp && ae.Code == "conflict", "unexpected error %v", err)
+		conflicts++
+	}
+	testdb.Require(t, ok == 1 && conflicts == 1, "ok=%d conflicts=%d errs=%v", ok, conflicts, errs)
+	testdb.Require(t, len(f.changes(ids[0]))+len(f.changes(ids[1])) == 1, "want exactly one record_change")
+}
