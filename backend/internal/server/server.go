@@ -7,22 +7,46 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/auth"
+	"keel/internal/platform/apperr"
 	"keel/internal/platform/httpx"
 )
 
+// Router 以單一 ServeMux 註冊路由；後續任務透過 Public／Authed 掛上自己的路由。
+type Router struct {
+	mux  *http.ServeMux
+	auth func(http.Handler) http.Handler
+}
+
+func NewRouter(pool *pgxpool.Pool, v auth.Verifier) *Router {
+	return &Router{mux: http.NewServeMux(), auth: auth.Middleware(v, pool)}
+}
+
+// Public 註冊免驗證的路由。
+func (r *Router) Public(pattern string, h http.Handler) { r.mux.Handle(pattern, h) }
+
+// Authed 註冊需要驗證的路由。
+func (r *Router) Authed(pattern string, h http.Handler) { r.mux.Handle(pattern, r.auth(h)) }
+
+// Handler 回傳完整的 handler：未匹配的路徑或方法回 JSON 404，並套用存取日誌。
+func (r *Router) Handler() http.Handler {
+	return httpx.Logging(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if _, pattern := r.mux.Handler(req); pattern == "" {
+			httpx.WriteError(w, apperr.NotFound("找不到此路徑"))
+			return
+		}
+		r.mux.ServeHTTP(w, req)
+	}))
+}
+
 // New 建立 HTTP handler：/healthz 免驗證，/v1/ 底下全部需要驗證。
 func New(pool *pgxpool.Pool, v auth.Verifier) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	r := NewRouter(pool, v)
+	r.Public("GET /healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-
-	api := http.NewServeMux()
-	api.HandleFunc("GET /v1/ping", func(w http.ResponseWriter, r *http.Request) {
-		p, _ := auth.FromContext(r.Context())
+	}))
+	r.Authed("GET /v1/ping", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		p, _ := auth.FromContext(req.Context())
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"user_id": p.UserID.String()})
-	})
-	mux.Handle("/v1/", auth.Middleware(v, pool)(api))
-
-	return httpx.Logging(mux)
+	}))
+	return r.Handler()
 }
