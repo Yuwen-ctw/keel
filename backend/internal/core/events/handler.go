@@ -134,6 +134,25 @@ func (h *Handler) Discard(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	ev, err := h.Svc.Confirm(r.Context(), u, id)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, ev)
+}
+
 // Register 掛上所有事件路由。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/events", http.HandlerFunc(h.Create))
@@ -141,4 +160,5 @@ func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/events/{id}", http.HandlerFunc(h.Get))
 	authed("PUT /v1/events/{id}", http.HandlerFunc(h.Replace))
 	authed("POST /v1/events/{id}/discard", http.HandlerFunc(h.Discard))
+	authed("POST /v1/events/{id}/confirm", http.HandlerFunc(h.Confirm))
 }

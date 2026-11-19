@@ -3,11 +3,16 @@ package finance
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/core/events"
+	"keel/internal/finance/budgetrules"
+	"keel/internal/platform/apperr"
 )
 
 // ModuleName 是事件 payload 中財務明細的 key。
@@ -44,16 +49,107 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 	return json.Marshal(l)
 }
 
-// Validate 在確認前重新驗證明細（分類可能已在草稿建立後封存）。
+// Validate 在確認前重新驗證明細（分類可能已在草稿建立後封存），並核對加總：
+// 薪資事件的預算分配合計必須等於收入合計；任何事件的預算移轉合計必須為 0。
 func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
 	l, err := DecodeLines(ev.Payload[ModuleName])
 	if err != nil {
 		return err
 	}
-	return l.Validate(ctx, tx, uid)
+	if err := l.Validate(ctx, tx, uid); err != nil {
+		return err
+	}
+	var allocated, moved decimal.Decimal
+	for _, b := range l.BudgetEntries {
+		switch b.Kind {
+		case "allocation":
+			allocated = allocated.Add(b.Amount)
+		case "move":
+			moved = moved.Add(b.Amount)
+		}
+	}
+	if ev.Kind == "salary" {
+		var income decimal.Decimal
+		for _, in := range l.Incomes {
+			income = income.Add(in.Amount)
+		}
+		if !allocated.Equal(income) {
+			return apperr.Invalid("budget_entries",
+				fmt.Sprintf("預算分配合計 %s 元，不等於收入 %s 元", formatAmount(allocated), formatAmount(income)))
+		}
+	}
+	if !moved.IsZero() {
+		return apperr.Invalid("budget_entries", fmt.Sprintf("預算移轉合計應為 0，目前為 %s 元", formatAmount(moved)))
+	}
+	return nil
 }
 
-// OnConfirm 目前沒有額外動作。
+// OnConfirm 為事件中每一筆未作廢的支出產生預算自動扣款。
 func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
+	rows, err := tx.Query(ctx,
+		`SELECT id FROM finance.expense_lines WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, ev.ID)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := applyAutoDeduction(ctx, tx, uid, id, ev.OccurredOn); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// applyAutoDeduction 為一筆支出產生一筆 auto_deduction，金額為支出的相反數（退款因此把預算加回去）。
+// 預算優先用支出的 budget_override_id（rule_id 為 NULL），沒有時依 occurredOn 查預算規則；
+// 兩者都沒有就不產生，報表會把這筆支出歸入「未對應預算」。tx 必須已設定 app.user_id 為 uid。
+// 同一筆支出若已有未作廢的 auto_deduction，資料庫的部分唯一索引會拒絕第二筆。
+func applyAutoDeduction(ctx context.Context, tx pgx.Tx, uid, expenseLineID uuid.UUID, occurredOn string) error {
+	var eventID, categoryID uuid.UUID
+	var override *uuid.UUID
+	var amount decimal.Decimal
+	var position int
+	if err := tx.QueryRow(ctx,
+		`SELECT event_id, category_id, budget_override_id, amount, position FROM finance.expense_lines WHERE id=$1`,
+		expenseLineID).Scan(&eventID, &categoryID, &override, &amount, &position); err != nil {
+		return err
+	}
+	budgetID, ruleID := override, (*uuid.UUID)(nil)
+	if budgetID == nil {
+		var err error
+		if budgetID, ruleID, err = budgetrules.Lookup(ctx, tx, categoryID, occurredOn); err != nil {
+			return err
+		}
+		if budgetID == nil {
+			return nil
+		}
+	}
+	_, err := tx.Exec(ctx,
+		`INSERT INTO finance.budget_entries (user_id, event_id, position, budget_id, amount, kind, expense_line_id, rule_id)
+		 VALUES ($1,$2,$3,$4,$5,'auto_deduction',$6,$7)`,
+		uid, eventID, position, *budgetID, amount.Neg(), expenseLineID, ruleID)
+	return err
+}
+
+// formatAmount 以千分位顯示金額；整數不顯示小數。例如 58815 → "58,815"、-1234.5 → "-1,234.5"。
+func formatAmount(d decimal.Decimal) string {
+	intPart, frac, _ := strings.Cut(d.Abs().String(), ".")
+	var b strings.Builder
+	if d.IsNegative() {
+		b.WriteByte('-')
+	}
+	for i, r := range intPart {
+		if i > 0 && (len(intPart)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	if frac != "" {
+		b.WriteByte('.')
+		b.WriteString(frac)
+	}
+	return b.String()
 }

@@ -263,6 +263,46 @@ func (s *Service) Discard(ctx context.Context, uid, id uuid.UUID) error {
 	})
 }
 
+// Confirm 把草稿確認入帳：在同一個交易中鎖住事件列，填入 Payload，
+// 依序呼叫所有模組的 Validate、OnConfirm，最後改為 confirmed。
+// 找不到（含他人事件）回 not_found；不是草稿（含已確認、同時確認的另一方）回 conflict。
+func (s *Service) Confirm(ctx context.Context, uid, id uuid.UUID) (Event, error) {
+	var out Event
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		ev, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM core.events WHERE id=$1 FOR UPDATE`, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound()
+		}
+		if err != nil {
+			return err
+		}
+		if ev.Status != "draft" {
+			return apperr.Conflict("只有草稿可以確認")
+		}
+		if err := s.fill(ctx, tx, &ev); err != nil {
+			return err
+		}
+		for _, m := range s.Modules {
+			if err := m.Validate(ctx, tx, uid, ev); err != nil {
+				return err
+			}
+		}
+		for _, m := range s.Modules {
+			if err := m.OnConfirm(ctx, tx, uid, ev); err != nil {
+				return err
+			}
+		}
+		if err := tx.QueryRow(ctx,
+			`UPDATE core.events SET status='confirmed', confirmed_at=now() WHERE id=$1 RETURNING status, confirmed_at`,
+			id).Scan(&ev.Status, &ev.ConfirmedAt); err != nil {
+			return err
+		}
+		out = ev
+		return nil
+	})
+	return out, err
+}
+
 // Get 回傳事件並以各模組的 ReadDraft 填入 Payload。
 func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Event, error) {
 	var out Event

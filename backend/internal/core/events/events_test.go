@@ -163,6 +163,8 @@ func TestEvents_OtherUserCannotSeeOrConfirm(t *testing.T) {
 	_, err = s.ReplaceDraft(ctx, b, ev.ID, input("general", `{}`))
 	wantApp(t, err, "not_found", "")
 	wantApp(t, s.Discard(ctx, b, ev.ID), "not_found", "")
+	_, err = s.Confirm(ctx, b, ev.ID)
+	wantApp(t, err, "not_found", "")
 	list, err := s.List(ctx, b, events.ListFilter{})
 	testdb.Require(t, err == nil && len(list) == 0, "b list = %v %+v", err, list)
 
