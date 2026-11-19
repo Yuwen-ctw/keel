@@ -317,6 +317,10 @@ func (s *Service) Confirm(ctx context.Context, uid, id uuid.UUID) (Event, error)
 			id).Scan(&ev.Status, &ev.ConfirmedAt); err != nil {
 			return err
 		}
+		// 以確認後的狀態重新讀回明細，回應與之後的 Get 一致。
+		if err := s.fill(ctx, tx, &ev); err != nil {
+			return err
+		}
 		out = ev
 		return nil
 	})

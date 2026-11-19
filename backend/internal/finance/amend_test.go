@@ -612,8 +612,10 @@ func TestAmend_ConfirmedAmendmentOmitsCurrent(t *testing.T) {
 	line := f.lineID("expense_lines", exp.ID, "")
 	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", `{"amount":"380"}`))
 	testdb.Require(t, readLines(t, am).Amendments[0].Current != nil, "draft should include current")
-	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	conf, err := f.ev.Confirm(ctx, f.uid, am.ID)
 	testdb.Require(t, err == nil, "confirm: %v", err)
+	// Confirm 本身的回應也不附 current。
+	testdb.Require(t, !strings.Contains(string(conf.Payload["finance"]), `"current"`), "confirm payload %s", conf.Payload["finance"])
 	got, err := f.ev.Get(ctx, f.uid, am.ID)
 	testdb.Require(t, err == nil, "get: %v", err)
 	l := readLines(t, got)
