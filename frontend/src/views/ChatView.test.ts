@@ -15,6 +15,9 @@ vi.mock('../lib/sse', () => ({ sendMessage: (...a: unknown[]) => sendMock(...a) 
 
 import ChatView from './ChatView.vue'
 import { refreshDraftSummary } from '../lib/draftSummary'
+import { upload } from '../lib/api'
+
+let testRouter: ReturnType<typeof createRouter>
 
 const m = (id: string, role: string, content: string, event_ids: string[] = []) => ({
   id,
@@ -36,6 +39,7 @@ async function mountView() {
       { path: '/review', component: { template: '<div/>' } },
     ],
   })
+  testRouter = router
   router.push('/chat/c1')
   await router.isReady()
   const w = mount(ChatView, { global: { plugins: [router] }, attachTo: document.body })
@@ -49,6 +53,8 @@ describe('ChatView', () => {
     sendMock.mockReset()
     apiMock.mockImplementation(async (_method: string, path: string) => {
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
+      if (path === '/v1/conversations/c2') return { id: 'c2', title: '第二個', archived: false }
+      if (path.startsWith('/v1/conversations/c2/messages')) return { items: [], next: '' }
       if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話', archived: false }
       if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
       if (path.startsWith('/v1/events/'))
@@ -117,5 +123,61 @@ describe('ChatView', () => {
     await refreshDraftSummary()
     const w = await mountView()
     expect(w.text()).toContain('另有 3 筆、共 NT$450 尚未入帳')
+  })
+
+  it('送出中切換對話：中止不顯示錯誤', async () => {
+    sendMock.mockImplementation(
+      (_id: string, _b: unknown, _on: unknown, signal: AbortSignal) =>
+        new Promise<void>((_r, rej) =>
+          signal.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError'))),
+        ),
+    )
+    const w = await mountView()
+    await send(w, '午餐')
+    await testRouter.push('/chat/c2')
+    await flushPromises()
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+    expect(w.find('textarea').attributes('disabled')).toBeUndefined()
+  })
+
+  it('上傳期間切換對話：丟棄附件', async () => {
+    let finish!: (v: unknown) => void
+    vi.mocked(upload).mockImplementation(() => new Promise((r) => (finish = r)))
+    const w = await mountView()
+    const input = w.find('input[type="file"]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })] })
+    await input.trigger('change')
+    await testRouter.push('/chat/c2')
+    await flushPromises()
+    finish({ id: 'att1' })
+    await flushPromises()
+    expect(w.findAll('.preview')).toHaveLength(0)
+  })
+
+  it('done 後約 2 秒重新讀取標題', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      sendMock.mockImplementation(async (_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+        on({ type: 'user', message: m('m1', 'user', 'hi') })
+        on({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+      })
+      const w = await mountView()
+      await send(w, 'hi')
+      apiMock.mockImplementation(async (_m: string, path: string) =>
+        path === '/v1/conversations/c1' ? { id: 'c1', title: '午餐記錄' } : { count: 0, expense_total: '0' },
+      )
+      expect(w.find('h1').text()).toBe('新對話')
+      await vi.advanceTimersByTimeAsync(2100)
+      await flushPromises()
+      expect(w.find('h1').text()).toBe('午餐記錄')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('移除圖片按鈕：視覺 24px，點擊區以 ::before 擴到 var(--tap)（jsdom 不計算版面，改檢查樣式原始碼）', async () => {
+    const src = (await import('./ChatView.vue?raw')).default
+    expect(src).toContain('.remove::before')
+    expect(src).toContain('inset: calc((24px - var(--tap)) / 2)')
   })
 })

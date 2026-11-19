@@ -35,6 +35,8 @@ const scroller = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 
 let abort: AbortController | null = null
+let titleTimer: ReturnType<typeof setTimeout> | null = null
+let pinned = true // 使用者是否貼近底部；是才自動捲到底
 
 const canSend = computed(
   () => !sending.value && !uploading.value && (input.value.trim() !== '' || attachments.value.length > 0),
@@ -44,7 +46,13 @@ const noticeText = computed(() => {
   return s && s.count > 0 ? `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未入帳` : ''
 })
 
-function scrollToBottom() {
+function nearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 80
+}
+
+function scrollToBottom(force = false) {
+  if (force) pinned = true
+  if (!pinned) return
   void nextTick(() => {
     if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
   })
@@ -78,6 +86,8 @@ async function ensureConversation() {
 
 async function loadConversation(id: string) {
   abort?.abort()
+  if (titleTimer) clearTimeout(titleTimer)
+  pinned = true
   messages.value = []
   next.value = ''
   streamingText.value = ''
@@ -96,10 +106,23 @@ async function loadConversation(id: string) {
     title.value = conv.title || '新對話'
     messages.value = [...page.items].reverse()
     next.value = page.next ?? ''
-    scrollToBottom()
+    scrollToBottom(true)
   } catch (e) {
     showError(e)
   }
+}
+
+// 後端在背景產生標題；done 之後稍待一下再讀一次
+function refreshTitleLater(id: string) {
+  if (titleTimer) clearTimeout(titleTimer)
+  titleTimer = setTimeout(async () => {
+    try {
+      const conv = await api<Conversation>('GET', `/v1/conversations/${id}`)
+      if (id === convId.value && conv.title) title.value = conv.title
+    } catch {
+      // 標題更新失敗不打擾使用者
+    }
+  }, 2000)
 }
 
 async function loadOlder() {
@@ -108,6 +131,7 @@ async function loadOlder() {
   loadingOlder.value = true
   const el = scroller.value
   const prevHeight = el?.scrollHeight ?? 0
+  const prevTop = el?.scrollTop ?? 0
   try {
     const page = await api<{ items: Message[]; next?: string }>(
       'GET',
@@ -117,7 +141,7 @@ async function loadOlder() {
     messages.value = [...[...page.items].reverse(), ...messages.value]
     next.value = page.next ?? ''
     await nextTick()
-    if (el) el.scrollTop = el.scrollHeight - prevHeight // 維持原本看的位置
+    if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight) // 維持原本看的位置
   } catch (e) {
     showError(e)
   } finally {
@@ -126,7 +150,10 @@ async function loadOlder() {
 }
 
 function onScroll() {
-  if (scroller.value && scroller.value.scrollTop < 40) void loadOlder()
+  const el = scroller.value
+  if (!el) return
+  pinned = nearBottom(el)
+  if (el.scrollTop < 40) void loadOlder()
 }
 
 watch(
@@ -145,10 +172,12 @@ async function onFiles(ev: Event) {
   el.value = ''
   const room = MAX_ATTACHMENTS - attachments.value.length
   if (files.length > room) showError(new Error(`最多附 ${MAX_ATTACHMENTS} 張圖片`))
+  const startedIn = convId.value
   uploading.value = true
   try {
     for (const f of files.slice(0, Math.max(room, 0))) {
       const a = (await upload('/v1/attachments', f)) as { id: string }
+      if (convId.value !== startedIn) return // 上傳期間切換了對話：丟棄，不附到新對話
       attachments.value.push({ id: a.id })
     }
   } catch (e) {
@@ -169,6 +198,7 @@ function upsert(m: Message) {
 function onEvent(e: ChatEvent) {
   switch (e.type) {
     case 'user':
+      scrollToBottom(true)
       upsert(e.message)
       input.value = ''
       attachments.value = []
@@ -180,6 +210,7 @@ function onEvent(e: ChatEvent) {
       streamingText.value = ''
       upsert(e.message)
       void refreshDraftSummary()
+      if (convId.value) refreshTitleLater(convId.value)
       break
     case 'error':
       streamingText.value = ''
@@ -198,24 +229,31 @@ async function submit() {
   errorText.value = ''
   errorEventIds.value = []
   streamingText.value = ''
-  abort = new AbortController()
+  const ctrl = new AbortController()
+  abort = ctrl
   try {
     await sendMessage(
       convId.value,
       { text: input.value.trim(), attachment_ids: attachments.value.map((a) => a.id) },
       onEvent,
-      abort.signal,
+      ctrl.signal,
     )
   } catch (e) {
+    if (ctrl.signal.aborted) return // 切換對話或離開畫面造成的中止，不顯示錯誤
     // 串流開始前的錯誤：訊息尚未送出，保留輸入內容讓使用者修改
     errorText.value = e instanceof ApiError ? e.message : '送出失敗，請稍後再試'
   } finally {
-    sending.value = false
-    streamingText.value = ''
+    if (abort === ctrl) {
+      sending.value = false
+      streamingText.value = ''
+    }
   }
 }
 
-onBeforeUnmount(() => abort?.abort())
+onBeforeUnmount(() => {
+  abort?.abort()
+  if (titleTimer) clearTimeout(titleTimer)
+})
 </script>
 
 <template>
@@ -249,7 +287,7 @@ onBeforeUnmount(() => abort?.abort())
         <template v-if="m.role === 'user'">
           <div class="bubble user">
             <div v-if="m.attachment_ids?.length" class="pics">
-              <AttachmentImg v-for="a in m.attachment_ids" :id="a" :key="a" :size="96" />
+              <AttachmentImg v-for="a in m.attachment_ids" :id="a" :key="a" :size="96" @loaded="scrollToBottom()" />
             </div>
             <span class="plain">{{ m.content }}</span>
           </div>
@@ -482,6 +520,7 @@ onBeforeUnmount(() => abort?.abort())
   flex: none;
 }
 .remove {
+  /* 視覺 24px，點擊區用 ::before 擴到 var(--tap) */
   position: absolute;
   top: -8px;
   right: -8px;
@@ -493,6 +532,11 @@ onBeforeUnmount(() => abort?.abort())
   color: var(--text);
   cursor: pointer;
   line-height: 1;
+}
+.remove::before {
+  content: '';
+  position: absolute;
+  inset: calc((24px - var(--tap)) / 2);
 }
 .row {
   display: flex;

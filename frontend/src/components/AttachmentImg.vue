@@ -5,6 +5,7 @@ import { apiBlob } from '../lib/api'
 // 以 Bearer token 取回圖片再轉成 blob: URL 顯示；卸載時釋放
 const props = defineProps<{ id: string; size?: number }>()
 const url = ref<string | null>(null)
+const emit = defineEmits<{ loaded: [] }>()
 const failed = ref(false)
 let disposed = false
 
@@ -25,7 +26,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <img v-if="url" class="thumb" :src="url" alt="附件圖片" :style="{ '--size': (size ?? 72) + 'px' }" />
+  <img v-if="url" class="thumb" :src="url" alt="附件圖片" @load="emit('loaded')" :style="{ '--size': (size ?? 72) + 'px' }" />
   <span v-else class="thumb ph" :style="{ '--size': (size ?? 72) + 'px' }">{{ failed ? '無法載入' : '' }}</span>
 </template>
 
