@@ -1,0 +1,212 @@
+package tools_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/tool/toolconfirmation"
+	"google.golang.org/genai"
+
+	"keel/internal/agent/tools"
+	"keel/internal/core/events"
+	"keel/internal/finance"
+	"keel/internal/finance/categories"
+	"keel/internal/finance/metrics"
+	"keel/internal/finance/reports"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/testdb"
+)
+
+type fixture struct {
+	t    *testing.T
+	ctx  context.Context
+	pool *pgxpool.Pool
+	ev   *events.Service
+	uid  uuid.UUID
+	tb   *tools.Toolbox
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	pool := testdb.New(t)
+	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	uid := testdb.NewUser(t, pool)
+	return &fixture{t: t, ctx: context.Background(), pool: pool, ev: ev, uid: uid,
+		tb: tools.New(pool, ev, uid, uuid.New())}
+}
+
+func (f *fixture) category(uid uuid.UUID, kind categories.Kind, name string) uuid.UUID {
+	f.t.Helper()
+	c, err := (&categories.Service{Pool: f.pool}).Create(f.ctx, uid, categories.CreateInput{Kind: kind, Name: name})
+	testdb.Require(f.t, err == nil, "create category: %v", err)
+	return c.ID
+}
+
+func (f *fixture) record(uid uuid.UUID, on, lines string, confirm bool) events.Event {
+	f.t.Helper()
+	ev, err := f.ev.CreateDraft(f.ctx, uid, events.CreateInput{
+		Kind: "general", OccurredOn: on,
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)},
+	})
+	testdb.Require(f.t, err == nil, "create draft: %v", err)
+	if confirm {
+		ev, err = f.ev.Confirm(f.ctx, uid, ev.ID)
+		testdb.Require(f.t, err == nil, "confirm: %v", err)
+	}
+	return ev
+}
+
+func wantCode(t *testing.T, err error, code string) {
+	t.Helper()
+	ae, ok := err.(*apperr.Error)
+	testdb.Require(t, ok && ae.Code == code, "got %v, want %s", err, code)
+}
+
+func jsonOf(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	testdb.Require(t, err == nil, "marshal: %v", err)
+	return string(b)
+}
+
+// 工具回傳的數字與直接呼叫 reports.Service 相同。
+func TestTools_PivotAndBudgetBalances(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	budget := f.category(f.uid, categories.KindBudget, "生活費")
+	salary := f.category(f.uid, categories.KindIncome, "薪資")
+	f.record(f.uid, "2026-03-01", fmt.Sprintf(`{"incomes":[{"amount":"1000","category_id":"%s"}],"budget_entries":[{"budget_id":"%s","amount":"1000","kind":"allocation"}]}`, salary, budget), true)
+	f.record(f.uid, "2026-03-02", fmt.Sprintf(`{"expenses":[{"amount":"350","merchant":"全聯","category_id":"%s","tag_ids":[]}]}`, food), true)
+	f.record(f.uid, "2026-03-03", fmt.Sprintf(`{"expenses":[{"amount":"120","category_id":"%s","tag_ids":[]}]}`, food), true)
+	f.record(f.uid, "2026-03-04", fmt.Sprintf(`{"expenses":[{"amount":"80","category_id":"%s","tag_ids":[]}]}`, food), false)
+
+	rep := &reports.Service{Pool: f.pool}
+	want, err := rep.Pivot(f.ctx, f.uid, reports.PivotQuery{From: "2026-01-01", To: "2026-12-31",
+		Rows: []reports.Dim{reports.DimMonth}, Cols: []reports.Dim{reports.DimCategory}, CategoryIDs: []uuid.UUID{food}})
+	testdb.Require(t, err == nil, "direct pivot: %v", err)
+	got, err := f.tb.Pivot(f.ctx, tools.PivotArgs{From: "2026-01-01", To: "2026-12-31",
+		Rows: []string{"month"}, Cols: []string{"category"}, CategoryIDs: []string{food.String()}})
+	testdb.Require(t, err == nil, "tool pivot: %v", err)
+	testdb.Require(t, jsonOf(t, got) == jsonOf(t, want), "pivot got %s want %s", jsonOf(t, got), jsonOf(t, want))
+	testdb.Require(t, got.Total.String() == "470" && got.Excluded.DraftCount == 1, "pivot %+v", got)
+
+	wantB, err := rep.BudgetBalances(f.ctx, f.uid, "2026-03-31")
+	testdb.Require(t, err == nil, "direct budgets: %v", err)
+	gotB, err := f.tb.BudgetBalances(f.ctx, tools.AsOfArgs{AsOf: "2026-03-31"})
+	testdb.Require(t, err == nil, "tool budgets: %v", err)
+	testdb.Require(t, jsonOf(t, gotB) == jsonOf(t, wantB), "budgets got %s want %s", jsonOf(t, gotB), jsonOf(t, wantB))
+
+	// 搜尋與其他查詢工具可正常呼叫。
+	hits, err := f.tb.SearchRecords(f.ctx, tools.SearchRecordsArgs{From: "2026-03-01", To: "2026-03-31", Keyword: "全聯", MinAmount: "300"})
+	testdb.Require(t, err == nil && len(hits.Hits) == 1 && hits.Hits[0].Amount.String() == "350", "search %+v %v", hits, err)
+	_, err = f.tb.SearchRecords(f.ctx, tools.SearchRecordsArgs{From: "2026-03-01", To: "2026-03-31", MinAmount: "abc"})
+	wantCode(t, err, "invalid")
+	cats, err := f.tb.ListCategories(f.ctx, tools.ListCategoriesArgs{})
+	testdb.Require(t, err == nil && len(cats.Categories) == 3, "categories %+v %v", cats, err)
+	cats, err = f.tb.ListCategories(f.ctx, tools.ListCategoriesArgs{Kind: "expense"})
+	testdb.Require(t, err == nil && len(cats.Categories) == 1 && cats.Categories[0].Name == "伙食", "expense categories %+v %v", cats, err)
+	_, err = f.tb.ListCategories(f.ctx, tools.ListCategoriesArgs{Kind: "bogus"})
+	wantCode(t, err, "invalid")
+	evs, err := f.tb.ListEvents(f.ctx, tools.ListEventsArgs{Status: "draft"})
+	testdb.Require(t, err == nil && len(evs.Events) == 1, "events %+v %v", evs, err)
+	_, err = f.tb.GetEvent(f.ctx, tools.GetEventArgs{ID: "not-a-uuid"})
+	wantCode(t, err, "invalid")
+}
+
+// A 的 Toolbox 查 B 的事件或指標 → not_found。
+func TestTools_ForeignIDsNotFound(t *testing.T) {
+	f := setup(t)
+	other := testdb.NewUser(t, f.pool)
+	food := f.category(other, categories.KindExpense, "伙食")
+	theirs := f.record(other, "2026-03-02", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s","tag_ids":[]}]}`, food), false)
+
+	// 自己的 Toolbox 看得到。
+	own := tools.New(f.pool, f.ev, other, uuid.New())
+	got, err := own.GetEvent(f.ctx, tools.GetEventArgs{ID: theirs.ID.String()})
+	testdb.Require(t, err == nil && got.Event.ID == theirs.ID && got.Event.Payload["finance"] != nil, "own get %+v %v", got, err)
+
+	_, err = f.tb.GetEvent(f.ctx, tools.GetEventArgs{ID: theirs.ID.String()})
+	wantCode(t, err, "not_found")
+
+	defs, err := (&metrics.Service{Pool: f.pool}).List(f.ctx, other)
+	testdb.Require(t, err == nil && len(defs) > 0, "metrics %v", err)
+	_, err = f.tb.EvaluateMetric(f.ctx, tools.EvaluateMetricArgs{ID: defs[0].ID.String()})
+	wantCode(t, err, "not_found")
+
+	hits, err := f.tb.SearchRecords(f.ctx, tools.SearchRecordsArgs{From: "2026-03-01", To: "2026-03-31", IncludeDrafts: true})
+	testdb.Require(t, err == nil && len(hits.Hits) == 0, "search %+v %v", hits, err)
+}
+
+type runner interface {
+	Run(ctx agent.Context, args any) (map[string]any, error)
+}
+
+type declarer interface {
+	Declaration() *genai.FunctionDeclaration
+}
+
+// fakeCtx 只提供 functiontool.Run 會用到的方法。
+type fakeCtx struct{ agent.Context }
+
+func (fakeCtx) Deadline() (time.Time, bool)                          { return time.Time{}, false }
+func (fakeCtx) Done() <-chan struct{}                                { return nil }
+func (fakeCtx) Err() error                                           { return nil }
+func (fakeCtx) Value(any) any                                        { return nil }
+func (fakeCtx) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
+
+func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	want := []string{"list_categories", "list_accounts", "list_instruments", "list_budget_rules", "list_events",
+		"get_event", "search_records", "pivot", "budget_balances", "account_balances", "investments_summary",
+		"net_worth", "net_worth_change", "unallocated", "list_metrics", "evaluate_metric"}
+	byName := map[string]bool{}
+	for _, tl := range ts {
+		testdb.Require(t, !byName[tl.Name()], "duplicate tool %s", tl.Name())
+		byName[tl.Name()] = true
+		testdb.Require(t, tl.Description() != "", "tool %s has no description", tl.Name())
+		_, ok := tl.(declarer)
+		testdb.Require(t, ok, "tool %s has no declaration", tl.Name())
+	}
+	for _, n := range want {
+		testdb.Require(t, byName[n], "missing tool %s", n)
+	}
+	testdb.Require(t, len(ts) == len(want), "got %d tools", len(ts))
+
+	find := func(name string) any {
+		for _, tl := range ts {
+			if tl.Name() == name {
+				return tl
+			}
+		}
+		return nil
+	}
+	// 模型看到的參數：ID 與金額都是字串，且帶有描述。
+	params := jsonOf(t, find("get_event").(declarer).Declaration().ParametersJsonSchema)
+	var schema struct {
+		Properties map[string]struct {
+			Type        any    `json:"type"`
+			Description string `json:"description"`
+		} `json:"properties"`
+		Required []string `json:"required"`
+	}
+	testdb.Require(t, json.Unmarshal([]byte(params), &schema) == nil, "schema %s", params)
+	testdb.Require(t, schema.Properties["id"].Type == "string" && schema.Properties["id"].Description != "", "get_event schema %s", params)
+	params = jsonOf(t, find("search_records").(declarer).Declaration().ParametersJsonSchema)
+	schema.Properties, schema.Required = nil, nil
+	testdb.Require(t, json.Unmarshal([]byte(params), &schema) == nil, "schema %s", params)
+	testdb.Require(t, schema.Properties["min_amount"].Type == "string" && len(schema.Required) == 2, "search_records schema %s", params)
+
+	// 經由 ADK 執行：模型給的參數轉成 Go 型別、結果轉成 map；錯誤原樣回傳。
+	res, err := find("list_categories").(runner).Run(fakeCtx{}, map[string]any{})
+	testdb.Require(t, err == nil && res["categories"] != nil, "run list_categories %v %v", res, err)
+	_, err = find("get_event").(runner).Run(fakeCtx{}, map[string]any{"id": uuid.NewString()})
+	wantCode(t, err, "not_found")
+}

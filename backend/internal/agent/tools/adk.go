@@ -1,0 +1,66 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/tool"
+	"google.golang.org/adk/v2/tool/functiontool"
+)
+
+const dateHint = "日期格式一律為 YYYY-MM-DD。"
+
+// builder 依序把 Toolbox 方法包成 ADK function tool，遇到第一個錯誤就停止。
+type builder struct {
+	tools []tool.Tool
+	err   error
+}
+
+// add 以 functiontool.New 包裝一個方法：參數的 JSON Schema 由 A 推導（欄位說明來自 jsonschema tag）。
+// 結果型別含 uuid、decimal 等自訂 JSON 編碼的欄位，推導出的 schema 與實際輸出不符，
+// 因此輸出 schema 一律設為不限制（{}），模型看到的是 encoding/json 的實際輸出。
+func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R, error)) {
+	if b.err != nil {
+		return
+	}
+	cfg := functiontool.Config{Name: name, Description: desc}
+	if err := json.Unmarshal([]byte(`{}`), &cfg.OutputSchema); err != nil {
+		b.err = err
+		return
+	}
+	t, err := functiontool.New(cfg, func(ctx agent.Context, args A) (R, error) {
+		return fn(ctx, args)
+	})
+	if err != nil {
+		b.err = fmt.Errorf("build tool %s: %w", name, err)
+		return
+	}
+	b.tools = append(b.tools, t)
+}
+
+// ADKTools 把查詢工具包成 ADK function tool；工具描述為繁體中文。
+func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
+	b := &builder{}
+	add(b, "list_categories", "列出分類（支出、收入、預算、標籤），含上層分類 parent_id、狀態 status 與合併目標 merged_into。記帳前用來找分類 ID。", tb.ListCategories)
+	add(b, "list_accounts", "列出帳戶（現金、證券、估值資產、貸款、信用卡），含幣別與狀態。", tb.ListAccounts)
+	add(b, "list_instruments", "列出投資標的（代號、市場、幣別、股債類別）。", tb.ListInstruments)
+	add(b, "list_budget_rules", "列出預算規則：哪個支出分類自哪天起從哪個預算扣款。", tb.ListBudgetRules)
+	add(b, "list_events", "依建立時間由新到舊列出事件摘要（不含明細），可依狀態與類型篩選。例如 kind=salary 可找上個月的薪資分配。", tb.ListEvents)
+	add(b, "get_event", "取得單一事件與全部明細；明細的 id 為唯讀，可作為修改提案的目標。", tb.GetEvent)
+	add(b, "search_records", "依日期區間、金額範圍、關鍵字（店家、品項、備註）與類型搜尋既有的支出、收入與轉帳明細，結果依日期由新到舊。記帳前用來確認是否已經記過。"+dateHint, tb.SearchRecords)
+	add(b, "pivot", "樞紐分析：依年、月、分類、子分類、預算等維度彙總期間內已入帳的支出（退款為負數）；同期間的草稿另列於 excluded，不計入數字。"+dateHint, tb.Pivot)
+	add(b, "budget_balances", "截止日當天各預算的餘額；截止日以前的草稿另列於 excluded，不計入餘額。"+dateHint, tb.BudgetBalances)
+	add(b, "account_balances", "每個啟用中帳戶（不含證券帳戶）的最新已入帳餘額與最後更新日期。", tb.AccountBalances)
+	add(b, "investments_summary", "截止日當天的投資總覽：各證券帳戶籃子的持股、市值、流入流出、報酬率與 XIRR，以及台幣合計與股債比；缺價格或匯率時標記 incomplete。"+dateHint, tb.InvestmentsSummary)
+	add(b, "net_worth", "截止日當天的淨值：資產、負債與合計（台幣）；缺價格或匯率時標記 incomplete。"+dateHint, tb.NetWorth)
+	add(b, "net_worth_change", "期間淨值變化，拆成投資市值變動與其餘變化（台幣）。"+dateHint, tb.NetWorthChange)
+	add(b, "unallocated", "截止日當天未分配的錢：現金存款合計 − 信用卡未繳合計 − 預算餘額合計。"+dateHint, tb.Unallocated)
+	add(b, "list_metrics", "列出指標與報表定義（例如儲蓄率），含 ID、類型與計算方式。", tb.ListMetrics)
+	add(b, "evaluate_metric", "計算一個指標或報表定義在期間內的結果，可依月或年分組；草稿另列於 excluded。"+dateHint, tb.EvaluateMetric)
+	if b.err != nil {
+		return nil, b.err
+	}
+	return b.tools, nil
+}

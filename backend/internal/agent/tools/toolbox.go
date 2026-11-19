@@ -1,0 +1,87 @@
+// Package tools 提供 AI agent 可呼叫的工具。工具一律綁定登入者，
+// 使用者身分只來自 Toolbox.UserID，絕不取自模型輸出；模型給的任何 ID 都在該使用者的 RLS 交易內查詢。
+package tools
+
+import (
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/chat"
+	"keel/internal/core/events"
+	"keel/internal/finance/accounts"
+	"keel/internal/finance/budgetrules"
+	"keel/internal/finance/categories"
+	"keel/internal/finance/investments"
+	"keel/internal/finance/metrics"
+	"keel/internal/finance/reports"
+	"keel/internal/platform/apperr"
+)
+
+// Toolbox 是一次回覆可用的工具集合。
+type Toolbox struct {
+	UserID    uuid.UUID // 只由 agent 依登入身分設定
+	MessageID uuid.UUID // 觸發這次回覆的使用者訊息，作為草稿來源
+	Pool      *pgxpool.Pool
+
+	Categories  *categories.Service
+	Accounts    *accounts.Service
+	Investments *investments.Service
+	BudgetRules *budgetrules.Service
+	Events      *events.Service
+	Reports     *reports.Service
+	Metrics     *metrics.Service
+	Attachments *chat.AttachmentService // 需要 blob 儲存，由呼叫端設定；查詢工具不使用
+
+	Touched []uuid.UUID // 這次回覆建立或修改的事件（寫入工具記錄）
+}
+
+// New 以連線池建立各 Service；events 需帶有業務模組，由呼叫端傳入。
+func New(pool *pgxpool.Pool, ev *events.Service, uid, messageID uuid.UUID) *Toolbox {
+	return &Toolbox{
+		UserID:      uid,
+		MessageID:   messageID,
+		Pool:        pool,
+		Categories:  &categories.Service{Pool: pool},
+		Accounts:    &accounts.Service{Pool: pool},
+		Investments: &investments.Service{Pool: pool},
+		BudgetRules: &budgetrules.Service{Pool: pool},
+		Events:      ev,
+		Reports:     &reports.Service{Pool: pool},
+		Metrics:     &metrics.Service{Pool: pool},
+	}
+}
+
+// appErr 確保工具只回 *apperr.Error：其他錯誤（資料庫等）一律轉成 internal，不帶細節給模型。
+func appErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		return ae
+	}
+	return &apperr.Error{Code: "internal", Message: "系統錯誤，請稍後再試"}
+}
+
+// parseID 解析模型給的 ID。
+func parseID(field, v string) (uuid.UUID, error) {
+	id, err := uuid.Parse(v)
+	if err != nil {
+		return uuid.Nil, apperr.Invalid(field, "ID 格式不正確")
+	}
+	return id, nil
+}
+
+func parseIDs(field string, vs []string) ([]uuid.UUID, error) {
+	out := make([]uuid.UUID, 0, len(vs))
+	for _, v := range vs {
+		id, err := parseID(field, v)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
