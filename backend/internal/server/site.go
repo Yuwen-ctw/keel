@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"keel/internal/platform/apperr"
@@ -131,4 +133,19 @@ func sendFile(w http.ResponseWriter, r *http.Request, static fs.FS, name string)
 	}
 	// ServeContent 不會做 index.html 轉址，也不列目錄。
 	http.ServeContent(w, r, base, info.ModTime(), rs)
+}
+
+// CheckStaticDir 確認靜態目錄存在且含 index.html；給啟動時快速失敗用。
+func CheckStaticDir(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("KEEL_STATIC_DIR %q 無法使用: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("KEEL_STATIC_DIR %q 不是目錄", dir)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "index.html")); err != nil || fi.IsDir() {
+		return fmt.Errorf("KEEL_STATIC_DIR %q 找不到 index.html", dir)
+	}
+	return nil
 }

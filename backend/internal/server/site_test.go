@@ -284,3 +284,20 @@ func TestSite_StaticEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckStaticDir(t *testing.T) {
+	_, static := siteFixture(t)
+	if err := server.CheckStaticDir(static); err != nil {
+		t.Errorf("valid dir: %v", err)
+	}
+	if err := server.CheckStaticDir(filepath.Join(static, "nope")); err == nil {
+		t.Error("missing dir should fail")
+	}
+	empty := t.TempDir()
+	if err := server.CheckStaticDir(empty); err == nil {
+		t.Error("dir without index.html should fail")
+	}
+	if err := server.CheckStaticDir(filepath.Join(static, "index.html")); err == nil {
+		t.Error("file instead of dir should fail")
+	}
+}
