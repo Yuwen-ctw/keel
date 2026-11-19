@@ -1,19 +1,32 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { todayTaipei, yearRange } from '../lib/dates'
 
 export interface Range { from: string; to: string }
-defineProps<{ modelValue: Range }>()
+const props = defineProps<{ modelValue: Range }>()
 const emit = defineEmits<{ 'update:modelValue': [Range] }>()
 
 const today = todayTaipei()
 type Preset = 'this' | 'last' | 'custom'
-const preset = ref<Preset>('this')
-const customFrom = ref(yearRange(today, 0).from)
-const customTo = ref(today)
+const same = (a: Range, b: Range) => a.from === b.from && a.to === b.to
+
+// 狀態由 modelValue 推得，重新掛載後仍反映真實期間；
+// 只有「自訂」需要旗標（自訂日期可能剛好等於今年／去年）
+const customMode = ref(
+  !same(props.modelValue, yearRange(today, 0)) && !same(props.modelValue, yearRange(today, -1)),
+)
+const preset = computed<Preset>(() => {
+  if (customMode.value) return 'custom'
+  return same(props.modelValue, yearRange(today, -1)) ? 'last' : 'this'
+})
+const customFrom = ref(props.modelValue.from)
+const customTo = ref(props.modelValue.to)
+const invalid = computed(
+  () => preset.value === 'custom' && !!customFrom.value && !!customTo.value && customFrom.value > customTo.value,
+)
 
 function pick(p: Preset) {
-  preset.value = p
+  customMode.value = p === 'custom'
   if (p === 'this') emit('update:modelValue', yearRange(today, 0))
   else if (p === 'last') emit('update:modelValue', yearRange(today, -1))
   else applyCustom()
@@ -22,6 +35,9 @@ function applyCustom() {
   if (customFrom.value && customTo.value && customFrom.value <= customTo.value)
     emit('update:modelValue', { from: customFrom.value, to: customTo.value })
 }
+watch([customFrom, customTo], () => {
+  if (customMode.value) applyCustom()
+})
 const options: { key: Preset; label: string }[] = [
   { key: 'this', label: '今年' },
   { key: 'last', label: '去年' },
@@ -42,10 +58,11 @@ const options: { key: Preset; label: string }[] = [
       >{{ o.label }}</button>
     </div>
     <div v-if="preset === 'custom'" class="custom">
-      <input v-model="customFrom" type="date" aria-label="起日" @change="applyCustom" />
+      <input v-model="customFrom" type="date" aria-label="起日" />
       <span>至</span>
-      <input v-model="customTo" type="date" aria-label="迄日" @change="applyCustom" />
+      <input v-model="customTo" type="date" aria-label="迄日" />
     </div>
+    <p v-if="invalid" class="err" role="alert">開始日不可晚於結束日</p>
   </div>
 </template>
 
@@ -60,4 +77,6 @@ const options: { key: Preset; label: string }[] = [
 }
 .chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .custom { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-muted); flex-wrap: wrap; }
+.custom input { min-height: var(--tap); }
+.err { margin: 0; color: var(--danger); font-size: 13px; }
 </style>

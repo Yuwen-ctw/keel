@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../lib/api'
-import { useResource } from '../lib/useResource'
 import { useCatalog } from '../lib/catalog'
 import { todayTaipei, yearRange, last12Months } from '../lib/dates'
 import { formatMoney, formatPercent } from '../lib/money'
@@ -44,6 +43,7 @@ const KEYSEP = '\u0000'
 const range = ref<Range>(yearRange(today, 0))
 const cols = ref<'month' | 'year'>('month')
 const pivot = ref<Pivot | null>(null)
+const pivotCols = ref<'month' | 'year'>('month') // 目前顯示資料對應的欄維度
 const pivotError = ref(false)
 const pivotLoading = ref(false)
 type Sub = { state: 'loading' } | { state: 'error' } | { state: 'ok'; data: Pivot }
@@ -69,9 +69,13 @@ async function loadPivot() {
   pivotLoading.value = true
   pivotError.value = false
   for (const k of Object.keys(expanded)) delete expanded[k]
+  const wanted = cols.value
   try {
-    const r = await query({ rows: ['category'], cols: [cols.value] })
-    if (mine === pivotSeq) pivot.value = r
+    const r = await query({ rows: ['category'], cols: [wanted] })
+    if (mine === pivotSeq) {
+      pivot.value = r
+      pivotCols.value = wanted
+    }
   } catch {
     if (mine === pivotSeq) {
       pivotError.value = true
@@ -100,7 +104,7 @@ function cellMap(p: Pivot): Map<string, string> {
   return m
 }
 const mainCells = computed(() => (pivot.value ? cellMap(pivot.value) : new Map<string, string>()))
-const colLabel = (k: string) => (cols.value === 'month' ? k.slice(2).replace('-', '/') : k)
+const colLabel = (k: string) => (pivotCols.value === 'month' ? k.slice(2).replace('-', '/') : k)
 const cellText = (m: Map<string, string>, r: string, c: string) => {
   const v = m.get(r + KEYSEP + c)
   return v === undefined ? '' : money(v)
@@ -116,7 +120,7 @@ async function toggle(name: string) {
   expanded[name] = { state: 'loading' }
   const mine = pivotSeq
   try {
-    const data = await query({ rows: ['subcategory'], cols: [cols.value], category_ids: [id] })
+    const data = await query({ rows: ['subcategory'], cols: [pivotCols.value], category_ids: [id] })
     if (mine === pivotSeq && expanded[name]) expanded[name] = { state: 'ok', data }
   } catch {
     if (mine === pivotSeq && expanded[name]) expanded[name] = { state: 'error' }
@@ -128,16 +132,23 @@ function retrySub(name: string) {
 }
 
 // ---------- 指標 ----------
-const defs = useResource(async () =>
-  (await api<{ items: Definition[] }>('GET', '/v1/metrics')).items.filter((d) => d.status === 'active'),
-)
+const defsData = ref<Definition[] | null>(null)
+const defsError = ref(false)
+async function loadDefs() {
+  defsError.value = false
+  try {
+    defsData.value = (await api<{ items: Definition[] }>('GET', '/v1/metrics')).items.filter((d) => d.status === 'active')
+  } catch {
+    defsError.value = true
+  }
+}
 const metricId = ref('')
 const evaluation = ref<Evaluation | null>(null)
 const evalError = ref(false)
 const evalLoading = ref(false)
 let evalSeq = 0
 watch(
-  () => defs.data.value,
+  defsData,
   (d) => {
     if (d && d.length && !d.some((x) => x.id === metricId.value)) metricId.value = d[0].id
   },
@@ -161,7 +172,24 @@ async function loadEval() {
     if (mine === evalSeq) evalLoading.value = false
   }
 }
-watch([metricId, segment], () => { if (segment.value === 'metrics') void loadEval() }, { immediate: true })
+// 第一次顯示指標區塊時才載入定義與評估
+let defsRequested = false
+let evalKey = ''
+watch(
+  [metricId, segment],
+  () => {
+    if (segment.value !== 'metrics') return
+    if (!defsRequested) {
+      defsRequested = true
+      void loadDefs()
+    }
+    if (metricId.value && evalKey !== metricId.value) {
+      evalKey = metricId.value
+      void loadEval()
+    }
+  },
+  { immediate: true },
+)
 
 // 長條圖：Number 只用於座標；顯示的數字都走 formatPercent
 const BAR_W = 320
@@ -206,18 +234,31 @@ const chartLabel = computed(
 const nwRange = ref<Range>(yearRange(today, 0))
 const nw = ref<NwChange | null>(null)
 const nwError = ref(false)
+const nwLoading = ref(false)
 let nwSeq = 0
+let nwKey = ''
 async function loadNw() {
   const mine = ++nwSeq
   nwError.value = false
+  nwLoading.value = true
+  nwKey = nwRange.value.from + nwRange.value.to
   try {
     const r = await api<NwChange>('GET', `/v1/reports/net-worth-change?from=${nwRange.value.from}&to=${nwRange.value.to}`)
     if (mine === nwSeq) nw.value = r
   } catch {
     if (mine === nwSeq) nwError.value = true
+  } finally {
+    if (mine === nwSeq) nwLoading.value = false
   }
 }
-watch(nwRange, loadNw, { immediate: true })
+// 第一次顯示該區塊時才載入；期間變動後再顯示時重載
+watch(
+  [nwRange, segment],
+  () => {
+    if (segment.value === 'networth' && nwKey !== nwRange.value.from + nwRange.value.to) void loadNw()
+  },
+  { immediate: true },
+)
 const signed = (s: string) => formatMoney(s, { sign: true })
 </script>
 
@@ -247,8 +288,9 @@ const signed = (s: string) => formatMoney(s, { sign: true })
       <p v-else-if="pivotLoading && !pivot" class="muted">載入中…</p>
       <template v-if="pivot">
         <p v-if="pivot.excluded.draft_count > 0" class="muted">已排除 {{ pivot.excluded.draft_count }} 筆草稿</p>
+        <p v-if="pivotLoading" class="muted" role="status">更新中…</p>
         <p v-if="rowKeys.length === 0" class="muted">這段期間沒有支出</p>
-        <div v-else class="scroll">
+        <div v-else class="scroll" :class="{ dim: pivotLoading }">
           <table class="tbl">
             <thead>
               <tr>
@@ -305,16 +347,16 @@ const signed = (s: string) => formatMoney(s, { sign: true })
     </Card>
 
     <Card v-else-if="segment === 'metrics'">
-      <p v-if="defs.error.value" class="err" role="alert">
-        載入失敗 <button class="link tap" type="button" @click="defs.reload()">重試</button>
+      <p v-if="defsError" class="err" role="alert">
+        載入失敗 <button class="link tap" type="button" @click="loadDefs()">重試</button>
       </p>
-      <p v-else-if="!defs.data.value" class="muted">載入中…</p>
-      <p v-else-if="defs.data.value.length === 0" class="muted">尚未設定指標</p>
+      <p v-else-if="!defsData" class="muted">載入中…</p>
+      <p v-else-if="defsData.length === 0" class="muted">尚未設定指標</p>
       <template v-else>
         <label class="field">
           <span class="muted">指標（近 12 個月）</span>
           <select v-model="metricId">
-            <option v-for="d in defs.data.value" :key="d.id" :value="d.id">{{ d.name }}</option>
+            <option v-for="d in defsData" :key="d.id" :value="d.id">{{ d.name }}</option>
           </select>
         </label>
         <p v-if="evalError" class="err" role="alert">
@@ -351,6 +393,7 @@ const signed = (s: string) => formatMoney(s, { sign: true })
               </table>
             </div>
           </template>
+          <p v-else-if="evaluation.items.length === 0" class="muted">此期間沒有資料</p>
           <div v-else class="scroll">
             <table class="tbl">
               <thead>
@@ -377,7 +420,8 @@ const signed = (s: string) => formatMoney(s, { sign: true })
       </p>
       <p v-else-if="!nw" class="muted">載入中…</p>
       <template v-else>
-        <dl class="kv">
+        <p v-if="nwLoading" class="muted" role="status">更新中…</p>
+        <dl class="kv" :class="{ dim: nwLoading }">
           <div><dt>期初淨值</dt><dd>{{ money(nw.start) }}</dd></div>
           <div><dt>期末淨值</dt><dd>{{ money(nw.end) }}</dd></div>
           <div class="strong"><dt>變化</dt><dd>{{ signed(nw.change) }}</dd></div>
@@ -401,6 +445,8 @@ const signed = (s: string) => formatMoney(s, { sign: true })
 .chips { display: flex; gap: 8px; margin: 8px 0; }
 .chip { padding: 0 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--bg); color: var(--text); font: inherit; font-size: 14px; }
 .chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.dim { opacity: 0.5; }
+select { min-height: var(--tap); }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .scroll { overflow-x: auto; margin: 8px -4px 0; }
 .tbl { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
