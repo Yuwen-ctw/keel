@@ -1,0 +1,285 @@
+// Package categories 管理消費類型、預算、收入類型與標籤。
+package categories
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+type Kind string
+
+const (
+	KindExpense Kind = "expense"
+	KindBudget  Kind = "budget"
+	KindIncome  Kind = "income"
+	KindTag     Kind = "tag"
+)
+
+func (k Kind) valid() bool {
+	switch k {
+	case KindExpense, KindBudget, KindIncome, KindTag:
+		return true
+	}
+	return false
+}
+
+type Nature string
+
+const (
+	NatureConsumption  Nature = "consumption"
+	NatureBusinessCost Nature = "business_cost"
+)
+
+func (n Nature) valid() bool { return n == NatureConsumption || n == NatureBusinessCost }
+
+type Category struct {
+	ID         uuid.UUID  `json:"id"`
+	Kind       Kind       `json:"kind"`
+	Name       string     `json:"name"`
+	ParentID   *uuid.UUID `json:"parent_id"`
+	Status     string     `json:"status"` // active|archived
+	MergedInto *uuid.UUID `json:"merged_into"`
+	Nature     *Nature    `json:"nature"`
+}
+
+type CreateInput struct {
+	Kind     Kind
+	Name     string
+	ParentID *uuid.UUID
+	Nature   *Nature
+}
+
+type Service struct{ Pool *pgxpool.Pool }
+
+const cols = `id, kind, name, parent_id, status, merged_into, nature`
+
+func scan(row pgx.Row) (Category, error) {
+	var c Category
+	err := row.Scan(&c.ID, &c.Kind, &c.Name, &c.ParentID, &c.Status, &c.MergedInto, &c.Nature)
+	return c, err
+}
+
+func notFound() error { return apperr.NotFound("找不到此分類") }
+
+func validName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", apperr.Invalid("name", "名稱不得為空")
+	}
+	if utf8.RuneCountInString(name) > 50 {
+		return "", apperr.Invalid("name", "名稱長度不得超過 50 字")
+	}
+	return name, nil
+}
+
+// mapErr 把唯一性違反轉成 conflict。
+func mapErr(err error) error {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return apperr.Conflict("同一層已有相同名稱的分類")
+	}
+	return err
+}
+
+func load(ctx context.Context, tx pgx.Tx, id uuid.UUID, lock bool) (Category, error) {
+	q := `SELECT ` + cols + ` FROM finance.categories WHERE id=$1`
+	if lock {
+		q += ` FOR UPDATE`
+	}
+	c, err := scan(tx.QueryRow(ctx, q, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return c, notFound()
+	}
+	return c, err
+}
+
+func logChange(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, action string, before, after *Category) error {
+	var b, a []byte
+	if before != nil {
+		b, _ = json.Marshal(before)
+	}
+	if after != nil {
+		a, _ = json.Marshal(after)
+	}
+	_, err := tx.Exec(ctx,
+		`INSERT INTO finance.category_changes (user_id, category_id, action, before, after) VALUES ($1,$2,$3,$4,$5)`,
+		uid, id, action, b, a)
+	return err
+}
+
+func (s *Service) Create(ctx context.Context, uid uuid.UUID, in CreateInput) (Category, error) {
+	var out Category
+	name, err := validName(in.Name)
+	if err != nil {
+		return out, err
+	}
+	if !in.Kind.valid() {
+		return out, apperr.Invalid("kind", "分類類型不正確")
+	}
+	if in.Nature != nil {
+		if in.Kind != KindExpense {
+			return out, apperr.Invalid("nature", "只有消費類型可以設定資金性質")
+		}
+		if !in.Nature.valid() {
+			return out, apperr.Invalid("nature", "資金性質不正確")
+		}
+	}
+	if in.Kind == KindTag && in.ParentID != nil {
+		return out, apperr.Invalid("parent_id", "標籤不可設定上層")
+	}
+	nature := in.Nature
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if in.ParentID != nil {
+			p, err := load(ctx, tx, *in.ParentID, false)
+			if err != nil {
+				if ae, ok := err.(*apperr.Error); ok && ae.Code == "not_found" {
+					return apperr.Invalid("parent_id", "上層分類不存在")
+				}
+				return err
+			}
+			if p.Kind != in.Kind {
+				return apperr.Invalid("parent_id", "上層分類必須與本分類同類型")
+			}
+			if p.ParentID != nil {
+				return apperr.Invalid("parent_id", "分類最多兩層")
+			}
+		} else if in.Kind == KindExpense && nature == nil {
+			n := NatureConsumption
+			nature = &n
+		}
+		c, err := scan(tx.QueryRow(ctx,
+			`INSERT INTO finance.categories (user_id, kind, name, parent_id, nature) VALUES ($1,$2,$3,$4,$5) RETURNING `+cols,
+			uid, in.Kind, name, in.ParentID, nature))
+		if err != nil {
+			return mapErr(err)
+		}
+		out = c
+		return logChange(ctx, tx, uid, c.ID, "create", nil, &c)
+	})
+	return out, err
+}
+
+func (s *Service) List(ctx context.Context, uid uuid.UUID, kind Kind) ([]Category, error) {
+	out := []Category{}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM finance.categories WHERE kind=$1 ORDER BY created_at, id`, kind)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			c, err := scan(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, c)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Category, error) {
+	var out Category
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = load(ctx, tx, id, false)
+		return err
+	})
+	return out, err
+}
+
+// mutate 在同一個交易中鎖定、修改並記錄變更。
+func (s *Service) mutate(ctx context.Context, uid, id uuid.UUID, action string,
+	apply func(tx pgx.Tx, cur Category) (Category, error)) (Category, error) {
+	var out Category
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		cur, err := load(ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		next, err := apply(tx, cur)
+		if err != nil {
+			return mapErr(err)
+		}
+		out = next
+		return logChange(ctx, tx, uid, id, action, &cur, &next)
+	})
+	return out, err
+}
+
+func (s *Service) Rename(ctx context.Context, uid, id uuid.UUID, name string) (Category, error) {
+	name, err := validName(name)
+	if err != nil {
+		return Category{}, err
+	}
+	return s.mutate(ctx, uid, id, "rename", func(tx pgx.Tx, _ Category) (Category, error) {
+		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET name=$2 WHERE id=$1 RETURNING `+cols, id, name))
+	})
+}
+
+func (s *Service) SetNature(ctx context.Context, uid, id uuid.UUID, nature *Nature) (Category, error) {
+	if nature != nil && !nature.valid() {
+		return Category{}, apperr.Invalid("nature", "資金性質不正確")
+	}
+	return s.mutate(ctx, uid, id, "set_nature", func(tx pgx.Tx, cur Category) (Category, error) {
+		if cur.Kind != KindExpense {
+			return cur, apperr.Invalid("nature", "只有消費類型可以設定資金性質")
+		}
+		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET nature=$2 WHERE id=$1 RETURNING `+cols, id, nature))
+	})
+}
+
+func (s *Service) Archive(ctx context.Context, uid, id uuid.UUID) (Category, error) {
+	return s.mutate(ctx, uid, id, "archive", func(tx pgx.Tx, _ Category) (Category, error) {
+		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET status='archived' WHERE id=$1 RETURNING `+cols, id))
+	})
+}
+
+func (s *Service) Merge(ctx context.Context, uid, id, into uuid.UUID) (Category, error) {
+	return s.mutate(ctx, uid, id, "merge", func(tx pgx.Tx, cur Category) (Category, error) {
+		if into == id {
+			return cur, apperr.Invalid("into", "不能合併到自己")
+		}
+		target, err := load(ctx, tx, into, false)
+		if err != nil {
+			if ae, ok := err.(*apperr.Error); ok && ae.Code == "not_found" {
+				return cur, apperr.Invalid("into", "合併目標不存在")
+			}
+			return cur, err
+		}
+		if target.Kind != cur.Kind {
+			return cur, apperr.Invalid("into", "合併目標必須是同一類型")
+		}
+		if target.Status == "archived" {
+			return cur, apperr.Invalid("into", "合併目標不能是已封存的分類")
+		}
+		var resolved uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT finance.resolve_category($1)`, into).Scan(&resolved); err != nil {
+			return cur, err
+		}
+		if resolved == id {
+			return cur, apperr.Invalid("into", "合併會形成循環")
+		}
+		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET merged_into=$2 WHERE id=$1 RETURNING `+cols, id, into))
+	})
+}
+
+func (s *Service) Unmerge(ctx context.Context, uid, id uuid.UUID) (Category, error) {
+	return s.mutate(ctx, uid, id, "unmerge", func(tx pgx.Tx, cur Category) (Category, error) {
+		if cur.MergedInto == nil {
+			return cur, apperr.Invalid("id", "此分類尚未被合併")
+		}
+		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET merged_into=NULL WHERE id=$1 RETURNING `+cols, id))
+	})
+}
