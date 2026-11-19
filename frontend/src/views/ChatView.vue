@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AttachmentImg from '../components/AttachmentImg.vue'
-import DraftSlot from '../components/DraftSlot.vue'
+import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
 import { ApiError, api, upload } from '../lib/api'
 import type { Conversation, Message } from '../lib/chatTypes'
@@ -295,7 +295,7 @@ onBeforeUnmount(() => {
         <template v-else>
           <div class="bubble ai"><RichText :text="m.content" /></div>
           <div v-if="m.event_ids?.length" class="cards">
-            <DraftSlot v-for="id in m.event_ids" :key="id" :event-id="id" />
+            <DraftCard v-for="id in m.event_ids" :key="id" :event-id="id" />
           </div>
         </template>
       </div>
@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
       <div v-else-if="sending" class="msg theirs"><div class="bubble ai muted">思考中…</div></div>
 
       <div v-if="errorEventIds.length" class="cards">
-        <DraftSlot v-for="id in errorEventIds" :key="id" :event-id="id" />
+        <DraftCard v-for="id in errorEventIds" :key="id" :event-id="id" />
       </div>
       <div v-if="errorText" class="error" role="alert">{{ errorText }}</div>
     </div>
