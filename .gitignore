@@ -1,0 +1,7 @@
+*.xlsx
+.env
+backend/bin/
+.superpowers/
+docs/superpowers/plans/
+docs/superpowers/specs/
+記帳檔案說明.md
