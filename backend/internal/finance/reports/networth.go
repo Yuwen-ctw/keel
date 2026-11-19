@@ -51,6 +51,20 @@ type NetWorth struct {
 	} `json:"excluded"`
 }
 
+// NetWorthChange 是期間淨值變化，拆成投資市值變動與其餘變化；金額皆為台幣。
+type NetWorthChange struct {
+	From   string          `json:"from"`
+	To     string          `json:"to"`
+	Start  decimal.Decimal `json:"start"`  // from 當天的淨值
+	End    decimal.Decimal `json:"end"`    // to 當天的淨值
+	Change decimal.Decimal `json:"change"` // End − Start
+	// InvestmentChange = Σ 籃子（期末總值 − 期初總值 − 期間淨流入），以 To 的匯率換算台幣。
+	InvestmentChange decimal.Decimal `json:"investment_change"`
+	Other            decimal.Decimal `json:"other"` // Change − InvestmentChange
+	// Incomplete 表示期初或期末淨值不完整，或有籃子因缺價格或缺匯率而未計入投資市值變動。
+	Incomplete bool `json:"incomplete"`
+}
+
 // NetWorthPoint 是淨值趨勢的一個點。
 type NetWorthPoint struct {
 	Date       string          `json:"date"`
@@ -122,6 +136,75 @@ func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to st
 		return nil
 	})
 	return pts, err
+}
+
+// NetWorthChange 計算 from 到 to 的淨值變化；期間淨流入只計 from < occurred_on <= to 的籃子流量。
+func (s *Service) NetWorthChange(ctx context.Context, uid uuid.UUID, from, to string) (NetWorthChange, error) {
+	f, err := validDate("from", from)
+	if err != nil {
+		return NetWorthChange{}, err
+	}
+	t, err := validDate("to", to)
+	if err != nil {
+		return NetWorthChange{}, err
+	}
+	if f.After(t) {
+		return NetWorthChange{}, apperr.Invalid("from", "起始日期不得晚於結束日期")
+	}
+	out := NetWorthChange{From: from, To: to}
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		start, _, err := s.netWorth(ctx, tx, from)
+		if err != nil {
+			return err
+		}
+		end, _, err := s.netWorth(ctx, tx, to)
+		if err != nil {
+			return err
+		}
+		out.Start, out.End = start.NetWorth, end.NetWorth
+		out.Incomplete = start.Incomplete || end.Incomplete
+
+		rows, err := tx.Query(ctx, `SELECT id FROM finance.accounts WHERE type = $1 ORDER BY id`, string(accounts.TypeBrokerage))
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		inv := investments.Service{Pool: s.Pool}
+		for _, id := range ids {
+			b0, err := inv.Basket(ctx, tx, id, from)
+			if err != nil {
+				return err
+			}
+			b1, err := inv.Basket(ctx, tx, id, to)
+			if err != nil {
+				return err
+			}
+			if b0.TotalValue == nil || b1.TotalValue == nil {
+				out.Incomplete = true
+				continue
+			}
+			net, err := inv.NetInflow(ctx, tx, id, from, to)
+			if err != nil {
+				return err
+			}
+			d := b1.TotalValue.Sub(*b0.TotalValue).Sub(net)
+			if b1.Currency == "USD" {
+				if end.Fx == nil {
+					out.Incomplete = true
+					continue
+				}
+				d = d.Mul(end.Fx.Value)
+			}
+			out.InvestmentChange = out.InvestmentChange.Add(d)
+		}
+		return nil
+	})
+	out.Change = out.End.Sub(out.Start)
+	out.Other = out.Change.Sub(out.InvestmentChange)
+	return out, err
 }
 
 // Unallocated 計算 asOf 當天未分配的錢；現金或信用卡缺匯率時標記 incomplete，該項不計入。

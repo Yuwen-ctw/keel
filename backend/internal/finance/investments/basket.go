@@ -246,3 +246,33 @@ ORDER BY occurred_on`, accountID, asOf)
 		return f, err
 	})
 }
+
+// NetInflow 在呼叫端的 RLS 交易內計算證券帳戶在 from < occurred_on <= to 期間的淨流入（流入 − 流出），
+// 以帳戶幣別計；流量分類與 Basket 相同。帳戶不存在、看不到或不是證券帳戶時回 not_found。
+func (s *Service) NetInflow(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, from, to string) (decimal.Decimal, error) {
+	var mode *string
+	err := tx.QueryRow(ctx, `SELECT basket_mode FROM finance.accounts WHERE id = $1 AND type = $2`,
+		accountID, string(accounts.TypeBrokerage)).Scan(&mode)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && mode == nil) {
+		return decimal.Zero, apperr.NotFound("找不到此證券帳戶")
+	}
+	if err != nil {
+		return decimal.Zero, err
+	}
+	var flows []CashFlow
+	if *mode == accounts.BasketHoldings {
+		flows, _, err = holdingsFlows(ctx, tx, accountID, to)
+	} else {
+		flows, err = accountFlows(ctx, tx, accountID, to)
+	}
+	if err != nil {
+		return decimal.Zero, err
+	}
+	net := decimal.Zero
+	for _, f := range flows {
+		if f.Date > from { // 皆為 YYYY-MM-DD，字串比較即日期比較
+			net = net.Sub(f.Amount) // 流入記負、流出記正
+		}
+	}
+	return net, nil
+}

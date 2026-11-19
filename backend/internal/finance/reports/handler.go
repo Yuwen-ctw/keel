@@ -87,6 +87,21 @@ func (h *Handler) NetWorthSeries(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
+func (h *Handler) NetWorthChange(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, apperr.Unauthorized())
+		return
+	}
+	q := r.URL.Query()
+	res, err := h.Svc.NetWorthChange(r.Context(), p.UserID, q.Get("from"), q.Get("to"))
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
 func (h *Handler) Unallocated(w http.ResponseWriter, r *http.Request) {
 	p, ok := auth.FromContext(r.Context())
 	if !ok {
@@ -107,5 +122,6 @@ func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/reports/pivot", http.HandlerFunc(h.Pivot))
 	authed("GET /v1/reports/net-worth", http.HandlerFunc(h.NetWorth))
 	authed("GET /v1/reports/net-worth/series", http.HandlerFunc(h.NetWorthSeries))
+	authed("GET /v1/reports/net-worth-change", http.HandlerFunc(h.NetWorthChange))
 	authed("GET /v1/reports/unallocated", http.HandlerFunc(h.Unallocated))
 }

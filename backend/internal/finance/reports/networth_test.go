@@ -329,3 +329,89 @@ func TestNetWorth_Handlers(t *testing.T) {
 	rec = get("/v1/reports/unallocated?as_of=2026-11-18")
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"budget_total"`), "unallocated = %d %s", rec.Code, rec.Body)
 }
+
+func (f *fixture) netWorthChange(from, to string) reports.NetWorthChange {
+	f.t.Helper()
+	c, err := f.rep.NetWorthChange(f.ctx, f.uid, from, to)
+	testdb.Require(f.t, err == nil, "net worth change: %v", err)
+	return c
+}
+
+func TestNetWorthChange_SplitsInvestment(t *testing.T) {
+	f := setup(t)
+	f.scenarioC(true)
+	f.price("TW", "006208", "2026-10-31", "115")
+	c := f.netWorthChange("2026-10-31", "2026-11-18")
+	testdb.Require(t, c.From == "2026-10-31" && c.To == "2026-11-18" && !c.Incomplete, "change %+v", c)
+	deq(t, "InvestmentChange", c.InvestmentChange, "1000") // 200 股 × 5
+	deq(t, "Start", c.Start, f.netWorth("2026-10-31").NetWorth.String())
+	deq(t, "End", c.End, "192800")
+	deq(t, "Change", c.Change, c.End.Sub(c.Start).String())
+	deq(t, "Other", c.Other, c.Change.Sub(decimal.RequireFromString("1000")).String())
+}
+
+func TestNetWorthChange_FlowsAreNotGains(t *testing.T) {
+	f := setup(t)
+	c := f.scenarioC(true)
+	f.price("TW", "006208", "2026-10-31", "115")
+	list, err := (&investments.Service{Pool: f.pool}).List(f.ctx, f.uid)
+	testdb.Require(t, err == nil && len(list) == 1, "list %v %v", err, list)
+	f.confirmLines("general", "2026-11-05", tradeLines(c.broker, list[0].ID, "100", "118", "20")) // 流入 100 × 118 + 手續費 20 = 11,820
+	ch := f.netWorthChange("2026-10-31", "2026-11-18")
+	testdb.Require(t, !ch.Incomplete, "change %+v", ch)
+	// 期末 300 股 × 120 = 36,000、期初 23,000：新投入的本金不算收益。
+	deq(t, "InvestmentChange", ch.InvestmentChange, "1180")
+	deq(t, "Change", ch.Change, ch.End.Sub(ch.Start).String())
+	deq(t, "Other", ch.Other, ch.Change.Sub(ch.InvestmentChange).String())
+}
+
+func TestNetWorthChange_IncompleteWhenPriceMissing(t *testing.T) {
+	f := setup(t)
+	f.scenarioC(true)
+	// 10-31 時 006208 尚無價格：期初總值為 nil，不以 0 計入。
+	ch := f.netWorthChange("2026-10-31", "2026-11-18")
+	testdb.Require(t, ch.Incomplete, "change %+v", ch)
+	deq(t, "InvestmentChange", ch.InvestmentChange, "0")
+}
+
+func TestNetWorthChange_InvalidDates(t *testing.T) {
+	f := setup(t)
+	_, err := f.rep.NetWorthChange(f.ctx, f.uid, "bad", "2026-11-18")
+	wantInvalid(t, err, "from")
+	_, err = f.rep.NetWorthChange(f.ctx, f.uid, "2026-10-31", "2026-02-30")
+	wantInvalid(t, err, "to")
+	_, err = f.rep.NetWorthChange(f.ctx, f.uid, "2026-11-19", "2026-11-18")
+	wantInvalid(t, err, "from")
+}
+
+func TestNetWorthChange_Handler(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, auth.DevVerifier{})
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer dev:alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := get("/v1/reports/net-worth-change?from=2026-11-19&to=2026-11-18")
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`), "invalid = %d %s", rec.Code, rec.Body)
+	rec = get("/v1/reports/net-worth-change?from=2026-10-31&to=2026-11-18")
+	testdb.Require(t, rec.Code == http.StatusOK, "change = %d %s", rec.Code, rec.Body)
+	var body map[string]json.RawMessage
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &body) == nil, "decode %s", rec.Body)
+	for _, k := range []string{"from", "to", "start", "end", "change", "investment_change", "other", "incomplete"} {
+		_, ok := body[k]
+		testdb.Require(t, ok, "missing key %s in %s", k, rec.Body)
+	}
+}
+
+func TestNetWorthChange_FromBoundaryAndDividend(t *testing.T) {
+	f := setup(t)
+	f.scenarioC(true)
+	f.price("TW", "006208", "2026-04-10", "110")
+	// 04-10 的買進落在 from 當天：不算期間流入；07-20 配息 600 為流出。
+	// 期初 200 × 110 = 22,000、期末 24,000、淨流入 −600 → 2,600。
+	ch := f.netWorthChange("2026-04-10", "2026-11-18")
+	deq(t, "InvestmentChange", ch.InvestmentChange, "2600")
+}
