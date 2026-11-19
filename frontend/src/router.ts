@@ -11,7 +11,18 @@ const router = createRouter({
     { path: '/review', component: () => import('./views/ReviewView.vue') },
     { path: '/overview', component: () => import('./views/OverviewView.vue') },
     { path: '/reports', component: () => import('./views/ReportsView.vue') },
-    { path: '/settings/:rest(.*)*', component: () => import('./views/SettingsView.vue') },
+    {
+      path: '/settings',
+      component: () => import('./views/SettingsView.vue'),
+      children: [
+        { path: 'accounts', component: () => import('./views/settings/AccountsSettings.vue') },
+        { path: 'categories', component: () => import('./views/settings/CategoriesSettings.vue') },
+        { path: 'budget-rules', component: () => import('./views/settings/BudgetRulesSettings.vue') },
+        { path: 'instruments', component: () => import('./views/settings/InstrumentsSettings.vue') },
+        { path: 'recurring', component: () => import('./views/settings/RecurringSettings.vue') },
+        { path: 'instructions', component: () => import('./views/settings/InstructionsSettings.vue') },
+      ],
+    },
     { path: '/:pathMatch(.*)*', redirect: '/chat' },
   ],
 })

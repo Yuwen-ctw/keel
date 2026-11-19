@@ -1,0 +1,123 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+
+const apiMock = vi.fn()
+vi.mock('../../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import CategoriesSettings from './CategoriesSettings.vue'
+import { ApiError } from '../../lib/api'
+import { resetCatalog } from '../../lib/catalog'
+import { btn, field, fieldError, hasBtn, setVal } from './testHelpers'
+
+type Cat = { id: string; kind: string; name: string; parent_id: string | null; status: string; merged_into: string | null; nature: string | null }
+const cat = (id: string, name: string, parent: string | null = null, extra: Partial<Cat> = {}): Cat => ({
+  id, kind: 'expense', name, parent_id: parent, status: 'active', merged_into: null, nature: null, ...extra,
+})
+
+let w: VueWrapper
+let expense: Cat[]
+function setup(mergeImpl?: () => unknown) {
+  expense = [cat('p1', '伙食'), cat('c1', '外食', 'p1'), cat('p2', '餐飲'), cat('p3', '交通')]
+  apiMock.mockImplementation(async (m: string, path: string, body?: { into?: string }) => {
+    if (m === 'GET' && path.startsWith('/v1/categories?kind=expense')) return { items: expense }
+    if (m === 'GET') return { items: [] }
+    if (path.endsWith('/merge')) {
+      if (mergeImpl) return mergeImpl()
+      const c = expense.find((x) => path.includes(`/${x.id}/`))!
+      c.merged_into = body!.into!
+      return c
+    }
+    return {}
+  })
+  w = mount(CategoriesSettings, { attachTo: document.body })
+}
+const writes = () => apiMock.mock.calls.filter((c) => c[0] !== 'GET')
+const rowOf = (name: string) => w.findAll('[data-testid="cat-row"]').find((r) => r.find('.name').text() === name)!
+
+describe('CategoriesSettings', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+  afterEach(() => {
+    w.unmount()
+    document.body.innerHTML = ''
+  })
+
+  it('兩層樹狀：子類在上層底下並縮排', async () => {
+    setup()
+    await flushPromises()
+    const names = w.findAll('[data-testid="cat-row"]').map((r) => r.find('.name').text())
+    expect(names).toEqual(['伙食', '外食', '餐飲', '交通'])
+    expect(rowOf('伙食').classes()).not.toContain('child')
+    expect(rowOf('外食').classes()).toContain('child')
+  })
+
+  it('合併後該分類顯示「已併入 伙食」', async () => {
+    setup()
+    await flushPromises()
+    await rowOf('餐飲').find('[data-testid="manage"]').trigger('click')
+    await setVal(field('合併到'), 'p1')
+    btn('合併').click()
+    await flushPromises()
+    expect(writes()[0]).toEqual(['POST', '/v1/categories/p2/merge', { into: 'p1' }])
+    expect(rowOf('餐飲').text()).toContain('已併入 伙食')
+  })
+
+  it('後端回 invalid（循環合併）→ 錯誤顯示在表單欄位下方', async () => {
+    setup(() => {
+      throw new ApiError(422, 'invalid', '合併會形成循環', 'into')
+    })
+    await flushPromises()
+    await rowOf('伙食').find('[data-testid="manage"]').trigger('click')
+    await setVal(field('合併到'), 'p2')
+    btn('合併').click()
+    await flushPromises()
+    expect(fieldError('合併到')).toBe('合併會形成循環')
+    expect(rowOf('伙食').text()).not.toContain('已併入')
+  })
+
+  it('已合併的分類可取消合併', async () => {
+    setup()
+    expense[2].merged_into = 'p1'
+    await flushPromises()
+    await rowOf('餐飲').find('[data-testid="manage"]').trigger('click')
+    expect(hasBtn('合併')).toBe(false)
+    btn('取消合併').click()
+    await flushPromises()
+    expect(writes()[0]).toEqual(['POST', '/v1/categories/p2/unmerge'])
+  })
+
+  it('改名、設定資金性質、封存各送單一欄位的 PATCH', async () => {
+    setup()
+    await flushPromises()
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    await setVal(field('名稱'), '通勤')
+    btn('儲存名稱').click()
+    await flushPromises()
+    await setVal(field('資金性質'), 'business_cost')
+    btn('儲存資金性質').click()
+    await flushPromises()
+    btn('封存').click()
+    await flushPromises()
+    expect(writes().map((c) => [c[1], c[2]])).toEqual([
+      ['/v1/categories/p3', { name: '通勤' }],
+      ['/v1/categories/p3', { nature: 'business_cost' }],
+      ['/v1/categories/p3', { status: 'archived' }],
+    ])
+  })
+
+  it('新增子分類帶 kind 與 parent_id', async () => {
+    setup()
+    await flushPromises()
+    await w.find('[data-testid="add-category"]').trigger('click')
+    await setVal(field('名稱'), '早餐')
+    await setVal(field('上層分類'), 'p1')
+    btn('建立').click()
+    await flushPromises()
+    expect(writes()[0]).toEqual(['POST', '/v1/categories', { kind: 'expense', name: '早餐', parent_id: 'p1' }])
+  })
+})

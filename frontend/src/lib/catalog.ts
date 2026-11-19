@@ -48,3 +48,9 @@ export function categoryLabel(list: Category[] | null, id: string): string {
   const parent = c.parent_id ? list?.find((x) => x.id === c.parent_id) : undefined
   return parent ? `${parent.name}／${c.name}` : c.name
 }
+
+// 設定頁異動分類或帳戶後呼叫，讓已載入的快取（草稿卡片的選項）保持最新
+export function reloadCatalog(): void {
+  if (!cache) return
+  for (const r of [cache.expense, cache.tag, cache.budget, cache.accounts]) void r.reload()
+}
