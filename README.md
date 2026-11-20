@@ -79,14 +79,13 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -
 
 ### 5. 價格與匯率排程工作
 
-美股收盤價與 USD/TWD 匯率來自 [Tiingo](https://www.tiingo.com)：到 tiingo.com 註冊免費帳號，在帳號的 API 頁面取得 token，並以環境變數 `TIINGO_TOKEN` 提供（下方指令中的 `your_tiingo_token` 請換成你的 token）。沒有 token 時，美股與匯率會以 `no_token` 記為失敗並以 1 結束。台股收盤價來自證交所 OpenAPI，不需要 token。
+三個價格來源都不需要金鑰：美股收盤價與 USD/TWD 匯率來自 Yahoo Finance chart 端點，台股上市收盤價來自證交所 OpenAPI，上櫃（含債券 ETF）收盤價來自櫃買中心 OpenAPI。Yahoo Finance 為非官方端點，可能被限流（HTTP 429），失敗時會記為 `http_429` 並以 1 結束，稍後重跑即可。
 
 ```bash
 cd backend
 
 # 每天 07:00（Asia/Taipei）：先產生週期性草稿，再抓美股與 USD/TWD
 DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
-TIINGO_TOKEN=your_tiingo_token \
 go run ./cmd/job -task=daily
 
 # 平日 15:30（Asia/Taipei）：抓台股收盤價
@@ -94,7 +93,7 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
 go run ./cmd/job -task=market-tw
 ```
 
-只會抓有啟用標的的代號；每個代號從已存最新日期的隔天開始抓，沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗，或台股代號不在證交所回應中（例如上櫃的債券 ETF，記為 `missing`）時，工作會以 1 結束。
+只會抓有啟用標的的代號；每個代號從已存最新日期的隔天開始抓，沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗、台股代號不在證交所與櫃買中心任一回應中（記為 `missing`），或其中一個台股來源失敗（記為 `*`）時，工作會以 1 結束。
 
 ### 6. AI 對話（Gemini on Vertex AI）
 

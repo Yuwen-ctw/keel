@@ -23,7 +23,7 @@ type TWSource interface {
 	DailyClose(ctx context.Context, symbols []string) (prices []Price, listed []string, err error)
 }
 
-// Failure 記錄單一代號的失敗；Code 為 http_<status>、no_token、parse、db、missing（回應中沒有此代號）或 error，不含任何回應內容。
+// Failure 記錄單一代號的失敗；Code 為 http_<status>、parse、db、missing（回應中沒有此代號）或 error，不含任何回應內容。
 type Failure struct{ Market, Symbol, Code string }
 
 type RunResult struct {
@@ -46,8 +46,6 @@ func errCode(err error) string {
 	switch {
 	case errors.As(err, &he):
 		return fmt.Sprintf("http_%d", he.Status)
-	case errors.Is(err, ErrNoToken):
-		return "no_token"
 	case errors.Is(err, ErrParse):
 		return "parse"
 	default:
@@ -152,7 +150,7 @@ func (j *Job) priceFrom(ctx context.Context, mk, sym, today string) (from string
 	return from, from > today, nil
 }
 
-// RunTW 抓台股（active_symbols('TW')）；證交所端點一次回傳全市場最新交易日，故只呼叫一次。
+// RunTW 抓台股（active_symbols('TW')）；證交所與櫃買中心端點一次回傳全市場最新交易日，故只呼叫一次。
 func (j *Job) RunTW(ctx context.Context, today string) (RunResult, error) {
 	var res RunResult
 	syms, err := j.activeSymbols(ctx, "TW")
@@ -162,10 +160,10 @@ func (j *Job) RunTW(ctx context.Context, today string) (RunResult, error) {
 	if len(syms) == 0 {
 		return res, nil
 	}
-	ps, listed, err := j.TW.DailyClose(ctx, syms)
-	if err != nil {
-		res.Failures = append(res.Failures, Failure{"TW", "*", errCode(err)})
-		return res, nil
+	// 部分來源失敗時仍會回傳其他來源的結果：先寫入，再記一筆 "*" 失敗，且不逐一記 missing（缺漏可能只是來源失敗）。
+	ps, listed, srcErr := j.TW.DailyClose(ctx, syms)
+	if srcErr != nil {
+		res.Failures = append(res.Failures, Failure{"TW", "*", errCode(srcErr)})
 	}
 	n, err := j.Store.UpsertPrices(ctx, ps)
 	if err != nil {
@@ -173,7 +171,10 @@ func (j *Job) RunTW(ctx context.Context, today string) (RunResult, error) {
 		return res, nil
 	}
 	res.Written = n
-	// 完全不在回應中的代號（如上櫃標的）記為 missing，不默默略過；
+	if srcErr != nil {
+		return res, nil
+	}
+	// 完全不在任何來源回應中的代號記為 missing，不默默略過；
 	// 在回應中但當日無成交的代號沿用前一筆價格，不算失敗。
 	for _, sym := range syms {
 		if !slices.Contains(listed, sym) {

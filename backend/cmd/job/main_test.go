@@ -43,7 +43,7 @@ func TestMarketJob_FetchErrorExits1(t *testing.T) {
 		{"全部成功", market.RunResult{Written: 3}, nil, 0},
 		{"沒有標的", market.RunResult{}, nil, 0},
 		{"有代號抓取失敗", market.RunResult{Written: 1, Failures: []market.Failure{{Market: "US", Symbol: "VT", Code: "http_500"}}}, nil, 1},
-		{"缺少 token", market.RunResult{Failures: []market.Failure{{Market: "FX", Symbol: "USDTWD", Code: "no_token"}}}, nil, 1},
+		{"匯率抓取失敗", market.RunResult{Failures: []market.Failure{{Market: "FX", Symbol: "USDTWD", Code: "http_429"}}}, nil, 1},
 		{"執行本身出錯", market.RunResult{}, errors.New("boom"), 1},
 	}
 	for _, c := range cases {
