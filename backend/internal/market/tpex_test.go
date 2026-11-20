@@ -47,3 +47,18 @@ func TestTPEx_Non200IsHTTPError(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestTPEx_UnparsableCloseSkipsRowOnly(t *testing.T) {
+	srv := tpexServer(`[{"Date":"1151119","SecuritiesCompanyCode":"6488","Close":"345.50"},{"Date":"1151119","SecuritiesCompanyCode":"00679B","Close":"--"},{"Date":"1151119","SecuritiesCompanyCode":"3105","Close":"N/A"}]`)
+	defer srv.Close()
+	got, listed, err := TPEx{BaseURL: srv.URL}.DailyClose(context.Background(), []string{"6488", "00679B", "3105"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Symbol != "6488" {
+		t.Fatalf("got %+v", got)
+	}
+	if !slices.Equal(listed, []string{"6488", "00679B", "3105"}) {
+		t.Fatalf("listed %v", listed)
+	}
+}

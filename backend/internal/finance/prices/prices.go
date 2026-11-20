@@ -4,6 +4,7 @@ package prices
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,6 +24,9 @@ const (
 	fxSymbol = "USDTWD"
 	maxNote  = 100
 )
+
+// 與 instruments 及 migration 0013 的規則相同。
+var symbolRe = regexp.MustCompile(`^[A-Z0-9.-]{1,12}$`)
 
 type Item struct {
 	ID        uuid.UUID       `json:"id"`
@@ -63,6 +67,9 @@ func validate(in CreateInput) (decimal.Decimal, error) {
 		}
 		if in.Symbol == "" {
 			return v, apperr.Invalid("symbol", "請輸入標的代號")
+		}
+		if !symbolRe.MatchString(in.Symbol) {
+			return v, apperr.Invalid("symbol", "代號需為 1 到 12 個字元，只能是英數字、. 或 -")
 		}
 	case "fx":
 		if in.Market != nil {

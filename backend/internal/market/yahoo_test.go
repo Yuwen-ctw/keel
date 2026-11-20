@@ -82,6 +82,7 @@ func TestYahoo_AbnormalResponses(t *testing.T) {
 		{"chart.error 有值", 200, `{"chart":{"result":null,"error":{"code":"Not Found","description":"x"}}}`, true, 0},
 		{"result 為空", 200, `{"chart":{"result":[],"error":null}}`, true, 0},
 		{"長度不一致", 200, `{"chart":{"result":[{"meta":{"exchangeTimezoneName":"America/New_York"},"timestamp":[1,2,3],"indicators":{"quote":[{"close":[1,2]}]}}],"error":null}}`, true, 0},
+		{"時區為空", 200, `{"chart":{"result":[{"meta":{"exchangeTimezoneName":""},"timestamp":[1794925800],"indicators":{"quote":[{"close":[1]}]}}],"error":null}}`, true, 0},
 		{"結構不符", 200, `{oops`, true, 0},
 		{"HTTP 429", 429, `Too Many Requests`, false, 429},
 	}
@@ -99,5 +100,14 @@ func TestYahoo_AbnormalResponses(t *testing.T) {
 		case c.http != 0 && (!errors.As(err, &he) || he.Status != c.http):
 			t.Errorf("%s: err=%v, want HTTP %d", c.name, err, c.http)
 		}
+	}
+}
+
+func TestYahoo_FxDailyEmptyTimezoneIsParseError(t *testing.T) {
+	srv := yahooServer(200, `{"chart":{"result":[{"meta":{},"timestamp":[1794925800],"indicators":{"quote":[{"close":[31.5]}]}}],"error":null}}`, nil)
+	defer srv.Close()
+	got, err := Yahoo{BaseURL: srv.URL}.FxDaily(context.Background(), "2026-11-17", "2026-11-19")
+	if !errors.Is(err, ErrParse) || len(got) != 0 {
+		t.Fatalf("got %+v err=%v", got, err)
 	}
 }

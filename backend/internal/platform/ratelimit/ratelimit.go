@@ -27,7 +27,8 @@ type bucket struct {
 // Limiter 以 key 區分的權杖桶：容量為 rate，每 per 補滿。可並行使用。
 //   - 閒置超過 10 分鐘的 key 會被清除：每次 Allow 只檢查有限數量的 key（攤銷），不使用背景 goroutine。
 //   - key 數量有上限（預設 100k）。滿了先做一次完整清除（每秒最多一次，避免被灌爆時拖慢所有請求）；
-//     仍然滿就拒絕新 key（fail closed），並每分鐘最多記一次日誌。
+//     仍然滿就拒絕新 key（fail closed），並每分鐘最多記一次日誌；
+//     呼叫 EvictWhenFull 的限制器改為踢掉最久沒用的 key 並放行新 key（fail open，適用於以 IP 為 key 者）。
 type Limiter struct {
 	rate    float64
 	per     time.Duration

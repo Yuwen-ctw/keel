@@ -215,6 +215,8 @@ docker run --rm -p 8081:8080 -e APP_ENV=dev \
   -e DATABASE_URL=postgres://keel_app:keel_app@host.docker.internal:5433/keel keel:local
 ```
 
+> **警告**：映像目前以 `APP_ENV=dev` 執行（使用 DevVerifier，任何人都能冒充任何使用者）。在實作 Firebase 驗證之前，**不得公開部署**。
+
 驗證：
 
 ```bash
@@ -234,5 +236,6 @@ curl localhost:8081/chat/x                                        # 前端路由
   - `GET /api/v1/conversations/{id}/messages?before=&limit=`：依 seq 由新到舊；`before` 為 seq，`next` 為該頁最舊一筆的 seq。
   - 整頁剛好取滿時 `next` 仍會出現，下一頁可能是空的（`items` 為 `[]` 且沒有 `next`）。
 - **草稿摘要**：`GET /api/v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_total": "250"}`，`expense_total` 為草稿中未作廢支出明細的有號合計（退款為負）；目前只支援 `status=draft`，其他值回 `invalid`。
-- **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`internal`，對應 HTTP 400、404、409、401、500。
+- **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`rate_limited`、`internal`，對應 HTTP 400、404、409、401、429、500；`rate_limited` 會帶 `Retry-After` 標頭（秒）。
+- **速率限制**：服務內建限流（權杖桶，記憶體內、單一執行個體）：每個 IP 每分鐘 600 次；沒帶或驗證失敗的 token 每個 IP 每分鐘 30 次；每位使用者每分鐘 120 次；傳送訊息與上傳附件每位使用者每分鐘 10 次。超過時回 429 `rate_limited`。
 - **日期與金額都是字串**：日期為 `YYYY-MM-DD`，時間為 RFC 3339；金額與數量一律以十進位字串輸出（例如 `"250"`、`"1234.5"`），不使用 JSON 數字。

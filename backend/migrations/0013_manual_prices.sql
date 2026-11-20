@@ -5,7 +5,7 @@ CREATE TABLE finance.manual_prices (
     user_id    uuid NOT NULL REFERENCES core.users (id),
     kind       text NOT NULL CHECK (kind IN ('price', 'fx')),
     market     text CHECK (market IN ('TW', 'US')),
-    symbol     text NOT NULL CHECK (symbol <> ''),
+    symbol     text NOT NULL CHECK (symbol ~ '^[A-Z0-9.-]{1,12}$'),
     date       date NOT NULL,
     value      numeric(18, 6) NOT NULL CHECK (value > 0),
     note       text,

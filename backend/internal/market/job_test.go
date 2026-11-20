@@ -79,7 +79,7 @@ func newJob(pool *pgxpool.Pool) (*market.Job, *fakeUS, *fakeFX, *fakeTW) {
 	return &market.Job{Pool: pool, Store: &market.Store{Pool: pool}, US: us, FX: fx, TW: tw}, us, fx, tw
 }
 
-func TestRunUS_FetchesFromDayAfterLatest(t *testing.T) {
+func TestRunUS_RefetchesLast7DaysFromLatest(t *testing.T) {
 	pool := testdb.New(t)
 	addInstrument(t, pool, "US", "VT", "active")
 	j, us, fx, _ := newJob(pool)
@@ -89,8 +89,8 @@ func TestRunUS_FetchesFromDayAfterLatest(t *testing.T) {
 	testdb.Require(t, err == nil, "%v", err)
 	res, err := j.RunUS(context.Background(), "2026-11-18")
 	testdb.Require(t, err == nil && len(res.Failures) == 0, "err=%v res=%+v", err, res)
-	testdb.Require(t, us.calls["VT"] == [2]string{"2026-11-15", "2026-11-18"}, "calls=%v", us.calls)
-	testdb.Require(t, fx.from == "2026-11-17" && fx.to == "2026-11-18", "fx=%+v", fx)
+	testdb.Require(t, us.calls["VT"] == [2]string{"2026-11-07", "2026-11-18"}, "calls=%v", us.calls)
+	testdb.Require(t, fx.from == "2026-11-09" && fx.to == "2026-11-18", "fx=%+v", fx)
 	testdb.Require(t, res.Written == 2, "written=%d", res.Written)
 }
 
@@ -104,16 +104,19 @@ func TestRunUS_NoHistoryStarts30DaysBack(t *testing.T) {
 	testdb.Require(t, fx.from == "2026-10-19", "fx=%+v", fx)
 }
 
-func TestRunUS_SkipsWhenUpToDate(t *testing.T) {
+func TestRunUS_UpToDateStillRefetchesAndOverwritesLastDay(t *testing.T) {
 	pool := testdb.New(t)
 	addInstrument(t, pool, "US", "VT", "active")
 	j, us, _, _ := newJob(pool)
+	// 盤中存下的 11-18 價格 90，重跑後應被 fake 回傳的 100 覆蓋。
 	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-11-18", Close: d("90"), Source: "x"}})
 	testdb.Require(t, err == nil, "%v", err)
 	_, err = j.RunUS(context.Background(), "2026-11-18")
 	testdb.Require(t, err == nil, "%v", err)
-	_, called := us.calls["VT"]
-	testdb.Require(t, !called, "不應送出請求")
+	testdb.Require(t, us.calls["VT"] == [2]string{"2026-11-11", "2026-11-18"}, "calls=%v", us.calls)
+	var got string
+	err = pool.QueryRow(context.Background(), `SELECT close::text FROM market.prices WHERE symbol = 'VT' AND date = '2026-11-18'`).Scan(&got)
+	testdb.Require(t, err == nil && d(got).Equal(d("100")), "close=%s err=%v", got, err)
 }
 
 func TestRunUS_OneSymbolFailsOthersWritten(t *testing.T) {

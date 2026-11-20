@@ -3,7 +3,7 @@
 .git
 docs
 .superpowers
-*.xlsx
+**/*.xlsx
 **/.env*
-var
-backend/bin
+**/var
+**/bin

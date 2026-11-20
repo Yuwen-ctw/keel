@@ -70,20 +70,27 @@ func (j *Job) activeSymbols(ctx context.Context, mk string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// fetchFrom 算出抓取起日：最新已存日期的隔天；沒有資料時為 today 往前 30 天。
+// refetchDays：Yahoo 日線在盤中會回傳當日未收盤的 bar，故每次從最新已存日期往前 7 天重抓，
+// 由 ON CONFLICT DO UPDATE 修正先前存下的盤中價。
+const refetchDays = 7
+
+// fetchFrom 算出抓取起日：最新已存日期往前 refetchDays 天（不早於首次抓取的起日）；沒有資料時為 today 往前 30 天。
 func fetchFrom(latest string, ok bool, today string) (string, error) {
+	t, err := time.Parse(dateFmt, today)
+	if err != nil {
+		return "", err
+	}
+	start := t.AddDate(0, 0, -backfillDays)
 	if ok {
 		d, err := time.Parse(dateFmt, latest)
 		if err != nil {
 			return "", err
 		}
-		return d.AddDate(0, 0, 1).Format(dateFmt), nil
+		if r := d.AddDate(0, 0, -refetchDays); r.After(start) {
+			start = r
+		}
 	}
-	d, err := time.Parse(dateFmt, today)
-	if err != nil {
-		return "", err
-	}
-	return d.AddDate(0, 0, -backfillDays).Format(dateFmt), nil
+	return start.Format(dateFmt), nil
 }
 
 // RunUS 抓美股（active_symbols('US')）與 USDTWD；單一項目失敗只記入 Failures。

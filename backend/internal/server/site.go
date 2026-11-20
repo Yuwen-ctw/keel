@@ -42,8 +42,14 @@ func Site(api http.Handler, staticDir string) http.Handler {
 			api.ServeHTTP(w, r)
 		case p == "/api" || strings.HasPrefix(p, "/api/"):
 			w.Header().Set("Cache-Control", "no-store")
+			stripped := "/" + strings.TrimPrefix(strings.TrimPrefix(p, "/api"), "/")
+			// 非正規路徑（//、/./、/../）交給 ServeMux 會被 307 導向不含 /api 的路徑而落到 SPA，直接回 API 的 404。
+			if c := path.Clean(stripped); c != stripped && c+"/" != stripped {
+				notFound(w)
+				return
+			}
 			r2 := r.Clone(r.Context())
-			r2.URL.Path = "/" + strings.TrimPrefix(strings.TrimPrefix(p, "/api"), "/")
+			r2.URL.Path = stripped
 			r2.URL.RawPath = ""
 			api.ServeHTTP(w, r2)
 		default:

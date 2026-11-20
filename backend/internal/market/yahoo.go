@@ -100,6 +100,9 @@ func (c Yahoo) fetch(ctx context.Context, symbol, from, to string) ([]yahooPoint
 	if len(r.Indicators.Quote) == 0 || len(r.Indicators.Quote[0].Close) != len(r.Timestamp) {
 		return nil, fmt.Errorf("%w: yahoo 時間戳與收盤價長度不符", ErrParse)
 	}
+	if r.Meta.ExchangeTimezoneName == "" {
+		return nil, fmt.Errorf("%w: yahoo 缺少交易所時區", ErrParse)
+	}
 	loc, err := time.LoadLocation(r.Meta.ExchangeTimezoneName)
 	if err != nil {
 		return nil, fmt.Errorf("%w: yahoo 交易所時區無法辨識", ErrParse)

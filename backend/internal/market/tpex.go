@@ -23,7 +23,7 @@ type tpexRow struct {
 	Close string `json:"Close"`
 }
 
-// DailyClose 回傳 symbols 中有收盤價的資料，以及出現在回應裡的代號（含收盤價為空、"---" 或 0 的無成交列）；
+// DailyClose 回傳 symbols 中有收盤價的資料，以及出現在回應裡的代號（含收盤價為空、"--"、"---"、無法解析或 0 的無成交列）；
 // 櫃買中心此端點只提供最新交易日。
 func (c TPEx) DailyClose(ctx context.Context, symbols []string) ([]Price, []string, error) {
 	base := c.BaseURL
@@ -47,7 +47,7 @@ func (c TPEx) DailyClose(ctx context.Context, symbols []string) ([]Price, []stri
 		if !slices.Contains(listed, r.Code) {
 			listed = append(listed, r.Code)
 		}
-		if r.Close == "" || r.Close == "---" {
+		if r.Close == "" || r.Close == "---" || r.Close == "--" {
 			continue
 		}
 		date, err := rocToISO(r.Date)
@@ -56,7 +56,7 @@ func (c TPEx) DailyClose(ctx context.Context, symbols []string) ([]Price, []stri
 		}
 		close, err := decimal.NewFromString(r.Close)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: tpex %s 收盤價格式錯誤", ErrParse, r.Code)
+			continue // 單一列收盤價無法解析：視為列出但無成交，不拖垮整個來源
 		}
 		if !close.IsPositive() {
 			continue

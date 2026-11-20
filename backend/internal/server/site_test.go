@@ -57,7 +57,7 @@ func TestSite_API(t *testing.T) {
 	if rec := do(h, "GET", "/api/v1/ping", "dev:alice"); rec.Code != 200 {
 		t.Errorf("ping = %d %s", rec.Code, rec.Body)
 	}
-	for _, p := range []string{"/api/nope", "/api", "/api/", "/api/../go.mod", "/api/v1/nope"} {
+	for _, p := range []string{"/api/nope", "/api", "/api/", "/api/../go.mod", "/api/v1/nope", "/api/v1//ping", "/api/x/../v1/ping", "/api/v1/./ping"} {
 		rec := do(h, "GET", p, "dev:alice")
 		if rec.Code != 404 || errCode(t, rec) != "not_found" {
 			t.Errorf("%s = %d %s", p, rec.Code, rec.Body)
