@@ -21,6 +21,7 @@ CREATE POLICY manual_prices_isolation ON finance.manual_prices
     USING (user_id = current_setting('app.user_id')::uuid)
     WITH CHECK (user_id = current_setting('app.user_id')::uuid);
 
+REVOKE ALL ON finance.manual_prices FROM keel_app;
 GRANT SELECT, INSERT, DELETE ON finance.manual_prices TO keel_app;
 
 -- +goose Down

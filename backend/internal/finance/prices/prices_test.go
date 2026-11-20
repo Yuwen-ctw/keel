@@ -3,6 +3,7 @@ package prices_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -181,4 +182,22 @@ func TestDelete(t *testing.T) {
 	testdb.Require(t, err == nil, "%v", err)
 	testdb.Require(t, s.Delete(ctx, uid, it.ID) == nil, "delete")
 	wantApp(t, s.Delete(ctx, uid, it.ID), "not_found", "")
+}
+
+func TestCreate_NoteAndSymbolNormalization(t *testing.T) {
+	_, s, uid := setup(t)
+	ctx := context.Background()
+	long := strings.Repeat("字", 101)
+	in := mp("price", "US", "vt", "2026-11-17", "1")
+	in.Note = &long
+	_, err := s.Create(ctx, uid, in)
+	wantApp(t, err, "invalid", "note")
+
+	blank := "   "
+	in.Note = &blank
+	it, err := s.Create(ctx, uid, in)
+	testdb.Require(t, err == nil, "%v", err)
+	testdb.Require(t, it.Symbol == "VT" && it.Note == nil, "%+v", it)
+	q, ok := priceAt(t, s, uid, "US", "VT", "2026-11-17")
+	testdb.Require(t, ok && q.Source == "manual", "%+v", q)
 }

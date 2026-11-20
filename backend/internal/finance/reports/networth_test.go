@@ -515,3 +515,14 @@ func TestNetWorth_UsesManualFx(t *testing.T) {
 	deqp(t, "USD AmountTWD", usd.AmountTWD, "32000")
 	testdb.Require(t, !nw.Incomplete, "incomplete %v", nw.Missing)
 }
+
+func TestNetWorth_UsesManualPrice(t *testing.T) {
+	f := setup(t)
+	f.scenarioC(true)
+	base := f.netWorth("2026-11-18").NetWorth
+	tw := "TW"
+	_, err := (&prices.Service{Pool: f.pool}).Create(f.ctx, f.uid, prices.CreateInput{Kind: "price", Market: &tw, Symbol: "006208", Date: "2026-11-18", Value: "130"})
+	testdb.Require(f.t, err == nil, "manual price: %v", err)
+	nw := f.netWorth("2026-11-18")
+	deq(t, "NetWorth", nw.NetWorth, base.Add(decimal.NewFromInt(2000)).String())
+}

@@ -356,18 +356,24 @@ func TestSummary_UsesManualPrice(t *testing.T) {
 	eqp(t, "TotalValue", b.TotalValue, "26000")
 	testdb.Require(t, b.Holdings[0].PriceSource == "manual", "source %q", b.Holdings[0].PriceSource)
 
-	// 其他使用者看不到這筆手動價格
-	other := testdb.NewUser(t, f.inv.Pool)
-	s, err := f.inv.Summary(context.Background(), other, "2026-11-18")
-	testdb.Require(t, err == nil && len(s.Baskets) == 0, "other %+v %v", s, err)
+	// 其他使用者持有同一檔標的、只有自動價格：不受 A 的手動價格影響
+	bOwner := testdb.NewUser(t, f.inv.Pool)
+	aUser := f.uid
+	f.uid = bOwner
+	bBroker := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	bEtf := f.inst("006208", "TW", "equity")
+	f.confirmed("2026-01-10", tradeJSON(bBroker, bEtf, "100", "100", "20"))
+	bb := findBasket(t, f.summary("2026-11-18"), bBroker)
+	f.uid = aUser
+	eqp(t, "B TotalValue", bb.TotalValue, "12000")
+	testdb.Require(t, bb.Holdings[0].PriceSource != "manual" && bb.Holdings[0].PriceSource == "test", "B source %q", bb.Holdings[0].PriceSource)
 }
 
 func TestSummary_UsesManualFx(t *testing.T) {
 	f := newSfx(t)
-	ft := f.scenarioB()
+	f.scenarioB()
 	f.manual(prices.CreateInput{Kind: "fx", Symbol: "USDTWD", Date: "2026-11-18", Value: "32"})
 	s := f.summary("2026-11-18")
-	_ = ft
 	testdb.Require(t, s.Fx != nil && s.Fx.Source == "manual" && s.Fx.Value.Equal(decimal.NewFromInt(32)), "fx %+v", s.Fx)
 	eqp(t, "TotalValueTWD", s.TotalValueTWD, "166400")
 }

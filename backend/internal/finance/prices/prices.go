@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,7 +19,10 @@ import (
 	"keel/internal/platform/db"
 )
 
-const fxSymbol = "USDTWD"
+const (
+	fxSymbol = "USDTWD"
+	maxNote  = 100
+)
 
 type Item struct {
 	ID        uuid.UUID       `json:"id"`
@@ -70,6 +74,9 @@ func validate(in CreateInput) (decimal.Decimal, error) {
 	default:
 		return v, apperr.Invalid("kind", "類型必須是 price 或 fx")
 	}
+	if in.Note != nil && utf8.RuneCountInString(*in.Note) > maxNote {
+		return v, apperr.Invalid("note", "備註最多 100 字")
+	}
 	if _, err := time.Parse(time.DateOnly, in.Date); err != nil {
 		return v, apperr.Invalid("date", "日期格式須為 YYYY-MM-DD")
 	}
@@ -88,6 +95,17 @@ func validate(in CreateInput) (decimal.Decimal, error) {
 func (s *Service) Create(ctx context.Context, uid uuid.UUID, in CreateInput) (Item, error) {
 	var out Item
 	in.Symbol = strings.TrimSpace(in.Symbol)
+	if in.Kind == "price" {
+		in.Symbol = strings.ToUpper(in.Symbol)
+	}
+	if in.Note != nil {
+		n := strings.TrimSpace(*in.Note)
+		if n == "" {
+			in.Note = nil
+		} else {
+			in.Note = &n
+		}
+	}
 	v, err := validate(in)
 	if err != nil {
 		return out, err

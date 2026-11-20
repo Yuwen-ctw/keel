@@ -14,7 +14,7 @@ import (
 	"keel/internal/platform/apperr"
 )
 
-// Holding 是籃子內的一檔持股；從未有價格時 Price、MarketValue 為 nil、PriceDate 為空字串。
+// Holding 是籃子內的一檔持股；從未有價格時 Price、MarketValue 為 nil、PriceDate 與 PriceSource 為空字串。
 type Holding struct {
 	InstrumentID uuid.UUID        `json:"instrument_id"`
 	Symbol       string           `json:"symbol"`
