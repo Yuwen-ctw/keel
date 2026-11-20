@@ -16,6 +16,7 @@ import (
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/investments"
+	"keel/internal/finance/prices"
 	"keel/internal/finance/reports"
 	"keel/internal/market"
 	"keel/internal/platform/apperr"
@@ -501,4 +502,16 @@ func TestNetWorthChange_USDBasketMissingStartFx(t *testing.T) {
 	ch := f.netWorthChange("2026-10-31", "2026-11-18")
 	testdb.Require(t, ch.Incomplete, "change %+v", ch)
 	deq(t, "InvestmentChange", ch.InvestmentChange, "0")
+}
+
+func TestNetWorth_UsesManualFx(t *testing.T) {
+	f := setup(t)
+	c := f.scenarioC(false)
+	_, err := (&prices.Service{Pool: f.pool}).Create(f.ctx, f.uid, prices.CreateInput{Kind: "fx", Symbol: "USDTWD", Date: "2026-11-18", Value: "32"})
+	testdb.Require(t, err == nil, "manual fx: %v", err)
+	nw := f.netWorth("2026-11-18")
+	testdb.Require(t, nw.Fx != nil && nw.Fx.Source == "manual", "fx %+v", nw.Fx)
+	usd := findLine(t, nw.Assets, c.cashUSD)
+	deqp(t, "USD AmountTWD", usd.AmountTWD, "32000")
+	testdb.Require(t, !nw.Incomplete, "incomplete %v", nw.Missing)
 }

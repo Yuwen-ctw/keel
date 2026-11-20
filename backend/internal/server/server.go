@@ -21,6 +21,7 @@ import (
 	"keel/internal/finance/categories"
 	"keel/internal/finance/investments"
 	"keel/internal/finance/metrics"
+	"keel/internal/finance/prices"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/httpx"
@@ -208,6 +209,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	}
 	(&investments.Handler{Svc: &investments.Service{Pool: pool}}).Register(r.Authed)
 	(&budgetrules.Handler{Svc: &budgetrules.Service{Pool: pool}}).Register(r.Authed)
+	(&prices.Handler{Svc: &prices.Service{Pool: pool}}).Register(r.Authed)
 	evSvc := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
 	(&events.Handler{Svc: evSvc}).Register(r.Authed)
 	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
