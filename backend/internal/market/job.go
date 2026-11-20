@@ -27,7 +27,7 @@ type TWSource interface {
 type Failure struct{ Market, Symbol, Code string }
 
 type RunResult struct {
-	Written  int
+	Written  int // 寫入（upsert）筆數，含重抓的近日
 	Failures []Failure
 }
 
@@ -74,23 +74,22 @@ func (j *Job) activeSymbols(ctx context.Context, mk string) ([]string, error) {
 // 由 ON CONFLICT DO UPDATE 修正先前存下的盤中價。
 const refetchDays = 7
 
-// fetchFrom 算出抓取起日：最新已存日期往前 refetchDays 天（不早於首次抓取的起日）；沒有資料時為 today 往前 30 天。
+// fetchFrom 算出抓取起日：有資料時為最新已存日期往前 refetchDays 天（不設下限，停機再久也不會留下缺口）；
+// 沒有資料時為 today 往前 30 天。
 func fetchFrom(latest string, ok bool, today string) (string, error) {
-	t, err := time.Parse(dateFmt, today)
-	if err != nil {
-		return "", err
-	}
-	start := t.AddDate(0, 0, -backfillDays)
+	layout := dateFmt
 	if ok {
-		d, err := time.Parse(dateFmt, latest)
+		d, err := time.Parse(layout, latest)
 		if err != nil {
 			return "", err
 		}
-		if r := d.AddDate(0, 0, -refetchDays); r.After(start) {
-			start = r
-		}
+		return d.AddDate(0, 0, -refetchDays).Format(layout), nil
 	}
-	return start.Format(dateFmt), nil
+	t, err := time.Parse(layout, today)
+	if err != nil {
+		return "", err
+	}
+	return t.AddDate(0, 0, -backfillDays).Format(layout), nil
 }
 
 // RunUS 抓美股（active_symbols('US')）與 USDTWD；單一項目失敗只記入 Failures。

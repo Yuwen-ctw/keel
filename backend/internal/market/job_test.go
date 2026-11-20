@@ -206,3 +206,18 @@ func TestRunTW_PartialSourceFailureWritesPricesAndRecordsFailure(t *testing.T) {
 	want := []market.Failure{{Market: "TW", Symbol: "*", Code: "http_503"}}
 	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
 }
+
+func TestRunUS_StaleHistoryOlderThan30DaysStartsFromLatestMinus7(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "US", "VT", "active")
+	j, us, fx, _ := newJob(pool)
+	// 最新資料比 today-30 還舊（停機 45 天）：不可留下缺口。
+	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-10-04", Close: d("90"), Source: "x"}})
+	testdb.Require(t, err == nil, "%v", err)
+	_, err = j.Store.UpsertRates(context.Background(), []market.Rate{{Pair: "USDTWD", Date: "2026-10-04", Rate: d("31"), Source: "x"}})
+	testdb.Require(t, err == nil, "%v", err)
+	_, err = j.RunUS(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	testdb.Require(t, us.calls["VT"] == [2]string{"2026-09-27", "2026-11-18"}, "calls=%v", us.calls)
+	testdb.Require(t, fx.from == "2026-09-27", "fx=%+v", fx)
+}
