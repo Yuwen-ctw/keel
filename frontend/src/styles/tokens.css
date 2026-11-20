@@ -16,7 +16,7 @@
   --danger-soft: #fee2e2;
   --scrim: rgba(17, 24, 39, 0.45);
 
-  --font-sans: Inter, 'Noto Sans TC', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", sans-serif;
 
   --radius-card: 16px;
   --radius-card-sm: 14px;

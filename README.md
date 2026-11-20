@@ -205,6 +205,26 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 
 視覺規範集中在 `frontend/src/styles/tokens.css`。
 
+## 建置部署映像
+
+前後端是各自獨立的專案，只在根目錄的 `Dockerfile` 合併：前端 `dist/` 複製到映像內的 `/app/web`，由後端透過 `KEEL_STATIC_DIR` 提供（沒有使用 go:embed）。映像包含 `/app/api` 與 `/app/job`，預設啟動 API。前端不載入任何外部資源（字型使用系統字體堆疊）。
+
+```bash
+docker build -t keel:local .
+docker run --rm -p 8081:8080 -e APP_ENV=dev \
+  -e DATABASE_URL=postgres://keel_app:keel_app@host.docker.internal:5433/keel keel:local
+```
+
+驗證：
+
+```bash
+curl -sI localhost:8081/                                          # 200，帶 Content-Security-Policy
+curl localhost:8081/api/v1/ping -H "Authorization: Bearer dev:alice"  # 回 user_id
+curl localhost:8081/chat/x                                        # 前端路由，回 index.html
+```
+
+基底映像目前只標註版本；正式部署時請改用 digest 固定版本。
+
 ## API 慣例
 
 - **列表格式**：所有列表端點回傳物件 `{"items": [...]}`，沒有資料時 `items` 為 `[]`；有分頁的端點另帶 `"next": "<游標>"`，沒有下一頁時省略 `next`。報表端點本來就回傳物件，維持原狀。
