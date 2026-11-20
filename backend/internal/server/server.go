@@ -2,7 +2,10 @@
 package server
 
 import (
+	"math"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -18,36 +21,155 @@ import (
 	"keel/internal/finance/categories"
 	"keel/internal/finance/investments"
 	"keel/internal/finance/metrics"
+	"keel/internal/finance/prices"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/httpx"
+	"keel/internal/platform/ratelimit"
 )
+
+// 速率限制（每分鐘）。服務直接面對網際網路、前面沒有 WAF，這些是唯一的濫用防護。
+const (
+	unauthPerIPPerMinute   = 30  // 未登入與 token 驗證失敗的請求，依用戶端 IP
+	anyPerIPPerMinute      = 600 // 所有 /api 請求，依用戶端 IP（NAT 友善的寬鬆上限）
+	authedPerUserPerMinute = 120 // 已登入請求，依使用者
+	heavyPerUserPerMinute  = 10  // 對話送出與上傳，依使用者
+)
+
+// heavyPatterns 是會觸發模型或寫入檔案的昂貴路由，另有較嚴格的每人限制。
+const uploadPattern = "POST /v1/attachments"
+
+var heavyPatterns = map[string]bool{
+	"POST /v1/conversations/{id}/messages": true,
+	uploadPattern:                          true,
+}
 
 // Router 以單一 ServeMux 註冊路由；後續任務透過 Public／Authed 掛上自己的路由。
 type Router struct {
-	mux  *http.ServeMux
-	auth func(http.Handler) http.Handler
+	mux     *http.ServeMux
+	auth    func(http.Handler) http.Handler
+	ip      *ratelimit.Limiter // 嚴格：未登入與驗證失敗，每 IP
+	ipLoose *ratelimit.Limiter // 寬鬆：所有 /api 請求，每 IP
+	user    *ratelimit.Limiter // 已登入：每使用者
+	heavy   *ratelimit.Limiter // 對話送出與上傳：每使用者
+
+	heavyRegistered map[string]bool // 已註冊的昂貴路由，用來在啟動時檢查 heavyPatterns 沒有漏掛
 }
 
 func NewRouter(pool *pgxpool.Pool, v auth.Verifier) *Router {
-	return &Router{mux: http.NewServeMux(), auth: auth.Middleware(v, pool)}
+	return &Router{
+		mux:             http.NewServeMux(),
+		auth:            auth.Middleware(v, pool),
+		ip:              ratelimit.New(unauthPerIPPerMinute, time.Minute, time.Now).Named("ip").EvictWhenFull(),
+		ipLoose:         ratelimit.New(anyPerIPPerMinute, time.Minute, time.Now).Named("ip_loose").EvictWhenFull(),
+		user:            ratelimit.New(authedPerUserPerMinute, time.Minute, time.Now).Named("user"),
+		heavy:           ratelimit.New(heavyPerUserPerMinute, time.Minute, time.Now).Named("heavy"),
+		heavyRegistered: map[string]bool{},
+	}
 }
 
 // Public 註冊免驗證的路由。
 func (r *Router) Public(pattern string, h http.Handler) { r.mux.Handle(pattern, h) }
 
 // Authed 註冊需要驗證的路由。
-func (r *Router) Authed(pattern string, h http.Handler) { r.mux.Handle(pattern, r.auth(h)) }
+func (r *Router) Authed(pattern string, h http.Handler) {
+	if heavyPatterns[pattern] {
+		h = r.limitUser(r.heavy, h)
+		r.heavyRegistered[pattern] = true
+	}
+	r.mux.Handle(pattern, r.auth(r.limitUser(r.user, h)))
+}
 
-// Handler 回傳完整的 handler：未匹配的路徑或方法回 JSON 404，並套用存取日誌。
+// limitUser 依已驗證的使用者計數；必須放在驗證之後。
+func (r *Router) limitUser(l *ratelimit.Limiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if p, ok := auth.FromContext(req.Context()); ok {
+			if allowed, retry := l.Allow(p.UserID.String()); !allowed {
+				tooMany(w, retry)
+				return
+			}
+		}
+		next.ServeHTTP(w, req)
+	})
+}
+
+// limitIP 依用戶端 IP 計數，套在驗證之前；/healthz 不受限。
+//   - 所有 /api 請求先計入寬鬆的每 IP 上限（600/min，NAT 友善）。
+//   - 沒帶 Authorization 的請求，以及 token 驗證失敗（驗證中介層回 401）的請求，另計入嚴格的每 IP 30/min。
+//     沒帶 token 時在進入前就檢查；帶 token 時要驗證過才知道是否有效，所以驗證失敗那一刻才扣額度，
+//     額度已用完則改回 429。有效 token 不受嚴格額度影響，只受每人限制。
+func (r *Router) limitIP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/healthz" {
+			next.ServeHTTP(w, req)
+			return
+		}
+		ip := ratelimit.ClientIP(req)
+		if allowed, retry := r.ipLoose.Allow(ip); !allowed {
+			tooMany(w, retry)
+			return
+		}
+		if req.Header.Get("Authorization") == "" {
+			if allowed, retry := r.ip.Allow(ip); !allowed {
+				tooMany(w, retry)
+				return
+			}
+			next.ServeHTTP(w, req)
+			return
+		}
+		next.ServeHTTP(&authFailGuard{ResponseWriter: w, strict: r.ip, ip: ip}, req)
+	})
+}
+
+// authFailGuard 攔截驗證失敗的 401：從嚴格的每 IP 額度扣一次，額度用完就改回 429。
+type authFailGuard struct {
+	http.ResponseWriter
+	strict  *ratelimit.Limiter
+	ip      string
+	swallow bool
+}
+
+func (g *authFailGuard) WriteHeader(code int) {
+	if code == http.StatusUnauthorized {
+		if allowed, retry := g.strict.Allow(g.ip); !allowed {
+			g.Header().Del("Content-Length")
+			tooMany(g.ResponseWriter, retry)
+			g.swallow = true
+			return
+		}
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *authFailGuard) Write(b []byte) (int, error) {
+	if g.swallow {
+		return len(b), nil
+	}
+	return g.ResponseWriter.Write(b)
+}
+
+// Unwrap 讓 http.NewResponseController 找得到底層的 Flusher（SSE 需要）。
+func (g *authFailGuard) Unwrap() http.ResponseWriter { return g.ResponseWriter }
+
+// tooMany 回 429，Retry-After 為無條件進位的整數秒。
+func tooMany(w http.ResponseWriter, retry time.Duration) {
+	secs := int(math.Ceil(retry.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	httpx.WriteError(w, apperr.RateLimited())
+}
+
+// Handler 回傳完整的 handler：存取日誌在最外層（IP 限速與驗證失敗轉成的 429 也會記錄），再依 IP 限速；未匹配的路徑或方法回 JSON 404。
 func (r *Router) Handler() http.Handler {
-	return httpx.Logging(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return httpx.Logging(r.limitIP(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if _, pattern := r.mux.Handler(req); pattern == "" {
 			httpx.WriteError(w, apperr.NotFound("找不到此路徑"))
 			return
 		}
 		r.mux.ServeHTTP(w, req)
-	}))
+	})))
 }
 
 // Option 調整 New 組裝的相依物件。
@@ -87,10 +209,23 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	}
 	(&investments.Handler{Svc: &investments.Service{Pool: pool}}).Register(r.Authed)
 	(&budgetrules.Handler{Svc: &budgetrules.Service{Pool: pool}}).Register(r.Authed)
+	(&prices.Handler{Svc: &prices.Service{Pool: pool}}).Register(r.Authed)
 	evSvc := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
 	(&events.Handler{Svc: evSvc}).Register(r.Authed)
 	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
 	(&metrics.Handler{Svc: &metrics.Service{Pool: pool}}).Register(r.Authed)
+	// 路由樣式改動時，嚴格限制若悄悄失效會是安全漏洞：啟動即失敗。
+	for p := range heavyPatterns {
+		if p == uploadPattern && o.blob == nil {
+			continue // 未設定儲存時不掛附件路由
+		}
+		if !r.heavyRegistered[p] {
+			panic("server: 昂貴路由未註冊，限速不會生效: " + p)
+		}
+	}
 	return r.Handler()
 }
+
+// Flush 讓 SSE 串流經過本包裝層後仍能送出（內層的日誌包裝以 http.Flusher 斷言找 Flush）。
+func (g *authFailGuard) Flush() { _ = http.NewResponseController(g.ResponseWriter).Flush() }

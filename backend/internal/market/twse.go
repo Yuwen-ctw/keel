@@ -33,7 +33,7 @@ func (c TWSE) DailyClose(ctx context.Context, symbols []string) ([]Price, []stri
 		base = defaultTWSEBaseURL
 	}
 	var rows []twseRow
-	if err := getJSON(ctx, c.Client, base+"/v1/exchangeReport/STOCK_DAY_ALL", "", &rows); err != nil {
+	if err := getJSON(ctx, c.Client, base+"/v1/exchangeReport/STOCK_DAY_ALL", &rows); err != nil {
 		return nil, nil, err
 	}
 	want := make(map[string]bool, len(symbols))

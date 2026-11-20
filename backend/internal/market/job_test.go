@@ -38,6 +38,7 @@ type fakeTW struct {
 	got     []string
 	skip    map[string]bool // 模擬證交所回應中沒有的代號（如上櫃債券 ETF）
 	noTrade map[string]bool // 模擬回應中有此代號、但收盤價為 "--"（當日無成交）
+	err     error           // 模擬部分來源失敗：仍回傳價格，並帶錯誤
 }
 
 func (f *fakeTW) DailyClose(_ context.Context, syms []string) ([]market.Price, []string, error) {
@@ -54,7 +55,7 @@ func (f *fakeTW) DailyClose(_ context.Context, syms []string) ([]market.Price, [
 		}
 		out = append(out, market.Price{Market: "TW", Symbol: s, Date: "2026-11-18", Close: d("50"), Source: "fake"})
 	}
-	return out, listed, nil
+	return out, listed, f.err
 }
 
 func addInstrument(t *testing.T, pool *pgxpool.Pool, mk, sym, status string) {
@@ -78,7 +79,7 @@ func newJob(pool *pgxpool.Pool) (*market.Job, *fakeUS, *fakeFX, *fakeTW) {
 	return &market.Job{Pool: pool, Store: &market.Store{Pool: pool}, US: us, FX: fx, TW: tw}, us, fx, tw
 }
 
-func TestRunUS_FetchesFromDayAfterLatest(t *testing.T) {
+func TestRunUS_RefetchesLast7DaysFromLatest(t *testing.T) {
 	pool := testdb.New(t)
 	addInstrument(t, pool, "US", "VT", "active")
 	j, us, fx, _ := newJob(pool)
@@ -88,8 +89,8 @@ func TestRunUS_FetchesFromDayAfterLatest(t *testing.T) {
 	testdb.Require(t, err == nil, "%v", err)
 	res, err := j.RunUS(context.Background(), "2026-11-18")
 	testdb.Require(t, err == nil && len(res.Failures) == 0, "err=%v res=%+v", err, res)
-	testdb.Require(t, us.calls["VT"] == [2]string{"2026-11-15", "2026-11-18"}, "calls=%v", us.calls)
-	testdb.Require(t, fx.from == "2026-11-17" && fx.to == "2026-11-18", "fx=%+v", fx)
+	testdb.Require(t, us.calls["VT"] == [2]string{"2026-11-07", "2026-11-18"}, "calls=%v", us.calls)
+	testdb.Require(t, fx.from == "2026-11-09" && fx.to == "2026-11-18", "fx=%+v", fx)
 	testdb.Require(t, res.Written == 2, "written=%d", res.Written)
 }
 
@@ -103,16 +104,19 @@ func TestRunUS_NoHistoryStarts30DaysBack(t *testing.T) {
 	testdb.Require(t, fx.from == "2026-10-19", "fx=%+v", fx)
 }
 
-func TestRunUS_SkipsWhenUpToDate(t *testing.T) {
+func TestRunUS_UpToDateStillRefetchesAndOverwritesLastDay(t *testing.T) {
 	pool := testdb.New(t)
 	addInstrument(t, pool, "US", "VT", "active")
 	j, us, _, _ := newJob(pool)
+	// 盤中存下的 11-18 價格 90，重跑後應被 fake 回傳的 100 覆蓋。
 	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-11-18", Close: d("90"), Source: "x"}})
 	testdb.Require(t, err == nil, "%v", err)
 	_, err = j.RunUS(context.Background(), "2026-11-18")
 	testdb.Require(t, err == nil, "%v", err)
-	_, called := us.calls["VT"]
-	testdb.Require(t, !called, "不應送出請求")
+	testdb.Require(t, us.calls["VT"] == [2]string{"2026-11-11", "2026-11-18"}, "calls=%v", us.calls)
+	var got string
+	err = pool.QueryRow(context.Background(), `SELECT close::text FROM market.prices WHERE symbol = 'VT' AND date = '2026-11-18'`).Scan(&got)
+	testdb.Require(t, err == nil && d(got).Equal(d("100")), "close=%s err=%v", got, err)
 }
 
 func TestRunUS_OneSymbolFailsOthersWritten(t *testing.T) {
@@ -132,15 +136,15 @@ func TestRunUS_OneSymbolFailsOthersWritten(t *testing.T) {
 	testdb.Require(t, !ok, "VT 不應寫入")
 }
 
-func TestRunUS_NoTokenAndParseCodes(t *testing.T) {
+func TestRunUS_HTTPAndParseCodes(t *testing.T) {
 	pool := testdb.New(t)
 	addInstrument(t, pool, "US", "VT", "active")
 	addInstrument(t, pool, "US", "BWX", "active")
 	j, us, _, _ := newJob(pool)
-	us.fail = map[string]error{"VT": market.ErrNoToken, "BWX": market.ErrParse}
+	us.fail = map[string]error{"VT": &market.HTTPError{Status: 429}, "BWX": market.ErrParse}
 	res, err := j.RunUS(context.Background(), "2026-11-18")
 	testdb.Require(t, err == nil, "%v", err)
-	want := []market.Failure{{Market: "US", Symbol: "BWX", Code: "parse"}, {Market: "US", Symbol: "VT", Code: "no_token"}}
+	want := []market.Failure{{Market: "US", Symbol: "BWX", Code: "parse"}, {Market: "US", Symbol: "VT", Code: "http_429"}}
 	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
 }
 
@@ -186,4 +190,34 @@ func TestRunTW_NoTradeIsNotMissing(t *testing.T) {
 	testdb.Require(t, res.Written == 1, "written=%d", res.Written)
 	want := []market.Failure{{Market: "TW", Symbol: "00679B", Code: "missing"}}
 	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
+}
+
+// 部分台股來源失敗（如櫃買中心逾時）時，仍寫入其他來源的價格，並記一筆 "*" 失敗；不再逐一記 missing。
+func TestRunTW_PartialSourceFailureWritesPricesAndRecordsFailure(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "TW", "006208", "active")
+	addInstrument(t, pool, "TW", "00679B", "active")
+	j, _, _, tw := newJob(pool)
+	tw.skip = map[string]bool{"00679B": true}
+	tw.err = &market.HTTPError{Status: 503}
+	res, err := j.RunTW(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	testdb.Require(t, res.Written == 1, "written=%d", res.Written)
+	want := []market.Failure{{Market: "TW", Symbol: "*", Code: "http_503"}}
+	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
+}
+
+func TestRunUS_StaleHistoryOlderThan30DaysStartsFromLatestMinus7(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "US", "VT", "active")
+	j, us, fx, _ := newJob(pool)
+	// 最新資料比 today-30 還舊（停機 45 天）：不可留下缺口。
+	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-10-04", Close: d("90"), Source: "x"}})
+	testdb.Require(t, err == nil, "%v", err)
+	_, err = j.Store.UpsertRates(context.Background(), []market.Rate{{Pair: "USDTWD", Date: "2026-10-04", Rate: d("31"), Source: "x"}})
+	testdb.Require(t, err == nil, "%v", err)
+	_, err = j.RunUS(context.Background(), "2026-11-18")
+	testdb.Require(t, err == nil, "%v", err)
+	testdb.Require(t, us.calls["VT"] == [2]string{"2026-09-27", "2026-11-18"}, "calls=%v", us.calls)
+	testdb.Require(t, fx.from == "2026-09-27", "fx=%+v", fx)
 }

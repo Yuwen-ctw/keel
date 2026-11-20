@@ -23,3 +23,7 @@ func Invalid(field, msg string) *Error {
 func Conflict(msg string) *Error { return &Error{Code: "conflict", Message: msg} }
 
 func Unauthorized() *Error { return &Error{Code: "unauthorized", Message: "未授權"} }
+
+func RateLimited() *Error {
+	return &Error{Code: "rate_limited", Message: "請求太頻繁，請稍後再試"}
+}

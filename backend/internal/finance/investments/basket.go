@@ -10,11 +10,11 @@ import (
 	"github.com/shopspring/decimal"
 
 	"keel/internal/finance/accounts"
-	"keel/internal/market"
+	"keel/internal/finance/prices"
 	"keel/internal/platform/apperr"
 )
 
-// Holding 是籃子內的一檔持股；從未有價格時 Price、MarketValue 為 nil、PriceDate 為空字串。
+// Holding 是籃子內的一檔持股；從未有價格時 Price、MarketValue 為 nil、PriceDate 與 PriceSource 為空字串。
 type Holding struct {
 	InstrumentID uuid.UUID        `json:"instrument_id"`
 	Symbol       string           `json:"symbol"`
@@ -22,7 +22,8 @@ type Holding struct {
 	AssetClass   string           `json:"asset_class"`
 	Quantity     decimal.Decimal  `json:"quantity"`
 	Price        *decimal.Decimal `json:"price"`
-	PriceDate    string           `json:"price_date"` // 實際價格日期，可能早於 as_of
+	PriceDate    string           `json:"price_date"`   // 實際價格日期，可能早於 as_of
+	PriceSource  string           `json:"price_source"` // manual 或自動來源
 	MarketValue  *decimal.Decimal `json:"market_value"`
 }
 
@@ -162,7 +163,7 @@ ORDER BY i.symbol, i.market`, b.AccountID, asOf)
 	}
 	for i := range hs {
 		h := &hs[i]
-		q, ok, err := market.PriceAsOf(ctx, tx, h.Market, h.Symbol, asOf)
+		q, ok, err := prices.PriceAsOf(ctx, tx, h.Market, h.Symbol, asOf)
 		if err != nil {
 			return err
 		}
@@ -171,7 +172,7 @@ ORDER BY i.symbol, i.market`, b.AccountID, asOf)
 			continue
 		}
 		mv := h.Quantity.Mul(q.Value)
-		h.Price, h.PriceDate, h.MarketValue = &q.Value, q.Date, &mv
+		h.Price, h.PriceDate, h.PriceSource, h.MarketValue = &q.Value, q.Date, q.Source, &mv
 	}
 	b.Holdings = hs
 	return nil

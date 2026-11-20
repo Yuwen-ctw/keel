@@ -25,8 +25,9 @@ type Rate struct {
 
 // Quote 為查詢結果；Date 為實際資料日期，可能早於查詢日期。
 type Quote struct {
-	Value decimal.Decimal `json:"value"`
-	Date  string          `json:"date"`
+	Value  decimal.Decimal `json:"value"`
+	Date   string          `json:"date"`
+	Source string          `json:"source"`
 }
 
 type Store struct{ Pool *pgxpool.Pool }
@@ -99,24 +100,25 @@ func (s *Store) LatestRateDate(ctx context.Context, pair string) (string, bool, 
 func asOf(ctx context.Context, q pgx.Tx, sql string, args ...any) (Quote, bool, error) {
 	var v decimal.Decimal
 	var d time.Time
-	err := q.QueryRow(ctx, sql, args...).Scan(&v, &d)
+	var src string
+	err := q.QueryRow(ctx, sql, args...).Scan(&v, &d, &src)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Quote{}, false, nil
 	}
 	if err != nil {
 		return Quote{}, false, err
 	}
-	return Quote{Value: v, Date: d.Format(dateFmt)}, true, nil
+	return Quote{Value: v, Date: d.Format(dateFmt), Source: src}, true, nil
 }
 
 // PriceAsOf 回傳 date 當天或之前最近一筆收盤價；從未有價格時 ok=false。
 func PriceAsOf(ctx context.Context, q pgx.Tx, market, symbol, date string) (Quote, bool, error) {
-	return asOf(ctx, q, `SELECT close, date FROM market.prices
+	return asOf(ctx, q, `SELECT close, date, source FROM market.prices
 WHERE market = $1 AND symbol = $2 AND date <= $3 ORDER BY date DESC LIMIT 1`, market, symbol, date)
 }
 
 // RateAsOf 回傳 date 當天或之前最近一筆匯率；從未有匯率時 ok=false。
 func RateAsOf(ctx context.Context, q pgx.Tx, pair, date string) (Quote, bool, error) {
-	return asOf(ctx, q, `SELECT rate, date FROM market.fx_rates
+	return asOf(ctx, q, `SELECT rate, date, source FROM market.fx_rates
 WHERE pair = $1 AND date <= $2 ORDER BY date DESC LIMIT 1`, pair, date)
 }

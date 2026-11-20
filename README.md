@@ -42,6 +42,8 @@ go run ./cmd/api
 - 啟動時以 `MIGRATE_DATABASE_URL`（`keel_owner`）執行 migration；未設定時會記錄一行訊息並略過 migration。
 - `APP_ENV` 必須是 `dev`（目前只有開發用的身分驗證）。
 - 預設埠為 `8080`，可用 `PORT` 變更。
+- API 的路徑都在 `/api` 前綴下（例如 `/api/v1/events`），只有 `/healthz` 維持在根路徑。
+- `KEEL_STATIC_DIR`：設定為前端建置輸出目錄（例如 `frontend/dist`）時，服務會一併提供靜態檔並以 `index.html` 作為前端路由的回退；未設定時只提供 API。所有回應都帶安全標頭。
 
 確認服務正常：
 
@@ -52,7 +54,7 @@ curl http://localhost:8080/healthz
 開發用身分驗證以 `Authorization: Bearer dev:<subject>` 指定使用者，例如：
 
 ```bash
-curl -H "Authorization: Bearer dev:alice" http://localhost:8080/v1/events
+curl -H "Authorization: Bearer dev:alice" http://localhost:8080/api/v1/events
 ```
 
 ### 3. 執行測試
@@ -77,14 +79,13 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -
 
 ### 5. 價格與匯率排程工作
 
-美股收盤價與 USD/TWD 匯率來自 [Tiingo](https://www.tiingo.com)：到 tiingo.com 註冊免費帳號，在帳號的 API 頁面取得 token，並以環境變數 `TIINGO_TOKEN` 提供（下方指令中的 `your_tiingo_token` 請換成你的 token）。沒有 token 時，美股與匯率會以 `no_token` 記為失敗並以 1 結束。台股收盤價來自證交所 OpenAPI，不需要 token。
+三個價格來源都不需要金鑰：美股收盤價與 USD/TWD 匯率來自 Yahoo Finance chart 端點，台股上市收盤價來自證交所 OpenAPI，上櫃（含債券 ETF）收盤價來自櫃買中心 OpenAPI。Yahoo Finance 為非官方端點，可能被限流（HTTP 429），失敗時會記為 `http_429` 並以 1 結束，稍後重跑即可。
 
 ```bash
 cd backend
 
 # 每天 07:00（Asia/Taipei）：先產生週期性草稿，再抓美股與 USD/TWD
 DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
-TIINGO_TOKEN=your_tiingo_token \
 go run ./cmd/job -task=daily
 
 # 平日 15:30（Asia/Taipei）：抓台股收盤價
@@ -92,11 +93,11 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
 go run ./cmd/job -task=market-tw
 ```
 
-只會抓有啟用標的的代號；每個代號從已存最新日期的隔天開始抓，沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗，或台股代號不在證交所回應中（例如上櫃的債券 ETF，記為 `missing`）時，工作會以 1 結束。
+只會抓有啟用標的的代號；每個代號從已存最新日期的隔天開始抓，沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗、台股代號不在證交所與櫃買中心任一回應中（記為 `missing`），或其中一個台股來源失敗（記為 `*`）時，工作會以 1 結束。
 
 ### 6. AI 對話（Gemini on Vertex AI）
 
-對話端點 `POST /v1/conversations/{id}/messages` 使用 Vertex AI 上的 Gemini。沒有設定 `GOOGLE_CLOUD_PROJECT` 時，API 仍會啟動並記錄一行警告，只有此端點回 `internal`「AI 服務未設定」，其他 API 照常。
+對話端點 `POST /api/v1/conversations/{id}/messages` 使用 Vertex AI 上的 Gemini。沒有設定 `GOOGLE_CLOUD_PROJECT` 時，API 仍會啟動並記錄一行警告，只有此端點回 `internal`「AI 服務未設定」，其他 API 照常。
 
 本機使用真模型的步驟：
 
@@ -146,12 +147,12 @@ go run ./cmd/job -task=market-tw
 先建立對話，再以 `curl -N` 送出訊息（Git Bash 請用 `--data-binary @-` 與 heredoc 傳送 UTF-8 本文）：
 
 ```bash
-CONV=$(curl -s -X POST -H "Authorization: Bearer dev:alice" http://localhost:8080/v1/conversations | sed -E 's/.*"id":"([^"]+)".*/\1/')
+CONV=$(curl -s -X POST -H "Authorization: Bearer dev:alice" http://localhost:8080/api/v1/conversations | sed -E 's/.*"id":"([^"]+)".*/\1/')
 
 curl -N -X POST \
   -H "Authorization: Bearer dev:alice" \
   -H "Content-Type: application/json" \
-  --data-binary @- "http://localhost:8080/v1/conversations/$CONV/messages" <<'JSON'
+  --data-binary @- "http://localhost:8080/api/v1/conversations/$CONV/messages" <<'JSON'
 {"text": "今天午餐 120 元"}
 JSON
 ```
@@ -176,7 +177,7 @@ GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```bash
 cd frontend
 pnpm install
-pnpm dev          # http://localhost:5173，/api 會代理到 http://localhost:8080（去掉 /api 前綴）
+pnpm dev          # http://localhost:5173，/api 會代理到 http://localhost:8080（原樣轉送，後端自行處理 /api 前綴）
 ```
 
 測試與建置：
@@ -204,14 +205,37 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 
 視覺規範集中在 `frontend/src/styles/tokens.css`。
 
+## 建置部署映像
+
+前後端是各自獨立的專案，只在根目錄的 `Dockerfile` 合併：前端 `dist/` 複製到映像內的 `/app/web`，由後端透過 `KEEL_STATIC_DIR` 提供（沒有使用 go:embed）。映像包含 `/app/api` 與 `/app/job`，預設啟動 API。前端不載入任何外部資源（字型使用系統字體堆疊）。
+
+```bash
+docker build -t keel:local .
+docker run --rm -p 8081:8080 -e APP_ENV=dev \
+  -e DATABASE_URL=postgres://keel_app:keel_app@host.docker.internal:5433/keel keel:local
+```
+
+> **警告**：映像目前以 `APP_ENV=dev` 執行（使用 DevVerifier，任何人都能冒充任何使用者）。在實作 Firebase 驗證之前，**不得公開部署**。
+
+驗證：
+
+```bash
+curl -sI localhost:8081/                                          # 200，帶 Content-Security-Policy
+curl localhost:8081/api/v1/ping -H "Authorization: Bearer dev:alice"  # 回 user_id
+curl localhost:8081/chat/x                                        # 前端路由，回 index.html
+```
+
+基底映像目前只標註版本；正式部署時請改用 digest 固定版本。
+
 ## API 慣例
 
 - **列表格式**：所有列表端點回傳物件 `{"items": [...]}`，沒有資料時 `items` 為 `[]`；有分頁的端點另帶 `"next": "<游標>"`，沒有下一頁時省略 `next`。報表端點本來就回傳物件，維持原狀。
-- **依 ID 查詢**：`GET /v1/{資源}/{id}` 回傳單筆；不存在或屬於其他使用者一律回 `not_found`。
+- **依 ID 查詢**：`GET /api/v1/{資源}/{id}` 回傳單筆；不存在或屬於其他使用者一律回 `not_found`。
 - **分頁**：
-  - `GET /v1/events?status=&kind=&limit=&before=`：依建立時間由新到舊；`before` 與 `next` 格式為 `<RFC 3339 時間>,<事件 id>`，把上一頁的 `next` 原樣帶入 `before` 即取得下一頁。`limit` 預設 50、上限 200。
-  - `GET /v1/conversations/{id}/messages?before=&limit=`：依 seq 由新到舊；`before` 為 seq，`next` 為該頁最舊一筆的 seq。
+  - `GET /api/v1/events?status=&kind=&limit=&before=`：依建立時間由新到舊；`before` 與 `next` 格式為 `<RFC 3339 時間>,<事件 id>`，把上一頁的 `next` 原樣帶入 `before` 即取得下一頁。`limit` 預設 50、上限 200。
+  - `GET /api/v1/conversations/{id}/messages?before=&limit=`：依 seq 由新到舊；`before` 為 seq，`next` 為該頁最舊一筆的 seq。
   - 整頁剛好取滿時 `next` 仍會出現，下一頁可能是空的（`items` 為 `[]` 且沒有 `next`）。
-- **草稿摘要**：`GET /v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_total": "250"}`，`expense_total` 為草稿中未作廢支出明細的有號合計（退款為負）；目前只支援 `status=draft`，其他值回 `invalid`。
-- **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`internal`，對應 HTTP 400、404、409、401、500。
+- **草稿摘要**：`GET /api/v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_total": "250"}`，`expense_total` 為草稿中未作廢支出明細的有號合計（退款為負）；目前只支援 `status=draft`，其他值回 `invalid`。
+- **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`rate_limited`、`internal`，對應 HTTP 400、404、409、401、429、500；`rate_limited` 會帶 `Retry-After` 標頭（秒）。
+- **速率限制**：服務內建限流（權杖桶，記憶體內、單一執行個體）：每個 IP 每分鐘 600 次；沒帶或驗證失敗的 token 每個 IP 每分鐘 30 次；每位使用者每分鐘 120 次；傳送訊息與上傳附件每位使用者每分鐘 10 次。超過時回 429 `rate_limited`。
 - **日期與金額都是字串**：日期為 `YYYY-MM-DD`，時間為 RFC 3339；金額與數量一律以十進位字串輸出（例如 `"250"`、`"1234.5"`），不使用 JSON 數字。

@@ -40,10 +40,10 @@ func main() {
 	mj := &market.Job{
 		Pool:  pool,
 		Store: &market.Store{Pool: pool},
-		TW:    market.TWSE{},
+		TW:    market.TWMulti{Sources: []market.TWSource{market.TWSE{}, market.TPEx{}}},
 	}
-	tiingo := market.Tiingo{Token: os.Getenv("TIINGO_TOKEN")}
-	mj.US, mj.FX = tiingo, tiingo
+	yahoo := market.Yahoo{}
+	mj.US, mj.FX = yahoo, yahoo
 
 	var code int
 	switch *task {

@@ -31,6 +31,12 @@ func main() {
 	if os.Getenv("APP_ENV") != "dev" {
 		log.Fatal("APP_ENV 不是 dev：尚未提供正式的身分驗證，拒絕使用 DevVerifier")
 	}
+	staticDir := os.Getenv("KEEL_STATIC_DIR")
+	if staticDir != "" {
+		if err := server.CheckStaticDir(staticDir); err != nil {
+			log.Fatal(err)
+		}
+	}
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -80,7 +86,7 @@ func main() {
 	defer cancelRoot()
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(pool, auth.DevVerifier{}, server.WithBlob(store), server.WithAgent(ag)),
+		Handler:           server.Site(server.New(pool, auth.DevVerifier{}, server.WithBlob(store), server.WithAgent(ag)), staticDir),
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return root },
 	}

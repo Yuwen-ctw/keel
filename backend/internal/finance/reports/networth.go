@@ -11,6 +11,7 @@ import (
 
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/investments"
+	"keel/internal/finance/prices"
 	"keel/internal/market"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -342,7 +343,7 @@ ORDER BY a.name, a.id`, asOf)
 		}
 		if !fxLooked {
 			fxLooked = true
-			q, ok, err := market.RateAsOf(ctx, tx, usdTWD, asOf)
+			q, ok, err := prices.RateAsOf(ctx, tx, usdTWD, asOf)
 			if err != nil {
 				return out, nil, err
 			}
