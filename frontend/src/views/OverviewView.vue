@@ -2,10 +2,10 @@
 import { computed, ref } from 'vue'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
-import { todayTaipei, formatDate } from '../lib/dates'
+import { todayTaipei, formatDate, addDays, monthsAgo } from '../lib/dates'
 import { formatMoney, formatPercent } from '../lib/money'
 import Card from '../components/Card.vue'
-import Sparkline from '../components/Sparkline.vue'
+import LineChart from '../components/LineChart.vue'
 
 interface AssetLine { account_id: string; name: string; as_of_date: string }
 interface NetWorth {
@@ -30,27 +30,56 @@ interface Summary {
 interface Budgets { budgets: { budget_id: string; name: string; balance: string; month_in: string; month_out: string }[]; excluded: { draft_count: number } }
 
 const today = todayTaipei()
-// 一年前：只動年份字串；2/29 退成 2/28，避免時區與溢位問題
-function yearAgo(d: string): string {
-  const y = Number(d.slice(0, 4)) - 1
-  const md = d.slice(5)
-  return `${y}-${md === '02-29' ? '02-28' : md}`
+// 走勢區間：day 約 30 點、week 約 13 點、month 其餘；後端每點約 40ms，所以不要選太密的組合
+type RangeKey = '1m' | '3m' | '1y' | '3y' | 'all'
+const ranges: { key: RangeKey; label: string }[] = [
+  { key: '1m', label: '近一月' },
+  { key: '3m', label: '近三月' },
+  { key: '1y', label: '近一年' },
+  { key: '3y', label: '近三年' },
+  { key: 'all', label: '全部' },
+]
+const rangeKey = ref<RangeKey>('1y')
+// 「全部」從 2000-01 起算（後端上限 600 個月）；最早快照之前的點是 incomplete 且為 0，會被過濾掉
+const ALL_FROM = '2000-01-01'
+function seriesQuery(k: RangeKey): { from: string; interval: 'day' | 'week' | 'month' } {
+  switch (k) {
+    case '1m': return { from: addDays(today, -29), interval: 'day' }
+    case '3m': return { from: monthsAgo(today, 3), interval: 'week' }
+    case '1y': return { from: monthsAgo(today, 12), interval: 'month' }
+    case '3y': return { from: monthsAgo(today, 36), interval: 'month' }
+    default: return { from: ALL_FROM, interval: 'month' }
+  }
 }
-const from = yearAgo(today)
 
 const netWorth = useResource(() => api<NetWorth>('GET', `/v1/reports/net-worth?as_of=${today}`))
-const series = useResource(() => api<Series>('GET', `/v1/reports/net-worth/series?from=${from}&to=${today}`))
+const series = useResource(async () => {
+  const key = rangeKey.value
+  const { from, interval } = seriesQuery(key)
+  const r = await api<Series>('GET', `/v1/reports/net-worth/series?from=${from}&to=${today}&interval=${interval}`)
+  // 「全部」沒有任何快照時，起點是一年前
+  if (key === 'all' && !r.snapshot_boundary) {
+    const start = monthsAgo(today, 12)
+    return { ...r, points: r.points.filter((p) => p.date >= start) }
+  }
+  return r
+})
+function pickRange(k: RangeKey) {
+  if (k === rangeKey.value) return
+  rangeKey.value = k
+  void series.reload()
+}
 const unallocated = useResource(() => api<Unallocated>('GET', `/v1/reports/unallocated?as_of=${today}`))
 const summary = useResource(() => api<Summary>('GET', `/v1/investments/summary?as_of=${today}`))
 const budgets = useResource(() => api<Budgets>('GET', `/v1/reports/budgets?as_of=${today}&month=${today.slice(0, 7)}`))
 
-const sparkPoints = computed(() =>
+const chartPoints = computed(() =>
   (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth })),
 )
 // 分界日必須落在（已過濾後的）走勢範圍內才標記
 const boundary = computed(() => {
   const b = series.data.value?.snapshot_boundary ?? ''
-  const pts = sparkPoints.value
+  const pts = chartPoints.value
   if (!b || pts.length < 2 || b < pts[0].date || b > pts[pts.length - 1].date) return ''
   return b
 })
@@ -107,10 +136,21 @@ const ratioText = computed(() => {
           <p v-if="nwMissing" class="warn">{{ nwMissing }}<span class="partial">不含缺漏項目</span></p>
         </template>
         <p v-else class="muted">載入中…</p>
+        <div class="ranges" role="group" aria-label="走勢區間">
+          <button
+            v-for="r in ranges"
+            :key="r.key"
+            type="button"
+            class="chip tap"
+            :aria-pressed="rangeKey === r.key"
+            @click="pickRange(r.key)"
+          >{{ r.label }}</button>
+        </div>
         <p v-if="series.error.value" class="err" role="alert" data-testid="series-error">
           走勢載入失敗 <button class="link tap" type="button" @click="series.reload()">重試</button>
         </p>
-        <Sparkline v-else :points="sparkPoints" :boundary="boundary" />
+        <p v-else-if="series.loading.value" class="muted" role="status" data-testid="series-loading">載入中…</p>
+        <LineChart v-else :points="chartPoints" :boundary="boundary" label="淨值走勢" />
         <p v-if="boundary" class="muted" data-testid="nw-boundary">
           {{ formatDate(boundary) }} 此前為 Excel 月底數字（虛線）
         </p>
@@ -241,5 +281,8 @@ const ratioText = computed(() => {
 .err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
 .muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
 small.muted { margin: 0; }
+.ranges { display: flex; gap: 6px; margin: 8px 0 4px; flex-wrap: wrap; }
+.chip { padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .partial { margin-left: 8px; font-size: 12px; color: var(--text-muted); }
 </style>

@@ -32,3 +32,20 @@ export function last12Months(today: string): { from: string; to: string } {
   }
   return { from: `${y}-${String(m).padStart(2, '0')}-01`, to: today }
 }
+
+// 日期加減天數（UTC 運算，避免時區位移）
+export function addDays(d: string, n: number): string {
+  const t = new Date(`${d}T00:00:00Z`)
+  t.setUTCDate(t.getUTCDate() + n)
+  return t.toISOString().slice(0, 10)
+}
+
+// n 個月前的同一天；該月沒有這天就退到月底（3/31 的一個月前是 2/28）
+export function monthsAgo(d: string, n: number): string {
+  const total = Number(d.slice(0, 4)) * 12 + Number(d.slice(5, 7)) - 1 - n
+  const y = Math.floor(total / 12)
+  const m = total % 12
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  const day = Math.min(Number(d.slice(8, 10)), last)
+  return `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}

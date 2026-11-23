@@ -248,4 +248,78 @@ describe('OverviewView', () => {
     expect(how).toContain('現金帳戶合計 10,000 − 信用卡未繳 1,200 − 預算餘額合計 0 = 未分配 8,800')
     expect(how).toContain('還沒被分到任何預算的錢')
   })
+  const seriesCalls = () => apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/reports/net-worth/series'))
+  const chip = (w: ReturnType<typeof mountView>, label: string) => w.findAll('button').find((b) => b.text() === label)!
+
+  it('走勢區間：預設近一年 month；切換帶對應 interval 與 from', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10)
+    expect(seriesCalls()).toHaveLength(1)
+    expect(seriesCalls()[0]).toMatch(/interval=month$/)
+    expect(chip(w, '近一年').attributes('aria-pressed')).toBe('true')
+
+    await chip(w, '近一月').trigger('click')
+    await flushPromises()
+    let q = new URLSearchParams(seriesCalls().at(-1)!.split('?')[1])
+    expect(q.get('interval')).toBe('day')
+    expect((Date.parse(q.get('to')!) - Date.parse(q.get('from')!)) / 86400e3).toBe(29)
+    expect(q.get('to')).toBe(today)
+
+    await chip(w, '近三月').trigger('click')
+    await flushPromises()
+    q = new URLSearchParams(seriesCalls().at(-1)!.split('?')[1])
+    expect(q.get('interval')).toBe('week')
+
+    await chip(w, '近三年').trigger('click')
+    await flushPromises()
+    q = new URLSearchParams(seriesCalls().at(-1)!.split('?')[1])
+    expect(q.get('interval')).toBe('month')
+    expect(Number(q.get('to')!.slice(0, 4)) - Number(q.get('from')!.slice(0, 4))).toBe(3)
+
+    await chip(w, '全部').trigger('click')
+    await flushPromises()
+    q = new URLSearchParams(seriesCalls().at(-1)!.split('?')[1])
+    expect(q.get('interval')).toBe('month')
+    expect(q.get('from')).toBe('2000-01-01')
+    expect(chip(w, '全部').attributes('aria-pressed')).toBe('true')
+  })
+
+  it('全部：沒有快照時只取一年內的點；有快照時略過開頭 incomplete 的 0', async () => {
+    const old = (d: string) => ({ date: d, net_worth: '0', incomplete: true, source: 'computed' })
+    setup({ series: { snapshot_boundary: '', points: [old('2010-01-01'), pt('2026-01-01', '1', 'computed'), pt('2026-11-19', '2', 'computed')] } })
+    let w = mountView()
+    await flushPromises()
+    await chip(w, '全部').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="x-start"]').text()).not.toContain('2010')
+
+    setup({ series: { snapshot_boundary: '2026-06-01', points: [old('2010-01-01'), pt('2025-12-31', '100', 'snapshot'), pt('2026-11-19', '200', 'computed')] } })
+    w = mountView()
+    await flushPromises()
+    await chip(w, '全部').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="x-start"]').text()).toBe('2025/12/31')
+  })
+
+  it('快速切換區間：舊回應晚到時被丟棄，載入中顯示狀態', async () => {
+    const pending: Record<string, (v: unknown) => void> = {}
+    apiMock.mockImplementation((_m: string, path: string) => {
+      if (path.startsWith('/v1/reports/net-worth/series'))
+        return new Promise((r) => { pending[path.match(/interval=([a-z]+)/)![1]] = r })
+      return new Promise(() => {})
+    })
+    const w = mountView()
+    await flushPromises()
+    await chip(w, '近一月').trigger('click')
+    await chip(w, '近三月').trigger('click')
+    expect(w.find('[data-testid="series-loading"]').exists()).toBe(true)
+    const body = (v: string) => ({ points: [pt('2026-01-01', v, 'computed'), pt('2026-11-19', v, 'computed')], snapshot_boundary: '', excluded: { draft_count: 0 } })
+    pending.week(body('222'))
+    await flushPromises()
+    pending.day(body('111'))
+    await flushPromises()
+    expect(w.get('[data-testid="y-max"]').text()).toBe('222')
+  })
 })

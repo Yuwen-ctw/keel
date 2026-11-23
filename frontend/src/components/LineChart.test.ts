@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import LineChart from './LineChart.vue'
+
+const pts = [
+  { date: '2026-01-01', value: '100000' },
+  { date: '2026-06-01', value: '1500000' },
+  { date: '2026-11-19', value: '192800' },
+]
+
+describe('LineChart', () => {
+  it('y 軸標最大與最小值、x 軸標起中迄日期', () => {
+    const w = mount(LineChart, { props: { points: pts } })
+    expect(w.get('[data-testid="y-max"]').text()).toBe('1,500,000')
+    expect(w.get('[data-testid="y-min"]').text()).toBe('100,000')
+    expect(w.get('[data-testid="x-start"]').text()).toBe('2026/01/01')
+    expect(w.get('[data-testid="x-mid"]').text()).toBe('2026/06/01')
+    expect(w.get('[data-testid="x-end"]').text()).toBe('2026/11/19')
+    const label = w.get('svg').attributes('aria-label')!
+    expect(label).toContain('100,000')
+    expect(label).toContain('192,800')
+  })
+
+  it('空資料或只有一點：顯示空狀態、不畫 svg', () => {
+    for (const points of [[], [pts[0]]]) {
+      const w = mount(LineChart, { props: { points } })
+      expect(w.find('svg').exists()).toBe(false)
+      expect(w.get('[data-testid="chart-empty"]').text()).toBe('沒有資料')
+    }
+  })
+
+  it('所有值相同：畫水平線不出現 NaN', () => {
+    const w = mount(LineChart, { props: { points: [{ date: 'a', value: '5' }, { date: 'b', value: '5' }] } })
+    expect(w.get('polyline').attributes('points')).not.toContain('NaN')
+  })
+
+  it('點擊顯示最近的點：日期與金額', async () => {
+    const w = mount(LineChart, { props: { points: pts } })
+    expect(w.find('[data-testid="chart-tip"]').exists()).toBe(false)
+    await w.get('svg').trigger('pointerdown', { clientX: 10000 })
+    const tip = w.get('[data-testid="chart-tip"]').text()
+    expect(tip).toContain('2026/11/19')
+    expect(tip).toContain('192,800')
+    await w.get('svg').trigger('pointerdown', { clientX: -10000 })
+    expect(w.get('[data-testid="chart-tip"]').text()).toContain('2026/01/01')
+  })
+
+  it('分界日在範圍內：畫垂直標記，分界日以前為虛線段', () => {
+    const w = mount(LineChart, { props: { points: pts, boundary: '2026-06-01' } })
+    expect(w.find('[data-testid="boundary-line"]').exists()).toBe(true)
+    expect(w.get('[data-testid="line-snapshot"]').attributes('points')!.trim().split(/\s+/)).toHaveLength(2)
+    expect(w.get('[data-testid="line-computed"]').attributes('points')!.trim().split(/\s+/)).toHaveLength(2)
+  })
+
+  it('分界日不在範圍內：沒有標記也沒有虛線段', () => {
+    const w = mount(LineChart, { props: { points: pts, boundary: '2025-01-01' } })
+    expect(w.find('[data-testid="boundary-line"]').exists()).toBe(false)
+    expect(w.find('[data-testid="line-snapshot"]').exists()).toBe(false)
+    expect(w.get('[data-testid="line-computed"]').attributes('points')!.trim().split(/\s+/)).toHaveLength(3)
+  })
+})
