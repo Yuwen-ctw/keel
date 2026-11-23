@@ -1,12 +1,481 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api } from '../lib/api'
+import { useCatalog } from '../lib/catalog'
+import { formatDate, todayTaipei } from '../lib/dates'
+import { formatMoney } from '../lib/money'
+import { showError } from '../lib/notice'
+import Button from '../components/Button.vue'
+import Card from '../components/Card.vue'
+import Sheet from '../components/Sheet.vue'
+
+interface Item {
+  line_id: string
+  event_id: string
+  date: string
+  amount: string
+  category_id: string
+  category_name: string
+  parent_name: string
+  item: string
+  merchant: string
+  note: string
+  source_type: string
+}
+interface Result {
+  items: Item[]
+  next: string
+  totals: { count: number; amount: string }
+}
+
+const PERIODS = [
+  { key: 'this', label: '本月' },
+  { key: 'last', label: '上月' },
+  { key: '3m', label: '近三個月' },
+  { key: 'year', label: '今年' },
+  { key: 'lastyear', label: '去年' },
+  { key: 'all', label: '全部' },
+  { key: 'custom', label: '自訂' },
+]
+const SOURCES: Record<string, string> = { chat: '對話', upload: '上傳', manual: '手動', import: '匯入', recurring: '週期性' }
+const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
+
+const pad = (n: number) => String(n).padStart(2, '0')
+const monthStart = (y: number, m: number) => `${y}-${pad(m)}-01`
+function monthEnd(y: number, m: number): string {
+  return `${y}-${pad(m)}-${pad(new Date(Date.UTC(y, m, 0)).getUTCDate())}`
+}
+// 往前 n 個月的 (年, 月)
+function shiftMonth(y: number, m: number, n: number): [number, number] {
+  const idx = y * 12 + (m - 1) - n
+  return [Math.floor(idx / 12), (idx % 12) + 1]
+}
+
+function rangeOf(period: string, custom: { from: string; to: string }): { from: string; to: string } {
+  const today = todayTaipei()
+  const y = Number(today.slice(0, 4))
+  const m = Number(today.slice(5, 7))
+  switch (period) {
+    case 'this':
+      return { from: monthStart(y, m), to: today }
+    case 'last': {
+      const [ly, lm] = shiftMonth(y, m, 1)
+      return { from: monthStart(ly, lm), to: monthEnd(ly, lm) }
+    }
+    case '3m': {
+      const [sy, sm] = shiftMonth(y, m, 2)
+      return { from: monthStart(sy, sm), to: today }
+    }
+    case 'year':
+      return { from: `${y}-01-01`, to: today }
+    case 'lastyear':
+      return { from: `${y - 1}-01-01`, to: `${y - 1}-12-31` }
+    case 'custom':
+      return custom
+    default:
+      return { from: '', to: '' }
+  }
+}
+
+const route = useRoute()
+const router = useRouter()
+const qs = (k: string) => (typeof route.query[k] === 'string' ? (route.query[k] as string) : '')
+
+const filters = reactive({
+  period: PERIODS.some((p) => p.key === qs('p')) ? qs('p') : 'this',
+  from: qs('from'),
+  to: qs('to'),
+  q: qs('q'),
+  cats: qs('c') ? qs('c').split(',') : ([] as string[]),
+})
+const search = ref(filters.q)
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+watch(search, (v) => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    filters.q = v.trim()
+  }, 300)
+})
+
+const customInvalid = computed(
+  () => filters.period === 'custom' && !!filters.from && !!filters.to && filters.from > filters.to,
+)
+
+// 分類（兩層）
+interface Group {
+  top: { id: string; name: string }
+  kids: { id: string; name: string }[]
+}
+const catalog = useCatalog()
+const catList = computed(() => (catalog.expense.data.value ?? []).filter((c) => c.status === 'active' && !c.merged_into))
+const groups = computed<Group[]>(() => {
+  const ids = new Set(catList.value.map((c) => c.id))
+  return catList.value
+    .filter((c) => !c.parent_id || !ids.has(c.parent_id))
+    .map((top) => ({ top, kids: catList.value.filter((c) => c.parent_id === top.id) }))
+})
+const showCats = ref(false)
+const groupIds = (g: Group) => [g.top.id, ...g.kids.map((k) => k.id)]
+const groupChecked = (g: Group) => groupIds(g).every((id) => filters.cats.includes(id))
+function toggleGroup(g: Group) {
+  const ids = groupIds(g)
+  filters.cats = groupChecked(g)
+    ? filters.cats.filter((id) => !ids.includes(id))
+    : [...filters.cats, ...ids.filter((id) => !filters.cats.includes(id))]
+}
+function toggleCat(id: string) {
+  filters.cats = filters.cats.includes(id) ? filters.cats.filter((x) => x !== id) : [...filters.cats, id]
+}
+
+// 查詢
+const items = ref<Item[]>([])
+const next = ref('')
+const totals = ref<{ count: number; amount: string } | null>(null)
+const loading = ref(false)
+const loaded = ref(false)
+let seq = 0
+
+function params(more: boolean): string {
+  const r = rangeOf(filters.period, { from: filters.from, to: filters.to })
+  const p = new URLSearchParams()
+  if (r.from) p.set('from', r.from)
+  if (r.to) p.set('to', r.to)
+  if (filters.cats.length) p.set('category_ids', filters.cats.join(','))
+  if (filters.q) p.set('q', filters.q)
+  p.set('limit', '50')
+  if (more && next.value) p.set('before', next.value)
+  return p.toString()
+}
+
+async function load(more = false): Promise<void> {
+  if (more && (loading.value || !next.value)) return
+  if (customInvalid.value) return
+  const mine = ++seq
+  loading.value = true
+  try {
+    const res = await api<Result>('GET', `/v1/expenses?${params(more)}`)
+    if (mine !== seq) return
+    items.value = more
+      ? [...items.value, ...res.items.filter((x) => !items.value.some((y) => y.line_id === x.line_id))]
+      : res.items
+    next.value = res.next ?? ''
+    totals.value = res.totals
+    loaded.value = true
+  } catch (e) {
+    if (mine === seq) showError(e)
+  } finally {
+    if (mine === seq) loading.value = false
+  }
+}
+
+function syncQuery() {
+  const query: Record<string, string> = {}
+  if (filters.period !== 'this') query.p = filters.period
+  if (filters.period === 'custom') {
+    if (filters.from) query.from = filters.from
+    if (filters.to) query.to = filters.to
+  }
+  if (filters.q) query.q = filters.q
+  if (filters.cats.length) query.c = filters.cats.join(',')
+  void router.replace({ query })
+}
+
+watch(
+  () => [filters.period, filters.from, filters.to, filters.q, filters.cats.join(',')],
+  () => {
+    syncQuery()
+    void load()
+  },
+)
+void load()
+
+// 小計只加總已載入的列，以 4 位小數定點的 BigInt 運算，不用浮點數
+function addMoney(a: bigint, s: string): bigint {
+  const m = /^(-?)(\d*)(?:\.(\d*))?$/.exec(s.trim())
+  if (!m) return a
+  const v = BigInt((m[2] || '0') + (m[3] ?? '').padEnd(4, '0').slice(0, 4))
+  return m[1] ? a - v : a + v
+}
+function fromScaled(v: bigint): string {
+  const neg = v < 0n
+  const abs = (neg ? -v : v).toString().padStart(5, '0')
+  return `${neg ? '-' : ''}${abs.slice(0, -4)}.${abs.slice(-4)}`
+}
+function weekday(date: string): string {
+  return WEEKDAYS[new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay()]
+}
+const days = computed(() => {
+  const out: { date: string; rows: Item[]; sum: bigint }[] = []
+  for (const it of items.value) {
+    let g = out[out.length - 1]
+    if (!g || g.date !== it.date) {
+      g = { date: it.date, rows: [], sum: 0n }
+      out.push(g)
+    }
+    g.rows.push(it)
+    g.sum = addMoney(g.sum, it.amount)
+  }
+  return out.map((g) => ({ date: g.date, rows: g.rows, subtotal: fromScaled(g.sum) }))
+})
+
+const title = (it: Item) => it.item || it.merchant || '支出'
+const catLabel = (it: Item) => (it.parent_name ? `${it.parent_name}／${it.category_name}` : it.category_name)
+
+// 明細
+const selected = ref<Item | null>(null)
+const showDetail = computed({
+  get: () => selected.value !== null,
+  set: (v: boolean) => {
+    if (!v) selected.value = null
+  },
+})
+
+// 捲到底自動載入更多
+const sentinel = ref<HTMLElement | null>(null)
+let observer: IntersectionObserver | undefined
+onMounted(() => {
+  if (typeof IntersectionObserver === 'undefined' || !sentinel.value) return
+  observer = new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting)) void load(true)
+  })
+  observer.observe(sentinel.value)
+})
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer)
+  observer?.disconnect()
+})
+</script>
+
 <template>
-  <div class="records">
-    <p>紀錄功能即將推出。</p>
-  </div>
+  <section class="page">
+    <h1 class="h1">紀錄</h1>
+
+    <div class="filters">
+      <div class="chips" role="group" aria-label="期間">
+        <button
+          v-for="p in PERIODS"
+          :key="p.key"
+          type="button"
+          class="chip"
+          :class="{ on: filters.period === p.key }"
+          :aria-pressed="filters.period === p.key"
+          @click="filters.period = p.key"
+        >
+          {{ p.label }}
+        </button>
+      </div>
+      <div v-if="filters.period === 'custom'" class="custom">
+        <input v-model="filters.from" type="date" aria-label="起始日期" />
+        <span>～</span>
+        <input v-model="filters.to" type="date" aria-label="結束日期" />
+      </div>
+      <p v-if="customInvalid" class="err" role="alert">起始日期不能晚於結束日期</p>
+      <div class="row">
+        <input v-model="search" type="search" class="search" placeholder="搜尋品項、店家、備註" aria-label="搜尋" />
+        <button type="button" class="chip" :class="{ on: filters.cats.length > 0 }" :aria-expanded="showCats" @click="showCats = !showCats">
+          分類{{ filters.cats.length ? `（${filters.cats.length}）` : '' }}
+        </button>
+      </div>
+      <div v-if="showCats" class="cats" data-testid="cat-panel">
+        <div v-for="g in groups" :key="g.top.id" class="grp">
+          <label class="cat top">
+            <input type="checkbox" :checked="groupChecked(g)" @change="toggleGroup(g)" />
+            {{ g.top.name }}
+          </label>
+          <label v-for="k in g.kids" :key="k.id" class="cat kid">
+            <input type="checkbox" :checked="filters.cats.includes(k.id)" @change="toggleCat(k.id)" />
+            {{ k.name }}
+          </label>
+        </div>
+        <button v-if="filters.cats.length" type="button" class="clear" @click="filters.cats = []">清除分類</button>
+      </div>
+    </div>
+
+    <p v-if="totals" class="summary" data-testid="summary">共 {{ totals.count }} 筆 · 合計 {{ formatMoney(totals.amount) }}</p>
+
+    <p v-if="loaded && items.length === 0" class="empty">這段期間沒有消費紀錄</p>
+
+    <Card v-for="d in days" :key="d.date" class="day">
+      <div class="dhead" data-testid="day-head">
+        <span>{{ formatDate(d.date) }}（{{ weekday(d.date) }}）</span>
+        <span class="num">{{ formatMoney(d.subtotal) }}</span>
+      </div>
+      <button v-for="it in d.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
+        <span class="main">
+          <span class="name">{{ title(it) }}</span>
+          <span class="sub">{{ catLabel(it) }}</span>
+        </span>
+        <span class="num">{{ formatMoney(it.amount) }}</span>
+      </button>
+    </Card>
+
+    <div ref="sentinel" class="sentinel" />
+    <div v-if="next" class="more">
+      <Button variant="secondary" :disabled="loading" @click="load(true)">載入更多</Button>
+    </div>
+
+    <Sheet v-model="showDetail" title="消費明細">
+      <dl v-if="selected" class="detail">
+        <dt>日期</dt>
+        <dd>{{ selected.date }}</dd>
+        <dt>金額</dt>
+        <dd>{{ formatMoney(selected.amount) }}</dd>
+        <dt>分類</dt>
+        <dd>{{ catLabel(selected) }}</dd>
+        <dt>品項</dt>
+        <dd>{{ selected.item || '—' }}</dd>
+        <dt>店家</dt>
+        <dd>{{ selected.merchant || '—' }}</dd>
+        <dt>備註</dt>
+        <dd>{{ selected.note || '—' }}</dd>
+        <dt>來源</dt>
+        <dd>{{ SOURCES[selected.source_type] ?? selected.source_type }}</dd>
+      </dl>
+    </Sheet>
+  </section>
 </template>
 
 <style scoped>
-.records {
-  padding: 16px;
+.page {
+  padding: 20px var(--gutter);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.h1 {
+  font-size: 22px;
+  font-weight: 700;
+}
+.filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+}
+.chip {
+  flex: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+}
+.chip.on {
+  border-color: currentColor;
+  font-weight: 700;
+}
+.row,
+.custom {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.search {
+  flex: 1;
+  min-height: 36px;
+  min-width: 0;
+}
+.cats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40dvh;
+  overflow-y: auto;
+  padding: 8px 0;
+}
+.cat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+.cat.top {
+  font-weight: 700;
+}
+.cat.kid {
+  padding-left: 24px;
+}
+.clear {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
   color: var(--text-muted);
+  text-decoration: underline;
+}
+.err {
+  color: var(--danger);
+  font-size: 13px;
+}
+.summary {
+  color: var(--text-muted);
+  font-size: 14px;
+}
+.empty {
+  color: var(--text-muted);
+  text-align: center;
+  padding: 24px 0;
+}
+.dhead {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--text-muted);
+  padding-bottom: 6px;
+}
+.rec {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: var(--tap);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  padding: 4px 0;
+}
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.more {
+  display: flex;
+  justify-content: center;
+}
+.sentinel {
+  height: 1px;
+}
+.detail {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 16px;
+}
+.detail dt {
+  color: var(--text-muted);
+}
+.detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 </style>
