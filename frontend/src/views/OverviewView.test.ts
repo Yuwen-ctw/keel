@@ -76,7 +76,7 @@ function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj
         as_of: '2026-11-19', cash_twd: '10000', credit_card_twd: '1200', budget_total: '0', amount: '8800',
         accounts: [
           { account_id: 'a', name: '活存', type: 'cash', currency: 'TWD', amount: '10000', amount_twd: '10000', as_of_date: '2026-11-01' },
-          { account_id: 'c', name: '信用卡', type: 'credit_card', currency: 'TWD', amount: '-1200', amount_twd: '-1200', as_of_date: '2026-11-12' },
+          { account_id: 'c', name: '信用卡', type: 'credit_card', currency: 'TWD', amount: '1200', amount_twd: '1200', as_of_date: '2026-11-12' },
         ],
         incomplete: false,
         excluded: { draft_count: 0 },
@@ -231,6 +231,7 @@ describe('OverviewView', () => {
     expect(t).toContain('剩 27,365')
     expect(t).toContain('本月 撥入 5,000 · 花費 3,200')
     expect(t).toContain('超支 1,200')
+    expect(t).not.toContain('−1,200')
     await router.push('/overview')
     await w.findAll('a').find((a) => a.text().includes('生活伙食'))!.trigger('click')
     await flushPromises()

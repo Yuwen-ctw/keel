@@ -36,6 +36,7 @@ type BudgetEntryItem struct {
 	Amount       decimal.Decimal     `json:"amount"`
 	BalanceAfter decimal.Decimal     `json:"balance_after"`
 	Note         string              `json:"note"`
+	SourceType   string              `json:"source_type"`
 	Expense      *BudgetEntryExpense `json:"expense"`
 }
 
@@ -88,8 +89,9 @@ WHERE finance.resolve_category(budget_id) = $1 AND $2::date IS NOT NULL AND occu
 		}
 		rows, err := tx.Query(ctx, `
 SELECT be.id, be.event_id, to_char(be.occurred_on, 'YYYY-MM-DD'), be.kind, be.amount, be.note,
-       x.id IS NOT NULL, coalesce(x.item, ''), coalesce(x.merchant, ''), coalesce(ec.name, '')
+       x.id IS NOT NULL, coalesce(x.item, ''), coalesce(x.merchant, ''), coalesce(ec.name, ''), coalesce(ev.source_type, '')
 FROM finance.posted_budget_entries be
+JOIN core.events ev ON ev.id = be.event_id
 LEFT JOIN finance.expense_lines x ON x.id = be.expense_line_id
 LEFT JOIN finance.categories ec ON ec.id = finance.resolve_category(x.category_id)
 WHERE finance.resolve_category(be.budget_id) = $1
@@ -105,7 +107,7 @@ ORDER BY be.occurred_on, be.id`, out.Budget.ID, nullDate(from), nullDate(to))
 			var hasExp bool
 			var exp BudgetEntryExpense
 			if err := rows.Scan(&it.EntryID, &it.EventID, &it.Date, &it.Kind, &it.Amount, &it.Note,
-				&hasExp, &exp.Item, &exp.Merchant, &exp.CategoryName); err != nil {
+				&hasExp, &exp.Item, &exp.Merchant, &exp.CategoryName, &it.SourceType); err != nil {
 				return err
 			}
 			running = running.Add(it.Amount)

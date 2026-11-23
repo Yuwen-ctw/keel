@@ -9,10 +9,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jackc/pgx/v5"
+
 	"keel/internal/auth"
+	"keel/internal/core/events"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
@@ -149,4 +153,28 @@ func TestBudgetEntries_NotFoundAndRLS(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`), "bad month = %d %s", rec.Code, rec.Body)
 	raw, err := json.Marshal(f.budgetRow("2026-11-30", "2026-11", "投資儲蓄"))
 	testdb.Require(t, err == nil && strings.Contains(string(raw), `"month_in":"0"`) && strings.Contains(string(raw), `"month_out":"0"`), "json %s", raw)
+}
+
+func TestBudgetEntries_SourceType(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindBudget, "生活", nil)
+	inc := f.category(categories.KindIncome, "薪資"+uuid.NewString()[:8], nil)
+	draft, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{
+		Kind: "salary", OccurredOn: "2026-10-01",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"incomes":[{"amount":"1000","category_id":"` + inc.String() + `"}],"budget_entries":[` + entry(b, "1000", "allocation") + `]}`)},
+	})
+	testdb.Require(t, err == nil, "draft: %v", err)
+	err = db.WithUserTx(f.ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE core.events SET source_type = 'import' WHERE id = $1`, draft.ID)
+		return err
+	})
+	testdb.Require(t, err == nil, "set source: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, draft.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	f.confirmLines("general", "2026-10-02", `{"budget_entries":[`+entry(b, "-50", "withdrawal")+`]}`)
+
+	res, err := f.rep.BudgetEntries(f.ctx, f.uid, b, "", "")
+	testdb.Require(t, err == nil && len(res.Items) == 2, "entries: %v %+v", err, res)
+	testdb.Require(t, res.Items[1].Kind == "allocation" && res.Items[1].SourceType == "import", "opening %+v", res.Items[1])
+	testdb.Require(t, res.Items[0].SourceType != "import", "other %+v", res.Items[0])
 }

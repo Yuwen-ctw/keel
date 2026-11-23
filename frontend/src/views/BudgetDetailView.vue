@@ -15,6 +15,7 @@ interface Entry {
   amount: string
   balance_after: string
   note: string
+  source_type: string
   expense: { item: string; merchant: string; category_name: string } | null
 }
 interface Result {
@@ -54,6 +55,7 @@ function describe(e: Entry): string {
     return [e.expense.item || e.expense.merchant, e.expense.category_name].filter(Boolean).join('・')
   }
   if (e.note) return e.note
+  if (e.kind === 'allocation' && e.source_type === 'import') return '期初（Excel 匯入）'
   return e.kind === 'move' ? '移轉' : e.kind === 'allocation' ? '撥入' : '扣款'
 }
 </script>
@@ -64,7 +66,7 @@ function describe(e: Entry): string {
       <RouterLink to="/overview" class="back tap" aria-label="回總覽">‹</RouterLink>
       <h1 class="title" data-testid="bd-name">{{ res.data.value?.budget.name ?? '預算' }}</h1>
       <span v-if="res.data.value" class="bal" :class="{ over: res.data.value.budget.balance.startsWith('-') }" data-testid="bd-balance">
-        {{ formatMoney(res.data.value.budget.balance) }}
+        {{ res.data.value.budget.balance.startsWith('-') ? '超支 ' + formatMoney(res.data.value.budget.balance.slice(1)) : formatMoney(res.data.value.budget.balance) }}
       </span>
     </header>
 

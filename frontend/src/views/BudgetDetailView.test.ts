@@ -3,13 +3,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 const apiMock = vi.fn()
+const clock = vi.hoisted(() => ({ today: '2026-11-19' }))
 vi.mock('../lib/api', async (orig) => ({
   ...(await orig<typeof import('../lib/api')>()),
   api: (...a: unknown[]) => apiMock(...a),
 }))
 vi.mock('../lib/dates', async (orig) => ({
   ...(await orig<typeof import('../lib/dates')>()),
-  todayTaipei: () => '2026-11-19',
+  todayTaipei: () => clock.today,
 }))
 
 import BudgetDetailView from './BudgetDetailView.vue'
@@ -18,9 +19,9 @@ const result = {
   budget: { id: 'b1', name: '生活伙食', balance: '27365' },
   opening: '30000',
   items: [
-    { entry_id: 'e2', event_id: 'v2', date: '2026-11-18', kind: 'withdrawal', amount: '-120', balance_after: '27365', note: '',
+    { entry_id: 'e2', event_id: 'v2', date: '2026-11-18', kind: 'withdrawal', amount: '-120', balance_after: '27365', note: '', source_type: '',
       expense: { item: '午餐', merchant: '麵店', category_name: '餐飲' } },
-    { entry_id: 'e1', event_id: 'v1', date: '2026-11-01', kind: 'allocation', amount: '5000', balance_after: '27485', note: '十一月撥款', expense: null },
+    { entry_id: 'e1', event_id: 'v1', date: '2026-11-01', kind: 'allocation', amount: '5000', balance_after: '27485', note: '十一月撥款', source_type: '', expense: null },
   ],
 }
 
@@ -41,6 +42,7 @@ async function mountView() {
 
 describe('BudgetDetailView', () => {
   beforeEach(() => {
+    clock.today = '2026-11-19'
     apiMock.mockReset()
     apiMock.mockResolvedValue(result)
   })
@@ -67,5 +69,30 @@ describe('BudgetDetailView', () => {
     await w.get('[data-testid="bd-all"]').trigger('click')
     await flushPromises()
     expect(apiMock).toHaveBeenLastCalledWith('GET', '/v1/budgets/b1/entries')
+  })
+  it('期初（import 且無備註的撥入）顯示「期初（Excel 匯入）」', async () => {
+    apiMock.mockResolvedValue({
+      ...result,
+      items: [{ entry_id: 'e0', event_id: 'v0', date: '2026-10-01', kind: 'allocation', amount: '1000', balance_after: '1000', note: '', source_type: 'import', expense: null }],
+    })
+    const w = await mountView()
+    expect(w.text()).toContain('期初（Excel 匯入）')
+  })
+
+  it('餘額為負：標題顯示「超支 1,200」，不出現「−1,200」', async () => {
+    apiMock.mockResolvedValue({ ...result, budget: { ...result.budget, balance: '-1200' }, items: [] })
+    const w = await mountView()
+    const t = w.get('[data-testid="bd-balance"]').text()
+    expect(t).toBe('超支 1,200')
+    expect(w.text()).not.toContain('−1,200')
+  })
+
+  it('跨年：一月的「上個月」是前一年十二月，to 為 31', async () => {
+    clock.today = '2026-01-15'
+    apiMock.mockResolvedValue(result)
+    const w = await mountView()
+    await w.get('button[aria-label="上個月"]').trigger('click')
+    await flushPromises()
+    expect(apiMock).toHaveBeenLastCalledWith('GET', '/v1/budgets/b1/entries?from=2025-12-01&to=2025-12-31')
   })
 })
