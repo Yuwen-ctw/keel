@@ -76,7 +76,11 @@ ORDER BY a.name, a.id, i.symbol, i.market, i.id, t.occurred_on, t.confirmed_at, 
 			if qty.IsPositive() {
 				cur.Cost = cur.Cost.Add(qty.Mul(price)).Add(fee).Add(tax)
 			} else if cur.Quantity.IsPositive() {
-				cur.Cost = cur.Cost.Sub(cur.Cost.Mul(qty.Abs()).DivRound(cur.Quantity, 10))
+				// 賣出超過持有股數時，最多沖銷全部成本。
+				sold := decimal.Min(qty.Abs(), cur.Quantity)
+				cur.Cost = cur.Cost.Sub(cur.Cost.Mul(sold).DivRound(cur.Quantity, 10))
+			} else {
+				cur.Cost = decimal.Zero
 			}
 			cur.Quantity = cur.Quantity.Add(qty)
 			if cur.Quantity.IsZero() {

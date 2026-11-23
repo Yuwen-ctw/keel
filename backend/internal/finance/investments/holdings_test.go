@@ -9,10 +9,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"keel/internal/auth"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/investments"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
@@ -141,4 +143,42 @@ func TestHoldings_Handler(t *testing.T) {
 	testdb.Require(t, get("/v1/investments/trades").Code == http.StatusBadRequest, "no instrument_id")
 	rec = get("/v1/investments/trades?instrument_id=" + uuid.NewString())
 	testdb.Require(t, rec.Code == 200 && json.Unmarshal(rec.Body.Bytes(), &body) == nil && body["items"] != nil, "trades %d %s", rec.Code, rec.Body)
+}
+
+func TestHoldings_OversellCapsCost(t *testing.T) {
+	f := newSfx(t)
+	broker := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	etf := f.inst("00679B", "TW", "bond")
+	f.confirmed("2026-01-10", tradeJSON(broker, etf, "10", "100", "0"))
+	f.confirmed("2026-01-20", tradeJSON(broker, etf, "10", "100", "0"))
+	f.confirmed("2026-02-10", tradeJSON(broker, etf, "-20", "110", "0"))
+	f.confirmed("2026-03-10", tradeJSON(broker, etf, "25", "120", "0"))
+	// 作廢較早的一筆買進（例如校正），使賣出超過持有股數。
+	err := db.WithUserTx(context.Background(), f.inv.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE finance.investment_trades SET voided_at = now() WHERE quantity = 10 AND price = 100 AND event_id IN (SELECT id FROM core.events WHERE occurred_on = '2026-01-20')`)
+		return err
+	})
+	testdb.Require(t, err == nil, "void: %v", err)
+	r := f.holdings("2026-03-31")
+	testdb.Require(t, len(r.Items) == 1, "items %+v", r.Items)
+	eq(t, "Quantity", r.Items[0].Quantity, "15")
+	eq(t, "Cost", r.Items[0].Cost, "3000")
+	eqp(t, "AvgCost", r.Items[0].AvgCost, "200")
+	// 超賣後股數為負：成本為 0，avg_cost 為 null。
+	r = f.holdings("2026-02-28")
+	testdb.Require(t, len(r.Items) == 1 && r.Items[0].AvgCost == nil, "oversold %+v", r.Items)
+	eq(t, "Cost oversold", r.Items[0].Cost, "0")
+}
+
+func TestHoldings_SameDayOrderStable(t *testing.T) {
+	f := newSfx(t)
+	broker := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	etf := f.inst("006208", "TW", "equity")
+	f.confirmed("2026-01-10", tradeJSON(broker, etf, "10", "100", "0"))
+	f.confirmed("2026-01-10", tradeJSON(broker, etf, "10", "200", "0"))
+	f.confirmed("2026-01-10", tradeJSON(broker, etf, "-10", "150", "0"))
+	r := f.holdings("2026-01-31")
+	testdb.Require(t, len(r.Items) == 1, "items %+v", r.Items)
+	eq(t, "Quantity", r.Items[0].Quantity, "10")
+	eq(t, "Cost", r.Items[0].Cost, "1500") // (1000+2000) * 10/20
 }
