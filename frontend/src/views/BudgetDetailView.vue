@@ -121,9 +121,9 @@ function describe(e: Entry): string {
 .month { font-size: 15px; font-weight: 600; min-width: 80px; text-align: center; font-variant-numeric: tabular-nums; }
 .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
 .list { list-style: none; margin: 0; padding: 0; }
-.item { display: grid; grid-template-columns: 44px 1fr auto auto; gap: 8px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.item { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .item:last-child { border-bottom: 0; }
-.date { color: var(--text-muted); font-size: 12px; }
+.date { color: var(--text-muted); font-size: 12px; min-width: 44px; white-space: nowrap; }
 .amt, .after { font-variant-numeric: tabular-nums; text-align: right; }
 .after { min-width: 64px; color: var(--text-muted); font-size: 12px; }
 .neg { color: var(--danger); }
