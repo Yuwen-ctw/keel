@@ -19,9 +19,8 @@ interface Series {
   excluded: { draft_count: number }
 }
 interface Unallocated { cash_twd: string; credit_card_twd: string; budget_total: string; amount: string; accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number } }
-interface Holding { instrument_id: string; symbol: string; quantity: string; price: string | null; price_date: string; market_value: string | null }
 interface Basket {
-  account_id: string; name: string; currency: string; holdings: Holding[]
+  account_id: string; name: string; currency: string
   total_value: string | null; return_rate: string | null; xirr: string | null
 }
 interface Summary {
@@ -77,10 +76,8 @@ const nwDrafts = computed(
 
 const isOver = (s: string) => s.startsWith('-')
 
-const showDetail = ref(false)
 const showHow = ref(false)
 const money = (s: string | null) => (s === null ? '—' : formatMoney(s))
-const cur = (c: string) => (c === 'USD' ? 'USD' : 'TWD')
 const ratioText = computed(() => {
   const s = summary.data.value
   if (!s || s.equity_ratio === null || s.bond_ratio === null) return '—'
@@ -157,7 +154,7 @@ const ratioText = computed(() => {
       <Card>
         <div class="row">
           <h2 class="h2">投資</h2>
-          <button class="link tap" type="button" :aria-expanded="showDetail" @click="showDetail = !showDetail">明細</button>
+          <RouterLink to="/investments" class="link tap" data-testid="inv-detail">查看明細</RouterLink>
         </div>
         <p v-if="summary.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="summary.reload()">重試</button>
@@ -182,23 +179,6 @@ const ratioText = computed(() => {
             另有 {{ summary.data.value.excluded.draft_count }} 筆草稿未計入
           </p>
 
-          <div v-if="showDetail" class="detail">
-            <div v-for="b in summary.data.value.baskets" :key="b.account_id" class="basket">
-              <div class="row">
-                <strong>{{ b.name }}</strong>
-                <span class="num">{{ b.total_value === null ? '缺價格' : formatMoney(b.total_value, { currency: cur(b.currency) }) }}</span>
-              </div>
-              <ul class="holdings">
-                <li v-for="h in b.holdings" :key="h.instrument_id" class="row">
-                  <span>{{ h.symbol }} × {{ h.quantity }}</span>
-                  <span class="num">
-                    {{ h.market_value === null ? '缺價格' : formatMoney(h.market_value, { currency: cur(b.currency) }) }}
-                    <small v-if="h.price_date" class="muted">（價格日 {{ formatDate(h.price_date) }}）</small>
-                  </span>
-                </li>
-              </ul>
-            </div>
-          </div>
         </template>
         <p v-else class="muted">載入中…</p>
       </Card>
@@ -241,7 +221,7 @@ const ratioText = computed(() => {
 .updates { list-style: none; margin: 0; padding: 0; font-size: 12px; color: var(--text-muted); text-align: right; line-height: 1.5; }
 .h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
 .row .h2 { margin: 0; }
-.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
+.link { display: inline-flex; align-items: center; text-decoration: none; background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 8px; }
 .metric { display: flex; flex-direction: column; gap: 2px; }
@@ -251,8 +231,6 @@ const ratioText = computed(() => {
 .rates th, .rates td { text-align: right; padding: 4px 0; font-weight: 400; }
 .rates th:first-child { text-align: left; }
 .rates thead th { font-size: 12px; color: var(--text-muted); }
-.detail { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 10px; }
-.holdings { list-style: none; margin: 4px 0 0; padding: 0 0 0 8px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 .num { font-variant-numeric: tabular-nums; }
 .budget { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: 14px; color: inherit; text-decoration: none; }
 .sub { font-size: 12px; color: var(--text-muted); }

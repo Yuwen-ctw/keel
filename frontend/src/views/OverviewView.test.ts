@@ -138,8 +138,7 @@ describe('OverviewView', () => {
     expect(w.get('[data-testid="un-amount"]').text()).toBe('700')
     expect(t).toContain('不含缺漏項目')
     expect(t).toContain('—')
-    await w.findAll('button').find((b) => b.text().includes('明細'))!.trigger('click')
-    expect(w.text()).toContain('缺價格')
+    expect(w.get('[data-testid="inv-detail"]').attributes('href')).toBe('/investments')
   })
 
   it('draft_count > 0 顯示草稿未計入', async () => {

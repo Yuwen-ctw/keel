@@ -1,0 +1,127 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+const apiMock = vi.fn()
+const clock = vi.hoisted(() => ({ today: '2026-11-19' }))
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+vi.mock('../lib/dates', async (orig) => ({
+  ...(await orig<typeof import('../lib/dates')>()),
+  todayTaipei: () => clock.today,
+}))
+
+import InvestmentsView from './InvestmentsView.vue'
+
+const base = {
+  account_id: 'a1', account_name: '美股籃', instrument_id: 'i1', symbol: 'VT', name: 'Vanguard Total World',
+  market: 'US', currency: 'USD', quantity: '10.12345', avg_cost: '100.5', cost: '1017', price: '110',
+  price_date: '2026-11-18', price_source: 'manual', market_value: '1113.5', unrealized: '96.5', return_rate: '0.0949',
+}
+const holdings = {
+  as_of: '2026-11-19',
+  items: [
+    base,
+    { ...base, instrument_id: 'i2', symbol: 'XYZ', name: '缺價', price: null, price_source: '', price_date: '', market_value: null, unrealized: null, return_rate: null },
+    { ...base, account_id: 'a2', account_name: '台股', instrument_id: 'i3', symbol: '0050', name: '元大台灣50', market: 'TW', currency: 'TWD',
+      avg_cost: '150', price_source: 'twse', market_value: '14000', unrealized: '-1000', return_rate: '-0.0667' },
+  ],
+}
+const trades = {
+  items: [
+    { trade_id: 't2', event_id: 'e2', date: '2026-11-10', account_name: '美股籃', quantity: '-2', price: '120', fee: '1', tax: '0', amount: '-239', note: '持股校正' },
+    { trade_id: 't1', event_id: 'e1', date: '2026-10-01', account_name: '美股籃', quantity: '12.12345', price: '100.5', fee: '1.5', tax: '0', amount: '1220', note: '' },
+  ],
+}
+
+async function mountAt(path: string) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/investments', component: InvestmentsView },
+      { path: '/investments/:instrumentId', component: InvestmentsView },
+    ],
+  })
+  await router.push(path)
+  await router.isReady()
+  const w = mount(InvestmentsView, { global: { plugins: [router] } })
+  await flushPromises()
+  return w
+}
+
+describe('InvestmentsView', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/investments/holdings')) return holdings
+      if (path.startsWith('/v1/investments/summary')) return { total_value_twd: '456789', equity_ratio: '0.94', bond_ratio: '0.06' }
+      if (path.startsWith('/v1/investments/trades')) return trades
+      throw new Error('unexpected ' + path)
+    })
+  })
+
+  it('頂部總市值與股債比，依帳戶分組顯示持股欄位', async () => {
+    const w = await mountAt('/investments')
+    expect(w.get('[data-testid="total"]').text()).toBe('456,789')
+    expect(w.get('[data-testid="ratio"]').text()).toBe('94% / 6%')
+    const t = w.text()
+    expect(t).toContain('美股籃')
+    expect(t).toContain('台股')
+    const first = w.findAll('[data-testid="holding"]')[0].text()
+    expect(first).toContain('VT')
+    expect(first).toContain('10.12345')
+    expect(first).toContain('US$100.5')
+    expect(first).toContain('US$110')
+    expect(first).toContain('11/18')
+    expect(first).toContain('手動')
+    expect(first).toContain('US$1,114')
+    expect(first).toContain('+9.49%')
+    const tw = w.findAll('[data-testid="holding"]')[2].text()
+    expect(tw).not.toContain('US$')
+    expect(tw).not.toContain('手動')
+    expect(w.findAll('[data-testid="holding"]')[0].attributes('href')).toBe('/investments/i1')
+  })
+
+  it('損益正為綠、負為紅', async () => {
+    const w = await mountAt('/investments')
+    const rows = w.findAll('[data-testid="holding"]')
+    expect(rows[0].get('[data-testid="pl"]').classes()).toContain('pos')
+    expect(rows[0].get('[data-testid="rr"]').classes()).toContain('pos')
+    expect(rows[2].get('[data-testid="pl"]').classes()).toContain('neg')
+    expect(rows[2].get('[data-testid="rr"]').classes()).toContain('neg')
+    expect(rows[2].text()).toContain('−1,000')
+    expect(rows[2].text()).toContain('−6.67%')
+  })
+
+  it('缺價格時顯示「—」且不上色', async () => {
+    const w = await mountAt('/investments')
+    const r = w.findAll('[data-testid="holding"]')[1]
+    expect(r.text()).toContain('現價 —')
+    expect(r.get('[data-testid="pl"]').text()).toBe('—')
+    expect(r.get('[data-testid="pl"]').classes()).not.toContain('pos')
+    expect(r.get('[data-testid="pl"]').classes()).not.toContain('neg')
+    expect(r.get('[data-testid="rr"]').text()).toBe('—')
+  })
+
+  it('交易清單：股數正負、金額、備註（含持股校正）', async () => {
+    const w = await mountAt('/investments/i1')
+    expect(apiMock).toHaveBeenCalledWith('GET', '/v1/investments/trades?instrument_id=i1')
+    expect(w.get('h1').text()).toContain('VT')
+    const lines = w.findAll('[data-testid="t-line"]').map((l) => l.text())
+    expect(lines[0]).toContain('−2')
+    expect(lines[0]).toContain('US$120')
+    expect(lines[1]).toContain('+12.12345')
+    expect(w.findAll('[data-testid="t-amount"]').map((a) => a.text())).toEqual(['−US$239', 'US$1,220'])
+    expect(w.get('[data-testid="t-note"]').text()).toBe('持股校正')
+    expect(w.findAll('[data-testid="t-note"]').length).toBe(1)
+    expect(w.text()).toContain('手續費')
+    expect(w.text()).toContain('交易稅')
+  })
+
+  it('台股標的的交易金額不加 US$', async () => {
+    const w = await mountAt('/investments/i3')
+    expect(w.text()).not.toContain('US$')
+  })
+})
