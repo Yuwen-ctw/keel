@@ -1,0 +1,199 @@
+// Package expenses 提供已入帳消費明細的查詢（篩選、搜尋、分頁與合計）。
+package expenses
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+const (
+	dateLayout = "2006-01-02"
+	defLimit   = 100
+	maxLimit   = 500
+)
+
+// Service 提供消費紀錄查詢。
+type Service struct{ Pool *pgxpool.Pool }
+
+// Query 是消費紀錄的篩選條件。
+type Query struct {
+	From        string      // YYYY-MM-DD，選填，含
+	To          string      // YYYY-MM-DD，選填，含
+	CategoryIDs []uuid.UUID // 選填；含子分類與合併進來的舊分類
+	Q           string      // 選填；比對 item、merchant、note，不分大小寫
+	Limit       int         // 預設 100、上限 500
+	Before      *Cursor     // 上一頁最後一筆的游標
+}
+
+// Cursor 標示 (occurred_on DESC, line id DESC) 排序中的位置；下一頁取排在它之後的明細。
+type Cursor struct {
+	Date time.Time
+	ID   uuid.UUID
+}
+
+// String 輸出 <YYYY-MM-DD>,<uuid>。
+func (c Cursor) String() string { return c.Date.Format(dateLayout) + "," + c.ID.String() }
+
+// ParseCursor 解析 String 輸出的游標；格式不正確回 invalid（field=before）。
+func ParseCursor(s string) (*Cursor, error) {
+	bad := apperr.Invalid("before", "before 游標格式不正確")
+	ds, id, ok := strings.Cut(s, ",")
+	if !ok {
+		return nil, bad
+	}
+	d, err := time.Parse(dateLayout, ds)
+	if err != nil {
+		return nil, bad
+	}
+	u, err := uuid.Parse(id)
+	if err != nil {
+		return nil, bad
+	}
+	return &Cursor{Date: d, ID: u}, nil
+}
+
+// Item 是一筆消費明細；分類為解析合併後的分類，ParentName 為其大類名稱（沒有則空字串）。
+type Item struct {
+	LineID       uuid.UUID       `json:"line_id"`
+	EventID      uuid.UUID       `json:"event_id"`
+	Date         string          `json:"date"`
+	Amount       decimal.Decimal `json:"amount"`
+	CategoryID   uuid.UUID       `json:"category_id"`
+	CategoryName string          `json:"category_name"`
+	ParentName   string          `json:"parent_name"`
+	Item         string          `json:"item"`
+	Merchant     string          `json:"merchant"`
+	Note         string          `json:"note"`
+	SourceType   string          `json:"source_type"`
+}
+
+// Totals 是篩選結果的全部合計，不受 limit 影響。
+type Totals struct {
+	Count  int             `json:"count"`
+	Amount decimal.Decimal `json:"amount"`
+}
+
+// Result 是查詢結果；Next 為空代表沒有更多。
+type Result struct {
+	Items  []Item `json:"items"`
+	Next   string `json:"next"`
+	Totals Totals `json:"totals"`
+}
+
+func validDate(field, v string) error {
+	if v == "" {
+		return nil
+	}
+	if _, err := time.Parse(dateLayout, v); err != nil {
+		return apperr.Invalid(field, "日期格式必須是 YYYY-MM-DD")
+	}
+	return nil
+}
+
+// likePattern 把關鍵字轉成 ILIKE 的部分比對樣式，% _ \ 視為一般字元。
+func likePattern(kw string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(kw) + "%"
+}
+
+// 與報表樞紐相同的分類比對：解析合併後的分類等於所選，或其大類等於所選。
+const baseSQL = `
+WITH f AS (
+    SELECT finance.resolve_category(x) AS id FROM unnest($3::uuid[]) x
+), l AS (
+    SELECT el.id, el.event_id, el.amount, el.item, el.merchant, el.note, el.occurred_on,
+           finance.resolve_category(el.category_id) AS rc
+    FROM finance.posted_expense_lines el
+    WHERE ($1::text = '' OR el.occurred_on >= $1::date)
+      AND ($2::text = '' OR el.occurred_on <= $2::date)
+      AND ($4::text = '' OR el.item ILIKE $4 ESCAPE '\' OR el.merchant ILIKE $4 ESCAPE '\' OR el.note ILIKE $4 ESCAPE '\')
+), m AS (
+    SELECT l.*, c.name AS category_name, p.name AS parent_name
+    FROM l
+    JOIN finance.categories c ON c.id = l.rc
+    LEFT JOIN finance.categories p ON p.id = finance.resolve_category(c.parent_id)
+    WHERE cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SELECT id FROM f)
+)`
+
+const totalsSQL = baseSQL + `
+SELECT count(*), coalesce(sum(amount), 0) FROM m`
+
+const listSQL = baseSQL + `
+SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.rc, m.category_name,
+       coalesce(m.parent_name, ''), m.item, m.merchant, m.note, coalesce(e.source_type, '')
+FROM m
+JOIN core.events e ON e.id = m.event_id
+WHERE ($5::date IS NULL OR (m.occurred_on, m.id) < ($5::date, $6::uuid))
+ORDER BY m.occurred_on DESC, m.id DESC
+LIMIT $7`
+
+// List 依條件列出已入帳且未作廢的消費明細（日期由新到舊），並回傳符合條件的全部合計。
+func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, error) {
+	if err := validDate("from", q.From); err != nil {
+		return Result{}, err
+	}
+	if err := validDate("to", q.To); err != nil {
+		return Result{}, err
+	}
+	if q.From != "" && q.To != "" && q.From > q.To {
+		return Result{}, apperr.Invalid("from", "起始日期不得晚於結束日期")
+	}
+	switch {
+	case q.Limit == 0:
+		q.Limit = defLimit
+	case q.Limit < 0 || q.Limit > maxLimit:
+		return Result{}, apperr.Invalid("limit", "limit 必須介於 1 到 500")
+	}
+	cats := q.CategoryIDs
+	if cats == nil {
+		cats = []uuid.UUID{}
+	}
+	pattern := ""
+	if kw := strings.TrimSpace(q.Q); kw != "" {
+		pattern = likePattern(kw)
+	}
+	var bDate *time.Time
+	var bID uuid.UUID
+	if q.Before != nil {
+		bDate, bID = &q.Before.Date, q.Before.ID
+	}
+	res := Result{Items: []Item{}}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, totalsSQL, q.From, q.To, cats, pattern).Scan(&res.Totals.Count, &res.Totals.Amount); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, listSQL, q.From, q.To, cats, pattern, bDate, bID, q.Limit+1)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var it Item
+			if err := rows.Scan(&it.LineID, &it.EventID, &it.Date, &it.Amount, &it.CategoryID, &it.CategoryName,
+				&it.ParentName, &it.Item, &it.Merchant, &it.Note, &it.SourceType); err != nil {
+				return err
+			}
+			res.Items = append(res.Items, it)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	if len(res.Items) > q.Limit {
+		res.Items = res.Items[:q.Limit]
+		last := res.Items[q.Limit-1]
+		d, _ := time.Parse(dateLayout, last.Date)
+		res.Next = Cursor{Date: d, ID: last.LineID}.String()
+	}
+	return res, nil
+}
