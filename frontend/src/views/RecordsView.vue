@@ -116,7 +116,8 @@ const groups = computed<Group[]>(() => {
     .map((top) => ({ top, kids: catList.value.filter((c) => c.parent_id === top.id) }))
 })
 const showCats = ref(false)
-const groupIds = (g: Group) => [g.top.id, ...g.kids.map((k) => k.id)]
+// 只記錄勾選的葉節點（沒有子類的大類本身算葉節點）；大類全部子類都勾選才算勾選
+const groupIds = (g: Group) => (g.kids.length ? g.kids.map((k) => k.id) : [g.top.id])
 const groupChecked = (g: Group) => groupIds(g).every((id) => filters.cats.includes(id))
 function toggleGroup(g: Group) {
   const ids = groupIds(g)
@@ -134,6 +135,7 @@ const next = ref('')
 const totals = ref<{ count: number; amount: string } | null>(null)
 const loading = ref(false)
 const loaded = ref(false)
+const failed = ref(false)
 let seq = 0
 
 function params(more: boolean): string {
@@ -150,8 +152,11 @@ function params(more: boolean): string {
 
 async function load(more = false): Promise<void> {
   if (more && (loading.value || !next.value)) return
-  if (customInvalid.value) return
   const mine = ++seq
+  if (customInvalid.value) {
+    loading.value = false
+    return
+  }
   loading.value = true
   try {
     const res = await api<Result>('GET', `/v1/expenses?${params(more)}`)
@@ -162,8 +167,18 @@ async function load(more = false): Promise<void> {
     next.value = res.next ?? ''
     totals.value = res.totals
     loaded.value = true
+    failed.value = false
   } catch (e) {
-    if (mine === seq) showError(e)
+    if (mine === seq) {
+      if (!more) {
+        items.value = []
+        next.value = ''
+        totals.value = null
+        loaded.value = false
+      }
+      failed.value = true
+      showError(e)
+    }
   } finally {
     if (mine === seq) loading.value = false
   }
@@ -293,6 +308,8 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="totals" class="summary" data-testid="summary">共 {{ totals.count }} 筆 · 合計 {{ formatMoney(totals.amount) }}</p>
+
+    <p v-if="failed && items.length === 0" class="empty" role="alert">載入失敗，請稍後再試</p>
 
     <p v-if="loaded && items.length === 0" class="empty">這段期間沒有消費紀錄</p>
 

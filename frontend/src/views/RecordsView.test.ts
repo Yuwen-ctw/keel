@@ -14,6 +14,7 @@ import { resetCatalog } from '../lib/catalog'
 const cats = [
   { id: 'food', kind: 'expense', name: '飲食', parent_id: null, status: 'active', merged_into: null },
   { id: 'lunch', kind: 'expense', name: '午餐', parent_id: 'food', status: 'active', merged_into: null },
+  { id: 'dinner', kind: 'expense', name: '晚餐', parent_id: 'food', status: 'active', merged_into: null },
   { id: 'tran', kind: 'expense', name: '交通', parent_id: null, status: 'active', merged_into: null },
 ]
 
@@ -70,7 +71,7 @@ describe('RecordsView', () => {
     expect(p.get('to')).toBe('2026-11-22')
   })
 
-  it('換分類時重新查詢並帶 category_ids；選大類等於選全部子類', async () => {
+  it('換分類時重新查詢並帶 category_ids；選大類等於選全部子類，取消子類後不殘留大類', async () => {
     const { w } = await mountView()
     const before = expensePaths().length
     await w.findAll('button.chip').find((b) => b.text().startsWith('分類'))!.trigger('click')
@@ -79,7 +80,29 @@ describe('RecordsView', () => {
     await flushPromises()
     expect(expensePaths().length).toBe(before + 1)
     const p = new URLSearchParams(lastExpense().split('?')[1])
-    expect(p.get('category_ids')).toBe('food,lunch')
+    expect(p.get('category_ids')).toBe('lunch,dinner')
+
+    await boxes[1].setValue(false) // 取消午餐
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('dinner')
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(false)
+
+    await boxes[3].setValue(true) // 沒有子類的大類：送出自己的 id
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('dinner,tran')
+  })
+
+  it('篩選後請求失敗時清空舊資料並顯示錯誤', async () => {
+    expenses = () => ({ items: [row()], next: '', totals: { count: 1, amount: '120' } })
+    const { w } = await mountView()
+    expect(w.findAll('[data-testid="record"]').length).toBe(1)
+    expenses = () => {
+      throw new Error('boom')
+    }
+    await w.findAll('button.chip').find((b) => b.text() === '上月')!.trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid="record"]').length).toBe(0)
+    expect(w.text()).toContain('載入失敗')
   })
 
   it('日期分組與小計正確，並顯示摘要與星期', async () => {
