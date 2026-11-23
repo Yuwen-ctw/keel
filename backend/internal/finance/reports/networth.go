@@ -287,7 +287,11 @@ func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (
 				out.CreditCardTWD = out.CreditCardTWD.Add(*l.AmountTWD)
 			}
 		}
-		bb, err := budgetBalances(ctx, tx, asOf)
+		mFrom, mTo, err := monthRange(asOf, "")
+		if err != nil {
+			return err
+		}
+		bb, err := budgetBalances(ctx, tx, asOf, mFrom, mTo)
 		if err != nil {
 			return err
 		}
