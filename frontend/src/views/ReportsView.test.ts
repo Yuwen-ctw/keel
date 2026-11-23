@@ -379,4 +379,29 @@ describe('ReportsView 指標定義', () => {
     expect(w.find('[data-testid="metric-formula"]').exists()).toBe(true)
     expect(w.find('[data-testid="metric-edit"]').exists()).toBe(false)
   })
+
+  it('年檢視：長條圖提示用「年」', async () => {
+    setup()
+    const w = mount(ReportsView)
+    await flushPromises()
+    await open(w)
+    await w.findAll('button').find((b) => b.text() === '年')!.trigger('click')
+    await flushPromises()
+    expect(w.get('svg rect title').text()).toBe('2026年 40%')
+  })
+
+  it('分類尚未載入時不提供修改', async () => {
+    setup()
+    apiMock.mockImplementation(async (_m: string, path: string, body?: { period?: string }) => {
+      if (path.startsWith('/v1/categories')) throw new ApiError(500, 'internal', 'x')
+      if (path === '/v1/reports/pivot') return pivot
+      if (path === '/v1/metrics') return { items: [savings] }
+      return evalRes(body!.period!)
+    })
+    const w = mount(ReportsView)
+    await flushPromises()
+    await open(w)
+    expect(w.find('[data-testid="metric-formula"]').exists()).toBe(true)
+    expect(w.find('[data-testid="metric-edit"]').exists()).toBe(false)
+  })
 })

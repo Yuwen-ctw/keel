@@ -40,29 +40,22 @@ const ranges: { key: RangeKey; label: string }[] = [
   { key: 'all', label: '全部' },
 ]
 const rangeKey = ref<RangeKey>('1y')
-// 「全部」從 2000-01 起算（後端上限 600 個月）；最早快照之前的點是 incomplete 且為 0，會被過濾掉
-const ALL_FROM = '2000-01-01'
-function seriesQuery(k: RangeKey): { from: string; interval: 'day' | 'week' | 'month' } {
+// 「全部」不帶 from：後端從最早快照日期起算，沒有快照時從一年前起算
+function seriesQuery(k: RangeKey): { from: string | null; interval: 'day' | 'week' | 'month' } {
   switch (k) {
     case '1m': return { from: addDays(today, -29), interval: 'day' }
     case '3m': return { from: monthsAgo(today, 3), interval: 'week' }
     case '1y': return { from: monthsAgo(today, 12), interval: 'month' }
     case '3y': return { from: monthsAgo(today, 36), interval: 'month' }
-    default: return { from: ALL_FROM, interval: 'month' }
+    default: return { from: null, interval: 'month' }
   }
 }
 
 const netWorth = useResource(() => api<NetWorth>('GET', `/v1/reports/net-worth?as_of=${today}`))
-const series = useResource(async () => {
-  const key = rangeKey.value
-  const { from, interval } = seriesQuery(key)
-  const r = await api<Series>('GET', `/v1/reports/net-worth/series?from=${from}&to=${today}&interval=${interval}`)
-  // 「全部」沒有任何快照時，起點是一年前
-  if (key === 'all' && !r.snapshot_boundary) {
-    const start = monthsAgo(today, 12)
-    return { ...r, points: r.points.filter((p) => p.date >= start) }
-  }
-  return r
+const series = useResource(() => {
+  const { from, interval } = seriesQuery(rangeKey.value)
+  const fromQ = from ? `from=${from}&` : ''
+  return api<Series>('GET', `/v1/reports/net-worth/series?${fromQ}to=${today}&interval=${interval}`)
 })
 function pickRange(k: RangeKey) {
   if (k === rangeKey.value) return

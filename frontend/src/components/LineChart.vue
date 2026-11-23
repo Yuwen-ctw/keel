@@ -25,7 +25,15 @@ onMounted(() => {
     ro.observe(el)
   }
 })
-onBeforeUnmount(() => ro?.disconnect())
+// 點圖表以外的地方就收起提示
+function onDocDown(e: Event) {
+  if (wrap.value && !wrap.value.contains(e.target as Node)) active.value = null
+}
+onMounted(() => document.addEventListener('pointerdown', onDocDown))
+onBeforeUnmount(() => {
+  ro?.disconnect()
+  document.removeEventListener('pointerdown', onDocDown)
+})
 
 const nums = computed(() => props.points.map((p) => Number(p.value)))
 const minV = computed(() => Math.min(...nums.value))
@@ -65,11 +73,13 @@ const xLabels = computed(() => {
   const pts = props.points
   const n = pts.length
   const mid = Math.floor((n - 1) / 2)
-  return [
+  const labels = [
     { key: 'start', x: xy.value[0].x, anchor: 'start', text: dateText(pts[0].date) },
-    { key: 'mid', x: xy.value[mid].x, anchor: 'middle', text: dateText(pts[mid].date) },
     { key: 'end', x: xy.value[n - 1].x, anchor: 'end', text: dateText(pts[n - 1].date) },
   ]
+  // 少於 3 點時沒有「中間」，不重複標示
+  if (n >= 3) labels.splice(1, 0, { key: 'mid', x: xy.value[mid].x, anchor: 'middle', text: dateText(pts[mid].date) })
+  return labels
 })
 
 const ariaLabel = computed(() => {
@@ -99,12 +109,15 @@ function onDown(e: PointerEvent) {
   el.setPointerCapture?.(e.pointerId)
   pick(e)
 }
+function onLeave(e: PointerEvent) {
+  if (e.pointerType === 'mouse') active.value = null
+}
 function onMove(e: PointerEvent) {
   if (e.buttons > 0 || e.pointerType === 'touch') pick(e)
 }
 const tip = computed(() => {
   const i = active.value
-  if (i === null || i >= props.points.length) return null
+  if (props.points.length < 2 || i === null || i >= props.points.length) return null
   const p = props.points[i]
   const c = xy.value[i]
   return { x: c.x, y: c.y, date: dateText(p.date), amount: formatMoney(p.value), flip: c.x > W.value / 2 }
@@ -123,6 +136,7 @@ const tip = computed(() => {
       :aria-label="ariaLabel"
       @pointerdown="onDown"
       @pointermove="onMove"
+      @pointerleave="onLeave"
     >
       <text data-testid="y-max" :x="padL - 6" :y="PAD_T + 4" text-anchor="end" class="tick">{{ maxText }}</text>
       <text data-testid="y-min" :x="padL - 6" :y="H - PAD_B" text-anchor="end" class="tick">{{ minText }}</text>

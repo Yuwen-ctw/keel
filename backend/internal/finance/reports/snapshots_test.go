@@ -95,3 +95,34 @@ func TestNetWorthSnapshots_RLS(t *testing.T) {
 	res, err := f.rep.NetWorthSeries(f.ctx, other, "2026-10-01", "2026-10-31", "")
 	testdb.Require(t, err == nil && res.SnapshotBoundary == "", "other series %+v %v", res, err)
 }
+
+func TestNetWorthSeries_OmittedFromStartsAtEarliestSnapshot(t *testing.T) {
+	f := setup(t)
+	f.nwSnapshot(f.uid, "2026-09-30", "1000")
+	f.nwSnapshot(f.uid, "2026-10-31", "1200")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "", "2026-11-20", "month")
+	testdb.Require(t, err == nil && len(res.Points) == 3, "series %+v %v", res, err)
+	testdb.Require(t, res.Points[0].Date == "2026-09-30" && res.Points[2].Date == "2026-11-20", "points %+v", res.Points)
+	testdb.Require(t, res.SnapshotStart == "2026-09-30", "start %q", res.SnapshotStart)
+}
+
+func TestNetWorthSeries_OmittedFromWithoutSnapshotsStartsOneYearBack(t *testing.T) {
+	f := setup(t)
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "", "2026-11-20", "")
+	testdb.Require(t, err == nil, "series %v", err)
+	testdb.Require(t, res.SnapshotStart == "", "start %q", res.SnapshotStart)
+	testdb.Require(t, len(res.Points) == 13 && res.Points[0].Date == "2025-11-30" && res.Points[12].Date == "2026-11-20", "points %+v", res.Points)
+}
+
+func TestNetWorthSeries_SnapshotStartPresentWhenFromGiven(t *testing.T) {
+	f := setup(t)
+	f.nwSnapshot(f.uid, "2026-09-30", "1000")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-10-01", "2026-11-20", "month")
+	testdb.Require(t, err == nil && res.SnapshotStart == "2026-09-30" && res.Points[0].Date == "2026-10-31", "series %+v %v", res, err)
+}
+
+func TestNetWorthSeries_OmittedFromRequiredForDay(t *testing.T) {
+	f := setup(t)
+	_, err := f.rep.NetWorthSeries(f.ctx, f.uid, "", "2026-11-20", "day")
+	wantInvalid(t, err, "from")
+}

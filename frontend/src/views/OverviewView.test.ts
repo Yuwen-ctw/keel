@@ -282,25 +282,9 @@ describe('OverviewView', () => {
     await flushPromises()
     q = new URLSearchParams(seriesCalls().at(-1)!.split('?')[1])
     expect(q.get('interval')).toBe('month')
-    expect(q.get('from')).toBe('2000-01-01')
+    expect(q.has('from')).toBe(false)
+    expect(q.get('to')).toBe(today)
     expect(chip(w, '全部').attributes('aria-pressed')).toBe('true')
-  })
-
-  it('全部：沒有快照時只取一年內的點；有快照時略過開頭 incomplete 的 0', async () => {
-    const old = (d: string) => ({ date: d, net_worth: '0', incomplete: true, source: 'computed' })
-    setup({ series: { snapshot_boundary: '', points: [old('2010-01-01'), pt('2026-01-01', '1', 'computed'), pt('2026-11-19', '2', 'computed')] } })
-    let w = mountView()
-    await flushPromises()
-    await chip(w, '全部').trigger('click')
-    await flushPromises()
-    expect(w.get('[data-testid="x-start"]').text()).not.toContain('2010')
-
-    setup({ series: { snapshot_boundary: '2026-06-01', points: [old('2010-01-01'), pt('2025-12-31', '100', 'snapshot'), pt('2026-11-19', '200', 'computed')] } })
-    w = mountView()
-    await flushPromises()
-    await chip(w, '全部').trigger('click')
-    await flushPromises()
-    expect(w.get('[data-testid="x-start"]').text()).toBe('2025/12/31')
   })
 
   it('快速切換區間：舊回應晚到時被丟棄，載入中顯示狀態', async () => {

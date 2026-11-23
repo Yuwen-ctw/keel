@@ -58,4 +58,27 @@ describe('LineChart', () => {
     expect(w.find('[data-testid="line-snapshot"]').exists()).toBe(false)
     expect(w.get('[data-testid="line-computed"]').attributes('points')!.trim().split(/\s+/)).toHaveLength(3)
   })
+
+  it('只有兩點：沒有中間日期標籤', () => {
+    const w = mount(LineChart, { props: { points: pts.slice(0, 2) } })
+    expect(w.find('[data-testid="x-mid"]').exists()).toBe(false)
+    expect(w.find('[data-testid="x-start"]').exists()).toBe(true)
+    expect(w.find('[data-testid="x-end"]').exists()).toBe(true)
+  })
+
+  it('滑鼠移出或點圖表以外的地方會收起提示；資料變少時不報錯', async () => {
+    const w = mount(LineChart, { props: { points: pts }, attachTo: document.body })
+    await w.get('svg').trigger('pointerdown', { clientX: 10000 })
+    expect(w.find('[data-testid="chart-tip"]').exists()).toBe(true)
+    await w.get('svg').trigger('pointerleave', { pointerType: 'mouse' })
+    expect(w.find('[data-testid="chart-tip"]').exists()).toBe(false)
+    await w.get('svg').trigger('pointerdown', { clientX: 10000 })
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await w.vm.$nextTick()
+    expect(w.find('[data-testid="chart-tip"]').exists()).toBe(false)
+    await w.get('svg').trigger('pointerdown', { clientX: 10000 })
+    await w.setProps({ points: [] })
+    expect(w.find('[data-testid="chart-tip"]').exists()).toBe(false)
+    w.unmount()
+  })
 })

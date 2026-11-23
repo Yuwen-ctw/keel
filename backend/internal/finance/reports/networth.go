@@ -92,7 +92,9 @@ type NetWorthSeriesResult struct {
 	Points []NetWorthPoint `json:"points"`
 	// SnapshotBoundary 為最新快照日期；此日（含）以前讀快照，之後即時計算；沒有快照時為空字串。
 	SnapshotBoundary string `json:"snapshot_boundary"`
-	Excluded         struct {
+	// SnapshotStart 為最早快照日期；沒有快照時為空字串。
+	SnapshotStart string `json:"snapshot_start"`
+	Excluded      struct {
 		DraftCount int `json:"draft_count"`
 	} `json:"excluded"`
 }
@@ -138,14 +140,32 @@ func (s *Service) NetWorth(ctx context.Context, uid uuid.UUID, asOf string) (Net
 
 // NetWorthSeries 回傳淨值趨勢，最後一點一律為 to 當天。
 // interval 為 month（預設）：from 所在月份到 to 前一個月的每月最後一天，最多 600 點；
+// month 的 from 可省略：從最早快照日期開始，沒有快照時從 to 的一年前開始。
 // week：from（含）到 to（不含）之間的每個週日，最多 400 點；day：from 到 to 每日，最多 400 點。
 func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to, interval string) (NetWorthSeriesResult, error) {
 	out := NetWorthSeriesResult{Points: []NetWorthPoint{}}
-	f, err := validDate("from", from)
+	t, err := validDate("to", to)
 	if err != nil {
 		return out, err
 	}
-	t, err := validDate("to", to)
+	var snapStart string
+	if err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT coalesce(to_char(min(date), 'YYYY-MM-DD'), '') FROM finance.net_worth_snapshots`).Scan(&snapStart)
+	}); err != nil {
+		return out, err
+	}
+	out.SnapshotStart = snapStart
+	if from == "" && (interval == "" || interval == "month") {
+		switch {
+		case snapStart == "":
+			from = t.AddDate(-1, 0, 0).Format(dateLayout)
+		case snapStart > to:
+			from = to
+		default:
+			from = snapStart
+		}
+	}
+	f, err := validDate("from", from)
 	if err != nil {
 		return out, err
 	}

@@ -283,6 +283,7 @@ const sameIds = (ts: Term[]) => ts.every((t) => [...catIds(t)].sort().join() ===
 const editable = computed(() => {
   const d = selectedDef.value
   if (!d || d.kind !== 'ratio' || !incomeTerms.value.length) return false
+  if (!catalog.income.data.value || !catalog.expense.data.value) return false
   const outside = allTerms(d).some(
     (t) => (t.source !== 'income' && t.source !== 'expense') || (t.filter?.tag_ids ?? []).length || (t.filter?.account_ids ?? []).length,
   )
@@ -456,7 +457,7 @@ async function saveEdit() {
               <line :x1="0" :x2="BAR_W" :y1="bars.zeroY" :y2="bars.zeroY" class="axis" />
               <template v-for="b in bars.items" :key="b.key">
                 <rect v-if="b.has" :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="3" :class="b.neg ? 'neg' : 'pos'">
-                  <title>{{ b.label }}月 {{ b.text }}</title>
+                  <title>{{ b.label }}{{ metricPeriod === 'month' ? '月' : '年' }} {{ b.text }}</title>
                 </rect>
                 <text :x="b.cx" :y="BAR_H - 6" text-anchor="middle" class="tick">{{ b.label }}</text>
               </template>

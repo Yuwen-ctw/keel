@@ -309,7 +309,7 @@ func TestNetWorth_Handlers(t *testing.T) {
 	}
 	for _, p := range []string{
 		"/v1/reports/net-worth", "/v1/reports/net-worth?as_of=2026-02-30",
-		"/v1/reports/net-worth/series?from=2026-11-19&to=2026-11-18", "/v1/reports/net-worth/series?to=2026-11-18",
+		"/v1/reports/net-worth/series?from=2026-11-19&to=2026-11-18", "/v1/reports/net-worth/series?to=2026-11-18&interval=day",
 		"/v1/reports/unallocated?as_of=x",
 	} {
 		rec := get(p)
