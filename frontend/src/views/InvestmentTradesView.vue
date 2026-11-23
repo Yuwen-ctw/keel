@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
-import { formatDate } from '../lib/dates'
+import { formatDateY } from '../lib/dates'
 import { formatMoney, formatPrice } from '../lib/money'
 import Card from '../components/Card.vue'
 
@@ -38,6 +38,7 @@ const abs = (s: string) => (s.startsWith('-') ? s.slice(1) : s)
 // 股數：買為 +、賣為 −
 const qty = (s: string) => (s.startsWith('-') ? '−' + s.slice(1) : '+' + s)
 const isSell = (t: Trade) => t.quantity.startsWith('-')
+const amountLabel = (t: Trade) => (t.note.startsWith('持股校正') ? '校正' : isSell(t) ? '收到' : '支付')
 </script>
 
 <template>
@@ -57,8 +58,8 @@ const isSell = (t: Trade) => t.quantity.startsWith('-')
       <template v-else>
         <Card v-for="t in trades.data.value.items" :key="t.trade_id">
           <div class="row">
-            <strong>{{ formatDate(t.date) }}</strong>
-            <span class="num" data-testid="t-amount">{{ isSell(t) ? '收到' : '支付' }} {{ money(abs(t.amount)) }}</span>
+            <strong>{{ formatDateY(t.date) }}</strong>
+            <span class="num" data-testid="t-amount">{{ amountLabel(t) }} {{ money(abs(t.amount)) }}</span>
           </div>
           <div class="sub" data-testid="t-line">
             {{ t.account_name }} · 股數 {{ qty(t.quantity) }} · 成交價 {{ formatPrice(t.price, { currency: cur }) }}

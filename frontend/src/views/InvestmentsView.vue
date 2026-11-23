@@ -20,12 +20,21 @@ interface Summary {
 }
 
 const today = todayTaipei()
-const holdings = useResource(() => api<Holdings>('GET', `/v1/investments/holdings?as_of=${today}`))
+const holdings = useResource(() => api<Holdings>('GET', `/v1/investments/holdings?as_of=${today}&include_closed=1`))
 const summary = useResource(() => api<Summary>('GET', `/v1/investments/summary?as_of=${today}`))
+
+// 股數為 0 的已出清標的另列一區；同一標的可能出現在多個帳戶，只列一次；其他帳戶仍持有的不列
+const closed = computed(() => {
+  const items = holdings.data.value?.items ?? []
+  const seen = new Set(items.filter((h) => !isClosed(h)).map((h) => h.instrument_id)) // 其他帳戶仍持有的不算出清
+  return items.filter((h) => isClosed(h) && !seen.has(h.instrument_id) && seen.add(h.instrument_id))
+})
+const isClosed = (h: HoldingItem) => !/[1-9]/.test(h.quantity)
 
 const groups = computed(() => {
   const out: { id: string; name: string; items: HoldingItem[] }[] = []
   for (const h of holdings.data.value?.items ?? []) {
+    if (isClosed(h)) continue
     let g = out.find((x) => x.id === h.account_id)
     if (!g) out.push((g = { id: h.account_id, name: h.account_name, items: [] }))
     g.items.push(h)
@@ -55,13 +64,15 @@ const invMissing = computed(() => {
   const d = summary.data.value
   return d?.incomplete ? missingText(d.missing_prices, d.missing_fx) : ''
 })
-const priceSource = (h: HoldingItem) => (h.price_source === 'manual' ? '手動' : '')
+const SOURCE_LABEL: Record<string, string> = { manual: '手動', twse: '證交所', tpex: '櫃買中心', yahoo: 'Yahoo' }
+const priceSource = (h: HoldingItem) => SOURCE_LABEL[h.price_source] ?? h.price_source
 </script>
 
 <template>
   <section class="page">
     <header class="head">
-    <h1 class="title">投資</h1>
+      <RouterLink to="/overview" class="back tap" aria-label="回總覽">‹</RouterLink>
+      <h1 class="title">投資</h1>
     </header>
 
     <div class="stack">
@@ -105,6 +116,13 @@ const priceSource = (h: HoldingItem) => (h.price_source === 'manual' ? '手動' 
             </div>
           </RouterLink>
         </Card>
+
+        <Card v-if="closed.length">
+          <h2 class="h2">已出清</h2>
+          <RouterLink v-for="h in closed" :key="h.instrument_id" :to="`/investments/${h.instrument_id}`" class="hold" data-testid="closed-holding">
+            <strong>{{ h.symbol }} <span class="muted-inline">{{ h.name }}</span></strong>
+          </RouterLink>
+        </Card>
     </div>
   </section>
 </template>
@@ -113,6 +131,7 @@ const priceSource = (h: HoldingItem) => (h.price_source === 'manual' ? '手動' 
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; }
 .head { display: flex; align-items: center; gap: 8px; padding: 0 4px 8px; }
 .title { font-size: 22px; font-weight: 700; margin: 0; flex: 1; }
+.back { background: none; border: 0; font-size: 22px; color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }

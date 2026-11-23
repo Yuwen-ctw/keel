@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
-import { formatDate, todayTaipei } from '../lib/dates'
+import { formatDateY, todayTaipei } from '../lib/dates'
 import { formatMoney } from '../lib/money'
 import { showError } from '../lib/notice'
 import Button from '../components/Button.vue'
@@ -38,6 +38,7 @@ const PERIODS = [
   { key: 'all', label: '全部' },
   { key: 'custom', label: '自訂' },
 ]
+const SHORTCUTS = PERIODS.filter((p) => p.key === 'last' || p.key === '3m')
 const SOURCES: Record<string, string> = { chat: '對話', upload: '上傳', manual: '手動', import: '匯入', recurring: '週期性' }
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 
@@ -116,17 +117,22 @@ const groups = computed<Group[]>(() => {
     .map((top) => ({ top, kids: catList.value.filter((c) => c.parent_id === top.id) }))
 })
 const showCats = ref(false)
-// 只記錄勾選的葉節點（沒有子類的大類本身算葉節點）；大類全部子類都勾選才算勾選
-const groupIds = (g: Group) => (g.kids.length ? g.kids.map((k) => k.id) : [g.top.id])
-const groupChecked = (g: Group) => groupIds(g).every((id) => filters.cats.includes(id))
+// filters.cats 就是送給後端的 id：大類 id（後端會展開成大類＋子類＋已合併分類）或葉節點 id。
+// 大類底下的子類全部勾選時收斂成大類 id；沒有子類的大類本身算葉節點。
+const parentTicked = (g: Group) => filters.cats.includes(g.top.id)
+const kidChecked = (g: Group, id: string) => parentTicked(g) || filters.cats.includes(id)
+const groupChecked = (g: Group) => parentTicked(g) || (g.kids.length > 0 && g.kids.every((k) => filters.cats.includes(k.id)))
 function toggleGroup(g: Group) {
-  const ids = groupIds(g)
-  filters.cats = groupChecked(g)
-    ? filters.cats.filter((id) => !ids.includes(id))
-    : [...filters.cats, ...ids.filter((id) => !filters.cats.includes(id))]
+  const own = new Set([g.top.id, ...g.kids.map((k) => k.id)])
+  const rest = filters.cats.filter((id) => !own.has(id))
+  filters.cats = groupChecked(g) ? rest : [...rest, g.top.id]
 }
-function toggleCat(id: string) {
-  filters.cats = filters.cats.includes(id) ? filters.cats.filter((x) => x !== id) : [...filters.cats, id]
+function toggleCat(g: Group, id: string) {
+  const kids = g.kids.map((k) => k.id)
+  // 大類整組勾選時先展開成各子類，再依點選切換
+  let cur = parentTicked(g) ? [...filters.cats.filter((x) => x !== g.top.id), ...kids] : [...filters.cats]
+  cur = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+  filters.cats = kids.every((k) => cur.includes(k)) ? [...cur.filter((x) => !kids.includes(x)), g.top.id] : cur
 }
 
 // 查詢
@@ -299,7 +305,7 @@ onBeforeUnmount(() => {
             {{ g.top.name }}
           </label>
           <label v-for="k in g.kids" :key="k.id" class="cat kid">
-            <input type="checkbox" :checked="filters.cats.includes(k.id)" @change="toggleCat(k.id)" />
+            <input type="checkbox" :checked="kidChecked(g, k.id)" @change="toggleCat(g, k.id)" />
             {{ k.name }}
           </label>
         </div>
@@ -311,11 +317,16 @@ onBeforeUnmount(() => {
 
     <p v-if="failed && items.length === 0" class="empty" role="alert">載入失敗，請稍後再試</p>
 
-    <p v-if="loaded && items.length === 0" class="empty">這段期間沒有消費紀錄</p>
+    <div v-if="loaded && items.length === 0" class="empty" data-testid="empty-state">
+      <p>這段期間沒有消費紀錄</p>
+      <div class="shortcuts">
+        <button v-for="p in SHORTCUTS" :key="p.key" type="button" class="chip" @click="filters.period = p.key">{{ p.label }}</button>
+      </div>
+    </div>
 
     <Card v-for="d in days" :key="d.date" class="day">
       <div class="dhead" data-testid="day-head">
-        <span>{{ formatDate(d.date) }}（{{ weekday(d.date) }}）</span>
+        <span>{{ formatDateY(d.date) }}（{{ weekday(d.date) }}）</span>
         <span class="num">{{ formatMoney(d.subtotal) }}</span>
       </div>
       <button v-for="it in d.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
@@ -432,6 +443,12 @@ onBeforeUnmount(() => {
 .summary {
   color: var(--text-muted);
   font-size: 14px;
+}
+.shortcuts {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
 }
 .empty {
   color: var(--text-muted);

@@ -42,6 +42,7 @@ async function mountAt(path: string) {
     history: createMemoryHistory(),
     routes: [
       { path: '/investments', component: InvestmentsView },
+      { path: '/overview', component: { template: '<i/>' } },
       { path: '/investments/:instrumentId', component: TradesView },
     ],
   })
@@ -86,6 +87,52 @@ describe('InvestmentsView', () => {
     expect(w.findAll('[data-testid="holding"]')[0].attributes('href')).toBe('/investments/i1')
   })
 
+  it('有「回總覽」返回連結', async () => {
+    const w = await mountAt('/investments')
+    expect(w.get('a[aria-label="回總覽"]').attributes('href')).toBe('/overview')
+  })
+
+  it('價格來源：手動、證交所、櫃買中心、Yahoo，未知來源顯示原值', async () => {
+    const src = (s: string, id: string) => ({ ...base, instrument_id: id, price_source: s })
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/investments/holdings'))
+        return { as_of: '2026-11-19', items: [src('manual', 'a'), src('twse', 'b'), src('tpex', 'c'), src('yahoo', 'd'), src('foo', 'e')] }
+      return { total_value_twd: '1', equity_ratio: '0.5', bond_ratio: '0.5' }
+    })
+    const w = await mountAt('/investments')
+    const rows = w.findAll('[data-testid="holding"]').map((r) => r.text())
+    expect(rows[0]).toContain('手動')
+    expect(rows[1]).toContain('證交所')
+    expect(rows[2]).toContain('櫃買中心')
+    expect(rows[3]).toContain('Yahoo')
+    expect(rows[4]).toContain('foo')
+  })
+
+  it('已出清：股數為 0 的標的列在「已出清」並連到交易頁，不混進持股', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/investments/holdings'))
+        return {
+          as_of: '2026-11-19',
+          items: [base, { ...base, instrument_id: 'i9', symbol: '2330', name: '台積電', market: 'TW', currency: 'TWD', quantity: '0', cost: '0', avg_cost: null, price: null, market_value: null, unrealized: null, return_rate: null }],
+        }
+      return { total_value_twd: '1', equity_ratio: '0.5', bond_ratio: '0.5' }
+    })
+    const w = await mountAt('/investments')
+    expect(apiMock).toHaveBeenCalledWith('GET', '/v1/investments/holdings?as_of=2026-11-19&include_closed=1')
+    expect(w.findAll('[data-testid="holding"]').length).toBe(1)
+    const closed = w.findAll('[data-testid="closed-holding"]')
+    expect(closed.length).toBe(1)
+    expect(closed[0].text()).toContain('2330')
+    expect(closed[0].attributes('href')).toBe('/investments/i9')
+    expect(w.text()).toContain('已出清')
+  })
+
+  it('沒有已出清標的時不顯示該區塊', async () => {
+    const w = await mountAt('/investments')
+    expect(w.find('[data-testid="closed-holding"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('已出清')
+  })
+
   it('損益正為綠、負為紅', async () => {
     const w = await mountAt('/investments')
     const rows = w.findAll('[data-testid="holding"]')
@@ -112,6 +159,7 @@ describe('InvestmentsView', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/investments', component: InvestmentsView },
+      { path: '/overview', component: { template: '<i/>' } },
         { path: '/investments/:instrumentId', component: TradesView },
       ],
     })

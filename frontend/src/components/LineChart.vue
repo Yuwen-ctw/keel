@@ -42,13 +42,24 @@ const maxText = computed(() => formatMoney(props.points[nums.value.indexOf(maxV.
 const minText = computed(() => formatMoney(props.points[nums.value.indexOf(minV.value)]?.value ?? '0'))
 const padL = computed(() => Math.max(maxText.value.length, minText.value.length) * 6.5 + 10)
 
-const xy = computed(() => {
+// 以 UTC 日為單位的時間；日期格式不正確或起訖同日時退回依序號等距。
+const days = computed(() => {
+  const t = props.points.map((p) => (/^\d{4}-\d{2}-\d{2}$/.test(p.date) ? Date.parse(p.date + 'T00:00:00Z') / 86400000 : NaN))
+  const n = t.length
+  return n >= 2 && t.every((v) => Number.isFinite(v)) && t[n - 1] > t[0] ? t : null
+})
+const frac = (i: number) => {
+  const t = days.value
   const n = props.points.length
+  return t ? (t[i] - t[0]) / (t[n - 1] - t[0]) : i / (n - 1)
+}
+
+const xy = computed(() => {
   const span = maxV.value - minV.value
   const plotW = W.value - padL.value - PAD_R
   const plotH = H - PAD_T - PAD_B
   return nums.value.map((v, i) => ({
-    x: padL.value + (i / (n - 1)) * plotW,
+    x: padL.value + frac(i) * plotW,
     y: span === 0 ? PAD_T + plotH / 2 : PAD_T + (1 - (v - minV.value) / span) * plotH,
   }))
 })
@@ -72,7 +83,9 @@ const dateText = (d: string) => d.replaceAll('-', '/')
 const xLabels = computed(() => {
   const pts = props.points
   const n = pts.length
-  const mid = Math.floor((n - 1) / 2)
+  // 中間標籤：最接近時間中點的內部點
+  let mid = Math.floor((n - 1) / 2)
+  for (let i = 1; i < n - 1; i++) if (Math.abs(frac(i) - 0.5) < Math.abs(frac(mid) - 0.5)) mid = i
   const labels = [
     { key: 'start', x: xy.value[0].x, anchor: 'start', text: dateText(pts[0].date) },
     { key: 'end', x: xy.value[n - 1].x, anchor: 'end', text: dateText(pts[n - 1].date) },

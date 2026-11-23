@@ -299,4 +299,35 @@ describe('DraftCard', () => {
     await flushPromises()
     expect(w.emitted('changed')).toBeTruthy()
   })
+
+  it('USD 交易草稿：手續費與稅以 US$ 顯示小數；修改提案的價格、手續費、稅依帳戶幣別', async () => {
+    route({
+      '/v1/events/e9': () =>
+        generic('e9', { trades: [{ account_id: 'acc-usd', quantity: '10', price: '98.5', fee: '1.25', tax: '0.5' }] }),
+      '/v1/events/e10': () =>
+        generic(
+          'e10',
+          {
+            amendments: [
+              {
+                target: 'investment_trade',
+                target_id: 't',
+                action: 'update',
+                set: { price: '99.1234', fee: '1.5', tax: '0' },
+                current: { account_id: 'acc-usd', price: '98.5', fee: '1.25', tax: '0.5' },
+              },
+            ],
+          },
+          'amendment',
+        ),
+    })
+    const w = await mountCard('e9')
+    expect(w.text()).toContain('10 × US$98.5')
+    expect(w.text()).toContain('手續費 US$1.25')
+    expect(w.text()).toContain('稅 US$0.5')
+    const a = await mountCard('e10')
+    expect(a.text()).toContain('價格：US$98.5 → US$99.1234')
+    expect(a.text()).toContain('手續費：US$1.25 → US$1.5')
+    expect(a.text()).toContain('稅：US$0.5 → US$0')
+  })
 })

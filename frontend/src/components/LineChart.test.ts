@@ -81,4 +81,26 @@ describe('LineChart', () => {
     expect(w.find('[data-testid="chart-tip"]').exists()).toBe(false)
     w.unmount()
   })
+
+  it('x 軸依時間比例排列，日期不均勻時點位間距成比例', () => {
+    const uneven = [
+      { date: '2026-01-01', value: '100' },
+      { date: '2026-01-02', value: '200' },
+      { date: '2026-01-31', value: '300' },
+    ]
+    const w = mount(LineChart, { props: { points: uneven } })
+    const xs = w.get('polyline').attributes('points')!.trim().split(/\s+/).map((p) => Number(p.split(',')[0]))
+    expect((xs[1] - xs[0]) / (xs[2] - xs[0])).toBeCloseTo(1 / 30, 1)
+  })
+
+  it('中間日期標籤取最接近時間中點的點', () => {
+    const four = [
+      { date: '2026-01-01', value: '100' },
+      { date: '2026-01-02', value: '200' },
+      { date: '2026-01-20', value: '300' },
+      { date: '2026-01-31', value: '400' },
+    ]
+    const w = mount(LineChart, { props: { points: four } })
+    expect(w.get('[data-testid="x-mid"]').text()).toBe('2026/01/20')
+  })
 })

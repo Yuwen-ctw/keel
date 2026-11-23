@@ -80,7 +80,7 @@ describe('RecordsView', () => {
     await flushPromises()
     expect(expensePaths().length).toBe(before + 1)
     const p = new URLSearchParams(lastExpense().split('?')[1])
-    expect(p.get('category_ids')).toBe('lunch,dinner')
+    expect(p.get('category_ids')).toBe('food')
 
     await boxes[1].setValue(false) // 取消午餐
     await flushPromises()
@@ -90,6 +90,55 @@ describe('RecordsView', () => {
     await boxes[3].setValue(true) // 沒有子類的大類：送出自己的 id
     await flushPromises()
     expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('dinner,tran')
+  })
+
+  it('選滿大類底下全部子類時改送大類 id；部分選取仍送子類 id', async () => {
+    const { w } = await mountView()
+    await w.findAll('button.chip').find((b) => b.text().startsWith('分類'))!.trigger('click')
+    const boxes = w.findAll('[data-testid="cat-panel"] input[type="checkbox"]')
+    await boxes[1].setValue(true) // 午餐
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('lunch')
+    await boxes[2].setValue(true) // 晚餐 → 全選，收斂成大類
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('food')
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('舊網址只帶大類 id：大類與底下子類都顯示為已勾選，取消子類後展開成其餘子類', async () => {
+    const { w } = await mountView('/records?c=food')
+    await w.findAll('button.chip').find((b) => b.text().startsWith('分類'))!.trigger('click')
+    const boxes = w.findAll('[data-testid="cat-panel"] input[type="checkbox"]')
+    expect([0, 1, 2].map((i) => (boxes[i].element as HTMLInputElement).checked)).toEqual([true, true, true])
+    expect((boxes[3].element as HTMLInputElement).checked).toBe(false)
+    await boxes[1].setValue(false)
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('dinner')
+  })
+
+  it('跨年份的日期分組標題帶年份，今年維持月/日', async () => {
+    expenses = () => ({
+      items: [row({ line_id: 'a' }), row({ line_id: 'b', date: '2025-12-30' })],
+      next: '',
+      totals: { count: 2, amount: '240' },
+    })
+    const { w } = await mountView()
+    const heads = w.findAll('[data-testid="day-head"]').map((h) => h.text())
+    expect(heads[0]).toContain('11/22（日）')
+    expect(heads[0]).not.toContain('2026')
+    expect(heads[1]).toContain('2025/12/30（二）')
+  })
+
+  it('空結果提供「上月」「近三個月」捷徑', async () => {
+    const { w } = await mountView()
+    const box = w.get('[data-testid="empty-state"]')
+    expect(box.text()).toContain('這段期間沒有消費紀錄')
+    await box.findAll('button').find((b) => b.text() === '近三個月')!.trigger('click')
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('from')).toBe('2026-09-01')
+    await w.get('[data-testid="empty-state"]').findAll('button').find((b) => b.text() === '上月')!.trigger('click')
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('from')).toBe('2026-10-01')
   })
 
   it('篩選後請求失敗時清空舊資料並顯示錯誤', async () => {

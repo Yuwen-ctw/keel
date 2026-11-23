@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
-import { formatDate, todayTaipei } from '../lib/dates'
+import { formatDateY, todayTaipei } from '../lib/dates'
 import { formatMoney } from '../lib/money'
 import Card from '../components/Card.vue'
 
@@ -85,10 +85,17 @@ function describe(e: Entry): string {
         載入失敗 <button class="link tap" type="button" @click="res.reload()">重試</button>
       </p>
       <template v-else-if="res.data.value">
-        <p v-if="res.data.value.items.length === 0" class="muted">沒有異動</p>
+        <p v-if="!all" class="opening" data-testid="bd-opening">月初餘額 {{ formatMoney(res.data.value.opening) }}</p>
+        <div v-if="res.data.value.items.length === 0" class="muted" data-testid="bd-empty">
+          <template v-if="all">沒有異動</template>
+          <template v-else>
+            {{ isCurrent ? '本月' : '該月' }}沒有異動
+            <button class="link tap" type="button" data-testid="bd-empty-all" @click="all = true">查看全部明細</button>
+          </template>
+        </div>
         <ul v-else class="list">
           <li v-for="e in res.data.value.items" :key="e.entry_id" class="item" data-testid="bd-row">
-            <span class="date">{{ formatDate(e.date) }}</span>
+            <span class="date">{{ formatDateY(e.date, today) }}</span>
             <span class="desc">{{ describe(e) }}</span>
             <span class="amt" :class="{ neg: e.amount.startsWith('-') }">{{ formatMoney(e.amount, { sign: true }) }}</span>
             <span class="after" data-testid="bd-after">{{ formatMoney(e.balance_after) }}</span>
@@ -121,6 +128,7 @@ function describe(e: Entry): string {
 .after { min-width: 64px; color: var(--text-muted); font-size: 12px; }
 .neg { color: var(--danger); }
 .err { color: var(--danger); font-size: 13px; margin: 0; }
+.opening { margin: 0 0 6px; font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .muted { margin: 0; font-size: 13px; color: var(--text-muted); }
 .foot { margin: 12px 4px 0; font-size: 12px; color: var(--text-muted); }
 </style>

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
@@ -33,6 +33,8 @@ async function mountAt(id: string) {
 
 describe('InvestmentTradesView', () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-22T04:00:00Z'))
     apiMock.mockReset()
     apiMock.mockImplementation(async (_m: string, path: string) => {
       if (path.startsWith('/v1/instruments/')) return usd
@@ -41,7 +43,9 @@ describe('InvestmentTradesView', () => {
     })
   })
 
-  it('標題、股數正負、買「支付」賣「收到」絕對金額、備註', async () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('標題、股數正負、買「支付」、持股校正標「校正」、備註', async () => {
     const w = await mountAt('i1')
     expect(apiMock).toHaveBeenCalledWith('GET', '/v1/investments/trades?instrument_id=i1')
     expect(w.get('h1').text()).toContain('VT')
@@ -49,11 +53,26 @@ describe('InvestmentTradesView', () => {
     expect(lines[0]).toContain('−2')
     expect(lines[0]).toContain('US$120')
     expect(lines[1]).toContain('+12.12345')
-    expect(w.findAll('[data-testid="t-amount"]').map((a) => a.text())).toEqual(['收到 US$239', '支付 US$1,220'])
+    expect(w.findAll('[data-testid="t-amount"]').map((a) => a.text())).toEqual(['校正 US$239', '支付 US$1,220'])
     expect(w.get('[data-testid="t-note"]').text()).toBe('持股校正')
     expect(w.findAll('[data-testid="t-note"]').length).toBe(1)
     expect(w.text()).toContain('手續費')
     expect(w.text()).toContain('交易稅')
+  })
+
+  it('賣出（非校正）顯示「收到」', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) =>
+      path.startsWith('/v1/instruments/') ? usd : { items: [{ ...trades.items[0], note: '' }] })
+    const w = await mountAt('i1')
+    expect(w.get('[data-testid="t-amount"]').text()).toBe('收到 US$239')
+  })
+
+  it('不是今年的日期帶年份，今年維持月/日', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) =>
+      path.startsWith('/v1/instruments/') ? usd : { items: [...trades.items, { ...trades.items[1], trade_id: 't0', date: '2025-12-30' }] })
+    const w = await mountAt('i1')
+    const dates = w.findAll('strong').map((s) => s.text())
+    expect(dates).toEqual(['11/10', '10/01', '2025/12/30'])
   })
 
   it('已全賣出的美元標的仍加 US$（幣別來自標的 API）', async () => {

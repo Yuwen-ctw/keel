@@ -22,6 +22,8 @@ const tabs = [
 
 const currentKey = computed(() => {
   const first = route.path.split('/')[1]
+  // 投資、預算明細頁都從總覽進入
+  if (first === 'investments' || first === 'budgets') return 'overview'
   return tabs.find((t) => t.key === first)?.key ?? null
 })
 </script>

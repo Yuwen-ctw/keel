@@ -49,3 +49,10 @@ export function monthsAgo(d: string, n: number): string {
   const day = Math.min(Number(d.slice(8, 10)), last)
   return `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
+
+// 同 formatDate，但不是今年的日期補上年份："2025-12-30" → "2025/12/30"；今年維持 "11/19"
+export function formatDateY(s: string, today: string = todayTaipei()): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
+  if (!m) return s
+  return m[1] === today.slice(0, 4) ? `${m[2]}/${m[3]}` : `${m[1]}/${m[2]}/${m[3]}`
+}

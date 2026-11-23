@@ -28,7 +28,7 @@ interface Finance {
   budget_entries?: { amount: string; kind: string; note?: string }[]
   transfers?: { from_account_id: string; to_account_id: string; amount_from: string }[]
   balances?: { account_id: string; amount: string }[]
-  trades?: { account_id: string; quantity: string; price: string; note?: string }[]
+  trades?: { account_id: string; quantity: string; price: string; fee?: string; tax?: string; note?: string }[]
   amendments?: Amendment[]
 }
 interface EventDoc {
@@ -134,9 +134,10 @@ const FIELD_LABEL: Record<string, string> = {
 }
 const MONEY_KEYS = new Set(['amount', 'amount_from', 'amount_to', 'price', 'fee', 'tax'])
 
-function fmtValue(target: string, key: string, v: unknown): string {
+function fmtValue(target: string, key: string, v: unknown, accountId = ''): string {
   if (v === null || v === undefined || v === '') return '—'
-  if (key === 'price') return formatPrice(String(v))
+  if (key === 'price' || (target === 'investment_trade' && (key === 'fee' || key === 'tax')))
+    return formatPrice(String(v), { currency: accountCurrency(accountId) })
   if (MONEY_KEYS.has(key)) return formatMoney(String(v))
   if (key === 'category_id')
     return categoryLabel(target === 'income_line' ? incomeCats.value : expenseCats.value, String(v))
@@ -162,12 +163,13 @@ const amendRows = computed<AmendRow[]>(() =>
       return { key: `${i}`, label, voided: true, changes: [[...parts, amt].filter(Boolean).join(' ')] }
     }
     const set = a.set ?? {}
+    const acct = String(a.current?.account_id ?? set.account_id ?? '')
     return {
       key: `${i}`,
       label,
       voided: false,
       changes: Object.keys(set).map(
-        (k) => `${FIELD_LABEL[k] ?? k}：${fmtValue(a.target, k, a.current?.[k])} → ${fmtValue(a.target, k, set[k])}`,
+        (k) => `${FIELD_LABEL[k] ?? k}：${fmtValue(a.target, k, a.current?.[k], acct)} → ${fmtValue(a.target, k, set[k], acct)}`,
       ),
     }
   }),
@@ -181,7 +183,7 @@ const otherLines = computed<string[]>(() => {
   for (const x of f.transfers ?? [])
     out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
   for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)
-  for (const x of f.trades ?? []) out.push(`投資交易 ${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.note ? ' · ' + x.note : ''}`)
+  for (const x of f.trades ?? []) out.push(`投資交易 ${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.fee ? ' · 手續費 ' + acctPrice(x.fee, x.account_id) : ''}${x.tax ? ' · 稅 ' + acctPrice(x.tax, x.account_id) : ''}${x.note ?' · ' + x.note : ''}`)
   return out
 })
 

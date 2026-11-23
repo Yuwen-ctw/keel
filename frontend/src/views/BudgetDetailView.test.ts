@@ -70,6 +70,34 @@ describe('BudgetDetailView', () => {
     await flushPromises()
     expect(apiMock).toHaveBeenLastCalledWith('GET', '/v1/budgets/b1/entries')
   })
+  it('月檢視顯示月初餘額；全部檢視不顯示', async () => {
+    const w = await mountView()
+    expect(w.get('[data-testid="bd-opening"]').text()).toBe('月初餘額 30,000')
+    await w.get('[data-testid="bd-all"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="bd-opening"]').exists()).toBe(false)
+  })
+
+  it('該月沒有異動：顯示「本月沒有異動」與切到全部的按鈕', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) =>
+      path.includes('from=') ? { ...result, items: [] } : result)
+    const w = await mountView()
+    expect(w.get('[data-testid="bd-empty"]').text()).toContain('本月沒有異動')
+    expect(w.get('[data-testid="bd-opening"]').text()).toBe('月初餘額 30,000')
+    await w.get('[data-testid="bd-empty-all"]').trigger('click')
+    await flushPromises()
+    expect(apiMock).toHaveBeenLastCalledWith('GET', '/v1/budgets/b1/entries')
+    expect(w.findAll('[data-testid="bd-row"]').length).toBe(2)
+    expect(w.find('[data-testid="bd-empty"]').exists()).toBe(false)
+  })
+
+  it('不是今年的列日期帶年份', async () => {
+    apiMock.mockResolvedValue({ ...result, items: [{ ...result.items[1], date: '2025-12-30' }, result.items[0]] })
+    const w = await mountView()
+    const dates = w.findAll('.date').map((d) => d.text())
+    expect(dates).toEqual(['2025/12/30', '11/18'])
+  })
+
   it('期初（import 且無備註的撥入）顯示「期初（Excel 匯入）」', async () => {
     apiMock.mockResolvedValue({
       ...result,
