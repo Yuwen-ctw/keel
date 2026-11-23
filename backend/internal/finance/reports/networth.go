@@ -50,6 +50,9 @@ type NetWorth struct {
 	Excluded   struct {
 		DraftCount int `json:"draft_count"` // as_of 以前的草稿餘額快照與草稿投資交易筆數
 	} `json:"excluded"`
+	// Source 為 "computed"（即時計算）或 "snapshot"（匯入的歷史快照，此時沒有資產負債明細）。
+	Source   string         `json:"source"`
+	Snapshot *SnapshotParts `json:"snapshot,omitempty"`
 }
 
 // NetWorthChange 是期間淨值變化，拆成投資市值變動與其餘變化；金額皆為台幣。
@@ -75,6 +78,7 @@ type NetWorthPoint struct {
 	Date       string          `json:"date"`
 	NetWorth   decimal.Decimal `json:"net_worth"`
 	Incomplete bool            `json:"incomplete"`
+	Source     string          `json:"source"`
 }
 
 // maxSeriesPoints 是淨值趨勢一次最多計算的點數。
@@ -82,8 +86,10 @@ const maxSeriesPoints = 600
 
 // NetWorthSeriesResult 是淨值趨勢；Excluded 為 to 以前未計入的草稿筆數。
 type NetWorthSeriesResult struct {
-	Points   []NetWorthPoint `json:"points"`
-	Excluded struct {
+	Points []NetWorthPoint `json:"points"`
+	// SnapshotBoundary 為最新快照日期；此日（含）以前讀快照，之後即時計算；沒有快照時為空字串。
+	SnapshotBoundary string `json:"snapshot_boundary"`
+	Excluded         struct {
 		DraftCount int `json:"draft_count"`
 	} `json:"excluded"`
 }
@@ -117,8 +123,11 @@ func (s *Service) NetWorth(ctx context.Context, uid uuid.UUID, asOf string) (Net
 	}
 	var out NetWorth
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		var err error
-		out, _, err = s.netWorth(ctx, tx, asOf)
+		boundary, err := snapshotBoundary(ctx, tx)
+		if err != nil {
+			return err
+		}
+		out, err = s.netWorthAt(ctx, tx, asOf, boundary)
 		return err
 	})
 	return out, err
@@ -149,12 +158,17 @@ func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to st
 
 	out.Points = make([]NetWorthPoint, 0, len(dates))
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		boundary, err := snapshotBoundary(ctx, tx)
+		if err != nil {
+			return err
+		}
+		out.SnapshotBoundary = boundary
 		for _, d := range dates {
-			nw, _, err := s.netWorth(ctx, tx, d)
+			nw, err := s.netWorthAt(ctx, tx, d, boundary)
 			if err != nil {
 				return err
 			}
-			out.Points = append(out.Points, NetWorthPoint{Date: d, NetWorth: nw.NetWorth, Incomplete: nw.Incomplete})
+			out.Points = append(out.Points, NetWorthPoint{Date: d, NetWorth: nw.NetWorth, Incomplete: nw.Incomplete, Source: nw.Source})
 			out.Excluded.DraftCount = nw.Excluded.DraftCount // 最後一點為 to
 		}
 		return nil
@@ -177,17 +191,26 @@ func (s *Service) NetWorthChange(ctx context.Context, uid uuid.UUID, from, to st
 	}
 	out := NetWorthChange{From: from, To: to}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		start, _, err := s.netWorth(ctx, tx, from)
+		boundary, err := snapshotBoundary(ctx, tx)
 		if err != nil {
 			return err
 		}
-		end, _, err := s.netWorth(ctx, tx, to)
+		start, err := s.netWorthAt(ctx, tx, from, boundary)
+		if err != nil {
+			return err
+		}
+		end, err := s.netWorthAt(ctx, tx, to, boundary)
 		if err != nil {
 			return err
 		}
 		out.Start, out.End = start.NetWorth, end.NetWorth
 		out.Incomplete = start.Incomplete || end.Incomplete
 		out.Excluded.DraftCount = end.Excluded.DraftCount
+		if start.Source == sourceSnapshot || end.Source == sourceSnapshot {
+			// 快照沒有籃子明細，無法拆分投資市值變動。
+			out.Incomplete = true
+			return nil
+		}
 
 		rows, err := tx.Query(ctx, `SELECT id FROM finance.accounts WHERE type = $1 ORDER BY id`, string(accounts.TypeBrokerage))
 		if err != nil {

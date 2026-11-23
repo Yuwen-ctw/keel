@@ -9,3 +9,4 @@ docs/superpowers/specs/
 var/
 frontend/node_modules/
 frontend/dist/
+tools/excel-import/
