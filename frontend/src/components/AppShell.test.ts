@@ -11,6 +11,14 @@ import AppShell from './AppShell.vue'
 import { notice, showNotice } from '../lib/notice'
 
 describe('AppShell', () => {
+  it('頁首顯示幣別說明', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/a', component: { template: '<div/>' } }] })
+    await router.push('/a')
+    const w = mount(AppShell, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(w.text()).toContain('金額單位：新台幣（美元另標 US$）')
+  })
+
   it('換頁時清除全域錯誤提示', async () => {
     const router = createRouter({
       history: createMemoryHistory(),

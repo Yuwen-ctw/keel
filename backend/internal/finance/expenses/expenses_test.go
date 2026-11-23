@@ -1,0 +1,301 @@
+package expenses_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/auth"
+	"keel/internal/core/events"
+	"keel/internal/finance"
+	"keel/internal/finance/categories"
+	"keel/internal/finance/expenses"
+	"keel/internal/finance/reports"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+	"keel/internal/server"
+)
+
+type fixture struct {
+	t    *testing.T
+	ctx  context.Context
+	ev   *events.Service
+	cat  *categories.Service
+	svc  *expenses.Service
+	rep  *reports.Service
+	uid  uuid.UUID
+	life uuid.UUID // 大類：生活
+	food uuid.UUID // 子類：伙食
+	med  uuid.UUID // 子類：醫療
+	trav uuid.UUID // 大類：旅遊（無子類）
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	pool := testdb.New(t)
+	f := &fixture{
+		t: t, ctx: context.Background(),
+		ev:  &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}},
+		cat: &categories.Service{Pool: pool},
+		svc: &expenses.Service{Pool: pool},
+		rep: &reports.Service{Pool: pool},
+		uid: testdb.NewUser(t, pool),
+	}
+	f.life = f.category("生活", nil)
+	f.food = f.category("伙食", &f.life)
+	f.med = f.category("醫療", &f.life)
+	f.trav = f.category("旅遊", nil)
+	return f
+}
+
+func (f *fixture) category(name string, parent *uuid.UUID) uuid.UUID {
+	f.t.Helper()
+	c, err := f.cat.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindExpense, Name: name, ParentID: parent})
+	testdb.Require(f.t, err == nil, "create category %s: %v", name, err)
+	return c.ID
+}
+
+type spec struct{ item, merchant, note string }
+
+func (f *fixture) draft(uid uuid.UUID, on string, cat uuid.UUID, amount string, s spec) events.Event {
+	f.t.Helper()
+	lines := fmt.Sprintf(`{"expenses":[{"amount":%q,"category_id":%q,"item":%q,"merchant":%q,"note":%q}]}`,
+		amount, cat, s.item, s.merchant, s.note)
+	ev, err := f.ev.CreateDraft(f.ctx, uid, events.CreateInput{
+		Kind: "general", OccurredOn: on,
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)},
+	})
+	testdb.Require(f.t, err == nil, "create draft: %v", err)
+	return ev
+}
+
+func (f *fixture) spend(on string, cat uuid.UUID, amount string, s ...spec) events.Event {
+	f.t.Helper()
+	var sp spec
+	if len(s) > 0 {
+		sp = s[0]
+	}
+	ev := f.draft(f.uid, on, cat, amount, sp)
+	got, err := f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	testdb.Require(f.t, err == nil, "confirm: %v", err)
+	return got
+}
+
+func (f *fixture) list(q expenses.Query) expenses.Result {
+	f.t.Helper()
+	res, err := f.svc.List(f.ctx, f.uid, q)
+	testdb.Require(f.t, err == nil, "list: %v", err)
+	return res
+}
+
+func amounts(res expenses.Result) []string {
+	out := []string{}
+	for _, it := range res.Items {
+		out = append(out, it.Amount.String())
+	}
+	return out
+}
+
+func eqStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func wantTotals(t *testing.T, res expenses.Result, count int, amount string) {
+	t.Helper()
+	testdb.Require(t, res.Totals.Count == count && res.Totals.Amount.Equal(decimal.RequireFromString(amount)),
+		"totals want %d/%s, got %+v", count, amount, res.Totals)
+}
+
+func TestList_FiltersAndTotals(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-01-10", f.food, "100")
+	f.spend("2026-02-10", f.med, "200")
+	f.spend("2026-02-20", f.trav, "400")
+	f.spend("2026-03-10", f.food, "800")
+	// 作廢與草稿都不得出現
+	f.spend("2026-02-15", f.food, "1600")
+	err := db.WithUserTx(f.ctx, f.svc.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE finance.expense_lines SET voided_at = now() WHERE amount = 1600`)
+		return err
+	})
+	testdb.Require(t, err == nil, "void: %v", err)
+	f.draft(f.uid, "2026-02-16", f.food, "3200", spec{})
+
+	all := f.list(expenses.Query{})
+	testdb.Require(t, eqStrings(amounts(all), []string{"800", "400", "200", "100"}), "all = %v", amounts(all))
+	wantTotals(t, all, 4, "1500")
+	for _, it := range all.Items {
+		testdb.Require(t, it.SourceType != "" && it.EventID != uuid.Nil && it.LineID != uuid.Nil, "item %+v", it)
+	}
+
+	// 期間：含頭尾
+	feb := f.list(expenses.Query{From: "2026-02-10", To: "2026-02-20"})
+	testdb.Require(t, eqStrings(amounts(feb), []string{"400", "200"}), "feb = %v", amounts(feb))
+	wantTotals(t, feb, 2, "600")
+
+	// 大類包含子類
+	life := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}})
+	testdb.Require(t, eqStrings(amounts(life), []string{"800", "200", "100"}), "life = %v", amounts(life))
+	wantTotals(t, life, 3, "1100")
+	testdb.Require(t, life.Items[0].CategoryName == "伙食" && life.Items[0].ParentName == "生活", "item %+v", life.Items[0])
+
+	// 多個分類 + 期間
+	multi := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.med, f.trav}, From: "2026-02-01", To: "2026-02-28"})
+	wantTotals(t, multi, 2, "600")
+	trav := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.trav}})
+	testdb.Require(t, trav.Items[0].ParentName == "", "no parent should be empty: %+v", trav.Items[0])
+
+	// totals 不受 limit 影響，且等於樞紐同條件合計
+	lim := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}, Limit: 1})
+	testdb.Require(t, len(lim.Items) == 1 && lim.Next != "", "lim = %+v", lim)
+	wantTotals(t, lim, 3, "1100")
+	pv, err := f.rep.Pivot(f.ctx, f.uid, reports.PivotQuery{From: "2026-01-01", To: "2026-12-31", CategoryIDs: []uuid.UUID{f.life}})
+	testdb.Require(t, err == nil && pv.Total.Equal(lim.Totals.Amount) && pv.Basis.LineCount == lim.Totals.Count, "pivot %v %+v", err, pv)
+}
+
+func TestList_Pagination(t *testing.T) {
+	f := setup(t)
+	want := []string{}
+	// 同一天多筆，驗證游標靠 line id 打破平手
+	for i := 1; i <= 7; i++ {
+		on := fmt.Sprintf("2026-03-%02d", 10+i/3)
+		f.spend(on, f.food, fmt.Sprint(i))
+	}
+	full := f.list(expenses.Query{})
+	testdb.Require(t, len(full.Items) == 7 && full.Next == "", "full = %+v", full)
+	for _, it := range full.Items {
+		want = append(want, it.LineID.String())
+	}
+	for i := 1; i < len(full.Items); i++ {
+		testdb.Require(t, full.Items[i-1].Date >= full.Items[i].Date, "not date desc: %+v", full.Items)
+	}
+
+	got := []string{}
+	var before *expenses.Cursor
+	pages := 0
+	for {
+		res := f.list(expenses.Query{Limit: 2, Before: before})
+		pages++
+		testdb.Require(t, pages <= 10, "too many pages")
+		for _, it := range res.Items {
+			got = append(got, it.LineID.String())
+		}
+		wantTotals(t, res, 7, "28")
+		if res.Next == "" {
+			break
+		}
+		c, err := expenses.ParseCursor(res.Next)
+		testdb.Require(t, err == nil, "parse cursor: %v", err)
+		before = c
+	}
+	testdb.Require(t, pages == 4 && eqStrings(got, want), "pages=%d got=%v want=%v", pages, got, want)
+}
+
+func TestList_SearchQ(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-03-01", f.food, "1", spec{item: "Latte 拿鐵"})
+	f.spend("2026-03-02", f.food, "2", spec{merchant: "STARBUCKS"})
+	f.spend("2026-03-03", f.food, "4", spec{note: "和朋友 latte"})
+	f.spend("2026-03-04", f.food, "8", spec{item: "便當", merchant: "50%off_店"})
+	got := f.list(expenses.Query{Q: "LaTTe"})
+	testdb.Require(t, eqStrings(amounts(got), []string{"4", "1"}), "latte = %v", amounts(got))
+	wantTotals(t, got, 2, "5")
+	got = f.list(expenses.Query{Q: "starbucks"})
+	testdb.Require(t, eqStrings(amounts(got), []string{"2"}), "starbucks = %v", amounts(got))
+	got = f.list(expenses.Query{Q: "朋友"})
+	testdb.Require(t, eqStrings(amounts(got), []string{"4"}), "note = %v", amounts(got))
+	// % 與 _ 視為一般字元
+	got = f.list(expenses.Query{Q: "50%off_"})
+	testdb.Require(t, eqStrings(amounts(got), []string{"8"}), "literal = %v", amounts(got))
+	got = f.list(expenses.Query{Q: "%"})
+	testdb.Require(t, eqStrings(amounts(got), []string{"8"}), "percent = %v", amounts(got))
+}
+
+func TestList_MergedCategory(t *testing.T) {
+	f := setup(t)
+	a := f.category("餐飲", nil)
+	b := f.category("舊餐飲", nil)
+	f.spend("2026-03-01", a, "100")
+	f.spend("2026-03-02", b, "50")
+	_, err := f.cat.Merge(f.ctx, f.uid, b, a)
+	testdb.Require(t, err == nil, "merge: %v", err)
+
+	res := f.list(expenses.Query{CategoryIDs: []uuid.UUID{a}})
+	testdb.Require(t, eqStrings(amounts(res), []string{"50", "100"}), "got %v", amounts(res))
+	wantTotals(t, res, 2, "150")
+	for _, it := range res.Items {
+		testdb.Require(t, it.CategoryName == "餐飲" && it.CategoryID == a, "item %+v", it)
+	}
+	// 以被合併的 B 篩選，同樣解析到 A
+	resB := f.list(expenses.Query{CategoryIDs: []uuid.UUID{b}})
+	wantTotals(t, resB, 2, "150")
+}
+
+func TestList_RLS(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-03-01", f.food, "100")
+	other := testdb.NewUser(t, f.svc.Pool)
+	res, err := f.svc.List(f.ctx, other, expenses.Query{})
+	testdb.Require(t, err == nil && len(res.Items) == 0 && res.Totals.Count == 0 && res.Totals.Amount.IsZero(), "other sees %+v %v", res, err)
+	res, err = f.svc.List(f.ctx, other, expenses.Query{CategoryIDs: []uuid.UUID{f.food}})
+	testdb.Require(t, err == nil && len(res.Items) == 0 && res.Totals.Count == 0, "other sees by cat %+v %v", res, err)
+}
+
+func TestList_InvalidParams(t *testing.T) {
+	f := setup(t)
+	bad := []expenses.Query{
+		{From: "2026/01/01"},
+		{To: "bad"},
+		{From: "2026-03-02", To: "2026-03-01"},
+		{Limit: 501},
+		{Limit: -1},
+	}
+	for _, q := range bad {
+		_, err := f.svc.List(f.ctx, f.uid, q)
+		testdb.Require(t, err != nil, "query %+v should be invalid", q)
+	}
+	for _, s := range []string{"", "nocomma", "2026-13-01," + uuid.NewString(), "2026-03-01,not-uuid"} {
+		_, err := expenses.ParseCursor(s)
+		testdb.Require(t, err != nil, "cursor %q should be invalid", s)
+	}
+}
+
+func TestHandler_InvalidParamsAndOK(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, auth.DevVerifier{})
+	get := func(query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/v1/expenses"+query, nil)
+		req.Header.Set("Authorization", "Bearer dev:alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := get("")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"items":[]`) &&
+		strings.Contains(rec.Body.String(), `"totals"`), "ok = %d %s", rec.Code, rec.Body)
+	for _, q := range []string{
+		"?from=2026-1-1", "?to=xx", "?category_ids=abc", "?category_ids=" + uuid.NewString() + ",zzz",
+		"?limit=0", "?limit=501", "?limit=abc", "?before=bad",
+	} {
+		rec := get(q)
+		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), "invalid"), "%s = %d %s", q, rec.Code, rec.Body)
+	}
+	rec = get("?category_ids=" + uuid.NewString() + "," + uuid.NewString() + "&limit=500")
+	testdb.Require(t, rec.Code == http.StatusOK, "valid = %d %s", rec.Code, rec.Body)
+}

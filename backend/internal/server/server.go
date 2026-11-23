@@ -19,6 +19,7 @@ import (
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
+	"keel/internal/finance/expenses"
 	"keel/internal/finance/investments"
 	"keel/internal/finance/metrics"
 	"keel/internal/finance/prices"
@@ -214,6 +215,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&events.Handler{Svc: evSvc}).Register(r.Authed)
 	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
+	(&expenses.Handler{Svc: &expenses.Service{Pool: pool}}).Register(r.Authed)
 	(&metrics.Handler{Svc: &metrics.Service{Pool: pool}}).Register(r.Authed)
 	// 路由樣式改動時，嚴格限制若悄悄失效會是安全漏洞：啟動即失敗。
 	for p := range heavyPatterns {

@@ -2,11 +2,10 @@
 import { computed, ref } from 'vue'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
-import { todayTaipei, formatDate } from '../lib/dates'
+import { todayTaipei, formatDate, addDays, monthsAgo } from '../lib/dates'
 import { formatMoney, formatPercent } from '../lib/money'
 import Card from '../components/Card.vue'
-import Sparkline from '../components/Sparkline.vue'
-import ProgressBar from '../components/ProgressBar.vue'
+import LineChart from '../components/LineChart.vue'
 
 interface AssetLine { account_id: string; name: string; as_of_date: string }
 interface NetWorth {
@@ -19,40 +18,61 @@ interface Series {
   snapshot_boundary: string
   excluded: { draft_count: number }
 }
-interface Unallocated { amount: string; accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number } }
-interface Holding { instrument_id: string; symbol: string; quantity: string; price: string | null; price_date: string; market_value: string | null }
+interface Unallocated { cash_twd: string; credit_card_twd: string; budget_total: string; amount: string; accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number } }
 interface Basket {
-  account_id: string; name: string; currency: string; holdings: Holding[]
+  account_id: string; name: string; currency: string
   total_value: string | null; return_rate: string | null; xirr: string | null
 }
 interface Summary {
   baskets: Basket[]; total_value_twd: string | null; equity_ratio: string | null; bond_ratio: string | null
   incomplete: boolean; missing_prices: string[]; missing_fx: boolean; excluded: { draft_count: number }
 }
-interface Budgets { budgets: { budget_id: string; name: string; balance: string }[]; excluded: { draft_count: number } }
+interface Budgets { budgets: { budget_id: string; name: string; balance: string; month_in: string; month_out: string }[]; excluded: { draft_count: number } }
 
 const today = todayTaipei()
-// 一年前：只動年份字串；2/29 退成 2/28，避免時區與溢位問題
-function yearAgo(d: string): string {
-  const y = Number(d.slice(0, 4)) - 1
-  const md = d.slice(5)
-  return `${y}-${md === '02-29' ? '02-28' : md}`
+// 走勢區間：day 約 30 點、week 約 13 點、month 其餘；後端每點約 40ms，所以不要選太密的組合
+type RangeKey = '1m' | '3m' | '1y' | '3y' | 'all'
+const ranges: { key: RangeKey; label: string }[] = [
+  { key: '1m', label: '近一月' },
+  { key: '3m', label: '近三月' },
+  { key: '1y', label: '近一年' },
+  { key: '3y', label: '近三年' },
+  { key: 'all', label: '全部' },
+]
+const rangeKey = ref<RangeKey>('1y')
+// 「全部」不帶 from：後端從最早快照日期起算，沒有快照時從一年前起算
+function seriesQuery(k: RangeKey): { from: string | null; interval: 'day' | 'week' | 'month' } {
+  switch (k) {
+    case '1m': return { from: addDays(today, -29), interval: 'day' }
+    case '3m': return { from: monthsAgo(today, 3), interval: 'week' }
+    case '1y': return { from: monthsAgo(today, 12), interval: 'month' }
+    case '3y': return { from: monthsAgo(today, 36), interval: 'month' }
+    default: return { from: null, interval: 'month' }
+  }
 }
-const from = yearAgo(today)
 
 const netWorth = useResource(() => api<NetWorth>('GET', `/v1/reports/net-worth?as_of=${today}`))
-const series = useResource(() => api<Series>('GET', `/v1/reports/net-worth/series?from=${from}&to=${today}`))
+const series = useResource(() => {
+  const { from, interval } = seriesQuery(rangeKey.value)
+  const fromQ = from ? `from=${from}&` : ''
+  return api<Series>('GET', `/v1/reports/net-worth/series?${fromQ}to=${today}&interval=${interval}`)
+})
+function pickRange(k: RangeKey) {
+  if (k === rangeKey.value) return
+  rangeKey.value = k
+  void series.reload()
+}
 const unallocated = useResource(() => api<Unallocated>('GET', `/v1/reports/unallocated?as_of=${today}`))
 const summary = useResource(() => api<Summary>('GET', `/v1/investments/summary?as_of=${today}`))
-const budgets = useResource(() => api<Budgets>('GET', `/v1/reports/budgets?as_of=${today}`))
+const budgets = useResource(() => api<Budgets>('GET', `/v1/reports/budgets?as_of=${today}&month=${today.slice(0, 7)}`))
 
-const sparkPoints = computed(() =>
+const chartPoints = computed(() =>
   (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth })),
 )
 // 分界日必須落在（已過濾後的）走勢範圍內才標記
 const boundary = computed(() => {
   const b = series.data.value?.snapshot_boundary ?? ''
-  const pts = sparkPoints.value
+  const pts = chartPoints.value
   if (!b || pts.length < 2 || b < pts[0].date || b > pts[pts.length - 1].date) return ''
   return b
 })
@@ -76,18 +96,10 @@ const nwDrafts = computed(
   () => netWorth.data.value?.excluded.draft_count || series.data.value?.excluded.draft_count || 0,
 )
 
-const budgetMax = computed(() => {
-  let max = '0'
-  for (const b of budgets.data.value?.budgets ?? []) {
-    if (!b.balance.startsWith('-') && Number(b.balance) > Number(max)) max = b.balance
-  }
-  return max
-})
 const isOver = (s: string) => s.startsWith('-')
 
-const showDetail = ref(false)
+const showHow = ref(false)
 const money = (s: string | null) => (s === null ? '—' : formatMoney(s))
-const cur = (c: string) => (c === 'USD' ? 'USD' : 'TWD')
 const ratioText = computed(() => {
   const s = summary.data.value
   if (!s || s.equity_ratio === null || s.bond_ratio === null) return '—'
@@ -111,16 +123,27 @@ const ratioText = computed(() => {
         <template v-else-if="netWorth.data.value">
           <div class="big" data-testid="nw-headline">{{ formatMoney(netWorth.data.value.net_worth) }}</div>
           <div class="split">
-            <span>資產 {{ formatMoney(netWorth.data.value.total_assets).replace('NT$', '') }}</span>
-            <span>負債 {{ formatMoney(netWorth.data.value.total_liabilities).replace('NT$', '') }}</span>
+            <span>資產 {{ formatMoney(netWorth.data.value.total_assets) }}</span>
+            <span>負債 {{ formatMoney(netWorth.data.value.total_liabilities) }}</span>
           </div>
           <p v-if="nwMissing" class="warn">{{ nwMissing }}<span class="partial">不含缺漏項目</span></p>
         </template>
         <p v-else class="muted">載入中…</p>
+        <div class="ranges" role="group" aria-label="走勢區間">
+          <button
+            v-for="r in ranges"
+            :key="r.key"
+            type="button"
+            class="chip tap"
+            :aria-pressed="rangeKey === r.key"
+            @click="pickRange(r.key)"
+          >{{ r.label }}</button>
+        </div>
         <p v-if="series.error.value" class="err" role="alert" data-testid="series-error">
           走勢載入失敗 <button class="link tap" type="button" @click="series.reload()">重試</button>
         </p>
-        <Sparkline v-else :points="sparkPoints" :boundary="boundary" />
+        <p v-else-if="series.loading.value" class="muted" role="status" data-testid="series-loading">載入中…</p>
+        <LineChart v-else :points="chartPoints" :boundary="boundary" label="淨值走勢" />
         <p v-if="boundary" class="muted" data-testid="nw-boundary">
           {{ formatDate(boundary) }} 此前為 Excel 月底數字（虛線）
         </p>
@@ -128,7 +151,10 @@ const ratioText = computed(() => {
       </Card>
 
       <Card>
-        <div class="label">未分配的錢</div>
+        <div class="row">
+          <div class="label">未分配的錢</div>
+          <button class="link tap" type="button" :aria-expanded="showHow" @click="showHow = !showHow">怎麼算</button>
+        </div>
         <p v-if="unallocated.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="unallocated.reload()">重試</button>
         </p>
@@ -141,6 +167,15 @@ const ratioText = computed(() => {
               </li>
             </ul>
           </div>
+          <div v-if="showHow" class="how" data-testid="un-how">
+            <p class="formula">
+              現金帳戶合計 {{ formatMoney(unallocated.data.value.cash_twd) }}
+              − 信用卡未繳 {{ formatMoney(unallocated.data.value.credit_card_twd) }}
+              − 預算餘額合計 {{ formatMoney(unallocated.data.value.budget_total) }}
+              = 未分配 {{ formatMoney(unallocated.data.value.amount) }}
+            </p>
+            <p class="muted">未分配代表還沒被分到任何預算的錢。</p>
+          </div>
           <p v-if="unallocated.data.value.incomplete" class="warn">資料不完整<span class="partial">不含缺漏項目</span></p>
           <p v-if="unallocated.data.value.excluded.draft_count > 0" class="muted">
             另有 {{ unallocated.data.value.excluded.draft_count }} 筆草稿未計入
@@ -152,7 +187,7 @@ const ratioText = computed(() => {
       <Card>
         <div class="row">
           <h2 class="h2">投資</h2>
-          <button class="link tap" type="button" :aria-expanded="showDetail" @click="showDetail = !showDetail">明細</button>
+          <RouterLink to="/investments" class="link tap" data-testid="inv-detail">查看明細</RouterLink>
         </div>
         <p v-if="summary.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="summary.reload()">重試</button>
@@ -177,23 +212,6 @@ const ratioText = computed(() => {
             另有 {{ summary.data.value.excluded.draft_count }} 筆草稿未計入
           </p>
 
-          <div v-if="showDetail" class="detail">
-            <div v-for="b in summary.data.value.baskets" :key="b.account_id" class="basket">
-              <div class="row">
-                <strong>{{ b.name }}</strong>
-                <span class="num">{{ b.total_value === null ? '缺價格' : formatMoney(b.total_value, { currency: cur(b.currency) }) }}</span>
-              </div>
-              <ul class="holdings">
-                <li v-for="h in b.holdings" :key="h.instrument_id" class="row">
-                  <span>{{ h.symbol }} × {{ h.quantity }}</span>
-                  <span class="num">
-                    {{ h.market_value === null ? '缺價格' : formatMoney(h.market_value, { currency: cur(b.currency) }) }}
-                    <small v-if="h.price_date" class="muted">（價格日 {{ formatDate(h.price_date) }}）</small>
-                  </span>
-                </li>
-              </ul>
-            </div>
-          </div>
         </template>
         <p v-else class="muted">載入中…</p>
       </Card>
@@ -205,13 +223,13 @@ const ratioText = computed(() => {
         </p>
         <template v-else-if="budgets.data.value">
           <p v-if="budgets.data.value.budgets.length === 0" class="muted">尚無預算</p>
-          <div v-for="b in budgets.data.value.budgets" :key="b.budget_id" class="budget">
+          <RouterLink v-for="b in budgets.data.value.budgets" :key="b.budget_id" :to="`/budgets/${b.budget_id}`" class="budget tap">
             <div class="row">
               <span>{{ b.name }}</span>
-              <span class="num" :class="{ over: isOver(b.balance) }">{{ formatMoney(b.balance) }}{{ isOver(b.balance) ? ' 超支' : '' }}</span>
+              <span class="num" :class="{ over: isOver(b.balance) }">{{ isOver(b.balance) ? '超支 ' + formatMoney(b.balance.slice(1)) : '剩 ' + formatMoney(b.balance) }}</span>
             </div>
-            <ProgressBar :balance="b.balance" :max="budgetMax" />
-          </div>
+            <div class="sub">本月 撥入 {{ formatMoney(b.month_in) }} · 花費 {{ formatMoney(b.month_out) }}</div>
+          </RouterLink>
           <p v-if="budgets.data.value.excluded.draft_count > 0" class="muted">
             另有 {{ budgets.data.value.excluded.draft_count }} 筆草稿未計入
           </p>
@@ -236,7 +254,7 @@ const ratioText = computed(() => {
 .updates { list-style: none; margin: 0; padding: 0; font-size: 12px; color: var(--text-muted); text-align: right; line-height: 1.5; }
 .h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
 .row .h2 { margin: 0; }
-.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
+.link { display: inline-flex; align-items: center; text-decoration: none; background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 8px; }
 .metric { display: flex; flex-direction: column; gap: 2px; }
@@ -246,14 +264,18 @@ const ratioText = computed(() => {
 .rates th, .rates td { text-align: right; padding: 4px 0; font-weight: 400; }
 .rates th:first-child { text-align: left; }
 .rates thead th { font-size: 12px; color: var(--text-muted); }
-.detail { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 10px; }
-.holdings { list-style: none; margin: 4px 0 0; padding: 0 0 0 8px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 .num { font-variant-numeric: tabular-nums; }
-.budget { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; font-size: 14px; }
+.budget { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: 14px; color: inherit; text-decoration: none; }
+.sub { font-size: 12px; color: var(--text-muted); }
+.how { margin-top: 8px; font-size: 13px; }
+.formula { margin: 0; font-variant-numeric: tabular-nums; }
 .over { color: var(--danger); }
 .warn { margin: 6px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
 .err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
 .muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
 small.muted { margin: 0; }
+.ranges { display: flex; gap: 6px; margin: 8px 0 4px; flex-wrap: wrap; }
+.chip { padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .partial { margin-left: 8px; font-size: 12px; color: var(--text-muted); }
 </style>

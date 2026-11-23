@@ -18,6 +18,8 @@ type BudgetBalance struct {
 	BudgetID uuid.UUID       `json:"budget_id"`
 	Name     string          `json:"name"`
 	Balance  decimal.Decimal `json:"balance"`
+	MonthIn  decimal.Decimal `json:"month_in"`  // 該月已入帳 amount>0 合計
+	MonthOut decimal.Decimal `json:"month_out"` // 該月 amount<0 的絕對值合計
 }
 
 // BudgetBalancesResult 是預算餘額報表；Excluded 列出截止日以前、未計入的草稿。
@@ -46,20 +48,29 @@ SELECT count(*), coalesce(sum(effect), 0) FROM d`
 // BudgetBalances 加總已確認、未作廢且 occurred_on <= asOf 的預算異動，依合併後的預算歸戶。
 // 列出啟用中的預算，以及餘額不為 0 的已封存預算；已合併的預算併入其目標。
 func (s *Service) BudgetBalances(ctx context.Context, uid uuid.UUID, asOf string) (BudgetBalancesResult, error) {
+	return s.BudgetBalancesMonth(ctx, uid, asOf, "")
+}
+
+// BudgetBalancesMonth 同 BudgetBalances，並附 month（YYYY-MM，空字串為 asOf 所在月）的收支。
+func (s *Service) BudgetBalancesMonth(ctx context.Context, uid uuid.UUID, asOf, month string) (BudgetBalancesResult, error) {
 	if _, err := time.Parse("2006-01-02", asOf); err != nil {
 		return BudgetBalancesResult{}, apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
 	}
+	from, to, err := monthRange(asOf, month)
+	if err != nil {
+		return BudgetBalancesResult{}, err
+	}
 	var out BudgetBalancesResult
-	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
-		out, err = budgetBalances(ctx, tx, asOf)
+		out, err = budgetBalances(ctx, tx, asOf, from, to)
 		return err
 	})
 	return out, err
 }
 
 // budgetBalances 在呼叫端的 RLS 交易內計算預算餘額；asOf 需已驗證。
-func budgetBalances(ctx context.Context, tx pgx.Tx, asOf string) (BudgetBalancesResult, error) {
+func budgetBalances(ctx context.Context, tx pgx.Tx, asOf, monthFrom, monthTo string) (BudgetBalancesResult, error) {
 	out := BudgetBalancesResult{AsOf: asOf, Budgets: []BudgetBalance{}}
 	rows, err := tx.Query(ctx, `
 WITH s AS (
@@ -67,19 +78,28 @@ WITH s AS (
     FROM finance.posted_budget_entries be
     WHERE be.occurred_on <= $1::date
     GROUP BY 1
+),
+m AS (
+    SELECT finance.resolve_category(be.budget_id) AS id,
+           coalesce(sum(be.amount) FILTER (WHERE be.amount > 0), 0) AS m_in,
+           coalesce(-sum(be.amount) FILTER (WHERE be.amount < 0), 0) AS m_out
+    FROM finance.posted_budget_entries be
+    WHERE be.occurred_on BETWEEN $2::date AND $3::date
+    GROUP BY 1
 )
-SELECT c.id, c.name, coalesce(s.total, 0)
+SELECT c.id, c.name, coalesce(s.total, 0), coalesce(m.m_in, 0), coalesce(m.m_out, 0)
 FROM finance.categories c
 LEFT JOIN s ON s.id = c.id
+LEFT JOIN m ON m.id = c.id
 WHERE c.kind = 'budget' AND c.merged_into IS NULL
   AND (c.status = 'active' OR coalesce(s.total, 0) <> 0)
-ORDER BY c.name, c.id`, asOf)
+ORDER BY c.name, c.id`, asOf, monthFrom, monthTo)
 	if err != nil {
 		return out, err
 	}
 	bs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (BudgetBalance, error) {
 		var b BudgetBalance
-		err := r.Scan(&b.BudgetID, &b.Name, &b.Balance)
+		err := r.Scan(&b.BudgetID, &b.Name, &b.Balance, &b.MonthIn, &b.MonthOut)
 		return b, err
 	})
 	if err != nil {
@@ -144,4 +164,23 @@ SELECT count(*) FROM finance.balance_snapshots bs JOIN core.events e ON e.id = b
 WHERE bs.voided_at IS NULL AND e.status = 'draft'`).Scan(&out.Excluded.DraftCount)
 	})
 	return out, err
+}
+
+// monthRange 回傳 month（YYYY-MM；空字串取 asOf 所在月）的首尾日期。
+func monthRange(asOf, month string) (from, to string, err error) {
+	var start time.Time
+	if month == "" {
+		t, err := time.Parse("2006-01-02", asOf)
+		if err != nil {
+			return "", "", apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
+		}
+		start = time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	} else {
+		t, err := time.Parse("2006-01", month)
+		if err != nil {
+			return "", "", apperr.Invalid("month", "月份格式必須是 YYYY-MM")
+		}
+		start = t
+	}
+	return start.Format("2006-01-02"), start.AddDate(0, 1, -1).Format("2006-01-02"), nil
 }

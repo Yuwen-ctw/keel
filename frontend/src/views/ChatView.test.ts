@@ -133,10 +133,10 @@ describe('ChatView', () => {
     })
     await refreshDraftSummary()
     const w = await mountView()
-    expect(w.text()).toContain('另有 3 筆、共 NT$450 尚未入帳')
+    expect(w.text()).toContain('另有 3 筆、共 450 尚未入帳')
   })
 
-  it('只有非支出草稿（支出合計 0）時不顯示「共 NT$0」', async () => {
+  it('只有非支出草稿（支出合計 0）時不顯示「共 0」', async () => {
     apiMock.mockImplementation(async (_m: string, path: string) => {
       if (path.startsWith('/v1/events/summary')) return { count: 1, expense_total: '0.00' }
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
@@ -145,7 +145,7 @@ describe('ChatView', () => {
     await refreshDraftSummary()
     const w = await mountView()
     expect(w.text()).toContain('另有 1 筆草稿尚未入帳')
-    expect(w.text()).not.toContain('NT$0')
+    expect(w.text()).not.toContain('共 0')
   })
 
   it('AI 取代或捨棄草稿後，較早訊息中同一事件的卡片重新讀取', async () => {
@@ -177,7 +177,7 @@ describe('ChatView', () => {
       return Promise.resolve()
     })
     const w = await mountView()
-    expect(w.findAll('[data-testid="draft-slot"]')[0].text()).toContain('NT$120')
+    expect(w.findAll('[data-testid="draft-slot"]')[0].text()).toContain('120')
 
     await send(w, '改成 150')
     amount = '150'
@@ -186,8 +186,8 @@ describe('ChatView', () => {
     await flushPromises()
     const cards = w.findAll('[data-testid="draft-slot"]')
     expect(cards).toHaveLength(2)
-    expect(cards[0].text()).toContain('NT$150')
-    expect(cards[0].text()).not.toContain('NT$120')
+    expect(cards[0].text()).toContain('150')
+    expect(cards[0].text()).not.toContain('120')
 
     await send(w, '不要了')
     status = 'discarded'

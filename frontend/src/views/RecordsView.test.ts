@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import RecordsView from './RecordsView.vue'
+import { resetCatalog } from '../lib/catalog'
+
+const cats = [
+  { id: 'food', kind: 'expense', name: '飲食', parent_id: null, status: 'active', merged_into: null },
+  { id: 'lunch', kind: 'expense', name: '午餐', parent_id: 'food', status: 'active', merged_into: null },
+  { id: 'dinner', kind: 'expense', name: '晚餐', parent_id: 'food', status: 'active', merged_into: null },
+  { id: 'tran', kind: 'expense', name: '交通', parent_id: null, status: 'active', merged_into: null },
+]
+
+const row = (over: Record<string, unknown> = {}) => ({
+  line_id: 'l1',
+  event_id: 'e1',
+  date: '2026-11-22',
+  amount: '120',
+  category_id: 'lunch',
+  category_name: '午餐',
+  parent_name: '飲食',
+  item: '便當',
+  merchant: '好吃店',
+  note: '加辣',
+  source_type: 'chat',
+  ...over,
+})
+
+let expenses: (path: string) => unknown
+const expensePaths = () => apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/expenses'))
+const lastExpense = () => expensePaths().at(-1)!
+
+async function mountView(url = '/records') {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/records', component: RecordsView }] })
+  await router.push(url)
+  await router.isReady()
+  const w = mount(RecordsView, { global: { plugins: [router] }, attachTo: document.body })
+  await flushPromises()
+  return { w, router }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  vi.setSystemTime(new Date('2026-11-22T04:00:00Z'))
+  resetCatalog()
+  apiMock.mockReset()
+  expenses = () => ({ items: [], next: '', totals: { count: 0, amount: '0' } })
+  apiMock.mockImplementation(async (_m: string, path: string) => {
+    if (path.startsWith('/v1/categories')) return { items: cats }
+    if (path.startsWith('/v1/expenses')) return expenses(path)
+    return {}
+  })
+})
+afterEach(() => {
+  vi.useRealTimers()
+  document.body.innerHTML = ''
+})
+
+describe('RecordsView', () => {
+  it('預設本月，帶正確的 from、to', async () => {
+    await mountView()
+    const p = new URLSearchParams(lastExpense().split('?')[1])
+    expect(p.get('from')).toBe('2026-11-01')
+    expect(p.get('to')).toBe('2026-11-22')
+  })
+
+  it('換分類時重新查詢並帶 category_ids；選大類等於選全部子類，取消子類後不殘留大類', async () => {
+    const { w } = await mountView()
+    const before = expensePaths().length
+    await w.findAll('button.chip').find((b) => b.text().startsWith('分類'))!.trigger('click')
+    const boxes = w.findAll('[data-testid="cat-panel"] input[type="checkbox"]')
+    await boxes[0].setValue(true) // 飲食 → 飲食 + 午餐
+    await flushPromises()
+    expect(expensePaths().length).toBe(before + 1)
+    const p = new URLSearchParams(lastExpense().split('?')[1])
+    expect(p.get('category_ids')).toBe('food')
+
+    await boxes[1].setValue(false) // 取消午餐
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('dinner')
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(false)
+
+    await boxes[3].setValue(true) // 沒有子類的大類：送出自己的 id
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('dinner,tran')
+  })
+
+  it('選滿大類底下全部子類時改送大類 id；部分選取仍送子類 id', async () => {
+    const { w } = await mountView()
+    await w.findAll('button.chip').find((b) => b.text().startsWith('分類'))!.trigger('click')
+    const boxes = w.findAll('[data-testid="cat-panel"] input[type="checkbox"]')
+    await boxes[1].setValue(true) // 午餐
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('lunch')
+    await boxes[2].setValue(true) // 晚餐 → 全選，收斂成大類
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('food')
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('舊網址只帶大類 id：大類與底下子類都顯示為已勾選，取消子類後展開成其餘子類', async () => {
+    const { w } = await mountView('/records?c=food')
+    await w.findAll('button.chip').find((b) => b.text().startsWith('分類'))!.trigger('click')
+    const boxes = w.findAll('[data-testid="cat-panel"] input[type="checkbox"]')
+    expect([0, 1, 2].map((i) => (boxes[i].element as HTMLInputElement).checked)).toEqual([true, true, true])
+    expect((boxes[3].element as HTMLInputElement).checked).toBe(false)
+    await boxes[1].setValue(false)
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('category_ids')).toBe('dinner')
+  })
+
+  it('跨年份的日期分組標題帶年份，今年維持月/日', async () => {
+    expenses = () => ({
+      items: [row({ line_id: 'a' }), row({ line_id: 'b', date: '2025-12-30' })],
+      next: '',
+      totals: { count: 2, amount: '240' },
+    })
+    const { w } = await mountView()
+    const heads = w.findAll('[data-testid="day-head"]').map((h) => h.text())
+    expect(heads[0]).toContain('11/22（日）')
+    expect(heads[0]).not.toContain('2026')
+    expect(heads[1]).toContain('2025/12/30（二）')
+  })
+
+  it('空結果提供「上月」「近三個月」捷徑', async () => {
+    const { w } = await mountView()
+    const box = w.get('[data-testid="empty-state"]')
+    expect(box.text()).toContain('這段期間沒有消費紀錄')
+    await box.findAll('button').find((b) => b.text() === '近三個月')!.trigger('click')
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('from')).toBe('2026-09-01')
+    await w.get('[data-testid="empty-state"]').findAll('button').find((b) => b.text() === '上月')!.trigger('click')
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('from')).toBe('2026-10-01')
+  })
+
+  it('篩選後請求失敗時清空舊資料並顯示錯誤', async () => {
+    expenses = () => ({ items: [row()], next: '', totals: { count: 1, amount: '120' } })
+    const { w } = await mountView()
+    expect(w.findAll('[data-testid="record"]').length).toBe(1)
+    expenses = () => {
+      throw new Error('boom')
+    }
+    await w.findAll('button.chip').find((b) => b.text() === '上月')!.trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-testid="record"]').length).toBe(0)
+    expect(w.text()).toContain('載入失敗')
+  })
+
+  it('日期分組與小計正確，並顯示摘要與星期', async () => {
+    expenses = () => ({
+      items: [
+        row({ line_id: 'a', amount: '120.50' }),
+        row({ line_id: 'b', amount: '80', item: '', merchant: '捷運', parent_name: '', category_name: '交通' }),
+        row({ line_id: 'c', date: '2026-11-21', amount: '30', item: '', merchant: '' }),
+      ],
+      next: '',
+      totals: { count: 3, amount: '230.5' },
+    })
+    const { w } = await mountView()
+    expect(w.get('[data-testid="summary"]').text()).toBe('共 3 筆 · 合計 231')
+    const heads = w.findAll('[data-testid="day-head"]').map((h) => h.text())
+    expect(heads[0]).toContain('11/22（日）')
+    expect(heads[0]).toContain('201')
+    expect(heads[1]).toContain('11/21（六）')
+    expect(heads[1]).toContain('30')
+    const rows = w.findAll('[data-testid="record"]').map((r) => r.text())
+    expect(rows[0]).toContain('便當')
+    expect(rows[0]).toContain('飲食／午餐')
+    expect(rows[1]).toContain('捷運')
+    expect(rows[2]).toContain('支出')
+  })
+
+  it('「載入更多」會帶 before', async () => {
+    expenses = (path) =>
+      path.includes('before=')
+        ? { items: [row({ line_id: 'b', date: '2026-11-20' })], next: '', totals: { count: 2, amount: '240' } }
+        : { items: [row()], next: 'CUR1', totals: { count: 2, amount: '240' } }
+    const { w } = await mountView()
+    await w.findAll('button').find((b) => b.text() === '載入更多')!.trigger('click')
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('before')).toBe('CUR1')
+    expect(w.findAll('[data-testid="record"]').length).toBe(2)
+    expect(w.findAll('button').some((b) => b.text() === '載入更多')).toBe(false)
+  })
+
+  it('點一列會打開明細', async () => {
+    expenses = () => ({ items: [row()], next: '', totals: { count: 1, amount: '120' } })
+    const { w } = await mountView()
+    await w.get('[data-testid="record"]').trigger('click')
+    const dlg = document.body.querySelector('[role="dialog"]')!
+    expect(dlg.textContent).toContain('2026-11-22')
+    expect(dlg.textContent).toContain('好吃店')
+    expect(dlg.textContent).toContain('加辣')
+    expect(dlg.textContent).toContain('對話')
+    w.unmount()
+  })
+
+  it('空結果顯示「這段期間沒有消費紀錄」', async () => {
+    const { w } = await mountView()
+    expect(w.text()).toContain('這段期間沒有消費紀錄')
+  })
+
+  it('搜尋 300ms 後才查詢，且篩選存進網址 query、重新載入後還原', async () => {
+    const { w, router } = await mountView()
+    const before = expensePaths().length
+    await w.get('input[type="search"]').setValue('咖啡')
+    vi.advanceTimersByTime(299)
+    await flushPromises()
+    expect(expensePaths().length).toBe(before)
+    vi.advanceTimersByTime(1)
+    await flushPromises()
+    expect(new URLSearchParams(lastExpense().split('?')[1]).get('q')).toBe('咖啡')
+    expect(router.currentRoute.value.query.q).toBe('咖啡')
+    w.unmount()
+
+    apiMock.mockClear()
+    await mountView('/records?p=last&q=%E5%92%96%E5%95%A1&c=food,lunch')
+    const p = new URLSearchParams(lastExpense().split('?')[1])
+    expect(p.get('from')).toBe('2026-10-01')
+    expect(p.get('to')).toBe('2026-10-31')
+    expect(p.get('q')).toBe('咖啡')
+    expect(p.get('category_ids')).toBe('food,lunch')
+  })
+})

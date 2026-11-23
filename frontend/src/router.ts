@@ -10,6 +10,10 @@ const router = createRouter({
     { path: '/chat/:id', component: () => import('./views/ChatView.vue') },
     { path: '/review', component: () => import('./views/ReviewView.vue') },
     { path: '/overview', component: () => import('./views/OverviewView.vue') },
+    { path: '/budgets/:id', component: () => import('./views/BudgetDetailView.vue') },
+    { path: '/investments', component: () => import('./views/InvestmentsView.vue') },
+    { path: '/investments/:instrumentId', component: () => import('./views/InvestmentTradesView.vue') },
+    { path: '/records', component: () => import('./views/RecordsView.vue') },
     { path: '/reports', component: () => import('./views/ReportsView.vue') },
     {
       path: '/settings',

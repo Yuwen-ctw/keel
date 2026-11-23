@@ -10,6 +10,7 @@ const tabs = [
   { key: 'chat', label: '對話', to: '/chat', icon: 'M4 5h16v11H9l-5 4z' },
   { key: 'review', label: '待審核', to: '/review', icon: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01' },
   { key: 'overview', label: '總覽', to: '/overview', icon: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
+  { key: 'records', label: '紀錄', to: '/records', icon: 'M5 4h14v16H5zM9 9h6M9 13h6M9 17h3' },
   { key: 'reports', label: '報表', to: '/reports', icon: 'M4 4h16v16H4zM4 10h16M10 4v16' },
   {
     key: 'settings',
@@ -21,6 +22,8 @@ const tabs = [
 
 const currentKey = computed(() => {
   const first = route.path.split('/')[1]
+  // 投資、預算明細頁都從總覽進入
+  if (first === 'investments' || first === 'budgets') return 'overview'
   return tabs.find((t) => t.key === first)?.key ?? null
 })
 </script>
@@ -49,7 +52,7 @@ const currentKey = computed(() => {
 <style scoped>
 .tabbar {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   border-top: 1px solid var(--border);
   background: var(--bg);
   padding: 6px 0 calc(18px + env(safe-area-inset-bottom, 0px));

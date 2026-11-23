@@ -1,30 +1,37 @@
 import { describe, expect, it } from 'vitest'
-import { formatMoney, formatPercent, isZeroMoney } from './money'
+import { formatMoney, formatPercent, formatPrice, isZeroMoney } from './money'
 
 describe('formatMoney', () => {
-  it('去掉尾端 0 並加千分位', () => {
-    expect(formatMoney('1234.5000')).toBe('NT$1,234.5')
-    expect(formatMoney('12345678.9')).toBe('NT$12,345,678.9')
+  it('四捨五入到整數並加千分位，不帶前綴', () => {
+    expect(formatMoney('1234.5')).toBe('1,235')
+    expect(formatMoney('-1234.5')).toBe('−1,235')
+    expect(formatMoney('999.5')).toBe('1,000')
+    expect(formatMoney('12345678.4')).toBe('12,345,678')
   })
-  it('負數用減號 − 開頭', () => {
-    expect(formatMoney('-1200')).toBe('−NT$1,200')
-    expect(formatMoney('-1200.5000')).toBe('−NT$1,200.5')
-  })
-  it('零不帶正負號', () => {
-    expect(formatMoney('0')).toBe('NT$0')
-    expect(formatMoney('0.000')).toBe('NT$0')
-    expect(formatMoney('-0.00')).toBe('NT$0')
-    expect(formatMoney('0', { sign: true })).toBe('NT$0')
+  it('零或四捨五入為零不帶正負號', () => {
+    expect(formatMoney('0.4')).toBe('0')
+    expect(formatMoney('-0.4')).toBe('0')
+    expect(formatMoney('-0.00')).toBe('0')
+    expect(formatMoney('0', { sign: true })).toBe('0')
   })
   it('支援 USD', () => {
+    expect(formatMoney('12.6', { currency: 'USD' })).toBe('US$13')
     expect(formatMoney('5000', { currency: 'USD' })).toBe('US$5,000')
   })
   it('sign 選項為正數加 +', () => {
-    expect(formatMoney('180', { sign: true })).toBe('+NT$180')
-    expect(formatMoney('-180', { sign: true })).toBe('−NT$180')
+    expect(formatMoney('5', { sign: true })).toBe('+5')
+    expect(formatMoney('-180', { sign: true })).toBe('−180')
   })
   it('超過浮點數精度的金額不失真', () => {
-    expect(formatMoney('12345678901234567.89')).toBe('NT$12,345,678,901,234,567.89')
+    expect(formatMoney('12345678901234567.89')).toBe('12,345,678,901,234,568')
+  })
+})
+
+describe('formatPrice', () => {
+  it('保留最多 4 位小數並去尾端 0', () => {
+    expect(formatPrice('156.7100')).toBe('156.71')
+    expect(formatPrice('100.0000')).toBe('100')
+    expect(formatPrice('240.75', { currency: 'USD' })).toBe('US$240.75')
   })
 })
 

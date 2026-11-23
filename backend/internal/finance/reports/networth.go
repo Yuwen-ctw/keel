@@ -84,12 +84,17 @@ type NetWorthPoint struct {
 // maxSeriesPoints 是淨值趨勢一次最多計算的點數。
 const maxSeriesPoints = 600
 
+// maxDailySeriesPoints 是每日或每週淨值趨勢一次最多計算的點數。
+const maxDailySeriesPoints = 400
+
 // NetWorthSeriesResult 是淨值趨勢；Excluded 為 to 以前未計入的草稿筆數。
 type NetWorthSeriesResult struct {
 	Points []NetWorthPoint `json:"points"`
 	// SnapshotBoundary 為最新快照日期；此日（含）以前讀快照，之後即時計算；沒有快照時為空字串。
 	SnapshotBoundary string `json:"snapshot_boundary"`
-	Excluded         struct {
+	// SnapshotStart 為最早快照日期；沒有快照時為空字串。
+	SnapshotStart string `json:"snapshot_start"`
+	Excluded      struct {
 		DraftCount int `json:"draft_count"`
 	} `json:"excluded"`
 }
@@ -133,26 +138,75 @@ func (s *Service) NetWorth(ctx context.Context, uid uuid.UUID, asOf string) (Net
 	return out, err
 }
 
-// NetWorthSeries 回傳 from 所在月份到 to 前一個月的每月最後一天，加上 to 當天的淨值；最多 600 點。
-func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to string) (NetWorthSeriesResult, error) {
+// NetWorthSeries 回傳淨值趨勢，最後一點一律為 to 當天。
+// interval 為 month（預設）：from 所在月份到 to 前一個月的每月最後一天，最多 600 點；
+// month 的 from 可省略：從最早快照日期開始，沒有快照時從 to 的一年前開始。
+// week：from（含）到 to（不含）之間的每個週日，最多 400 點；day：from 到 to 每日，最多 400 點。
+func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to, interval string) (NetWorthSeriesResult, error) {
 	out := NetWorthSeriesResult{Points: []NetWorthPoint{}}
-	f, err := validDate("from", from)
+	t, err := validDate("to", to)
 	if err != nil {
 		return out, err
 	}
-	t, err := validDate("to", to)
+	var snapStart, boundary string
+	if err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT coalesce(to_char(min(date), 'YYYY-MM-DD'), '') FROM finance.net_worth_snapshots`).Scan(&snapStart); err != nil {
+			return err
+		}
+		var err error
+		boundary, err = snapshotBoundary(ctx, tx)
+		return err
+	}); err != nil {
+		return out, err
+	}
+	out.SnapshotStart = snapStart
+	if from == "" && (interval == "" || interval == "month") {
+		switch {
+		case snapStart == "":
+			from = t.AddDate(-1, 0, 0).Format(dateLayout)
+		case snapStart > to:
+			from = to
+		default:
+			from = snapStart
+		}
+	}
+	f, err := validDate("from", from)
 	if err != nil {
 		return out, err
 	}
 	if f.After(t) {
 		return out, apperr.Invalid("from", "起始日期不得晚於結束日期")
 	}
-	if months := (t.Year()-f.Year())*12 + int(t.Month()) - int(f.Month()); months+1 > maxSeriesPoints {
-		return out, apperr.Invalid("from", "淨值趨勢最多 600 個點，請縮短日期範圍")
-	}
 	var dates []string
-	for m := time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC); m.Year() < t.Year() || (m.Year() == t.Year() && m.Month() < t.Month()); m = m.AddDate(0, 1, 0) {
-		dates = append(dates, m.AddDate(0, 1, -1).Format(dateLayout))
+	switch interval {
+	case "", "month":
+		if months := (t.Year()-f.Year())*12 + int(t.Month()) - int(f.Month()); months+1 > maxSeriesPoints {
+			return out, apperr.Invalid("from", "淨值趨勢最多 600 個點，請縮短日期範圍")
+		}
+		for m := time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC); m.Year() < t.Year() || (m.Year() == t.Year() && m.Month() < t.Month()); m = m.AddDate(0, 1, 0) {
+			dates = append(dates, m.AddDate(0, 1, -1).Format(dateLayout))
+		}
+	case "day":
+		if days := int(t.Sub(f).Hours()/24) + 1; days > maxDailySeriesPoints {
+			return out, apperr.Invalid("from", "每日淨值趨勢最多 400 個點，請縮短日期範圍")
+		}
+		var start time.Time
+		dates, start = snapshotDates(f, t, boundary)
+		for d := start; d.Before(t); d = d.AddDate(0, 0, 1) {
+			dates = append(dates, d.Format(dateLayout))
+		}
+	case "week":
+		var start time.Time
+		dates, start = snapshotDates(f, t, boundary)
+		first := start.AddDate(0, 0, (7-int(start.Weekday()))%7) // 起點當天或之後的第一個週日
+		for d := first; d.Before(t); d = d.AddDate(0, 0, 7) {
+			dates = append(dates, d.Format(dateLayout))
+		}
+		if len(dates)+1 > maxDailySeriesPoints {
+			return out, apperr.Invalid("from", "每週淨值趨勢最多 400 個點，請縮短日期範圍")
+		}
+	default:
+		return out, apperr.Invalid("interval", "間隔必須是 day、week 或 month")
 	}
 	dates = append(dates, to)
 
@@ -174,6 +228,33 @@ func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to st
 		return nil
 	})
 	return out, err
+}
+
+// snapshotDates 回傳 day/week 趨勢在快照區間內的點，以及其後每日／每週點的起算日。
+// from 不晚於快照分界日時，分界日（含）以前只取 [from, 分界日] 內的每月最後一天（快照點）與分界日本身，
+// 並從分界日隔天起算；否則不產生快照點，從 from 起算。to 本身由呼叫端加入，故不在此重複。
+func snapshotDates(f, t time.Time, boundary string) ([]string, time.Time) {
+	var dates []string
+	if boundary == "" {
+		return dates, f
+	}
+	b, err := time.Parse(dateLayout, boundary)
+	if err != nil || f.After(b) {
+		return dates, f
+	}
+	for m := time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC); ; m = m.AddDate(0, 1, 0) {
+		me := m.AddDate(0, 1, -1)
+		if me.After(b) || !me.Before(t) {
+			break
+		}
+		if !me.Before(f) {
+			dates = append(dates, me.Format(dateLayout))
+		}
+	}
+	if b.Before(t) && !slices.Contains(dates, boundary) {
+		dates = append(dates, boundary)
+	}
+	return dates, b.AddDate(0, 0, 1)
 }
 
 // NetWorthChange 計算 from 到 to 的淨值變化；期間淨流入只計 from < occurred_on <= to 的籃子流量。
@@ -287,7 +368,11 @@ func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (
 				out.CreditCardTWD = out.CreditCardTWD.Add(*l.AmountTWD)
 			}
 		}
-		bb, err := budgetBalances(ctx, tx, asOf)
+		mFrom, mTo, err := monthRange(asOf, "")
+		if err != nil {
+			return err
+		}
+		bb, err := budgetBalances(ctx, tx, asOf, mFrom, mTo)
 		if err != nil {
 			return err
 		}

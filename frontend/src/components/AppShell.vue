@@ -24,6 +24,7 @@ watch(
 <template>
   <div class="shell">
     <NoticeBar />
+    <p class="currency-note" data-testid="currency-note">金額單位：新台幣（美元另標 US$）</p>
     <main class="content">
       <slot />
     </main>
@@ -40,6 +41,13 @@ watch(
   margin: 0 auto;
   background: var(--bg);
   box-shadow: 0 0 0 1px var(--border);
+}
+.currency-note {
+  margin: 0;
+  padding: 6px var(--space-4, 16px) 0;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-muted);
 }
 .content {
   flex: 1;
