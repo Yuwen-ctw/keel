@@ -85,7 +85,7 @@ describe('DraftCard', () => {
   it('支出草稿顯示金額、分類與待確認', async () => {
     route({ '/v1/events/e1': () => expenseEvent() })
     const w = await mountCard()
-    expect(w.text()).toContain('NT$180')
+    expect(w.text()).toContain('180')
     expect(w.text()).toContain('餐飲')
     expect(w.text()).toContain('麥當勞')
     expect(w.text()).toContain('待確認')
@@ -154,10 +154,10 @@ describe('DraftCard', () => {
     expect(w2.text()).not.toContain('預算：')
   })
 
-  it('修改提案顯示 "NT$350 → NT$380"，作廢顯示刪除線', async () => {
+  it('修改提案顯示 "350 → 380"，作廢顯示刪除線', async () => {
     route({ '/v1/events/e2': () => amendEvent() })
     const w = await mountCard('e2')
-    expect(w.text()).toContain('NT$350 → NT$380')
+    expect(w.text()).toContain('350 → 380')
     expect(w.find('del').exists()).toBe(true)
   })
 
@@ -171,7 +171,7 @@ describe('DraftCard', () => {
     payload: { finance },
   })
 
-  it('USD 帳戶的餘額、轉移與交易以 US$ 顯示，TWD 帳戶以 NT$ 顯示', async () => {
+  it('USD 帳戶的餘額、轉移與交易以 US$ 顯示，TWD 帳戶不加前綴', async () => {
     route({
       '/v1/events/e5': () =>
         generic('e5', {
@@ -181,8 +181,8 @@ describe('DraftCard', () => {
         }),
     })
     const w = await mountCard('e5')
-    expect(w.text()).toContain('餘額 美股帳戶 US$1,500.25')
-    expect(w.text()).toContain('轉移 玉山 → 美股帳戶 NT$32,000')
+    expect(w.text()).toContain('餘額 美股帳戶 US$1,500')
+    expect(w.text()).toContain('轉移 玉山 → 美股帳戶 32,000')
     expect(w.text()).toContain('投資交易 10 × US$98.5')
   })
 

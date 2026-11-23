@@ -111,8 +111,8 @@ const ratioText = computed(() => {
         <template v-else-if="netWorth.data.value">
           <div class="big" data-testid="nw-headline">{{ formatMoney(netWorth.data.value.net_worth) }}</div>
           <div class="split">
-            <span>資產 {{ formatMoney(netWorth.data.value.total_assets).replace('NT$', '') }}</span>
-            <span>負債 {{ formatMoney(netWorth.data.value.total_liabilities).replace('NT$', '') }}</span>
+            <span>資產 {{ formatMoney(netWorth.data.value.total_assets) }}</span>
+            <span>負債 {{ formatMoney(netWorth.data.value.total_liabilities) }}</span>
           </div>
           <p v-if="nwMissing" class="warn">{{ nwMissing }}<span class="partial">不含缺漏項目</span></p>
         </template>

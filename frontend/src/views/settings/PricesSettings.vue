@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { api } from '../../lib/api'
 import { todayTaipei } from '../../lib/dates'
+import { formatPrice } from '../../lib/money'
 import { errorMessage } from '../../lib/notice'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
@@ -114,7 +115,7 @@ async function remove() {
     <ul v-else class="st-list">
       <li v-for="p in items" :key="p.id" class="st-row" data-testid="price-row">
         <div class="st-main">
-          <span>{{ title(p) }}　{{ p.value }}</span>
+          <span>{{ title(p) }}　{{ formatPrice(p.value) }}</span>
           <span class="st-sub">{{ p.date }}<template v-if="p.note">　{{ p.note }}</template></span>
         </div>
         <button

@@ -7,7 +7,7 @@ async function mountAt(path: string, draftCount = 0) {
   const stub = { template: '<div />' }
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: ['/chat', '/chat/:id', '/review', '/overview', '/reports', '/settings/:rest(.*)*'].map(
+    routes: ['/chat', '/chat/:id', '/review', '/overview', '/records', '/reports', '/settings/:rest(.*)*'].map(
       (p) => ({ path: p, component: stub }),
     ),
   })
@@ -17,10 +17,10 @@ async function mountAt(path: string, draftCount = 0) {
 }
 
 describe('TabBar', () => {
-  it('顯示五個分頁', async () => {
+  it('顯示六個分頁', async () => {
     const w = await mountAt('/chat')
     const labels = w.findAll('a').map((a) => a.text().replace(/\d+/g, '').trim())
-    expect(labels).toEqual(['對話', '待審核', '總覽', '報表', '設定'])
+    expect(labels).toEqual(['對話', '待審核', '總覽', '紀錄', '報表', '設定'])
   })
 
   it('目前分頁帶 aria-current="page"', async () => {

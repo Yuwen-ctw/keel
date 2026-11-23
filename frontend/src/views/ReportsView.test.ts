@@ -83,8 +83,8 @@ describe('ReportsView', () => {
     const t = w.text()
     expect(t).toContain('餐飲')
     expect(t).toContain('交通')
-    expect(t).toContain('NT$5,000')
-    expect(t).toContain('NT$5,500')
+    expect(t).toContain('5,000')
+    expect(t).toContain('5,500')
     expect(t).toContain('已排除 1 筆草稿')
     const call = apiMock.mock.calls.find((c) => c[1] === '/v1/reports/pivot')!
     expect(call[2]).toMatchObject({ rows: ['category'], cols: ['month'] })
@@ -100,7 +100,7 @@ describe('ReportsView', () => {
     expect(sub).toHaveLength(1)
     expect(sub[0][2].category_ids).toEqual(['c1'])
     expect(w.text()).toContain('外食')
-    expect(w.text()).toContain('NT$1,200')
+    expect(w.text()).toContain('1,200')
   })
 
   it('指標：null 值顯示「—」並有 role=img 圖表', async () => {
@@ -125,7 +125,7 @@ describe('ReportsView', () => {
     await w.findAll('button').find((b) => b.text() === '淨值變化')!.trigger('click')
     await flushPromises()
     const t = w.text()
-    for (const s of ['NT$100,000', 'NT$150,000', '+NT$50,000', '+NT$20,000', '+NT$30,000']) expect(t).toContain(s)
+    for (const s of ['100,000', '150,000', '+50,000', '+20,000', '+30,000']) expect(t).toContain(s)
   })
 
   const btn = (w: ReturnType<typeof mount>, label: string) => w.findAll('button').find((b) => b.text() === label)!
@@ -227,7 +227,7 @@ describe('ReportsView', () => {
     await btn(w, '重試').trigger('click')
     await flushPromises()
     expect(w.text()).not.toContain('載入失敗')
-    expect(w.text()).toContain('NT$5,500')
+    expect(w.text()).toContain('5,500')
   })
 
   it('長條圖：負值向下、null 不畫長條', async () => {
@@ -260,7 +260,7 @@ describe('ReportsView', () => {
     expect(w.find('svg').exists()).toBe(false)
     expect(w.findAll('tbody tr')).toHaveLength(1)
     expect(w.text()).toContain('房租')
-    expect(w.text()).toContain('NT$12,000')
+    expect(w.text()).toContain('12,000')
 
     setup({ defs: [reportDef], evalRes: { definition: reportDef, ratio: [], items: [], unmapped: [], excluded: { draft_count: 0 } } })
     const w2 = mount(ReportsView)

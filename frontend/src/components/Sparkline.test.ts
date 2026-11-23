@@ -17,8 +17,8 @@ describe('Sparkline', () => {
     expect(pts).toHaveLength(3)
     const label = w.get('svg').attributes('aria-label')!
     expect(w.get('svg').attributes('role')).toBe('img')
-    expect(label).toContain('NT$100,000')
-    expect(label).toContain('NT$192,800')
+    expect(label).toContain('100,000')
+    expect(label).toContain('192,800')
   })
 
   it('1 點：不渲染 svg', () => {

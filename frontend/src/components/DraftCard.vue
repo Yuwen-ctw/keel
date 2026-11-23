@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { categoryLabel, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
-import { formatMoney } from '../lib/money'
+import { formatMoney, formatPrice } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
@@ -97,6 +97,9 @@ function accountCurrency(id: string): 'TWD' | 'USD' {
 function acctMoney(amount: string, accountId: string): string {
   return formatMoney(amount, { currency: accountCurrency(accountId) })
 }
+function acctPrice(price: string, accountId: string): string {
+  return formatPrice(price, { currency: accountCurrency(accountId) })
+}
 function tagName(id: string): string {
   return tagCats.value.find((t) => t.id === id)?.name ?? id
 }
@@ -133,6 +136,7 @@ const MONEY_KEYS = new Set(['amount', 'amount_from', 'amount_to', 'price', 'fee'
 
 function fmtValue(target: string, key: string, v: unknown): string {
   if (v === null || v === undefined || v === '') return '—'
+  if (key === 'price') return formatPrice(String(v))
   if (MONEY_KEYS.has(key)) return formatMoney(String(v))
   if (key === 'category_id')
     return categoryLabel(target === 'income_line' ? incomeCats.value : expenseCats.value, String(v))
@@ -177,7 +181,7 @@ const otherLines = computed<string[]>(() => {
   for (const x of f.transfers ?? [])
     out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
   for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)
-  for (const x of f.trades ?? []) out.push(`投資交易 ${x.quantity} × ${acctMoney(x.price, x.account_id)}${x.note ? ' · ' + x.note : ''}`)
+  for (const x of f.trades ?? []) out.push(`投資交易 ${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.note ? ' · ' + x.note : ''}`)
   return out
 })
 

@@ -106,15 +106,15 @@ describe('OverviewView', () => {
     const w = mount(OverviewView)
     await flushPromises()
     const t = w.text()
-    expect(t).toContain('NT$192,800')
-    expect(t).toContain('NT$8,800')
+    expect(t).toContain('192,800')
+    expect(t).toContain('8,800')
     expect(t).toContain('16.92%')
     expect(t).toContain('超支')
     expect(t).toContain('11/01')
     expect(w.find('svg[role="img"]').exists()).toBe(true)
   })
 
-  it('incomplete：顯示缺漏提示，不出現 NT$0，籃子缺價格', async () => {
+  it('incomplete：顯示缺漏提示，籃子缺價格', async () => {
     setup({
       nw: { incomplete: true, missing: ['VT', 'USDTWD'], net_worth: '5000', total_assets: '6000', total_liabilities: '1000' },
       unalloc: { incomplete: true, amount: '700' },
@@ -124,9 +124,8 @@ describe('OverviewView', () => {
     await flushPromises()
     const t = w.text()
     expect(t).toContain('資料不完整：缺 VT、美元匯率')
-    expect(t).not.toContain('NT$0')
-    expect(w.get('[data-testid="nw-headline"]').text()).toBe('NT$5,000')
-    expect(w.get('[data-testid="un-amount"]').text()).toBe('NT$700')
+    expect(w.get('[data-testid="nw-headline"]').text()).toBe('5,000')
+    expect(w.get('[data-testid="un-amount"]').text()).toBe('700')
     expect(t).toContain('不含缺漏項目')
     expect(t).toContain('—')
     await w.findAll('button').find((b) => b.text().includes('明細'))!.trigger('click')
