@@ -6,7 +6,6 @@ import { todayTaipei, formatDate } from '../lib/dates'
 import { formatMoney, formatPercent } from '../lib/money'
 import Card from '../components/Card.vue'
 import Sparkline from '../components/Sparkline.vue'
-import ProgressBar from '../components/ProgressBar.vue'
 
 interface AssetLine { account_id: string; name: string; as_of_date: string }
 interface NetWorth {
@@ -19,7 +18,7 @@ interface Series {
   snapshot_boundary: string
   excluded: { draft_count: number }
 }
-interface Unallocated { amount: string; accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number } }
+interface Unallocated { cash_twd: string; credit_card_twd: string; budget_total: string; amount: string; accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number } }
 interface Holding { instrument_id: string; symbol: string; quantity: string; price: string | null; price_date: string; market_value: string | null }
 interface Basket {
   account_id: string; name: string; currency: string; holdings: Holding[]
@@ -29,7 +28,7 @@ interface Summary {
   baskets: Basket[]; total_value_twd: string | null; equity_ratio: string | null; bond_ratio: string | null
   incomplete: boolean; missing_prices: string[]; missing_fx: boolean; excluded: { draft_count: number }
 }
-interface Budgets { budgets: { budget_id: string; name: string; balance: string }[]; excluded: { draft_count: number } }
+interface Budgets { budgets: { budget_id: string; name: string; balance: string; month_in: string; month_out: string }[]; excluded: { draft_count: number } }
 
 const today = todayTaipei()
 // 一年前：只動年份字串；2/29 退成 2/28，避免時區與溢位問題
@@ -44,7 +43,7 @@ const netWorth = useResource(() => api<NetWorth>('GET', `/v1/reports/net-worth?a
 const series = useResource(() => api<Series>('GET', `/v1/reports/net-worth/series?from=${from}&to=${today}`))
 const unallocated = useResource(() => api<Unallocated>('GET', `/v1/reports/unallocated?as_of=${today}`))
 const summary = useResource(() => api<Summary>('GET', `/v1/investments/summary?as_of=${today}`))
-const budgets = useResource(() => api<Budgets>('GET', `/v1/reports/budgets?as_of=${today}`))
+const budgets = useResource(() => api<Budgets>('GET', `/v1/reports/budgets?as_of=${today}&month=${today.slice(0, 7)}`))
 
 const sparkPoints = computed(() =>
   (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth })),
@@ -76,16 +75,10 @@ const nwDrafts = computed(
   () => netWorth.data.value?.excluded.draft_count || series.data.value?.excluded.draft_count || 0,
 )
 
-const budgetMax = computed(() => {
-  let max = '0'
-  for (const b of budgets.data.value?.budgets ?? []) {
-    if (!b.balance.startsWith('-') && Number(b.balance) > Number(max)) max = b.balance
-  }
-  return max
-})
 const isOver = (s: string) => s.startsWith('-')
 
 const showDetail = ref(false)
+const showHow = ref(false)
 const money = (s: string | null) => (s === null ? '—' : formatMoney(s))
 const cur = (c: string) => (c === 'USD' ? 'USD' : 'TWD')
 const ratioText = computed(() => {
@@ -128,7 +121,10 @@ const ratioText = computed(() => {
       </Card>
 
       <Card>
-        <div class="label">未分配的錢</div>
+        <div class="row">
+          <div class="label">未分配的錢</div>
+          <button class="link tap" type="button" :aria-expanded="showHow" @click="showHow = !showHow">怎麼算</button>
+        </div>
         <p v-if="unallocated.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="unallocated.reload()">重試</button>
         </p>
@@ -140,6 +136,15 @@ const ratioText = computed(() => {
                 {{ a.name }}{{ a.as_of_date ? `更新 ${formatDate(a.as_of_date)}` : '尚未更新' }}
               </li>
             </ul>
+          </div>
+          <div v-if="showHow" class="how" data-testid="un-how">
+            <p class="formula">
+              現金帳戶合計 {{ formatMoney(unallocated.data.value.cash_twd) }}
+              − 信用卡未繳 {{ formatMoney(unallocated.data.value.credit_card_twd) }}
+              − 預算餘額合計 {{ formatMoney(unallocated.data.value.budget_total) }}
+              = 未分配 {{ formatMoney(unallocated.data.value.amount) }}
+            </p>
+            <p class="muted">未分配代表還沒被分到任何預算的錢。</p>
           </div>
           <p v-if="unallocated.data.value.incomplete" class="warn">資料不完整<span class="partial">不含缺漏項目</span></p>
           <p v-if="unallocated.data.value.excluded.draft_count > 0" class="muted">
@@ -205,13 +210,13 @@ const ratioText = computed(() => {
         </p>
         <template v-else-if="budgets.data.value">
           <p v-if="budgets.data.value.budgets.length === 0" class="muted">尚無預算</p>
-          <div v-for="b in budgets.data.value.budgets" :key="b.budget_id" class="budget">
+          <RouterLink v-for="b in budgets.data.value.budgets" :key="b.budget_id" :to="`/budgets/${b.budget_id}`" class="budget tap">
             <div class="row">
               <span>{{ b.name }}</span>
-              <span class="num" :class="{ over: isOver(b.balance) }">{{ formatMoney(b.balance) }}{{ isOver(b.balance) ? ' 超支' : '' }}</span>
+              <span class="num" :class="{ over: isOver(b.balance) }">{{ isOver(b.balance) ? '超支 ' + formatMoney(b.balance.slice(1)) : '剩 ' + formatMoney(b.balance) }}</span>
             </div>
-            <ProgressBar :balance="b.balance" :max="budgetMax" />
-          </div>
+            <div class="sub">本月 撥入 {{ formatMoney(b.month_in) }} · 花費 {{ formatMoney(b.month_out) }}</div>
+          </RouterLink>
           <p v-if="budgets.data.value.excluded.draft_count > 0" class="muted">
             另有 {{ budgets.data.value.excluded.draft_count }} 筆草稿未計入
           </p>
@@ -249,7 +254,10 @@ const ratioText = computed(() => {
 .detail { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 10px; }
 .holdings { list-style: none; margin: 4px 0 0; padding: 0 0 0 8px; font-size: 13px; display: flex; flex-direction: column; gap: 2px; }
 .num { font-variant-numeric: tabular-nums; }
-.budget { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; font-size: 14px; }
+.budget { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: 14px; color: inherit; text-decoration: none; }
+.sub { font-size: 12px; color: var(--text-muted); }
+.how { margin-top: 8px; font-size: 13px; }
+.formula { margin: 0; font-variant-numeric: tabular-nums; }
 .over { color: var(--danger); }
 .warn { margin: 6px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
 .err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }

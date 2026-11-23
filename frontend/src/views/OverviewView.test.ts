@@ -7,8 +7,18 @@ vi.mock('../lib/api', async (orig) => ({
   api: (...a: unknown[]) => apiMock(...a),
 }))
 
+import { createMemoryHistory, createRouter } from 'vue-router'
 import OverviewView from './OverviewView.vue'
 import { ApiError } from '../lib/api'
+
+const router = createRouter({
+  history: createMemoryHistory(),
+  routes: [
+    { path: '/budgets/:id', component: { template: '<i/>' } },
+    { path: '/:p(.*)*', component: { template: '<i/>' } },
+  ],
+})
+const mountView = () => mount(OverviewView, { global: { plugins: [router] } })
 
 const netWorth = (over: Record<string, unknown> = {}) => ({
   as_of: '2026-11-19',
@@ -63,7 +73,7 @@ function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj
     if (path.startsWith('/v1/reports/net-worth')) return netWorth(o.nw)
     if (path.startsWith('/v1/reports/unallocated'))
       return {
-        as_of: '2026-11-19', cash_twd: '10000', credit_card_twd: '-1200', budget_total: '0', amount: '8800',
+        as_of: '2026-11-19', cash_twd: '10000', credit_card_twd: '1200', budget_total: '0', amount: '8800',
         accounts: [
           { account_id: 'a', name: '活存', type: 'cash', currency: 'TWD', amount: '10000', amount_twd: '10000', as_of_date: '2026-11-01' },
           { account_id: 'c', name: '信用卡', type: 'credit_card', currency: 'TWD', amount: '-1200', amount_twd: '-1200', as_of_date: '2026-11-12' },
@@ -86,8 +96,8 @@ function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj
       return {
         as_of: '2026-11-19',
         budgets: [
-          { budget_id: 'x', name: '生活伙食', balance: '27365' },
-          { budget_id: 'y', name: '娛樂學習', balance: '-1200' },
+          { budget_id: 'x', name: '生活伙食', balance: '27365', month_in: '5000', month_out: '3200' },
+          { budget_id: 'y', name: '娛樂學習', balance: '-1200', month_in: '0', month_out: '1200' },
         ],
         excluded: { draft_count: 0, draft_amount: '0' },
         ...o.budgets,
@@ -103,7 +113,7 @@ describe('OverviewView', () => {
 
   it('顯示淨值、未分配、報酬率與超支', async () => {
     setup()
-    const w = mount(OverviewView)
+    const w = mountView()
     await flushPromises()
     const t = w.text()
     expect(t).toContain('192,800')
@@ -120,7 +130,7 @@ describe('OverviewView', () => {
       unalloc: { incomplete: true, amount: '700' },
       summary: { baskets: [basket], total_value_twd: null, incomplete: true, missing_prices: ['VT'], equity_ratio: null, bond_ratio: null },
     })
-    const w = mount(OverviewView)
+    const w = mountView()
     await flushPromises()
     const t = w.text()
     expect(t).toContain('資料不完整：缺 VT、美元匯率')
@@ -134,14 +144,14 @@ describe('OverviewView', () => {
 
   it('draft_count > 0 顯示草稿未計入', async () => {
     setup({ budgets: { excluded: { draft_count: 3, draft_amount: '300' } } })
-    const w = mount(OverviewView)
+    const w = mountView()
     await flushPromises()
     expect(w.text()).toContain('另有 3 筆草稿未計入')
   })
 
   it('載入中顯示「載入中…」，沒有空的走勢區', async () => {
     apiMock.mockImplementation(() => new Promise(() => {}))
-    const w = mount(OverviewView)
+    const w = mountView()
     await flushPromises()
     expect(w.text()).toContain('載入中…')
     expect(w.find('svg').exists()).toBe(false)
@@ -149,7 +159,7 @@ describe('OverviewView', () => {
 
   it('走勢載入失敗：顯示錯誤與 44px 重試，點擊會重送', async () => {
     setup({ seriesFail: true })
-    const w = mount(OverviewView)
+    const w = mountView()
     await flushPromises()
     const err = w.get('[data-testid="series-error"]')
     expect(err.text()).toContain('走勢載入失敗')
@@ -169,18 +179,18 @@ describe('OverviewView', () => {
         points: [pt('2026-01-01', '100000', 'snapshot'), pt('2026-06-01', '150000', 'snapshot'), pt('2026-11-19', '192800', 'computed')],
       },
     })
-    const w = mount(OverviewView)
+    const w = mountView()
     await flushPromises()
     expect(w.get('[data-testid="nw-boundary"]').text()).toContain('此前為 Excel 月底數字')
   })
 
   it('snapshot_boundary 為空字串或早於範圍起點：不顯示標記', async () => {
     setup()
-    let w = mount(OverviewView)
+    let w = mountView()
     await flushPromises()
     expect(w.find('[data-testid="nw-boundary"]').exists()).toBe(false)
     setup({ series: { snapshot_boundary: '2025-12-31' } })
-    w = mount(OverviewView)
+    w = mountView()
     await flushPromises()
     expect(w.find('[data-testid="nw-boundary"]').exists()).toBe(false)
   })
@@ -197,7 +207,7 @@ describe('OverviewView', () => {
         ],
       },
     })
-    const w = mount(OverviewView)
+    const w = mountView()
     await flushPromises()
     const svg = w.get('svg[role="img"]')
     const total = svg.findAll('polyline').reduce((n, l) => n + l.attributes('points')!.trim().split(/\s+/).length, 0)
@@ -208,9 +218,34 @@ describe('OverviewView', () => {
 
   it('快照路徑 incomplete：顯示「使用較早的月底快照」，不出現空的「缺 」', async () => {
     setup({ nw: { source: 'snapshot', incomplete: true, missing: [], snapshot: { date: '2026-10-31' } } })
-    const w = mount(OverviewView)
+    const w = mountView()
     await flushPromises()
     expect(w.text()).toContain('使用較早的月底快照')
     expect(w.text()).not.toContain('資料不完整：缺')
+  })
+  it('預算列：剩餘、本月撥入花費、超支，點擊進入明細頁', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    const t = w.text()
+    expect(t).toContain('剩 27,365')
+    expect(t).toContain('本月 撥入 5,000 · 花費 3,200')
+    expect(t).toContain('超支 1,200')
+    await router.push('/overview')
+    await w.findAll('a').find((a) => a.text().includes('生活伙食'))!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/budgets/x')
+    expect(apiMock).toHaveBeenCalledWith('GET', expect.stringMatching(/^\/v1\/reports\/budgets\?as_of=.*&month=\d{4}-\d{2}$/))
+  })
+
+  it('「怎麼算」展開後顯示公式', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-testid="un-how"]').exists()).toBe(false)
+    await w.findAll('button').find((b) => b.text() === '怎麼算')!.trigger('click')
+    const how = w.get('[data-testid="un-how"]').text().replace(/\s+/g, ' ')
+    expect(how).toContain('現金帳戶合計 10,000 − 信用卡未繳 1,200 − 預算餘額合計 0 = 未分配 8,800')
+    expect(how).toContain('還沒被分到任何預算的錢')
   })
 })
