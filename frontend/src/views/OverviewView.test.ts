@@ -45,7 +45,7 @@ const basket = {
 }
 
 type Obj = Record<string, unknown>
-function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj; budgets?: Obj } = {}) {
+function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj; budgets?: Obj; series?: Obj } = {}) {
   apiMock.mockImplementation(async (_m: string, path: string) => {
     if (path.startsWith('/v1/reports/net-worth/series')) {
       if (o.seriesFail) throw new ApiError(500, 'internal', 'x')
@@ -55,7 +55,9 @@ function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj
           { date: '2026-06-01', net_worth: '150000', incomplete: false },
           { date: '2026-11-19', net_worth: '192800', incomplete: false },
         ],
+        snapshot_boundary: '',
         excluded: { draft_count: 0 },
+        ...o.series,
       }
     }
     if (path.startsWith('/v1/reports/net-worth')) return netWorth(o.nw)
@@ -157,5 +159,59 @@ describe('OverviewView', () => {
     expect(btn.classes()).toContain('tap')
     await btn.trigger('click')
     expect(apiMock.mock.calls.length).toBe(before + 1)
+  })
+
+  const pt = (date: string, net_worth: string, source: string, incomplete = false) => ({ date, net_worth, incomplete, source })
+
+  it('snapshot_boundary 在範圍內：顯示分界標記與說明', async () => {
+    setup({
+      series: {
+        snapshot_boundary: '2026-06-01',
+        points: [pt('2026-01-01', '100000', 'snapshot'), pt('2026-06-01', '150000', 'snapshot'), pt('2026-11-19', '192800', 'computed')],
+      },
+    })
+    const w = mount(OverviewView)
+    await flushPromises()
+    expect(w.get('[data-testid="nw-boundary"]').text()).toContain('此前為 Excel 月底數字')
+  })
+
+  it('snapshot_boundary 為空字串或早於範圍起點：不顯示標記', async () => {
+    setup()
+    let w = mount(OverviewView)
+    await flushPromises()
+    expect(w.find('[data-testid="nw-boundary"]').exists()).toBe(false)
+    setup({ series: { snapshot_boundary: '2025-12-31' } })
+    w = mount(OverviewView)
+    await flushPromises()
+    expect(w.find('[data-testid="nw-boundary"]').exists()).toBe(false)
+  })
+
+  it('快照點仍畫進走勢線，incomplete 的點照舊過濾', async () => {
+    setup({
+      series: {
+        snapshot_boundary: '2026-06-01',
+        points: [
+          pt('2026-01-01', '100000', 'snapshot'),
+          pt('2026-03-01', '1', 'snapshot', true),
+          pt('2026-06-01', '150000', 'snapshot'),
+          pt('2026-11-19', '192800', 'computed'),
+        ],
+      },
+    })
+    const w = mount(OverviewView)
+    await flushPromises()
+    const svg = w.get('svg[role="img"]')
+    const total = svg.findAll('polyline').reduce((n, l) => n + l.attributes('points')!.trim().split(/\s+/).length, 0)
+    // 3 個有效點；分界點同時屬於快照段與計算段，故折線座標共 4 組
+    expect(total).toBe(4)
+    expect(svg.attributes('aria-label')).toContain('2026-01-01')
+  })
+
+  it('快照路徑 incomplete：顯示「使用較早的月底快照」，不出現空的「缺 」', async () => {
+    setup({ nw: { source: 'snapshot', incomplete: true, missing: [], snapshot: { date: '2026-10-31' } } })
+    const w = mount(OverviewView)
+    await flushPromises()
+    expect(w.text()).toContain('使用較早的月底快照')
+    expect(w.text()).not.toContain('資料不完整：缺')
   })
 })

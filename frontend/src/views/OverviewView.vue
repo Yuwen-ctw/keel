@@ -12,8 +12,13 @@ interface AssetLine { account_id: string; name: string; as_of_date: string }
 interface NetWorth {
   total_assets: string; total_liabilities: string; net_worth: string
   incomplete: boolean; missing: string[]; excluded: { draft_count: number }
+  source?: 'computed' | 'snapshot'
 }
-interface Series { points: { date: string; net_worth: string; incomplete: boolean }[]; excluded: { draft_count: number } }
+interface Series {
+  points: { date: string; net_worth: string; incomplete: boolean; source: 'computed' | 'snapshot' }[]
+  snapshot_boundary: string
+  excluded: { draft_count: number }
+}
 interface Unallocated { amount: string; accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number } }
 interface Holding { instrument_id: string; symbol: string; quantity: string; price: string | null; price_date: string; market_value: string | null }
 interface Basket {
@@ -44,6 +49,13 @@ const budgets = useResource(() => api<Budgets>('GET', `/v1/reports/budgets?as_of
 const sparkPoints = computed(() =>
   (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth })),
 )
+// 分界日必須落在（已過濾後的）走勢範圍內才標記
+const boundary = computed(() => {
+  const b = series.data.value?.snapshot_boundary ?? ''
+  const pts = sparkPoints.value
+  if (!b || pts.length < 2 || b < pts[0].date || b > pts[pts.length - 1].date) return ''
+  return b
+})
 
 function missingText(items: string[], fx = false): string {
   const names = items.map((s) => (s === 'USDTWD' ? '美元匯率' : s))
@@ -52,7 +64,9 @@ function missingText(items: string[], fx = false): string {
 }
 const nwMissing = computed(() => {
   const d = netWorth.data.value
-  return d?.incomplete ? missingText(d.missing) : ''
+  if (!d?.incomplete) return ''
+  if (d.source === 'snapshot' && d.missing.length === 0) return '資料不完整：使用較早的月底快照'
+  return missingText(d.missing)
 })
 const invMissing = computed(() => {
   const d = summary.data.value
@@ -106,7 +120,10 @@ const ratioText = computed(() => {
         <p v-if="series.error.value" class="err" role="alert" data-testid="series-error">
           走勢載入失敗 <button class="link tap" type="button" @click="series.reload()">重試</button>
         </p>
-        <Sparkline v-else :points="sparkPoints" />
+        <Sparkline v-else :points="sparkPoints" :boundary="boundary" />
+        <p v-if="boundary" class="muted" data-testid="nw-boundary">
+          {{ formatDate(boundary) }} 此前為 Excel 月底數字（虛線）
+        </p>
         <p v-if="nwDrafts > 0" class="muted">另有 {{ nwDrafts }} 筆草稿未計入</p>
       </Card>
 
