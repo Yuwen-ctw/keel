@@ -245,7 +245,7 @@ func TestNetWorth_InvalidAsOf(t *testing.T) {
 func TestNetWorthSeries_MonthEnds(t *testing.T) {
 	f := setup(t)
 	f.scenarioC(true)
-	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-15", "2026-11-18")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-15", "2026-11-18", "")
 	testdb.Require(t, err == nil, "series: %v", err)
 	pts := res.Points
 	testdb.Require(t, len(pts) == 3 && pts[0].Date == "2026-09-30" && pts[1].Date == "2026-10-31" && pts[2].Date == "2026-11-18", "points %+v", pts)
@@ -255,18 +255,18 @@ func TestNetWorthSeries_MonthEnds(t *testing.T) {
 	testdb.Require(t, pts[0].Incomplete && pts[1].Incomplete, "early points %+v", pts)
 	deq(t, "09-30", pts[0].NetWorth, "0")
 
-	res, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-02", "2026-11-18")
+	res, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-02", "2026-11-18", "")
 	pts = res.Points
 	testdb.Require(t, err == nil && len(pts) == 1 && pts[0].Date == "2026-11-18", "same month %v %+v", err, pts)
-	res, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2025-12-31", "2026-02-01")
+	res, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2025-12-31", "2026-02-01", "")
 	pts = res.Points
 	testdb.Require(t, err == nil && len(pts) == 3 && pts[0].Date == "2025-12-31" && pts[1].Date == "2026-01-31" && pts[2].Date == "2026-02-01", "year boundary %v %+v", err, pts)
 
-	_, err = f.rep.NetWorthSeries(f.ctx, f.uid, "bad", "2026-11-18")
+	_, err = f.rep.NetWorthSeries(f.ctx, f.uid, "bad", "2026-11-18", "")
 	wantInvalid(t, err, "from")
-	_, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-15", "")
+	_, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-15", "", "")
 	wantInvalid(t, err, "to")
-	_, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-19", "2026-11-18")
+	_, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-19", "2026-11-18", "")
 	wantInvalid(t, err, "from")
 }
 
@@ -432,10 +432,10 @@ func TestNetWorthChange_FromBoundaryAndDividend(t *testing.T) {
 func TestNetWorthSeries_RangeLimit(t *testing.T) {
 	f := setup(t)
 	// 1976-01 到 2026-01：600 個月底加上 to 當天共 601 點，超過上限。
-	_, err := f.rep.NetWorthSeries(f.ctx, f.uid, "1976-01-01", "2026-01-01")
+	_, err := f.rep.NetWorthSeries(f.ctx, f.uid, "1976-01-01", "2026-01-01", "")
 	wantInvalid(t, err, "from")
 	// 剛好 600 點仍可計算。
-	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "1976-02-01", "2026-01-01")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "1976-02-01", "2026-01-01", "")
 	testdb.Require(t, err == nil && len(res.Points) == 600, "600 points %v %d", err, len(res.Points))
 }
 
@@ -456,7 +456,7 @@ func TestNetWorthReports_ExcludedDrafts(t *testing.T) {
 	ch := f.netWorthChange("2026-10-31", "2026-11-18")
 	testdb.Require(t, ch.Excluded.DraftCount == 1, "change excluded %+v", ch.Excluded)
 
-	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-10-01", "2026-11-18")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-10-01", "2026-11-18", "")
 	testdb.Require(t, err == nil && len(res.Points) == 2, "series %v %+v", err, res)
 	testdb.Require(t, res.Excluded.DraftCount == 1, "series excluded %+v", res.Excluded)
 }
@@ -525,4 +525,62 @@ func TestNetWorth_UsesManualPrice(t *testing.T) {
 	testdb.Require(f.t, err == nil, "manual price: %v", err)
 	nw := f.netWorth("2026-11-18")
 	deq(t, "NetWorth", nw.NetWorth, base.Add(decimal.NewFromInt(2000)).String())
+}
+
+func TestSeries_DayInterval(t *testing.T) {
+	f := setup(t)
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-09", "2026-11-18", "day")
+	testdb.Require(t, err == nil && len(res.Points) == 10, "10 days %v %d", err, len(res.Points))
+	testdb.Require(t, res.Points[0].Date == "2026-11-09" && res.Points[9].Date == "2026-11-18", "ends %+v", res.Points)
+	res, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-18", "2026-11-18", "day")
+	testdb.Require(t, err == nil && len(res.Points) == 1, "single day %v %+v", err, res.Points)
+}
+
+func TestSeries_WeekInterval(t *testing.T) {
+	f := setup(t)
+	// 2026-11-18 為週三；11-01、11-08、11-15 為週日。
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-10-28", "2026-11-18", "week")
+	testdb.Require(t, err == nil, "week: %v", err)
+	var got []string
+	for _, p := range res.Points {
+		got = append(got, p.Date)
+	}
+	want := []string{"2026-11-01", "2026-11-08", "2026-11-15", "2026-11-18"}
+	testdb.Require(t, slices.Equal(got, want), "week points %v", got)
+	// to 本身是週日時不重複。
+	res, err = f.rep.NetWorthSeries(f.ctx, f.uid, "2026-11-02", "2026-11-15", "week")
+	testdb.Require(t, err == nil && len(res.Points) == 2 && res.Points[0].Date == "2026-11-08" && res.Points[1].Date == "2026-11-15", "sunday to %v %+v", err, res.Points)
+}
+
+func TestSeries_DayLimit(t *testing.T) {
+	f := setup(t)
+	// 2026-01-01 到 2027-02-05 共 401 天。
+	_, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-01-01", "2027-02-05", "day")
+	wantInvalid(t, err, "from")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-01-02", "2027-02-05", "day")
+	testdb.Require(t, err == nil && len(res.Points) == 400, "400 days %v %d", err, len(res.Points))
+}
+
+func TestSeries_WeekLimit(t *testing.T) {
+	f := setup(t)
+	_, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2010-01-01", "2026-01-01", "week")
+	wantInvalid(t, err, "from")
+}
+
+func TestSeries_BadInterval(t *testing.T) {
+	f := setup(t)
+	_, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-10-01", "2026-11-18", "year")
+	wantInvalid(t, err, "interval")
+}
+
+func TestSeries_DefaultMonthUnchanged(t *testing.T) {
+	f := setup(t)
+	a, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-15", "2026-11-18", "")
+	testdb.Require(t, err == nil, "default: %v", err)
+	b, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-15", "2026-11-18", "month")
+	testdb.Require(t, err == nil && len(a.Points) == 3 && len(b.Points) == 3, "month %v", err)
+	for i := range a.Points {
+		testdb.Require(t, a.Points[i].Date == b.Points[i].Date, "point %d", i)
+	}
+	testdb.Require(t, a.Points[0].Date == "2026-09-30" && a.Points[2].Date == "2026-11-18", "dates %+v", a.Points)
 }

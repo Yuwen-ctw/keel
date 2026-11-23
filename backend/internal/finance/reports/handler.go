@@ -101,7 +101,7 @@ func (h *Handler) NetWorthSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	res, err := h.Svc.NetWorthSeries(r.Context(), p.UserID, q.Get("from"), q.Get("to"))
+	res, err := h.Svc.NetWorthSeries(r.Context(), p.UserID, q.Get("from"), q.Get("to"), q.Get("interval"))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

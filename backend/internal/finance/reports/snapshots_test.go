@@ -24,7 +24,7 @@ func TestNetWorth_NoSnapshotsUnchanged(t *testing.T) {
 	f := setup(t)
 	nw := f.netWorth("2026-10-31")
 	testdb.Require(t, nw.Source == "computed" && nw.Snapshot == nil, "nw = %+v", nw)
-	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-01", "2026-11-20")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-01", "2026-11-20", "")
 	testdb.Require(t, err == nil && res.SnapshotBoundary == "" && len(res.Points) == 3, "series %+v %v", res, err)
 	for _, p := range res.Points {
 		testdb.Require(t, p.Source == "computed", "point %+v", p)
@@ -65,7 +65,7 @@ func TestNetWorthSeries_MixedSources(t *testing.T) {
 	f := setup(t)
 	f.nwSnapshot(f.uid, "2026-09-30", "1000")
 	f.nwSnapshot(f.uid, "2026-10-31", "1200")
-	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-01", "2026-11-20")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-01", "2026-11-20", "")
 	testdb.Require(t, err == nil && len(res.Points) == 3, "series %+v %v", res, err)
 	want := []string{"snapshot", "snapshot", "computed"}
 	for i, p := range res.Points {
@@ -92,6 +92,6 @@ func TestNetWorthSnapshots_RLS(t *testing.T) {
 	other := testdb.NewUser(t, f.pool)
 	nw, err := f.rep.NetWorth(f.ctx, other, "2026-10-31")
 	testdb.Require(t, err == nil && nw.Source == "computed", "other nw %+v %v", nw, err)
-	res, err := f.rep.NetWorthSeries(f.ctx, other, "2026-10-01", "2026-10-31")
+	res, err := f.rep.NetWorthSeries(f.ctx, other, "2026-10-01", "2026-10-31", "")
 	testdb.Require(t, err == nil && res.SnapshotBoundary == "", "other series %+v %v", res, err)
 }

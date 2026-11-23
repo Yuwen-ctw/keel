@@ -84,6 +84,9 @@ type NetWorthPoint struct {
 // maxSeriesPoints 是淨值趨勢一次最多計算的點數。
 const maxSeriesPoints = 600
 
+// maxDailySeriesPoints 是每日或每週淨值趨勢一次最多計算的點數。
+const maxDailySeriesPoints = 400
+
 // NetWorthSeriesResult 是淨值趨勢；Excluded 為 to 以前未計入的草稿筆數。
 type NetWorthSeriesResult struct {
 	Points []NetWorthPoint `json:"points"`
@@ -133,8 +136,10 @@ func (s *Service) NetWorth(ctx context.Context, uid uuid.UUID, asOf string) (Net
 	return out, err
 }
 
-// NetWorthSeries 回傳 from 所在月份到 to 前一個月的每月最後一天，加上 to 當天的淨值；最多 600 點。
-func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to string) (NetWorthSeriesResult, error) {
+// NetWorthSeries 回傳淨值趨勢，最後一點一律為 to 當天。
+// interval 為 month（預設）：from 所在月份到 to 前一個月的每月最後一天，最多 600 點；
+// week：from（含）到 to（不含）之間的每個週日，最多 400 點；day：from 到 to 每日，最多 400 點。
+func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to, interval string) (NetWorthSeriesResult, error) {
 	out := NetWorthSeriesResult{Points: []NetWorthPoint{}}
 	f, err := validDate("from", from)
 	if err != nil {
@@ -147,12 +152,32 @@ func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to st
 	if f.After(t) {
 		return out, apperr.Invalid("from", "起始日期不得晚於結束日期")
 	}
-	if months := (t.Year()-f.Year())*12 + int(t.Month()) - int(f.Month()); months+1 > maxSeriesPoints {
-		return out, apperr.Invalid("from", "淨值趨勢最多 600 個點，請縮短日期範圍")
-	}
 	var dates []string
-	for m := time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC); m.Year() < t.Year() || (m.Year() == t.Year() && m.Month() < t.Month()); m = m.AddDate(0, 1, 0) {
-		dates = append(dates, m.AddDate(0, 1, -1).Format(dateLayout))
+	switch interval {
+	case "", "month":
+		if months := (t.Year()-f.Year())*12 + int(t.Month()) - int(f.Month()); months+1 > maxSeriesPoints {
+			return out, apperr.Invalid("from", "淨值趨勢最多 600 個點，請縮短日期範圍")
+		}
+		for m := time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC); m.Year() < t.Year() || (m.Year() == t.Year() && m.Month() < t.Month()); m = m.AddDate(0, 1, 0) {
+			dates = append(dates, m.AddDate(0, 1, -1).Format(dateLayout))
+		}
+	case "day":
+		if days := int(t.Sub(f).Hours()/24) + 1; days > maxDailySeriesPoints {
+			return out, apperr.Invalid("from", "每日淨值趨勢最多 400 個點，請縮短日期範圍")
+		}
+		for d := f; d.Before(t); d = d.AddDate(0, 0, 1) {
+			dates = append(dates, d.Format(dateLayout))
+		}
+	case "week":
+		first := f.AddDate(0, 0, (7-int(f.Weekday()))%7) // from 當天或之後的第一個週日
+		for d := first; d.Before(t); d = d.AddDate(0, 0, 7) {
+			dates = append(dates, d.Format(dateLayout))
+		}
+		if len(dates)+1 > maxDailySeriesPoints {
+			return out, apperr.Invalid("from", "每週淨值趨勢最多 400 個點，請縮短日期範圍")
+		}
+	default:
+		return out, apperr.Invalid("interval", "間隔必須是 day、week 或 month")
 	}
 	dates = append(dates, to)
 
