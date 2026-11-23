@@ -140,6 +140,7 @@ func TestHoldings_Handler(t *testing.T) {
 	rec := get("/v1/investments/holdings?as_of=2026-11-18")
 	var body map[string]any
 	testdb.Require(t, rec.Code == 200 && json.Unmarshal(rec.Body.Bytes(), &body) == nil && body["as_of"] == "2026-11-18", "holdings %d %s", rec.Code, rec.Body)
+	testdb.Require(t, get("/v1/investments/holdings?as_of=2026-11-18&include_closed=1").Code == 200, "include_closed")
 	testdb.Require(t, get("/v1/investments/trades").Code == http.StatusBadRequest, "no instrument_id")
 	rec = get("/v1/investments/trades?instrument_id=" + uuid.NewString())
 	testdb.Require(t, rec.Code == 200 && json.Unmarshal(rec.Body.Bytes(), &body) == nil && body["items"] != nil, "trades %d %s", rec.Code, rec.Body)
@@ -181,4 +182,23 @@ func TestHoldings_SameDayOrderStable(t *testing.T) {
 	testdb.Require(t, len(r.Items) == 1, "items %+v", r.Items)
 	eq(t, "Quantity", r.Items[0].Quantity, "10")
 	eq(t, "Cost", r.Items[0].Cost, "1500") // (1000+2000) * 10/20
+}
+
+func TestHoldings_IncludeClosed(t *testing.T) {
+	f := newSfx(t)
+	broker := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	etf := f.inst("006208", "TW", "equity")
+	gone := f.inst("2330", "TW", "equity")
+	f.confirmed("2026-01-10", tradeJSON(broker, etf, "10", "100", "0"))
+	f.confirmed("2026-01-10", tradeJSON(broker, gone, "5", "50", "0"))
+	f.confirmed("2026-02-10", tradeJSON(broker, gone, "-5", "60", "0"))
+	r, err := f.inv.HoldingsIncludingClosed(context.Background(), f.uid, "2026-11-18")
+	testdb.Require(t, err == nil && len(r.Items) == 2, "items %v %+v", err, r.Items)
+	testdb.Require(t, r.Items[0].Symbol == "006208" && r.Items[1].Symbol == "2330", "order %+v", r.Items)
+	z := r.Items[1]
+	eq(t, "Quantity", z.Quantity, "0")
+	eq(t, "Cost", z.Cost, "0")
+	testdb.Require(t, z.InstrumentID == gone && z.AvgCost == nil && z.MarketValue == nil, "closed %+v", z)
+	r = f.holdings("2026-11-18")
+	testdb.Require(t, len(r.Items) == 1, "default hides closed %+v", r.Items)
 }

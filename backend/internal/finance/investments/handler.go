@@ -141,7 +141,11 @@ func (h *Handler) Holdings(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	res, err := h.Svc.Holdings(r.Context(), u, r.URL.Query().Get("as_of"))
+	holdings := h.Svc.Holdings
+	if r.URL.Query().Get("include_closed") == "1" {
+		holdings = h.Svc.HoldingsIncludingClosed
+	}
+	res, err := holdings(r.Context(), u, r.URL.Query().Get("as_of"))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

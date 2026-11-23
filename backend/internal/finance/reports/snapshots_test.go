@@ -1,12 +1,14 @@
 package reports_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/finance/accounts"
+	"keel/internal/finance/reports"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
@@ -125,4 +127,49 @@ func TestNetWorthSeries_OmittedFromRequiredForDay(t *testing.T) {
 	f := setup(t)
 	_, err := f.rep.NetWorthSeries(f.ctx, f.uid, "", "2026-11-20", "day")
 	wantInvalid(t, err, "from")
+}
+
+func seriesDates(pts []reports.NetWorthPoint) []string {
+	var got []string
+	for _, p := range pts {
+		got = append(got, p.Date)
+	}
+	return got
+}
+
+func TestNetWorthSeries_WeekCrossingBoundaryUsesMonthEnds(t *testing.T) {
+	f := setup(t)
+	f.nwSnapshot(f.uid, "2026-08-31", "900")
+	f.nwSnapshot(f.uid, "2026-09-30", "1000")
+	f.nwSnapshot(f.uid, "2026-10-31", "1200")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-08-01", "2026-11-18", "week")
+	testdb.Require(t, err == nil, "series %v", err)
+	want := []string{"2026-08-31", "2026-09-30", "2026-10-31", "2026-11-01", "2026-11-08", "2026-11-15", "2026-11-18"}
+	testdb.Require(t, slices.Equal(seriesDates(res.Points), want), "dates %v", seriesDates(res.Points))
+	for _, p := range res.Points[:3] {
+		testdb.Require(t, p.Source == "snapshot" && !p.Incomplete, "point %+v", p)
+	}
+	for _, p := range res.Points[3:] {
+		testdb.Require(t, p.Source == "computed", "point %+v", p)
+	}
+}
+
+func TestNetWorthSeries_DayCrossingBoundaryIncludesBoundary(t *testing.T) {
+	f := setup(t)
+	f.nwSnapshot(f.uid, "2026-09-30", "1000")
+	f.nwSnapshot(f.uid, "2026-10-15", "1100")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-09-20", "2026-10-18", "day")
+	testdb.Require(t, err == nil, "series %v", err)
+	want := []string{"2026-09-30", "2026-10-15", "2026-10-16", "2026-10-17", "2026-10-18"}
+	testdb.Require(t, slices.Equal(seriesDates(res.Points), want), "dates %v", seriesDates(res.Points))
+}
+
+func TestNetWorthSeries_WeekEntirelyBeforeBoundary(t *testing.T) {
+	f := setup(t)
+	f.nwSnapshot(f.uid, "2026-08-31", "900")
+	f.nwSnapshot(f.uid, "2026-10-31", "1200")
+	res, err := f.rep.NetWorthSeries(f.ctx, f.uid, "2026-08-10", "2026-09-20", "week")
+	testdb.Require(t, err == nil, "series %v", err)
+	want := []string{"2026-08-31", "2026-09-20"}
+	testdb.Require(t, slices.Equal(seriesDates(res.Points), want), "dates %v", seriesDates(res.Points))
 }

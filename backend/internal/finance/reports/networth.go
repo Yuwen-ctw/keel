@@ -148,9 +148,14 @@ func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to, i
 	if err != nil {
 		return out, err
 	}
-	var snapStart string
+	var snapStart, boundary string
 	if err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT coalesce(to_char(min(date), 'YYYY-MM-DD'), '') FROM finance.net_worth_snapshots`).Scan(&snapStart)
+		if err := tx.QueryRow(ctx, `SELECT coalesce(to_char(min(date), 'YYYY-MM-DD'), '') FROM finance.net_worth_snapshots`).Scan(&snapStart); err != nil {
+			return err
+		}
+		var err error
+		boundary, err = snapshotBoundary(ctx, tx)
+		return err
 	}); err != nil {
 		return out, err
 	}
@@ -185,11 +190,15 @@ func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to, i
 		if days := int(t.Sub(f).Hours()/24) + 1; days > maxDailySeriesPoints {
 			return out, apperr.Invalid("from", "每日淨值趨勢最多 400 個點，請縮短日期範圍")
 		}
-		for d := f; d.Before(t); d = d.AddDate(0, 0, 1) {
+		var start time.Time
+		dates, start = snapshotDates(f, t, boundary)
+		for d := start; d.Before(t); d = d.AddDate(0, 0, 1) {
 			dates = append(dates, d.Format(dateLayout))
 		}
 	case "week":
-		first := f.AddDate(0, 0, (7-int(f.Weekday()))%7) // from 當天或之後的第一個週日
+		var start time.Time
+		dates, start = snapshotDates(f, t, boundary)
+		first := start.AddDate(0, 0, (7-int(start.Weekday()))%7) // 起點當天或之後的第一個週日
 		for d := first; d.Before(t); d = d.AddDate(0, 0, 7) {
 			dates = append(dates, d.Format(dateLayout))
 		}
@@ -219,6 +228,33 @@ func (s *Service) NetWorthSeries(ctx context.Context, uid uuid.UUID, from, to, i
 		return nil
 	})
 	return out, err
+}
+
+// snapshotDates 回傳 day/week 趨勢在快照區間內的點，以及其後每日／每週點的起算日。
+// from 不晚於快照分界日時，分界日（含）以前只取 [from, 分界日] 內的每月最後一天（快照點）與分界日本身，
+// 並從分界日隔天起算；否則不產生快照點，從 from 起算。to 本身由呼叫端加入，故不在此重複。
+func snapshotDates(f, t time.Time, boundary string) ([]string, time.Time) {
+	var dates []string
+	if boundary == "" {
+		return dates, f
+	}
+	b, err := time.Parse(dateLayout, boundary)
+	if err != nil || f.After(b) {
+		return dates, f
+	}
+	for m := time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC); ; m = m.AddDate(0, 1, 0) {
+		me := m.AddDate(0, 1, -1)
+		if me.After(b) || !me.Before(t) {
+			break
+		}
+		if !me.Before(f) {
+			dates = append(dates, me.Format(dateLayout))
+		}
+	}
+	if b.Before(t) && !slices.Contains(dates, boundary) {
+		dates = append(dates, boundary)
+	}
+	return dates, b.AddDate(0, 0, 1)
 }
 
 // NetWorthChange 計算 from 到 to 的淨值變化；期間淨流入只計 from < occurred_on <= to 的籃子流量。

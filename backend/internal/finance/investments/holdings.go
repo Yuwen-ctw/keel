@@ -43,6 +43,15 @@ type HoldingsResult struct {
 // Holdings 以平均成本法計算 asOf（含）以前已入帳交易的持股明細，依帳戶名稱、代號排序；
 // 股數為 0 的持股不列出。買進成本含手續費與交易稅；賣出按比例沖銷成本；股數歸零時成本歸零。
 func (s *Service) Holdings(ctx context.Context, uid uuid.UUID, asOf string) (HoldingsResult, error) {
+	return s.holdings(ctx, uid, asOf, false)
+}
+
+// HoldingsIncludingClosed 同 Holdings，但另列出股數為 0 的已出清持股（股數與成本為 0，無價格資料）。
+func (s *Service) HoldingsIncludingClosed(ctx context.Context, uid uuid.UUID, asOf string) (HoldingsResult, error) {
+	return s.holdings(ctx, uid, asOf, true)
+}
+
+func (s *Service) holdings(ctx context.Context, uid uuid.UUID, asOf string, includeClosed bool) (HoldingsResult, error) {
 	out := HoldingsResult{AsOf: asOf, Items: []HoldingItem{}}
 	if _, err := time.Parse(dateLayout, asOf); err != nil {
 		return out, apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
@@ -93,6 +102,9 @@ ORDER BY a.name, a.id, i.symbol, i.market, i.id, t.occurred_on, t.confirmed_at, 
 		rows.Close()
 		for _, h := range items {
 			if h.Quantity.IsZero() {
+				if includeClosed {
+					out.Items = append(out.Items, *h)
+				}
 				continue
 			}
 			h.Cost = h.Cost.Round(4)
