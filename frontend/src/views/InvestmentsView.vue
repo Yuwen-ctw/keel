@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
 import { todayTaipei, formatDate } from '../lib/dates'
@@ -15,28 +14,14 @@ interface HoldingItem {
   market_value: string | null; unrealized: string | null; return_rate: string | null
 }
 interface Holdings { as_of: string; items: HoldingItem[] }
-interface Summary { total_value_twd: string | null; equity_ratio: string | null; bond_ratio: string | null }
-interface Trade {
-  trade_id: string; event_id: string; date: string; account_name: string
-  quantity: string; price: string; fee: string; tax: string; amount: string; note: string
+interface Summary {
+  total_value_twd: string | null; equity_ratio: string | null; bond_ratio: string | null
+  incomplete: boolean; missing_prices: string[]; missing_fx: boolean
 }
 
-const route = useRoute()
 const today = todayTaipei()
-const instrumentId = computed(() => {
-  const p = route.params.instrumentId
-  return typeof p === 'string' ? p : ''
-})
-
 const holdings = useResource(() => api<Holdings>('GET', `/v1/investments/holdings?as_of=${today}`))
-const summary = useResource(() =>
-  instrumentId.value ? Promise.resolve(null) : api<Summary>('GET', `/v1/investments/summary?as_of=${today}`),
-)
-const trades = useResource(() =>
-  instrumentId.value
-    ? api<{ items: Trade[] }>('GET', `/v1/investments/trades?instrument_id=${encodeURIComponent(instrumentId.value)}`)
-    : Promise.resolve(null),
-)
+const summary = useResource(() => api<Summary>('GET', `/v1/investments/summary?as_of=${today}`))
 
 const groups = computed(() => {
   const out: { id: string; name: string; items: HoldingItem[] }[] = []
@@ -47,9 +32,7 @@ const groups = computed(() => {
   }
   return out
 })
-// 已全數賣出的標的不在持股清單內，找不到時以台幣、無標題處理
-const current = computed(() => holdings.data.value?.items.find((h) => h.instrument_id === instrumentId.value) ?? null)
-const cur = (c: string | undefined) => (c === 'USD' ? 'USD' : 'TWD')
+const cur = (c: string) => (c === 'USD' ? 'USD' : 'TWD')
 
 const ratioText = computed(() => {
   const s = summary.data.value
@@ -61,27 +44,28 @@ const money = (s: string | null, c: string) => (s === null ? '—' : formatMoney
 const price = (s: string | null, c: string) => (s === null ? '—' : formatPrice(s, { currency: cur(c) }))
 // 損益的顏色與正負號：以字串判斷，不經過浮點數
 const signClass = (s: string | null) => (s === null ? '' : s.startsWith('-') ? 'neg' : /[1-9]/.test(s) ? 'pos' : '')
-const signed = (s: string | null, c: string) => {
-  if (s === null) return '—'
-  const t = formatMoney(s, { currency: cur(c), sign: true })
-  return t
-}
+const signed = (s: string | null, c: string) => (s === null ? '—' : formatMoney(s, { currency: cur(c), sign: true }))
 const signedRate = (s: string | null) => (s === null ? '—' : s.startsWith('-') || !/[1-9]/.test(s) ? formatPercent(s) : '+' + formatPercent(s))
-// 股數：買為 +、賣為 −，保留原字串小數
-const qty = (s: string) => (s.startsWith('-') ? '−' + s.slice(1) : '+' + s)
+function missingText(items: string[], fx: boolean): string {
+  const names = items.map((x) => (x === 'USDTWD' ? '美元匯率' : x))
+  if (fx && !names.includes('美元匯率')) names.push('美元匯率')
+  return `資料不完整：缺 ${names.join('、')}`
+}
+const invMissing = computed(() => {
+  const d = summary.data.value
+  return d?.incomplete ? missingText(d.missing_prices, d.missing_fx) : ''
+})
 const priceSource = (h: HoldingItem) => (h.price_source === 'manual' ? '手動' : '')
 </script>
 
 <template>
   <section class="page">
     <header class="head">
-      <RouterLink v-if="instrumentId" to="/investments" class="back tap" aria-label="回投資">‹</RouterLink>
-      <h1 class="title">{{ instrumentId ? (current ? `${current.symbol} ${current.name}` : '交易紀錄') : '投資' }}</h1>
+    <h1 class="title">投資</h1>
     </header>
 
     <div class="stack">
-      <template v-if="!instrumentId">
-        <Card>
+      <Card>
           <p v-if="summary.error.value" class="err" role="alert">
             載入失敗 <button class="link tap" type="button" @click="summary.reload()">重試</button>
           </p>
@@ -90,6 +74,7 @@ const priceSource = (h: HoldingItem) => (h.price_source === 'manual' ? '手動' 
             <div class="metric"><span class="mlabel">股債比</span><span class="mval" data-testid="ratio">{{ ratioText }}</span></div>
           </div>
           <p v-else class="muted">載入中…</p>
+          <p v-if="invMissing" class="warn" data-testid="inv-missing">{{ invMissing }}</p>
         </Card>
 
         <p v-if="holdings.error.value" class="err" role="alert">
@@ -120,28 +105,6 @@ const priceSource = (h: HoldingItem) => (h.price_source === 'manual' ? '手動' 
             </div>
           </RouterLink>
         </Card>
-      </template>
-
-      <template v-else>
-        <p v-if="trades.error.value" class="err" role="alert">
-          載入失敗 <button class="link tap" type="button" @click="trades.reload()">重試</button>
-        </p>
-        <p v-else-if="!trades.data.value" class="muted">載入中…</p>
-        <p v-else-if="trades.data.value.items.length === 0" class="muted">尚無交易</p>
-        <Card v-for="t in trades.data.value?.items ?? []" :key="t.trade_id">
-          <div class="row">
-            <strong>{{ formatDate(t.date) }}</strong>
-            <span class="num" data-testid="t-amount">{{ formatMoney(t.amount, { currency: cur(current?.currency) }) }}</span>
-          </div>
-          <div class="sub" data-testid="t-line">
-            {{ t.account_name }} · 股數 {{ qty(t.quantity) }} · 成交價 {{ formatPrice(t.price, { currency: cur(current?.currency) }) }}
-          </div>
-          <div class="sub">
-            手續費 {{ formatMoney(t.fee, { currency: cur(current?.currency) }) }} · 交易稅 {{ formatMoney(t.tax, { currency: cur(current?.currency) }) }}
-          </div>
-          <div v-if="t.note" class="sub" data-testid="t-note">{{ t.note }}</div>
-        </Card>
-      </template>
     </div>
   </section>
 </template>
@@ -150,7 +113,6 @@ const priceSource = (h: HoldingItem) => (h.price_source === 'manual' ? '手動' 
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; }
 .head { display: flex; align-items: center; gap: 8px; padding: 0 4px 8px; }
 .title { font-size: 22px; font-weight: 700; margin: 0; flex: 1; }
-.back { background: none; border: 0; font-size: 22px; color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
@@ -163,9 +125,10 @@ const priceSource = (h: HoldingItem) => (h.price_source === 'manual' ? '手動' 
 .muted-inline { font-weight: 400; font-size: 12px; color: var(--text-muted); }
 .sub { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .num { font-variant-numeric: tabular-nums; }
-.pos { color: #15803d; }
+.pos { color: var(--accent); }
 .neg { color: var(--danger); }
 .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
 .err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
+.warn { margin: 6px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
 .muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
 </style>

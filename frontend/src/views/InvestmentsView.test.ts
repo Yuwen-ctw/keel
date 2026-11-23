@@ -14,6 +14,7 @@ vi.mock('../lib/dates', async (orig) => ({
 }))
 
 import InvestmentsView from './InvestmentsView.vue'
+import TradesView from './InvestmentTradesView.vue'
 
 const base = {
   account_id: 'a1', account_name: '美股籃', instrument_id: 'i1', symbol: 'VT', name: 'Vanguard Total World',
@@ -41,7 +42,7 @@ async function mountAt(path: string) {
     history: createMemoryHistory(),
     routes: [
       { path: '/investments', component: InvestmentsView },
-      { path: '/investments/:instrumentId', component: InvestmentsView },
+      { path: '/investments/:instrumentId', component: TradesView },
     ],
   })
   await router.push(path)
@@ -58,6 +59,7 @@ describe('InvestmentsView', () => {
       if (path.startsWith('/v1/investments/holdings')) return holdings
       if (path.startsWith('/v1/investments/summary')) return { total_value_twd: '456789', equity_ratio: '0.94', bond_ratio: '0.06' }
       if (path.startsWith('/v1/investments/trades')) return trades
+      if (path.startsWith('/v1/instruments/')) return { id: 'i1', symbol: 'VT', name: 'VT', currency: 'USD' }
       throw new Error('unexpected ' + path)
     })
   })
@@ -105,23 +107,33 @@ describe('InvestmentsView', () => {
     expect(r.get('[data-testid="rr"]').text()).toBe('—')
   })
 
-  it('交易清單：股數正負、金額、備註（含持股校正）', async () => {
-    const w = await mountAt('/investments/i1')
-    expect(apiMock).toHaveBeenCalledWith('GET', '/v1/investments/trades?instrument_id=i1')
-    expect(w.get('h1').text()).toContain('VT')
-    const lines = w.findAll('[data-testid="t-line"]').map((l) => l.text())
-    expect(lines[0]).toContain('−2')
-    expect(lines[0]).toContain('US$120')
-    expect(lines[1]).toContain('+12.12345')
-    expect(w.findAll('[data-testid="t-amount"]').map((a) => a.text())).toEqual(['−US$239', 'US$1,220'])
-    expect(w.get('[data-testid="t-note"]').text()).toBe('持股校正')
-    expect(w.findAll('[data-testid="t-note"]').length).toBe(1)
-    expect(w.text()).toContain('手續費')
-    expect(w.text()).toContain('交易稅')
+  it('點持股列進入交易頁並載入交易（元件不重用）', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/investments', component: InvestmentsView },
+        { path: '/investments/:instrumentId', component: TradesView },
+      ],
+    })
+    await router.push('/investments')
+    await router.isReady()
+    const w = mount({ template: '<RouterView/>' }, { global: { plugins: [router] } })
+    await flushPromises()
+    await w.findAll('[data-testid="holding"]')[0].trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/investments/i1')
+    expect(w.findAll('[data-testid="t-line"]').length).toBe(2)
+    await w.get('a[aria-label="回投資"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="total"]').text()).toBe('456,789')
   })
 
-  it('台股標的的交易金額不加 US$', async () => {
-    const w = await mountAt('/investments/i3')
-    expect(w.text()).not.toContain('US$')
+  it('summary 不完整時顯示缺價格提示', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/investments/holdings')) return holdings
+      return { total_value_twd: null, equity_ratio: null, bond_ratio: null, incomplete: true, missing_prices: ['VT'], missing_fx: true }
+    })
+    const w = await mountAt('/investments')
+    expect(w.get('[data-testid="inv-missing"]').text()).toBe('資料不完整：缺 VT、美元匯率')
   })
 })
