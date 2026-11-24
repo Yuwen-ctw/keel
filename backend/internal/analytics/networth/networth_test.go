@@ -167,17 +167,26 @@ func TestChange_SplitOnlyWhenBothLive(t *testing.T) {
 
 	c, err := f.svc.Change(f.ctx, f.uid, "2026-10-31", "2026-11-24")
 	testdb.Require(t, err == nil && !c.Split, "change %+v %v", c, err)
-	deq(t, "Start", c.Start, "1000")
-	deq(t, "End", c.End, "12500")
+	deq(t, "Start", *c.Start, "1000")
+	deq(t, "End", *c.End, "12500")
 	deq(t, "InvestmentChange", c.InvestmentChange, "0")
-	deq(t, "Other", c.Other, c.Change.String())
+	deq(t, "Other", *c.Other, c.Change.String())
 
 	c, err = f.svc.Change(f.ctx, f.uid, "2026-11-18", "2026-11-24")
 	testdb.Require(t, err == nil && c.Split && !c.Incomplete, "change %+v %v", c, err)
-	deq(t, "Start", c.Start, "11500")
+	deq(t, "Start", *c.Start, "11500")
 	deq(t, "InvestmentChange", c.InvestmentChange, "1000")
-	deq(t, "Other", c.Other, "0")
+	deq(t, "Other", *c.Other, "0")
 
 	_, err = f.svc.Change(f.ctx, f.uid, "2026-11-25", "2026-11-24")
 	wantInvalid(t, err, "from")
+}
+
+func TestChange_UnavailableEndHasNoNumbers(t *testing.T) {
+	f := setup(t)
+	f.cash("2026-11-18", "500")
+	c, err := f.svc.Change(f.ctx, f.uid, "2026-01-01", "2026-11-24")
+	testdb.Require(t, err == nil && !c.StartAvailable && c.EndAvailable, "change %+v %v", c, err)
+	testdb.Require(t, c.Start == nil && c.Change == nil && c.Other == nil && c.End != nil, "numbers must be nil when an end has no data: %+v", c)
+	deq(t, "End", *c.End, "500")
 }

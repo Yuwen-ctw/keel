@@ -95,15 +95,18 @@ type SeriesResult struct {
 }
 
 // Change 是期間淨值變化；兩端都是即時計算時才拆出投資市值變動（Split）。
+// 某一端沒有資料（Available=false）時，該端與 Change、Other 為 nil，不以 0 代替。
 type Change struct {
-	From             string          `json:"from"`
-	To               string          `json:"to"`
-	Start            decimal.Decimal `json:"start"`
-	End              decimal.Decimal `json:"end"`
-	Change           decimal.Decimal `json:"change"`
-	InvestmentChange decimal.Decimal `json:"investment_change"`
-	Other            decimal.Decimal `json:"other"`
-	Split            bool            `json:"split"`
+	From             string           `json:"from"`
+	To               string           `json:"to"`
+	StartAvailable   bool             `json:"start_available"`
+	EndAvailable     bool             `json:"end_available"`
+	Start            *decimal.Decimal `json:"start"`
+	End              *decimal.Decimal `json:"end"`
+	Change           *decimal.Decimal `json:"change"`
+	InvestmentChange decimal.Decimal  `json:"investment_change"`
+	Other            *decimal.Decimal `json:"other"`
+	Split            bool             `json:"split"`
 	// Incomplete 表示任一端沒有資料或不完整，或有籃子未計入投資市值變動。
 	Incomplete bool     `json:"incomplete"`
 	Excluded   Excluded `json:"excluded"`
@@ -314,20 +317,31 @@ func (s *Service) Change(ctx context.Context, uid uuid.UUID, from, to string) (C
 		if err != nil {
 			return err
 		}
-		out.Start, out.End, out.Excluded = a.NetWorth, b.NetWorth, b.Excluded
+		out.StartAvailable, out.EndAvailable, out.Excluded = a.Available, b.Available, b.Excluded
+		if a.Available {
+			out.Start = &a.NetWorth
+		}
+		if b.Available {
+			out.End = &b.NetWorth
+		}
 		out.Incomplete = !a.Available || !b.Available || a.Incomplete || b.Incomplete
-		if a.Source != SourceLive || b.Source != SourceLive {
+		if !a.Available || !b.Available {
 			return nil
 		}
-		ch, inc, err := s.Valuer.InvestmentChange(ctx, tx, from, to, a.Live.Fx, b.Live.Fx)
+		ch := b.NetWorth.Sub(a.NetWorth)
+		out.Change = &ch
+		if a.Source != SourceLive || b.Source != SourceLive {
+			out.Other = &ch
+			return nil
+		}
+		inv, inc, err := s.Valuer.InvestmentChange(ctx, tx, from, to, a.Live.Fx, b.Live.Fx)
 		if err != nil {
 			return err
 		}
-		out.InvestmentChange, out.Split = ch, true
+		other := ch.Sub(inv)
+		out.InvestmentChange, out.Split, out.Other = inv, true, &other
 		out.Incomplete = out.Incomplete || inc
 		return nil
 	})
-	out.Change = out.End.Sub(out.Start)
-	out.Other = out.Change.Sub(out.InvestmentChange)
 	return out, err
 }
