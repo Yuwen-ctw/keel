@@ -23,6 +23,7 @@ import (
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/expenses"
+	"keel/internal/finance/incomes"
 	"keel/internal/finance/investments"
 	"keel/internal/finance/prices"
 	"keel/internal/finance/reports"
@@ -218,6 +219,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
 	(&expenses.Handler{Svc: &expenses.Service{Pool: pool}}).Register(r.Authed)
+	(&incomes.Handler{Svc: &incomes.Service{Pool: pool}}).Register(r.Authed)
 	(&metrics.Handler{Svc: &metrics.Service{Pool: pool}}).Register(r.Authed)
 	(&pivot.Handler{Svc: &pivot.Service{Pool: pool}}).Register(r.Authed)
 	(&networth.Handler{Svc: &networth.Service{Pool: pool, Valuer: &reports.Service{Pool: pool}}}).Register(r.Authed)
