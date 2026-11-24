@@ -1,4 +1,4 @@
-// Command job 執行排程工作，例如：go run ./cmd/job -task=daily|market-tw|recurring [-today=2006-01-02]
+// Command job 執行排程工作，例如：go run ./cmd/job -task=daily|market-tw|recurring|snapshot [-today=2006-01-02]
 package main
 
 import (
@@ -10,21 +10,23 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"keel/internal/analytics/networth"
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
 	"keel/internal/finance"
+	"keel/internal/finance/reports"
 	"keel/internal/market"
 	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
 )
 
 func main() {
-	task := flag.String("task", "", "要執行的工作：recurring、daily、market-tw")
+	task := flag.String("task", "", "要執行的工作：recurring、daily、market-tw、snapshot")
 	today := flag.String("today", clock.TodayTaipei(time.Now()), "以哪一天為今天（YYYY-MM-DD，預設為 Asia/Taipei 今天）")
 	flag.Parse()
 
-	if *task != "recurring" && *task != "daily" && *task != "market-tw" {
-		log.Fatalf("未知的工作：-task 只能是 recurring、daily 或 market-tw")
+	if *task != "recurring" && *task != "daily" && *task != "market-tw" && *task != "snapshot" {
+		log.Fatalf("未知的工作：-task 只能是 recurring、daily、market-tw 或 snapshot")
 	}
 	if _, err := time.Parse(time.DateOnly, *today); err != nil {
 		log.Fatalf("-today 格式須為 YYYY-MM-DD")
@@ -54,6 +56,12 @@ func main() {
 		res, err := runRecurring(ctx, pool, *today)
 		mres, merr := runMarket("market-us", func() (market.RunResult, error) { return mj.RunUS(ctx, *today) })
 		code = dailyExitCode(res, err, mres, merr)
+		// 價格更新後才補月底快照，避免因缺價格而延後。
+		if sc := snapshotExitCode(runSnapshot(ctx, pool, *today)); sc != 0 {
+			code = sc
+		}
+	case "snapshot":
+		code = snapshotExitCode(runSnapshot(ctx, pool, *today))
 	case "market-tw":
 		mres, merr := runMarket("market-tw", func() (market.RunResult, error) { return mj.RunTW(ctx, *today) })
 		code = marketExitCode(mres, merr)
@@ -73,6 +81,17 @@ func runRecurring(ctx context.Context, pool *pgxpool.Pool, today string) (recurr
 	}
 	if err != nil {
 		log.Printf("recurring: 執行失敗 code=%s", recurring.ErrorCode(err))
+	}
+	return res, err
+}
+
+// runSnapshot 補產生月底淨值快照；日誌只記錄筆數。
+func runSnapshot(ctx context.Context, pool *pgxpool.Pool, today string) (networth.CaptureResult, error) {
+	svc := &networth.Service{Pool: pool, Valuer: &reports.Service{Pool: pool}}
+	res, err := svc.CaptureMonthEnds(ctx, today)
+	log.Printf("snapshot: today=%s created=%d skipped=%d deferred=%d failed=%d", today, res.Created, res.Skipped, res.Deferred, res.Failed)
+	if err != nil {
+		log.Printf("snapshot: 執行失敗")
 	}
 	return res, err
 }
@@ -107,6 +126,14 @@ func exitCode(res recurring.GenerateResult, err error) int {
 // marketExitCode：價格工作執行本身出錯，或任何代號失敗 → 1。
 func marketExitCode(res market.RunResult, err error) int {
 	if err != nil || len(res.Failures) > 0 {
+		return 1
+	}
+	return 0
+}
+
+// snapshotExitCode：執行出錯或有使用者失敗 → 1；缺價格而延後不算失敗。
+func snapshotExitCode(res networth.CaptureResult, err error) int {
+	if err != nil || res.Failed > 0 {
 		return 1
 	}
 	return 0

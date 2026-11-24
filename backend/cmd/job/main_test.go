@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"keel/internal/analytics/networth"
 	"keel/internal/core/recurring"
 	"keel/internal/market"
 )
@@ -78,6 +79,25 @@ func TestExitCode_DailyCombinesRecurringAndMarket(t *testing.T) {
 	for _, c := range cases {
 		if got := dailyExitCode(c.rec, c.recEr, c.mk, c.mkEr); got != c.want {
 			t.Errorf("%s: dailyExitCode = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSnapshotExitCode(t *testing.T) {
+	cases := []struct {
+		name string
+		res  networth.CaptureResult
+		err  error
+		want int
+	}{
+		{"成功", networth.CaptureResult{Created: 1, Skipped: 2}, nil, 0},
+		{"延後不算失敗", networth.CaptureResult{Deferred: 1}, nil, 0},
+		{"有使用者失敗", networth.CaptureResult{Created: 1, Failed: 1}, nil, 1},
+		{"執行出錯", networth.CaptureResult{}, errors.New("boom"), 1},
+	}
+	for _, c := range cases {
+		if got := snapshotExitCode(c.res, c.err); got != c.want {
+			t.Errorf("%s: snapshotExitCode = %d, want %d", c.name, got, c.want)
 		}
 	}
 }

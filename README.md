@@ -84,7 +84,7 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -
 ```bash
 cd backend
 
-# 每天 07:00（Asia/Taipei）：先產生週期性草稿，再抓美股與 USD/TWD
+# 每天 07:00（Asia/Taipei）：先產生週期性草稿，再抓美股與 USD/TWD，最後補產生月底淨值快照
 DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
 go run ./cmd/job -task=daily
 
@@ -95,7 +95,18 @@ go run ./cmd/job -task=market-tw
 
 只會抓有啟用標的的代號；每個代號從已存最新日期的隔天開始抓，沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗、台股代號不在證交所與櫃買中心任一回應中（記為 `missing`），或其中一個台股來源失敗（記為 `*`）時，工作會以 1 結束。
 
-### 6. AI 對話（Gemini on Vertex AI）
+### 6. 月底淨值快照
+
+`daily` 會在抓完價格後補產生缺的月底淨值快照，也可以單獨執行：
+
+```bash
+cd backend
+DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -task=snapshot
+```
+
+範圍是每位使用者淨值資料起點（最早一筆已入帳餘額）所在月的月底，到「今天」上個月的月底。已有快照的月份跳過；快照寫入後不再改寫。即時計算缺價格或匯率時不寫入（記為 deferred），下次執行再補，不算失敗。任一使用者失敗時以 1 結束。日誌只記錄筆數。
+
+### 7. AI 對話（Gemini on Vertex AI）
 
 對話端點 `POST /api/v1/conversations/{id}/messages` 使用 Vertex AI 上的 Gemini。沒有設定 `GOOGLE_CLOUD_PROJECT` 時，API 仍會啟動並記錄一行警告，只有此端點回 `internal`「AI 服務未設定」，其他 API 照常。
 
