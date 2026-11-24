@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatMoney, formatPercent, formatPrice, isZeroMoney } from './money'
+import { formatMoney, formatPercent, formatPrice, isZeroMoney, sumMoney } from './money'
 
 describe('formatMoney', () => {
   it('四捨五入到整數並加千分位，不帶前綴', () => {
@@ -54,5 +54,15 @@ describe('formatPercent', () => {
   })
   it('null 顯示破折號', () => {
     expect(formatPercent(null)).toBe('—')
+  })
+})
+
+describe('sumMoney', () => {
+  it('以字串精確加總，不經過浮點數', () => {
+    expect(sumMoney(['306088', '78794.4024'])).toBe('384882.4024')
+    expect(sumMoney(['0.1', '0.2'])).toBe('0.3')
+    expect(sumMoney(['-5', '2.5'])).toBe('-2.5')
+    expect(sumMoney([])).toBe('0')
+    expect(sumMoney(['9015027.5806903233', '1'])).toBe('9015028.5806903233')
   })
 })

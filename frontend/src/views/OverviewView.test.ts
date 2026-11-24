@@ -235,6 +235,53 @@ describe('OverviewView', () => {
     expect(w.find('[data-testid="nw-headline"]').exists()).toBe(false)
   })
 
+  const line = (name: string, type: string, currency: string, amount: string | null, amount_twd: string | null, as_of_date = '2026-11-24') =>
+    ({ account_id: name, name, type, currency, amount, amount_twd, as_of_date })
+
+  it('點「看組成」：依類型列出帳戶、小計與更新日，美金帳戶同時顯示美金與台幣', async () => {
+    setup({
+      nw: {
+        live: live({
+          assets: [
+            line('Richart', 'cash', 'TWD', '306088', '306088'),
+            line('Richart(美金)', 'cash', 'USD', '2400', '78794.4024'),
+            line('投資型保單', 'valued_asset', 'TWD', '292520', '292520', '2026-11-01'),
+          ],
+          liabilities: [line('台新信貸', 'loan', 'TWD', '1259231', '1259231')],
+        }),
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-testid="nw-parts"]').exists()).toBe(false)
+    await w.get('[data-testid="nw-parts-toggle"]').trigger('click')
+    const t = w.get('[data-testid="nw-parts"]').text()
+    for (const want of ['現金存款', '384,882', 'Richart(美金)', 'US$2,400', '78,794', '估值資產', '投資型保單', '292,520', '11/01', '貸款', '台新信貸', '1,259,231']) {
+      expect(t).toContain(want)
+    }
+  })
+
+  it('組成：缺價格的帳戶顯示「—」並註明', async () => {
+    setup({ nw: { incomplete: true, live: live({ incomplete: true, missing: ['VT'], assets: [line('美股證券', 'brokerage', 'USD', null, null, '')] }) } })
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-testid="nw-parts-toggle"]').trigger('click')
+    const t = w.get('[data-testid="nw-parts"]').text()
+    expect(t).toContain('美股證券')
+    expect(t).toContain('缺價格或匯率')
+  })
+
+  it('組成：讀快照的日子列出 Excel 的組成項目', async () => {
+    setup({ nw: { source: 'import', net_worth: '900', live: undefined, snapshot: { date: '2026-10-31', source: 'import', net_worth: '900', items: [{ label: '存款', account_id: null, amount_twd: '1000' }, { label: '貸款', account_id: null, amount_twd: '-100' }] } } })
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-testid="nw-parts-toggle"]').trigger('click')
+    const t = w.get('[data-testid="nw-parts"]').text()
+    expect(t).toContain('存款')
+    expect(t).toContain('1,000')
+    expect(t).toContain('−100')
+  })
+
   it('預算列：剩餘、本月撥入花費、超支，點擊進入明細頁', async () => {
     setup()
     const w = mountView()

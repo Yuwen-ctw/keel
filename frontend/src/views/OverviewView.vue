@@ -3,18 +3,20 @@ import { computed, ref } from 'vue'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
 import { todayTaipei, formatDate, addDays, monthsAgo } from '../lib/dates'
-import { formatMoney, formatPercent } from '../lib/money'
+import { formatMoney, formatPercent, sumMoney } from '../lib/money'
 import Card from '../components/Card.vue'
 import LineChart from '../components/LineChart.vue'
 
 interface AssetLine { account_id: string; name: string; as_of_date: string }
 type Source = 'import' | 'computed' | 'live'
 // 某一天的淨值：有快照時讀快照（snapshot），否則即時計算（live）；available 為 false 代表那天沒有資料。
+// 即時計算的一個帳戶：amount 為帳戶幣別，amount_twd 為台幣；缺價格或匯率時為 null。
+interface NwLine { account_id: string; name: string; type: string; currency: string; amount: string | null; amount_twd: string | null; as_of_date: string }
 interface NetWorth {
   available: boolean; source: Source | ''; net_worth: string; incomplete: boolean
   excluded: { draft_count: number }
-  snapshot?: { date: string; source: Source }
-  live?: { total_assets: string; total_liabilities: string; missing: string[] }
+  snapshot?: { date: string; source: Source; items?: { label: string; amount_twd: string }[] }
+  live?: { total_assets: string; total_liabilities: string; missing: string[]; assets?: NwLine[]; liabilities?: NwLine[] }
 }
 interface Series {
   points: { date: string; net_worth: string; incomplete: boolean; source: Source }[]
@@ -71,6 +73,30 @@ const budgets = useResource(() => api<Budgets>('GET', `/v1/reports/budgets?as_of
 const chartPoints = computed(() =>
   (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth, source: p.source })),
 )
+// 資產組成：即時計算時依帳戶類型分組並小計；讀快照的日子列出快照的組成項目。
+const TYPE_LABELS: Record<string, string> = { cash: '現金存款', brokerage: '證券', valued_asset: '估值資產', loan: '貸款', credit_card: '信用卡' }
+const TYPE_ORDER = ['cash', 'brokerage', 'valued_asset', 'loan', 'credit_card']
+const showParts = ref(false)
+function groupLines(lines: NwLine[]) {
+  return TYPE_ORDER.map((type) => {
+    const items = lines.filter((l) => l.type === type)
+    return { type, label: TYPE_LABELS[type], items, subtotal: sumMoney(items.map((l) => l.amount_twd ?? '0')) }
+  }).filter((g) => g.items.length > 0)
+}
+const parts = computed(() => {
+  const live = netWorth.data.value?.live
+  if (!live) return null
+  return {
+    assets: groupLines(live.assets ?? []), liabilities: groupLines(live.liabilities ?? []),
+    totalAssets: live.total_assets, totalLiabilities: live.total_liabilities,
+  }
+})
+const lineAmount = (l: NwLine) => {
+  if (l.amount_twd === null) return '—（缺價格或匯率）'
+  if (l.currency === 'USD' && l.amount !== null) return `${formatMoney(l.amount, { currency: 'USD' })} → ${formatMoney(l.amount_twd)}`
+  return formatMoney(l.amount_twd)
+}
+
 const hasImport = computed(() => chartPoints.value.some((p) => p.source === 'import'))
 const snapshotText = computed(() => {
   const s = netWorth.data.value?.snapshot
@@ -128,6 +154,30 @@ const ratioText = computed(() => {
             <span>負債 {{ formatMoney(netWorth.data.value.live.total_liabilities) }}</span>
           </div>
           <p v-else-if="snapshotText" class="muted">{{ snapshotText }}</p>
+          <button class="link tap" type="button" data-testid="nw-parts-toggle" :aria-expanded="showParts" @click="showParts = !showParts">
+            {{ showParts ? '收起組成' : '看組成' }}
+          </button>
+          <div v-if="showParts" class="parts" data-testid="nw-parts">
+            <template v-if="parts">
+              <section v-for="side in [{ key: 'a', title: '資產', total: parts.totalAssets, groups: parts.assets }, { key: 'l', title: '負債', total: parts.totalLiabilities, groups: parts.liabilities }]" :key="side.key">
+                <div class="prow ptitle"><span>{{ side.title }}</span><span>{{ formatMoney(side.total) }}</span></div>
+                <div v-for="g in side.groups" :key="g.type" class="pgroup">
+                  <div class="prow pgname"><span>{{ g.label }}</span><span>{{ formatMoney(g.subtotal) }}</span></div>
+                  <div v-for="l in g.items" :key="l.account_id" class="prow pitem">
+                    <span>{{ l.name }}<span class="pdate">{{ l.as_of_date ? formatDate(l.as_of_date) : '尚未更新' }}</span></span>
+                    <span>{{ lineAmount(l) }}</span>
+                  </div>
+                </div>
+                <p v-if="side.groups.length === 0" class="muted">（無）</p>
+              </section>
+            </template>
+            <template v-else-if="netWorth.data.value.snapshot">
+              <div v-for="it in netWorth.data.value.snapshot.items ?? []" :key="it.label" class="prow pitem">
+                <span>{{ it.label }}</span><span>{{ formatMoney(it.amount_twd) }}</span>
+              </div>
+              <p class="muted">月底快照只有組成項目，沒有各帳戶明細。</p>
+            </template>
+          </div>
           <p v-if="nwMissing" class="warn">{{ nwMissing }}<span class="partial">不含缺漏項目</span></p>
         </template>
         <p v-else class="muted">載入中…</p>
@@ -268,6 +318,13 @@ const ratioText = computed(() => {
 .budget { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: 14px; color: inherit; text-decoration: none; }
 .sub { font-size: 12px; color: var(--text-muted); }
 .how { margin-top: 8px; font-size: 13px; }
+.parts { margin-top: 8px; font-size: 13px; display: flex; flex-direction: column; gap: 10px; }
+.prow { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+.ptitle { font-weight: 600; border-bottom: 1px solid var(--border); padding-bottom: 2px; }
+.pgroup { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.pgname { color: var(--text-muted); }
+.pitem { padding-left: 12px; }
+.pdate { margin-left: 6px; font-size: 12px; color: var(--text-muted); }
 .formula { margin: 0; font-variant-numeric: tabular-nums; }
 .over { color: var(--danger); }
 .warn { margin: 6px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }

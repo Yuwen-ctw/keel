@@ -62,3 +62,19 @@ export function formatPercent(s: string | null): string {
   const isZero = outInt === '0' && outFrac === ''
   return `${negative && !isZero ? MINUS : ''}${outInt}${outFrac ? '.' + outFrac : ''}%`
 }
+
+// 以字串精確加總金額（BigInt，依最長的小數位數對齊），不經過浮點數；結果去掉尾端 0。
+export function sumMoney(values: string[]): string {
+  const parts = values.map(parse)
+  const scale = Math.max(0, ...parts.map((p) => p.frac.length))
+  let total = 0n
+  for (const p of parts) {
+    const v = BigInt(p.int + p.frac.padEnd(scale, '0'))
+    total += p.negative ? -v : v
+  }
+  const neg = total < 0n
+  const digits = (neg ? -total : total).toString().padStart(scale + 1, '0')
+  const int = digits.slice(0, digits.length - scale)
+  const frac = digits.slice(digits.length - scale).replace(/0+$/, '')
+  return `${neg ? '-' : ''}${int}${frac ? '.' + frac : ''}`
+}
