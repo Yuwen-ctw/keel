@@ -22,6 +22,9 @@ interface Item {
   merchant: string
   note: string
   source_type: string
+  // 收入才有：入帳帳戶與配息來源的證券帳戶，沒有時為空字串
+  account_name?: string
+  basket_account_name?: string
 }
 interface Result {
   items: Item[]
@@ -83,6 +86,20 @@ const route = useRoute()
 const router = useRouter()
 const qs = (k: string) => (typeof route.query[k] === 'string' ? (route.query[k] as string) : '')
 
+// 紀錄種類：消費或收入，存在網址的 k（收入為 k=income）
+type Kind = 'expense' | 'income'
+const kind = ref<Kind>(qs('k') === 'income' ? 'income' : 'expense')
+const KIND_TEXT: Record<Kind, { label: string; endpoint: string; empty: string; search: string; detail: string }> = {
+  expense: { label: '消費', endpoint: '/v1/expenses', empty: '這段期間沒有消費紀錄', search: '搜尋品項、店家、備註', detail: '消費明細' },
+  income: { label: '收入', endpoint: '/v1/incomes', empty: '這段期間沒有收入紀錄', search: '搜尋備註', detail: '收入明細' },
+}
+const kindText = computed(() => KIND_TEXT[kind.value])
+function pickKind(k: Kind) {
+  if (kind.value === k) return
+  kind.value = k
+  filters.cats = [] // 消費與收入的分類不同，換種類時清掉已選分類
+}
+
 const filters = reactive({
   period: PERIODS.some((p) => p.key === qs('p')) ? qs('p') : 'this',
   from: qs('from'),
@@ -109,7 +126,9 @@ interface Group {
   kids: { id: string; name: string }[]
 }
 const catalog = useCatalog()
-const catList = computed(() => (catalog.expense.data.value ?? []).filter((c) => c.status === 'active' && !c.merged_into))
+const catList = computed(() =>
+  ((kind.value === 'income' ? catalog.income : catalog.expense).data.value ?? []).filter((c) => c.status === 'active' && !c.merged_into),
+)
 const groups = computed<Group[]>(() => {
   const ids = new Set(catList.value.map((c) => c.id))
   return catList.value
@@ -165,7 +184,7 @@ async function load(more = false): Promise<void> {
   }
   loading.value = true
   try {
-    const res = await api<Result>('GET', `/v1/expenses?${params(more)}`)
+    const res = await api<Result>('GET', `${kindText.value.endpoint}?${params(more)}`)
     if (mine !== seq) return
     items.value = more
       ? [...items.value, ...res.items.filter((x) => !items.value.some((y) => y.line_id === x.line_id))]
@@ -192,6 +211,7 @@ async function load(more = false): Promise<void> {
 
 function syncQuery() {
   const query: Record<string, string> = {}
+  if (kind.value === 'income') query.k = 'income'
   if (filters.period !== 'this') query.p = filters.period
   if (filters.period === 'custom') {
     if (filters.from) query.from = filters.from
@@ -203,7 +223,7 @@ function syncQuery() {
 }
 
 watch(
-  () => [filters.period, filters.from, filters.to, filters.q, filters.cats.join(',')],
+  () => [kind.value, filters.period, filters.from, filters.to, filters.q, filters.cats.join(',')],
   () => {
     syncQuery()
     void load()
@@ -240,8 +260,13 @@ const days = computed(() => {
   return out.map((g) => ({ date: g.date, rows: g.rows, subtotal: fromScaled(g.sum) }))
 })
 
-const title = (it: Item) => it.item || it.merchant || '支出'
 const catLabel = (it: Item) => (it.parent_name ? `${it.parent_name}／${it.category_name}` : it.category_name)
+// 列表的主標與副標：消費以品項或店家為主；收入以類型為主，副標列帳戶與備註
+const title = (it: Item) => (kind.value === 'income' ? catLabel(it) : it.item || it.merchant || '支出')
+const subtitle = (it: Item) =>
+  kind.value === 'income'
+    ? [it.account_name, it.basket_account_name ? `${it.basket_account_name} 配息` : '', it.note].filter(Boolean).join(' · ')
+    : catLabel(it)
 
 // 明細
 const selected = ref<Item | null>(null)
@@ -271,6 +296,20 @@ onBeforeUnmount(() => {
 <template>
   <section class="page">
     <h1 class="h1">紀錄</h1>
+    <div class="seg" role="group" aria-label="紀錄種類">
+      <button
+        v-for="k in (['expense', 'income'] as const)"
+        :key="k"
+        type="button"
+        class="chip"
+        :class="{ on: kind === k }"
+        :aria-pressed="kind === k"
+        :data-testid="`kind-${k}`"
+        @click="pickKind(k)"
+      >
+        {{ KIND_TEXT[k].label }}
+      </button>
+    </div>
 
     <div class="filters">
       <div class="chips" role="group" aria-label="期間">
@@ -293,7 +332,7 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="customInvalid" class="err" role="alert">起始日期不能晚於結束日期</p>
       <div class="row">
-        <input v-model="search" type="search" class="search" placeholder="搜尋品項、店家、備註" aria-label="搜尋" />
+        <input v-model="search" type="search" class="search" :placeholder="kindText.search" aria-label="搜尋" />
         <button type="button" class="chip" :class="{ on: filters.cats.length > 0 }" :aria-expanded="showCats" @click="showCats = !showCats">
           分類{{ filters.cats.length ? `（${filters.cats.length}）` : '' }}
         </button>
@@ -318,7 +357,7 @@ onBeforeUnmount(() => {
     <p v-if="failed && items.length === 0" class="empty" role="alert">載入失敗，請稍後再試</p>
 
     <div v-if="loaded && items.length === 0" class="empty" data-testid="empty-state">
-      <p>這段期間沒有消費紀錄</p>
+      <p>{{ kindText.empty }}</p>
       <div class="shortcuts">
         <button v-for="p in SHORTCUTS" :key="p.key" type="button" class="chip" @click="filters.period = p.key">{{ p.label }}</button>
       </div>
@@ -332,7 +371,7 @@ onBeforeUnmount(() => {
       <button v-for="it in d.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
         <span class="main">
           <span class="name">{{ title(it) }}</span>
-          <span class="sub">{{ catLabel(it) }}</span>
+          <span class="sub">{{ subtitle(it) }}</span>
         </span>
         <span class="num">{{ formatMoney(it.amount) }}</span>
       </button>
@@ -343,18 +382,26 @@ onBeforeUnmount(() => {
       <Button variant="secondary" :disabled="loading" @click="load(true)">載入更多</Button>
     </div>
 
-    <Sheet v-model="showDetail" title="消費明細">
+    <Sheet v-model="showDetail" :title="kindText.detail">
       <dl v-if="selected" class="detail">
         <dt>日期</dt>
         <dd>{{ selected.date }}</dd>
         <dt>金額</dt>
         <dd>{{ formatMoney(selected.amount) }}</dd>
-        <dt>分類</dt>
+        <dt>{{ kind === 'income' ? '類型' : '分類' }}</dt>
         <dd>{{ catLabel(selected) }}</dd>
-        <dt>品項</dt>
-        <dd>{{ selected.item || '—' }}</dd>
-        <dt>店家</dt>
-        <dd>{{ selected.merchant || '—' }}</dd>
+        <template v-if="kind === 'income'">
+          <dt>入帳帳戶</dt>
+          <dd>{{ selected.account_name || '—' }}</dd>
+          <dt>配息來源</dt>
+          <dd>{{ selected.basket_account_name || '—' }}</dd>
+        </template>
+        <template v-else>
+          <dt>品項</dt>
+          <dd>{{ selected.item || '—' }}</dd>
+          <dt>店家</dt>
+          <dd>{{ selected.merchant || '—' }}</dd>
+        </template>
         <dt>備註</dt>
         <dd>{{ selected.note || '—' }}</dd>
         <dt>來源</dt>
@@ -380,6 +427,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 8px;
 }
+.seg { display: flex; gap: 8px; }
 .chips {
   display: flex;
   gap: 6px;

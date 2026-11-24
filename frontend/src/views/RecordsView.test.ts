@@ -34,6 +34,16 @@ const row = (over: Record<string, unknown> = {}) => ({
 })
 
 let expenses: (path: string) => unknown
+let incomes: (path: string) => unknown
+const incomePaths = () => apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/incomes'))
+const incomeCats = [
+  { id: 'salary', kind: 'income', name: '薪資', parent_id: null, status: 'active', merged_into: null },
+  { id: 'div', kind: 'income', name: '股利', parent_id: null, status: 'active', merged_into: null },
+]
+const incomeRow = (over: Record<string, unknown> = {}) => ({
+  line_id: 'i1', event_id: 'e9', date: '2026-11-05', amount: '72000', category_id: 'salary', category_name: '薪資',
+  parent_name: '', account_name: '國泰銀行', basket_account_name: '', note: '十一月', source_type: 'import', ...over,
+})
 const expensePaths = () => apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/expenses'))
 const lastExpense = () => expensePaths().at(-1)!
 
@@ -52,9 +62,12 @@ beforeEach(() => {
   resetCatalog()
   apiMock.mockReset()
   expenses = () => ({ items: [], next: '', totals: { count: 0, amount: '0' } })
+  incomes = () => ({ items: [], next: '', totals: { count: 0, amount: '0' } })
   apiMock.mockImplementation(async (_m: string, path: string) => {
+    if (path.startsWith('/v1/categories?kind=income')) return { items: incomeCats }
     if (path.startsWith('/v1/categories')) return { items: cats }
     if (path.startsWith('/v1/expenses')) return expenses(path)
+    if (path.startsWith('/v1/incomes')) return incomes(path)
     return {}
   })
 })
@@ -228,5 +241,58 @@ describe('RecordsView', () => {
     expect(p.get('to')).toBe('2026-10-31')
     expect(p.get('q')).toBe('咖啡')
     expect(p.get('category_ids')).toBe('food,lunch')
+  })
+})
+
+describe('RecordsView 收入', () => {
+  it('切換到收入：查 /v1/incomes 並帶期間，網址記下 k=income，搜尋提示改為備註', async () => {
+    const { w, router } = await mountView()
+    await w.get('[data-testid="kind-income"]').trigger('click')
+    await flushPromises()
+    const p = new URLSearchParams(incomePaths().at(-1)!.split('?')[1])
+    expect(p.get('from')).toBe('2026-11-01')
+    expect(p.get('to')).toBe('2026-11-22')
+    expect(router.currentRoute.value.query.k).toBe('income')
+    expect(w.get('input[type="search"]').attributes('placeholder')).toBe('搜尋備註')
+    w.unmount()
+  })
+
+  it('收入列表顯示類型與帳戶，點開明細列出入帳帳戶與配息來源', async () => {
+    incomes = () => ({
+      items: [incomeRow(), incomeRow({ line_id: 'i2', date: '2026-11-04', amount: '3200', category_id: 'div', category_name: '股利', account_name: '', basket_account_name: '台股證券', note: '' })],
+      next: '', totals: { count: 2, amount: '75200' },
+    })
+    const { w } = await mountView('/records?k=income')
+    expect(w.get('[data-testid="summary"]').text()).toContain('75,200')
+    const recs = w.findAll('[data-testid="record"]')
+    expect(recs[0].text()).toContain('薪資')
+    expect(recs[0].text()).toContain('國泰銀行')
+    expect(recs[1].text()).toContain('台股證券')
+    await recs[1].trigger('click')
+    const dlg = document.body.querySelector('[role="dialog"]')!
+    expect(dlg.textContent).toContain('收入明細')
+    expect(dlg.textContent).toContain('配息來源')
+    expect(dlg.textContent).toContain('台股證券')
+    expect(dlg.textContent).toContain('入帳帳戶')
+    w.unmount()
+  })
+
+  it('收入的分類篩選列出收入類型；切換種類時清掉已選分類', async () => {
+    const { w } = await mountView('/records?c=lunch')
+    await w.get('[data-testid="kind-income"]').trigger('click')
+    await flushPromises()
+    expect(new URLSearchParams(incomePaths().at(-1)!.split('?')[1]).get('category_ids')).toBeNull()
+    await w.get('[aria-expanded]').trigger('click')
+    const panel = w.get('[data-testid="cat-panel"]').text()
+    expect(panel).toContain('薪資')
+    expect(panel).not.toContain('午餐')
+    w.unmount()
+  })
+
+  it('收入空結果顯示「這段期間沒有收入紀錄」', async () => {
+    const { w } = await mountView('/records?k=income')
+    expect(w.text()).toContain('這段期間沒有收入紀錄')
+    expect(expensePaths()).toHaveLength(0)
+    w.unmount()
   })
 })
