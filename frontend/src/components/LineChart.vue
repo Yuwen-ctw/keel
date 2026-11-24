@@ -3,8 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatMoney } from '../lib/money'
 
 // 值是後端字串；只在繪圖座標換算時轉成 Number，顯示的金額一律走 formatMoney。
-// boundary：歷史快照分界日；落在走勢範圍內時，以垂直線標出，分界日（含）以前的線段畫成虛線。
-const props = defineProps<{ points: { date: string; value: string }[]; boundary?: string; label?: string }>()
+// source：點的來源；兩端都是 Excel 匯入（import）的線段畫成虛線，點選時顯示來源。
+type Source = 'import' | 'computed' | 'live'
+const props = defineProps<{ points: { date: string; value: string; source?: Source }[]; label?: string }>()
+const SOURCE_TEXT: Record<Source, string> = { import: 'Excel 匯入', computed: '月底快照', live: '即時計算' }
 
 const H = 170
 const PAD_T = 10
@@ -66,18 +68,20 @@ const xy = computed(() => {
 
 const fmt = (c: { x: number; y: number }[]) => c.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
 
-// 分界點：最後一個日期 <= 分界日的點；分界日不在範圍內則為 -1
-const boundaryIdx = computed(() => {
-  const b = props.boundary
+// 把相鄰線段依「兩端都是 Excel 匯入」與否分組，相鄰的組共用端點。
+const segments = computed(() => {
   const pts = props.points
-  if (!b || pts.length < 2 || b < pts[0].date || b > pts[pts.length - 1].date) return -1
-  let k = 0
-  pts.forEach((p, i) => { if (p.date <= b) k = i })
-  return k
+  const out: { dashed: boolean; points: string }[] = []
+  let start = 0
+  const dashedAt = (i: number) => pts[i].source === 'import' && pts[i + 1].source === 'import'
+  for (let i = 1; i < pts.length; i++) {
+    if (i === pts.length - 1 || dashedAt(i) !== dashedAt(start)) {
+      out.push({ dashed: dashedAt(start), points: fmt(xy.value.slice(start, i + 1)) })
+      start = i
+    }
+  }
+  return out
 })
-const snapshotLine = computed(() => (boundaryIdx.value >= 1 ? fmt(xy.value.slice(0, boundaryIdx.value + 1)) : ''))
-const computedLine = computed(() => (boundaryIdx.value >= 0 ? fmt(xy.value.slice(boundaryIdx.value)) : fmt(xy.value)))
-const boundaryX = computed(() => (boundaryIdx.value >= 0 ? xy.value[boundaryIdx.value].x : 0))
 
 const dateText = (d: string) => d.replaceAll('-', '/')
 const xLabels = computed(() => {
@@ -133,7 +137,7 @@ const tip = computed(() => {
   if (props.points.length < 2 || i === null || i >= props.points.length) return null
   const p = props.points[i]
   const c = xy.value[i]
-  return { x: c.x, y: c.y, date: dateText(p.date), amount: formatMoney(p.value), flip: c.x > W.value / 2 }
+  return { x: c.x, y: c.y, date: dateText(p.date), amount: formatMoney(p.value), source: p.source ? SOURCE_TEXT[p.source] : '', flip: c.x > W.value / 2 }
 })
 </script>
 
@@ -162,36 +166,17 @@ const tip = computed(() => {
         :text-anchor="l.anchor"
         class="tick"
       >{{ l.text }}</text>
-      <line
-        v-if="boundaryIdx >= 0"
-        :x1="boundaryX"
-        :x2="boundaryX"
-        :y1="PAD_T"
-        :y2="H - PAD_B"
-        stroke="var(--text-muted)"
-        stroke-width="1"
-        stroke-dasharray="2 3"
-        data-testid="boundary-line"
-      />
       <polyline
-        v-if="snapshotLine"
-        :points="snapshotLine"
+        v-for="(seg, i) in segments"
+        :key="i"
+        :points="seg.points"
         fill="none"
         stroke="var(--accent)"
         stroke-width="2"
-        stroke-dasharray="4 3"
+        :stroke-dasharray="seg.dashed ? '4 3' : undefined"
         stroke-linecap="round"
         stroke-linejoin="round"
-        data-testid="line-snapshot"
-      />
-      <polyline
-        :points="computedLine"
-        fill="none"
-        stroke="var(--accent)"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        data-testid="line-computed"
+        :data-testid="seg.dashed ? 'line-import' : 'line-computed'"
       />
       <template v-if="tip">
         <line :x1="tip.x" :x2="tip.x" :y1="PAD_T" :y2="H - PAD_B" stroke="var(--border-strong)" stroke-width="1" />
@@ -207,6 +192,7 @@ const tip = computed(() => {
     >
       <span class="tdate">{{ tip.date }}</span>
       <span class="tamt">{{ tip.amount }}</span>
+      <span v-if="tip.source" class="tsrc">{{ tip.source }}</span>
     </div>
   </div>
 </template>
@@ -231,4 +217,5 @@ const tip = computed(() => {
 }
 .tdate { color: var(--text-muted); }
 .tamt { font-weight: 600; }
+.tsrc { color: var(--text-muted); }
 </style>

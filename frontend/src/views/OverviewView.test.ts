@@ -20,7 +20,7 @@ const router = createRouter({
 })
 const mountView = () => mount(OverviewView, { global: { plugins: [router] } })
 
-const netWorth = (over: Record<string, unknown> = {}) => ({
+const live = (over: Record<string, unknown> = {}) => ({
   as_of: '2026-11-19',
   assets: [],
   liabilities: [],
@@ -31,6 +31,18 @@ const netWorth = (over: Record<string, unknown> = {}) => ({
   missing: [],
   fx: null,
   excluded: { draft_count: 0 },
+  source: 'live',
+  ...over,
+})
+const netWorth = (over: Record<string, unknown> = {}) => ({
+  as_of: '2026-11-19',
+  available: true,
+  source: 'live',
+  net_worth: '192800',
+  incomplete: false,
+  valuation_start: '2026-10-31',
+  excluded: { draft_count: 0 },
+  live: live(),
   ...over,
 })
 
@@ -65,7 +77,6 @@ function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj
           { date: '2026-06-01', net_worth: '150000', incomplete: false },
           { date: '2026-11-19', net_worth: '192800', incomplete: false },
         ],
-        snapshot_boundary: '',
         excluded: { draft_count: 0 },
         ...o.series,
       }
@@ -126,7 +137,7 @@ describe('OverviewView', () => {
 
   it('incomplete：顯示缺漏提示，籃子缺價格', async () => {
     setup({
-      nw: { incomplete: true, missing: ['VT', 'USDTWD'], net_worth: '5000', total_assets: '6000', total_liabilities: '1000' },
+      nw: { incomplete: true, net_worth: '5000', live: live({ incomplete: true, missing: ['VT', 'USDTWD'], net_worth: '5000', total_assets: '6000', total_liabilities: '1000' }) },
       unalloc: { incomplete: true, amount: '700' },
       summary: { baskets: [basket], total_value_twd: null, incomplete: true, missing_prices: ['VT'], equity_ratio: null, bond_ratio: null },
     })
@@ -171,38 +182,29 @@ describe('OverviewView', () => {
 
   const pt = (date: string, net_worth: string, source: string, incomplete = false) => ({ date, net_worth, incomplete, source })
 
-  it('snapshot_boundary 在範圍內：顯示分界標記與說明', async () => {
-    setup({
-      series: {
-        snapshot_boundary: '2026-06-01',
-        points: [pt('2026-01-01', '100000', 'snapshot'), pt('2026-06-01', '150000', 'snapshot'), pt('2026-11-19', '192800', 'computed')],
-      },
-    })
+  it('有 Excel 匯入的點：顯示虛線說明', async () => {
+    setup({ series: { points: [pt('2026-01-01', '100000', 'import'), pt('2026-06-01', '150000', 'import'), pt('2026-11-19', '192800', 'live')] } })
     const w = mountView()
     await flushPromises()
-    expect(w.get('[data-testid="nw-boundary"]').text()).toContain('此前為 Excel 月底數字')
+    expect(w.get('[data-testid="nw-import-note"]').text()).toContain('虛線為 Excel 匯入的月底數字')
+    expect(w.find('[data-testid="line-import"]').exists()).toBe(true)
   })
 
-  it('snapshot_boundary 為空字串或早於範圍起點：不顯示標記', async () => {
+  it('沒有 Excel 匯入的點：不顯示虛線說明', async () => {
     setup()
-    let w = mountView()
+    const w = mountView()
     await flushPromises()
-    expect(w.find('[data-testid="nw-boundary"]').exists()).toBe(false)
-    setup({ series: { snapshot_boundary: '2025-12-31' } })
-    w = mountView()
-    await flushPromises()
-    expect(w.find('[data-testid="nw-boundary"]').exists()).toBe(false)
+    expect(w.find('[data-testid="nw-import-note"]').exists()).toBe(false)
   })
 
   it('快照點仍畫進走勢線，incomplete 的點照舊過濾', async () => {
     setup({
       series: {
-        snapshot_boundary: '2026-06-01',
         points: [
-          pt('2026-01-01', '100000', 'snapshot'),
-          pt('2026-03-01', '1', 'snapshot', true),
-          pt('2026-06-01', '150000', 'snapshot'),
-          pt('2026-11-19', '192800', 'computed'),
+          pt('2026-01-01', '100000', 'import'),
+          pt('2026-03-01', '1', 'import', true),
+          pt('2026-06-01', '150000', 'import'),
+          pt('2026-11-19', '192800', 'live'),
         ],
       },
     })
@@ -210,18 +212,29 @@ describe('OverviewView', () => {
     await flushPromises()
     const svg = w.get('svg[role="img"]')
     const total = svg.findAll('polyline').reduce((n, l) => n + l.attributes('points')!.trim().split(/\s+/).length, 0)
-    // 3 個有效點；分界點同時屬於快照段與計算段，故折線座標共 4 組
+    // 3 個有效點；06-01 同時屬於虛線段與實線段，故折線座標共 4 組
     expect(total).toBe(4)
     expect(svg.attributes('aria-label')).toContain('2026-01-01')
   })
 
-  it('快照路徑 incomplete：顯示「使用較早的月底快照」，不出現空的「缺 」', async () => {
-    setup({ nw: { source: 'snapshot', incomplete: true, missing: [], snapshot: { date: '2026-10-31' } } })
+  it('淨值讀的是 Excel 匯入快照：顯示數字與來源，不顯示資料不完整與資產負債', async () => {
+    setup({ nw: { source: 'import', net_worth: '9402759', live: undefined, snapshot: { date: '2026-10-31', source: 'import', net_worth: '9402759', items: [] } } })
     const w = mountView()
     await flushPromises()
-    expect(w.text()).toContain('使用較早的月底快照')
-    expect(w.text()).not.toContain('資料不完整：缺')
+    expect(w.get('[data-testid="nw-headline"]').text()).toBe('9,402,759')
+    expect(w.text()).toContain('Excel 匯入')
+    expect(w.text()).not.toContain('資料不完整')
+    expect(w.text()).not.toContain('資產 ')
   })
+
+  it('這天沒有淨值資料：顯示說明', async () => {
+    setup({ nw: { available: false, source: '', net_worth: '0', live: undefined } })
+    const w = mountView()
+    await flushPromises()
+    expect(w.text()).toContain('這天沒有淨值資料')
+    expect(w.find('[data-testid="nw-headline"]').exists()).toBe(false)
+  })
+
   it('預算列：剩餘、本月撥入花費、超支，點擊進入明細頁', async () => {
     setup()
     const w = mountView()

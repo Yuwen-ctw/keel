@@ -45,18 +45,40 @@ describe('LineChart', () => {
     expect(w.get('[data-testid="chart-tip"]').text()).toContain('2026/01/01')
   })
 
-  it('分界日在範圍內：畫垂直標記，分界日以前為虛線段', () => {
-    const w = mount(LineChart, { props: { points: pts, boundary: '2026-06-01' } })
-    expect(w.find('[data-testid="boundary-line"]').exists()).toBe(true)
-    expect(w.get('[data-testid="line-snapshot"]').attributes('points')!.trim().split(/\s+/)).toHaveLength(2)
-    expect(w.get('[data-testid="line-computed"]').attributes('points')!.trim().split(/\s+/)).toHaveLength(2)
+  it('兩端都是 Excel 匯入的線段畫成虛線', () => {
+    const src = [
+      { date: '2026-08-31', value: '100', source: 'import' as const },
+      { date: '2026-09-30', value: '200', source: 'import' as const },
+      { date: '2026-10-31', value: '300', source: 'live' as const },
+      { date: '2026-11-24', value: '400', source: 'live' as const },
+    ]
+    const w = mount(LineChart, { props: { points: src } })
+    const imp = w.findAll('[data-testid="line-import"]')
+    expect(imp).toHaveLength(1)
+    expect(imp[0].attributes('stroke-dasharray')).toBeTruthy()
+    expect(imp[0].attributes('points')!.trim().split(/\s+/)).toHaveLength(2)
+    const solid = w.findAll('[data-testid="line-computed"]')
+    expect(solid).toHaveLength(1)
+    expect(solid[0].attributes('points')!.trim().split(/\s+/)).toHaveLength(3)
   })
 
-  it('分界日不在範圍內：沒有標記也沒有虛線段', () => {
-    const w = mount(LineChart, { props: { points: pts, boundary: '2025-01-01' } })
-    expect(w.find('[data-testid="boundary-line"]').exists()).toBe(false)
-    expect(w.find('[data-testid="line-snapshot"]').exists()).toBe(false)
+  it('沒有 Excel 匯入的點：沒有虛線段', () => {
+    const w = mount(LineChart, { props: { points: pts.map((p) => ({ ...p, source: 'live' as const })) } })
+    expect(w.find('[data-testid="line-import"]').exists()).toBe(false)
     expect(w.get('[data-testid="line-computed"]').attributes('points')!.trim().split(/\s+/)).toHaveLength(3)
+  })
+
+  it('點擊顯示日期、金額與來源', async () => {
+    const src = [
+      { date: '2026-09-30', value: '100', source: 'import' as const },
+      { date: '2026-10-31', value: '200', source: 'computed' as const },
+      { date: '2026-11-24', value: '300', source: 'live' as const },
+    ]
+    const w = mount(LineChart, { props: { points: src } })
+    await w.get('svg').trigger('pointerdown', { clientX: -10000 })
+    expect(w.get('[data-testid="chart-tip"]').text()).toContain('Excel 匯入')
+    await w.get('svg').trigger('pointerdown', { clientX: 10000 })
+    expect(w.get('[data-testid="chart-tip"]').text()).toContain('即時計算')
   })
 
   it('只有兩點：沒有中間日期標籤', () => {

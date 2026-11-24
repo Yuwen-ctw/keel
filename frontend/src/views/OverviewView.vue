@@ -8,14 +8,16 @@ import Card from '../components/Card.vue'
 import LineChart from '../components/LineChart.vue'
 
 interface AssetLine { account_id: string; name: string; as_of_date: string }
+type Source = 'import' | 'computed' | 'live'
+// 某一天的淨值：有快照時讀快照（snapshot），否則即時計算（live）；available 為 false 代表那天沒有資料。
 interface NetWorth {
-  total_assets: string; total_liabilities: string; net_worth: string
-  incomplete: boolean; missing: string[]; excluded: { draft_count: number }
-  source?: 'computed' | 'snapshot'
+  available: boolean; source: Source | ''; net_worth: string; incomplete: boolean
+  excluded: { draft_count: number }
+  snapshot?: { date: string; source: Source }
+  live?: { total_assets: string; total_liabilities: string; missing: string[] }
 }
 interface Series {
-  points: { date: string; net_worth: string; incomplete: boolean; source: 'computed' | 'snapshot' }[]
-  snapshot_boundary: string
+  points: { date: string; net_worth: string; incomplete: boolean; source: Source }[]
   excluded: { draft_count: number }
 }
 interface Unallocated { cash_twd: string; credit_card_twd: string; budget_total: string; amount: string; accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number } }
@@ -67,14 +69,13 @@ const summary = useResource(() => api<Summary>('GET', `/v1/investments/summary?a
 const budgets = useResource(() => api<Budgets>('GET', `/v1/reports/budgets?as_of=${today}&month=${today.slice(0, 7)}`))
 
 const chartPoints = computed(() =>
-  (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth })),
+  (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth, source: p.source })),
 )
-// 分界日必須落在（已過濾後的）走勢範圍內才標記
-const boundary = computed(() => {
-  const b = series.data.value?.snapshot_boundary ?? ''
-  const pts = chartPoints.value
-  if (!b || pts.length < 2 || b < pts[0].date || b > pts[pts.length - 1].date) return ''
-  return b
+const hasImport = computed(() => chartPoints.value.some((p) => p.source === 'import'))
+const snapshotText = computed(() => {
+  const s = netWorth.data.value?.snapshot
+  if (!s) return ''
+  return `${s.source === 'import' ? 'Excel 匯入的月底數字' : '月底快照'}（${formatDate(s.date)}）`
 })
 
 function missingText(items: string[], fx = false): string {
@@ -84,9 +85,8 @@ function missingText(items: string[], fx = false): string {
 }
 const nwMissing = computed(() => {
   const d = netWorth.data.value
-  if (!d?.incomplete) return ''
-  if (d.source === 'snapshot' && d.missing.length === 0) return '資料不完整：使用較早的月底快照'
-  return missingText(d.missing)
+  if (!d?.incomplete || !d.live) return ''
+  return missingText(d.live.missing)
 })
 const invMissing = computed(() => {
   const d = summary.data.value
@@ -120,12 +120,14 @@ const ratioText = computed(() => {
         <p v-if="netWorth.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="netWorth.reload()">重試</button>
         </p>
+        <p v-else-if="netWorth.data.value && !netWorth.data.value.available" class="muted">這天沒有淨值資料</p>
         <template v-else-if="netWorth.data.value">
           <div class="big" data-testid="nw-headline">{{ formatMoney(netWorth.data.value.net_worth) }}</div>
-          <div class="split">
-            <span>資產 {{ formatMoney(netWorth.data.value.total_assets) }}</span>
-            <span>負債 {{ formatMoney(netWorth.data.value.total_liabilities) }}</span>
+          <div v-if="netWorth.data.value.live" class="split">
+            <span>資產 {{ formatMoney(netWorth.data.value.live.total_assets) }}</span>
+            <span>負債 {{ formatMoney(netWorth.data.value.live.total_liabilities) }}</span>
           </div>
+          <p v-else-if="snapshotText" class="muted">{{ snapshotText }}</p>
           <p v-if="nwMissing" class="warn">{{ nwMissing }}<span class="partial">不含缺漏項目</span></p>
         </template>
         <p v-else class="muted">載入中…</p>
@@ -143,10 +145,8 @@ const ratioText = computed(() => {
           走勢載入失敗 <button class="link tap" type="button" @click="series.reload()">重試</button>
         </p>
         <p v-else-if="series.loading.value" class="muted" role="status" data-testid="series-loading">載入中…</p>
-        <LineChart v-else :points="chartPoints" :boundary="boundary" label="淨值走勢" />
-        <p v-if="boundary" class="muted" data-testid="nw-boundary">
-          {{ formatDate(boundary) }} 此前為 Excel 月底數字（虛線）
-        </p>
+        <LineChart v-else :points="chartPoints" label="淨值走勢" />
+        <p v-if="hasImport" class="muted" data-testid="nw-import-note">虛線為 Excel 匯入的月底數字</p>
         <p v-if="nwDrafts > 0" class="muted">另有 {{ nwDrafts }} 筆草稿未計入</p>
       </Card>
 
