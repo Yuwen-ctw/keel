@@ -8,6 +8,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"keel/internal/finance/accounts"
+	"keel/internal/finance/investments"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
@@ -113,4 +114,26 @@ func TestInvestmentChange_USDBasketFxEffect(t *testing.T) {
 	got, inc := f.investmentChange("2026-10-31", "2026-11-18")
 	testdb.Require(t, !inc, "incomplete")
 	deq(t, "InvestmentChange", got, "3800")
+}
+
+func TestInvestmentChange_FlowsAreNotGains(t *testing.T) {
+	f := setup(t)
+	c := f.scenarioC(true)
+	f.price("TW", "006208", "2026-10-31", "115")
+	list, err := (&investments.Service{Pool: f.pool}).List(f.ctx, f.uid)
+	testdb.Require(t, err == nil && len(list) == 1, "list %v %v", err, list)
+	f.confirmLines("general", "2026-11-05", tradeLines(c.broker, list[0].ID, "100", "118", "20"))
+	got, inc := f.investmentChange("2026-10-31", "2026-11-18")
+	testdb.Require(t, !inc, "incomplete")
+	// 期末 300 股 × 120 = 36,000、期初 23,000、流入 11,820：新投入的本金不算收益。
+	deq(t, "InvestmentChange", got, "1180")
+}
+
+func TestInvestmentChange_FromBoundaryAndDividend(t *testing.T) {
+	f := setup(t)
+	f.scenarioC(true)
+	f.price("TW", "006208", "2026-04-10", "110")
+	// 04-10 的買進落在 from 當天：不算期間流入；07-20 配息 600 為流出。
+	got, _ := f.investmentChange("2026-04-10", "2026-11-18")
+	deq(t, "InvestmentChange", got, "2600")
 }

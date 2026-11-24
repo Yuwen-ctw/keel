@@ -11,6 +11,7 @@ import (
 
 	"keel/internal/agent"
 	"keel/internal/analytics/metrics"
+	"keel/internal/analytics/networth"
 	"keel/internal/analytics/pivot"
 	"keel/internal/auth"
 	"keel/internal/blob"
@@ -219,6 +220,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&expenses.Handler{Svc: &expenses.Service{Pool: pool}}).Register(r.Authed)
 	(&metrics.Handler{Svc: &metrics.Service{Pool: pool}}).Register(r.Authed)
 	(&pivot.Handler{Svc: &pivot.Service{Pool: pool}}).Register(r.Authed)
+	(&networth.Handler{Svc: &networth.Service{Pool: pool, Valuer: &reports.Service{Pool: pool}}}).Register(r.Authed)
 	// 路由樣式改動時，嚴格限制若悄悄失效會是安全漏洞：啟動即失敗。
 	for p := range heavyPatterns {
 		if p == uploadPattern && o.blob == nil {

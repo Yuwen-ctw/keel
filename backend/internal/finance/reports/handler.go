@@ -61,50 +61,6 @@ func (h *Handler) Accounts(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
-func (h *Handler) NetWorth(w http.ResponseWriter, r *http.Request) {
-	p, ok := auth.FromContext(r.Context())
-	if !ok {
-		httpx.WriteError(w, apperr.Unauthorized())
-		return
-	}
-	res, err := h.Svc.NetWorth(r.Context(), p.UserID, r.URL.Query().Get("as_of"))
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, res)
-}
-
-func (h *Handler) NetWorthSeries(w http.ResponseWriter, r *http.Request) {
-	p, ok := auth.FromContext(r.Context())
-	if !ok {
-		httpx.WriteError(w, apperr.Unauthorized())
-		return
-	}
-	q := r.URL.Query()
-	res, err := h.Svc.NetWorthSeries(r.Context(), p.UserID, q.Get("from"), q.Get("to"), q.Get("interval"))
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, res)
-}
-
-func (h *Handler) NetWorthChange(w http.ResponseWriter, r *http.Request) {
-	p, ok := auth.FromContext(r.Context())
-	if !ok {
-		httpx.WriteError(w, apperr.Unauthorized())
-		return
-	}
-	q := r.URL.Query()
-	res, err := h.Svc.NetWorthChange(r.Context(), p.UserID, q.Get("from"), q.Get("to"))
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, res)
-}
-
 func (h *Handler) Unallocated(w http.ResponseWriter, r *http.Request) {
 	p, ok := auth.FromContext(r.Context())
 	if !ok {
@@ -123,8 +79,5 @@ func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/reports/budgets", http.HandlerFunc(h.Budgets))
 	authed("GET /v1/budgets/{id}/entries", http.HandlerFunc(h.BudgetEntries))
 	authed("GET /v1/reports/accounts", http.HandlerFunc(h.Accounts))
-	authed("GET /v1/reports/net-worth", http.HandlerFunc(h.NetWorth))
-	authed("GET /v1/reports/net-worth/series", http.HandlerFunc(h.NetWorthSeries))
-	authed("GET /v1/reports/net-worth-change", http.HandlerFunc(h.NetWorthChange))
 	authed("GET /v1/reports/unallocated", http.HandlerFunc(h.Unallocated))
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/metrics"
+	"keel/internal/analytics/networth"
 	"keel/internal/analytics/pivot"
 	"keel/internal/core/events"
 	"keel/internal/finance/accounts"
@@ -224,13 +225,13 @@ func (tb *Toolbox) InvestmentsSummary(ctx context.Context, args AsOfArgs) (inves
 	return res, appErr(err)
 }
 
-func (tb *Toolbox) NetWorth(ctx context.Context, args AsOfArgs) (reports.NetWorth, error) {
-	res, err := tb.Reports.NetWorth(ctx, tb.UserID, args.AsOf)
+func (tb *Toolbox) NetWorth(ctx context.Context, args AsOfArgs) (networth.Value, error) {
+	res, err := tb.NetWorthSvc.At(ctx, tb.UserID, args.AsOf)
 	return res, appErr(err)
 }
 
-func (tb *Toolbox) NetWorthChange(ctx context.Context, args RangeArgs) (reports.NetWorthChange, error) {
-	res, err := tb.Reports.NetWorthChange(ctx, tb.UserID, args.From, args.To)
+func (tb *Toolbox) NetWorthChange(ctx context.Context, args RangeArgs) (networth.Change, error) {
+	res, err := tb.NetWorthSvc.Change(ctx, tb.UserID, args.From, args.To)
 	return res, appErr(err)
 }
 
