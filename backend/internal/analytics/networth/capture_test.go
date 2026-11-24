@@ -1,11 +1,13 @@
 package networth
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/finance/accounts"
+	"keel/internal/finance/reports"
 	"keel/internal/platform/testdb"
 )
 
@@ -93,4 +95,24 @@ func TestCaptureMonthEnds_NoValuationStart(t *testing.T) {
 	testdb.Require(t, r == CaptureResult{}, "result %+v", r)
 	_, err := f.svc.CaptureMonthEnds(f.ctx, "bad")
 	wantInvalid(t, err, "today")
+}
+
+// racingValuer 在即時計算時，模擬另一個排程搶先寫入同一天的快照。
+type racingValuer struct {
+	Valuer
+	f *fixture
+}
+
+func (v racingValuer) ComputeNetWorth(ctx context.Context, tx pgx.Tx, asOf string) (reports.NetWorth, error) {
+	v.f.importSnap(asOf, "1") // 另一個連線、已 commit
+	return v.Valuer.ComputeNetWorth(ctx, tx, asOf)
+}
+
+func TestCaptureMonthEnds_ConcurrentRunCountsAsSkipped(t *testing.T) {
+	f := setup(t)
+	f.cash("2026-10-15", "500")
+	f.svc.Valuer = racingValuer{Valuer: f.svc.Valuer, f: f}
+	r := f.capture("2026-11-01")
+	testdb.Require(t, r == CaptureResult{Skipped: 1}, "result %+v", r)
+	deq(t, "kept", f.snapAt("2026-10-31").NetWorth, "1")
 }

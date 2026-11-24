@@ -2,6 +2,7 @@ package networth
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -97,7 +98,13 @@ func (s *Service) captureUser(ctx context.Context, tx pgx.Tx, uid uuid.UUID, las
 			items = append(items, Item{Label: l.Name, AccountID: &id, AmountTWD: amt})
 		}
 		slices.SortStableFunc(items, func(a, b Item) int { return strings.Compare(a.Label, b.Label) })
-		if err := insertSnapshot(ctx, tx, uid, Snapshot{Date: d, Source: SourceComputed, NetWorth: nw.NetWorth, Items: items}, ""); err != nil {
+		err = insertSnapshot(ctx, tx, uid, Snapshot{Date: d, Source: SourceComputed, NetWorth: nw.NetWorth, Items: items}, "")
+		if errors.Is(err, errSnapshotExists) {
+			// 另一個同時執行的排程已先寫入：快照凍結，視為跳過。
+			r.Skipped++
+			continue
+		}
+		if err != nil {
 			return err
 		}
 		r.Created++

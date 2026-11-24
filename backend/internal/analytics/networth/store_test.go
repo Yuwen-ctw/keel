@@ -54,3 +54,20 @@ func TestInsertSnapshot_RoundTrip(t *testing.T) {
 	testdb.Require(t, got.Items[0].Label == "存款" && got.Items[1].Label == "貸款" && got.Items[0].AccountID == nil, "items %+v", got.Items)
 	deq(t, "loan", got.Items[1].AmountTWD, "-300")
 }
+
+func TestSnapshotItems_CannotAttachToOtherUsersSnapshot(t *testing.T) {
+	f := setup(t)
+	f.importSnap("2026-10-31", "100")
+	var sid string
+	f.inTx(func(tx pgx.Tx) error {
+		return tx.QueryRow(f.ctx, `SELECT id::text FROM analytics.net_worth_snapshots`).Scan(&sid)
+	})
+	other := testdb.NewUser(t, f.pool)
+	err := db.WithUserTx(f.ctx, f.pool, other, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `INSERT INTO analytics.net_worth_snapshot_items (snapshot_id, user_id, position, label, amount_twd)
+VALUES ($1::uuid, $2, 0, 'x', 1)`, sid, other)
+		return err
+	})
+	var pe *pgconn.PgError
+	testdb.Require(t, errors.As(err, &pe) && pe.Code == "23503", "want foreign key violation, got %v", err)
+}

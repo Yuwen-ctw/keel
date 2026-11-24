@@ -359,7 +359,7 @@ describe('OverviewView', () => {
     await chip(w, '近一月').trigger('click')
     await chip(w, '近三月').trigger('click')
     expect(w.find('[data-testid="series-loading"]').exists()).toBe(true)
-    const body = (v: string) => ({ points: [pt('2026-01-01', v, 'computed'), pt('2026-11-19', v, 'computed')], snapshot_boundary: '', excluded: { draft_count: 0 } })
+    const body = (v: string) => ({ points: [pt('2026-01-01', v, 'computed'), pt('2026-11-19', v, 'computed')], excluded: { draft_count: 0 } })
     pending.week(body('222'))
     await flushPromises()
     pending.day(body('111'))

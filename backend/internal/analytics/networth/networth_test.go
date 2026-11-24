@@ -2,6 +2,7 @@ package networth
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"keel/internal/finance/accounts"
@@ -189,4 +190,13 @@ func TestChange_UnavailableEndHasNoNumbers(t *testing.T) {
 	testdb.Require(t, err == nil && !c.StartAvailable && c.EndAvailable, "change %+v %v", c, err)
 	testdb.Require(t, c.Start == nil && c.Change == nil && c.Other == nil && c.End != nil, "numbers must be nil when an end has no data: %+v", c)
 	deq(t, "End", *c.End, "500")
+}
+
+func TestSeries_WeekAndDayRequireFrom(t *testing.T) {
+	f := setup(t)
+	for _, iv := range []string{"week", "day"} {
+		_, err := f.svc.Series(f.ctx, f.uid, "", "2026-11-24", iv)
+		wantInvalid(t, err, "from")
+		testdb.Require(t, strings.Contains(err.Error(), "必須指定 from"), "%s: %v", iv, err)
+	}
 }

@@ -186,6 +186,9 @@ func (s *Service) Series(ctx context.Context, uid uuid.UUID, from, to, interval 
 			}
 			from = defaultFrom(earliest, start, t)
 		}
+		if from == "" {
+			return apperr.Invalid("from", "週、日間隔必須指定 from")
+		}
 		f, err := validDate("from", from)
 		if err != nil {
 			return err
