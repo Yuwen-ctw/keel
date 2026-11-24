@@ -109,14 +109,10 @@ GROUP BY 1`
 
 const excludedSQL = `
 SELECT
-  (SELECT count(*) FROM finance.income_lines x JOIN core.events e ON e.id = x.event_id
-    WHERE x.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on BETWEEN $1::date AND $2::date)
-  + (SELECT count(*) FROM finance.expense_lines x JOIN core.events e ON e.id = x.event_id
-    WHERE x.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on BETWEEN $1::date AND $2::date),
-  (SELECT coalesce(sum(x.amount), 0) FROM finance.expense_lines x JOIN core.events e ON e.id = x.event_id
-    WHERE x.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on BETWEEN $1::date AND $2::date),
-  (SELECT coalesce(sum(x.amount), 0) FROM finance.income_lines x JOIN core.events e ON e.id = x.event_id
-    WHERE x.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on BETWEEN $1::date AND $2::date)`
+  (SELECT count(*) FROM finance.draft_income_lines x WHERE x.occurred_on BETWEEN $1::date AND $2::date)
+  + (SELECT count(*) FROM finance.draft_expense_lines x WHERE x.occurred_on BETWEEN $1::date AND $2::date),
+  (SELECT coalesce(sum(x.amount), 0) FROM finance.draft_expense_lines x WHERE x.occurred_on BETWEEN $1::date AND $2::date),
+  (SELECT coalesce(sum(x.amount), 0) FROM finance.draft_income_lines x WHERE x.occurred_on BETWEEN $1::date AND $2::date)`
 
 // unmappedSQL 找出期間內有已確認明細、但本身與上層（皆 resolve 後）都不在 $3（resolve 後）的收入／支出分類。
 var unmappedSQL = fmt.Sprintf(`

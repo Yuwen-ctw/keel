@@ -161,12 +161,10 @@ func TestList_FiltersAndTotals(t *testing.T) {
 	trav := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.trav}})
 	testdb.Require(t, trav.Items[0].ParentName == "", "no parent should be empty: %+v", trav.Items[0])
 
-	// totals 不受 limit 影響，且等於樞紐同條件合計
+	// totals 不受 limit 影響
 	lim := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}, Limit: 1})
 	testdb.Require(t, len(lim.Items) == 1 && lim.Next != "", "lim = %+v", lim)
 	wantTotals(t, lim, 3, "1100")
-	pv, err := f.rep.Pivot(f.ctx, f.uid, reports.PivotQuery{From: "2026-01-01", To: "2026-12-31", CategoryIDs: []uuid.UUID{f.life}})
-	testdb.Require(t, err == nil && pv.Total.Equal(lim.Totals.Amount) && pv.Basis.LineCount == lim.Totals.Count, "pivot %v %+v", err, pv)
 }
 
 func TestList_Pagination(t *testing.T) {

@@ -10,10 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/agent/tools"
+	"keel/internal/analytics/metrics"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/categories"
-	"keel/internal/finance/metrics"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"

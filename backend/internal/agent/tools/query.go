@@ -5,12 +5,13 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"keel/internal/analytics/metrics"
+	"keel/internal/analytics/pivot"
 	"keel/internal/core/events"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/investments"
-	"keel/internal/finance/metrics"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
 )
@@ -183,28 +184,28 @@ type PivotArgs struct {
 	Measure     string   `json:"measure,omitempty" jsonschema:"sum（金額合計，預設）或 count（筆數）"`
 }
 
-func dims(vs []string) []reports.Dim {
-	out := make([]reports.Dim, 0, len(vs))
+func dims(vs []string) []pivot.Dim {
+	out := make([]pivot.Dim, 0, len(vs))
 	for _, v := range vs {
-		out = append(out, reports.Dim(v))
+		out = append(out, pivot.Dim(v))
 	}
 	return out
 }
 
 // Pivot 依維度彙總已入帳支出；草稿另列於 excluded。
-func (tb *Toolbox) Pivot(ctx context.Context, args PivotArgs) (reports.PivotResult, error) {
-	q := reports.PivotQuery{From: args.From, To: args.To, Rows: dims(args.Rows), Cols: dims(args.Cols), Measure: args.Measure}
+func (tb *Toolbox) Pivot(ctx context.Context, args PivotArgs) (pivot.PivotResult, error) {
+	q := pivot.PivotQuery{From: args.From, To: args.To, Rows: dims(args.Rows), Cols: dims(args.Cols), Measure: args.Measure}
 	var err error
 	if q.CategoryIDs, err = parseIDs("category_ids", args.CategoryIDs); err != nil {
-		return reports.PivotResult{}, err
+		return pivot.PivotResult{}, err
 	}
 	if q.TagIDs, err = parseIDs("tag_ids", args.TagIDs); err != nil {
-		return reports.PivotResult{}, err
+		return pivot.PivotResult{}, err
 	}
 	if q.BudgetIDs, err = parseIDs("budget_ids", args.BudgetIDs); err != nil {
-		return reports.PivotResult{}, err
+		return pivot.PivotResult{}, err
 	}
-	res, err := tb.Reports.Pivot(ctx, tb.UserID, q)
+	res, err := tb.PivotSvc.Pivot(ctx, tb.UserID, q)
 	return res, appErr(err)
 }
 

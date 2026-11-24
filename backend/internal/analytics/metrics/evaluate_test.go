@@ -8,8 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
+	"keel/internal/analytics/metrics"
 	"keel/internal/finance/categories"
-	"keel/internal/finance/metrics"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )

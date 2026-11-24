@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"keel/internal/analytics/metrics"
 	"keel/internal/core/events"
 	"keel/internal/finance"
-	"keel/internal/finance/metrics"
 	"keel/internal/platform/apperr"
 )
 

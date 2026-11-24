@@ -1,5 +1,5 @@
-// Package reports 提供財務報表查詢（樞紐分析等）。
-package reports
+// Package pivot 提供分析層的通用樞紐查詢：依期間、維度彙總已入帳支出。
+package pivot
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	"keel/internal/platform/db"
 )
 
-// Service 提供報表查詢。
+// Service 提供樞紐查詢。
 type Service struct{ Pool *pgxpool.Pool }
 
 // Dim 是樞紐分析可用的維度。
@@ -153,13 +153,10 @@ func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims [
 		orderBy = " ORDER BY " + strings.Join(grp, ", ")
 	}
 	// 已入帳走 view；草稿事件的支出（不計入數字、只列於 Excluded）才直接查明細表。
-	lineSrc, lineCond := "finance.posted_expense_lines", "true"
-	tagSrc, tagCond := "finance.posted_expense_line_tags", ""
+	// 已入帳與草稿都走交易層公開的 view。
+	lineSrc, tagSrc := "finance.posted_expense_lines", "finance.posted_expense_line_tags"
 	if !posted {
-		lineSrc = `(SELECT x.*, e.occurred_on FROM finance.expense_lines x JOIN core.events e ON e.id = x.event_id
-			WHERE e.status = 'draft')`
-		lineCond = "el.voided_at IS NULL"
-		tagSrc, tagCond = "finance.expense_line_tags", " AND t.voided_at IS NULL"
+		lineSrc, tagSrc = "finance.draft_expense_lines", "finance.draft_expense_line_tags"
 	}
 	sql := `
 WITH f AS (
@@ -171,14 +168,13 @@ WITH f AS (
 ), l AS (
     SELECT el.id, el.amount, el.occurred_on,
            finance.resolve_category(el.category_id) AS rc,
-           (SELECT finance.resolve_category(be.budget_id) FROM finance.budget_entries be
-             WHERE be.expense_line_id = el.id AND be.kind = 'auto_deduction' AND be.voided_at IS NULL) AS rb
+           (SELECT finance.resolve_category(be.budget_id) FROM finance.posted_budget_entries be
+             WHERE be.expense_line_id = el.id AND be.kind = 'auto_deduction') AS rb
     FROM ` + lineSrc + ` el
-    WHERE ` + lineCond + `
-      AND el.occurred_on BETWEEN $1::date AND $2::date
+    WHERE el.occurred_on BETWEEN $1::date AND $2::date
       AND (cardinality($4::uuid[]) = 0 OR EXISTS (
             SELECT 1 FROM ` + tagSrc + ` t
-            WHERE t.expense_line_id = el.id` + tagCond + `
+            WHERE t.expense_line_id = el.id
               AND finance.resolve_category(t.tag_id) IN (SELECT id FROM ft)))
 )
 SELECT ` + selSQL + `

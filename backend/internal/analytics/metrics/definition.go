@@ -360,13 +360,13 @@ func logChange(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, action string,
 		a, _ = json.Marshal(after)
 	}
 	_, err := tx.Exec(ctx,
-		`INSERT INTO finance.metric_definition_changes (user_id, definition_id, action, before, after) VALUES ($1,$2,$3,$4,$5)`,
+		`INSERT INTO analytics.metric_definition_changes (user_id, definition_id, action, before, after) VALUES ($1,$2,$3,$4,$5)`,
 		uid, id, action, b, a)
 	return err
 }
 
 func load(ctx context.Context, tx pgx.Tx, id uuid.UUID, lock bool) (Definition, error) {
-	q := `SELECT ` + cols + ` FROM finance.metric_definitions WHERE id=$1`
+	q := `SELECT ` + cols + ` FROM analytics.metric_definitions WHERE id=$1`
 	if lock {
 		q += ` FOR UPDATE`
 	}
@@ -379,7 +379,7 @@ func load(ctx context.Context, tx pgx.Tx, id uuid.UUID, lock bool) (Definition, 
 
 func insert(ctx context.Context, tx pgx.Tx, uid uuid.UUID, d Definition) (Definition, error) {
 	out, err := scan(tx.QueryRow(ctx,
-		`INSERT INTO finance.metric_definitions (user_id, kind, name, year, spec) VALUES ($1,$2,$3,$4,$5) RETURNING `+cols,
+		`INSERT INTO analytics.metric_definitions (user_id, kind, name, year, spec) VALUES ($1,$2,$3,$4,$5) RETURNING `+cols,
 		uid, d.Kind, d.Name, d.Year, specJSON(d)))
 	if err != nil {
 		return out, mapErr(err)
@@ -440,7 +440,7 @@ func updateTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, d Definition) (
 		return Definition{}, err
 	}
 	out, err := scan(tx.QueryRow(ctx,
-		`UPDATE finance.metric_definitions SET name=$2, year=$3, spec=$4, updated_at=now() WHERE id=$1 RETURNING `+cols,
+		`UPDATE analytics.metric_definitions SET name=$2, year=$3, spec=$4, updated_at=now() WHERE id=$1 RETURNING `+cols,
 		id, d.Name, d.Year, specJSON(d)))
 	if err != nil {
 		return Definition{}, mapErr(err)
@@ -486,7 +486,7 @@ func (s *Service) Archive(ctx context.Context, uid, id uuid.UUID) (Definition, e
 			return apperr.Conflict("此指標定義已封存")
 		}
 		out, err = scan(tx.QueryRow(ctx,
-			`UPDATE finance.metric_definitions SET status='archived', updated_at=now() WHERE id=$1 RETURNING `+cols, id))
+			`UPDATE analytics.metric_definitions SET status='archived', updated_at=now() WHERE id=$1 RETURNING `+cols, id))
 		if err != nil {
 			return err
 		}
@@ -514,7 +514,7 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Definition, error)
 			return err
 		}
 		var has bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM finance.metric_definitions)`).Scan(&has); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM analytics.metric_definitions)`).Scan(&has); err != nil {
 			return err
 		}
 		if !has {
@@ -524,7 +524,7 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Definition, error)
 				}
 			}
 		}
-		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM finance.metric_definitions ORDER BY created_at, id`)
+		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM analytics.metric_definitions ORDER BY created_at, id`)
 		if err != nil {
 			return err
 		}

@@ -9,13 +9,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"keel/internal/analytics/metrics"
+	"keel/internal/analytics/pivot"
 	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/investments"
-	"keel/internal/finance/metrics"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
 )
@@ -35,6 +36,7 @@ type Toolbox struct {
 	Events      *events.Service
 	Reports     *reports.Service
 	Metrics     *metrics.Service
+	PivotSvc    *pivot.Service
 	Attachments *chat.AttachmentService // 需要 blob 儲存，由呼叫端設定；查詢工具不使用
 
 	Touched []uuid.UUID // 這次回覆建立或修改的事件（寫入工具記錄）
@@ -54,6 +56,7 @@ func New(pool *pgxpool.Pool, ev *events.Service, uid, messageID uuid.UUID) *Tool
 		Events:      ev,
 		Reports:     &reports.Service{Pool: pool},
 		Metrics:     &metrics.Service{Pool: pool},
+		PivotSvc:    &pivot.Service{Pool: pool},
 	}
 }
 

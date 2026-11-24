@@ -16,12 +16,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"keel/internal/analytics/metrics"
 	"keel/internal/auth"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
-	"keel/internal/finance/metrics"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
@@ -134,7 +134,7 @@ func TestList_SeedsDefaultSavingsRateOnce(t *testing.T) {
 
 	var n int
 	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
-		return tx.QueryRow(f.ctx, `SELECT count(*) FROM finance.metric_definition_changes WHERE action='create'`).Scan(&n)
+		return tx.QueryRow(f.ctx, `SELECT count(*) FROM analytics.metric_definition_changes WHERE action='create'`).Scan(&n)
 	})
 	testdb.Require(t, err == nil && n == 1, "create changes = %d (%v)", n, err)
 }
@@ -246,7 +246,7 @@ func TestUpdate_LogsBeforeAfter(t *testing.T) {
 	var before, after string
 	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
 		return tx.QueryRow(f.ctx, `SELECT count(*), max(before::text), max(after::text)
-			FROM finance.metric_definition_changes WHERE definition_id=$1 AND action='update'`, d.ID).Scan(&n, &before, &after)
+			FROM analytics.metric_definition_changes WHERE definition_id=$1 AND action='update'`, d.ID).Scan(&n, &before, &after)
 	})
 	testdb.Require(t, err == nil && n == 1, "update changes = %d (%v)", n, err)
 	testdb.Require(t, before != after && strings.Contains(before, `"A"`) && strings.Contains(after, `"B"`), "before=%s after=%s", before, after)
@@ -264,13 +264,13 @@ func TestMetricDefinitionChanges_UpdateDenied(t *testing.T) {
 	_, err := f.svc.Create(f.ctx, f.uid, simpleRatio("A"))
 	testdb.Require(t, err == nil, "create: %v", err)
 	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
-		_, err := tx.Exec(f.ctx, `UPDATE finance.metric_definition_changes SET action='update'`)
+		_, err := tx.Exec(f.ctx, `UPDATE analytics.metric_definition_changes SET action='update'`)
 		return err
 	})
 	var pe *pgconn.PgError
 	testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "want 42501, got %v", err)
 	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
-		_, err := tx.Exec(f.ctx, `DELETE FROM finance.metric_definitions`)
+		_, err := tx.Exec(f.ctx, `DELETE FROM analytics.metric_definitions`)
 		return err
 	})
 	testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "delete definitions: want 42501, got %v", err)
@@ -333,7 +333,7 @@ func (f *fixture) changeCount() int {
 	f.t.Helper()
 	var n int
 	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
-		return tx.QueryRow(f.ctx, `SELECT count(*) FROM finance.metric_definition_changes`).Scan(&n)
+		return tx.QueryRow(f.ctx, `SELECT count(*) FROM analytics.metric_definition_changes`).Scan(&n)
 	})
 	testdb.Require(f.t, err == nil, "count changes: %v", err)
 	return n

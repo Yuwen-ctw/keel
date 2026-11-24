@@ -14,10 +14,11 @@ import (
 	"google.golang.org/genai"
 
 	"keel/internal/agent/tools"
+	"keel/internal/analytics/metrics"
+	"keel/internal/analytics/pivot"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/categories"
-	"keel/internal/finance/metrics"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/testdb"
@@ -87,8 +88,8 @@ func TestTools_PivotAndBudgetBalances(t *testing.T) {
 	f.record(f.uid, "2026-03-04", fmt.Sprintf(`{"expenses":[{"amount":"80","category_id":"%s","tag_ids":[]}]}`, food), false)
 
 	rep := &reports.Service{Pool: f.pool}
-	want, err := rep.Pivot(f.ctx, f.uid, reports.PivotQuery{From: "2026-01-01", To: "2026-12-31",
-		Rows: []reports.Dim{reports.DimMonth}, Cols: []reports.Dim{reports.DimCategory}, CategoryIDs: []uuid.UUID{food}})
+	want, err := (&pivot.Service{Pool: f.pool}).Pivot(f.ctx, f.uid, pivot.PivotQuery{From: "2026-01-01", To: "2026-12-31",
+		Rows: []pivot.Dim{pivot.DimMonth}, Cols: []pivot.Dim{pivot.DimCategory}, CategoryIDs: []uuid.UUID{food}})
 	testdb.Require(t, err == nil, "direct pivot: %v", err)
 	got, err := f.tb.Pivot(f.ctx, tools.PivotArgs{From: "2026-01-01", To: "2026-12-31",
 		Rows: []string{"month"}, Cols: []string{"category"}, CategoryIDs: []string{food.String()}})

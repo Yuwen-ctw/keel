@@ -1,4 +1,4 @@
-package reports_test
+package pivot_test
 
 import (
 	"context"
@@ -11,11 +11,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
+	"keel/internal/analytics/pivot"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
-	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
@@ -25,7 +25,7 @@ type fixture struct {
 	t     *testing.T
 	ev    *events.Service
 	cat   *categories.Service
-	rep   *reports.Service
+	rep   *pivot.Service
 	uid   uuid.UUID
 	life  uuid.UUID // 大類：生活
 	food  uuid.UUID // 子類：伙食
@@ -45,7 +45,7 @@ func setup(t *testing.T) *fixture {
 		pool:  pool,
 		ev:    &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}},
 		cat:   &categories.Service{Pool: pool},
-		rep:   &reports.Service{Pool: pool},
+		rep:   &pivot.Service{Pool: pool},
 		rules: &budgetrules.Service{Pool: pool},
 		uid:   testdb.NewUser(t, pool),
 		ctx:   context.Background(),
@@ -96,7 +96,7 @@ func (f *fixture) seed() {
 	f.spend("2026-05-10", f.med, "80")
 }
 
-func (f *fixture) pivot(q reports.PivotQuery) reports.PivotResult {
+func (f *fixture) pivot(q pivot.PivotQuery) pivot.PivotResult {
 	f.t.Helper()
 	if q.From == "" {
 		q.From, q.To = "2025-01-01", "2026-12-31"
@@ -106,11 +106,11 @@ func (f *fixture) pivot(q reports.PivotQuery) reports.PivotResult {
 	return res
 }
 
-func yearCat() reports.PivotQuery {
-	return reports.PivotQuery{Rows: []reports.Dim{reports.DimYear}, Cols: []reports.Dim{reports.DimCategory}}
+func yearCat() pivot.PivotQuery {
+	return pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimYear}, Cols: []pivot.Dim{pivot.DimCategory}}
 }
 
-func cellOf(res reports.PivotResult, row, col string) (decimal.Decimal, bool) {
+func cellOf(res pivot.PivotResult, row, col string) (decimal.Decimal, bool) {
 	for _, c := range res.Cells {
 		if c.Row[0] == row && c.Col[0] == col {
 			return c.Value, true
@@ -119,13 +119,13 @@ func cellOf(res reports.PivotResult, row, col string) (decimal.Decimal, bool) {
 	return decimal.Zero, false
 }
 
-func wantCell(t *testing.T, res reports.PivotResult, row, col, want string) {
+func wantCell(t *testing.T, res pivot.PivotResult, row, col, want string) {
 	t.Helper()
 	v, ok := cellOf(res, row, col)
 	testdb.Require(t, ok && v.Equal(decimal.RequireFromString(want)), "cell (%s,%s) want %s, got %s (found=%v) cells=%+v", row, col, want, v, ok, res.Cells)
 }
 
-func wantTotal(t *testing.T, res reports.PivotResult, want string) {
+func wantTotal(t *testing.T, res pivot.PivotResult, want string) {
 	t.Helper()
 	testdb.Require(t, res.Total.Equal(decimal.RequireFromString(want)), "total want %s, got %s", want, res.Total)
 }
@@ -186,7 +186,7 @@ func TestPivot_FollowsMergeAndUnmerge(t *testing.T) {
 	out := f.category(categories.KindExpense, "外食", &f.life)
 	f.spend("2026-01-10", f.food, "100")
 	f.spend("2026-01-11", out, "40")
-	q := reports.PivotQuery{Rows: []reports.Dim{reports.DimSubcategory}}
+	q := pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}}
 
 	_, err := f.cat.Merge(f.ctx, f.uid, out, f.food)
 	testdb.Require(t, err == nil, "merge: %v", err)
@@ -204,7 +204,7 @@ func TestPivot_SubcategoryUnspecified(t *testing.T) {
 	f := setup(t)
 	f.spend("2026-01-10", f.life, "70")
 	f.spend("2026-01-11", f.food, "30")
-	res := f.pivot(reports.PivotQuery{Rows: []reports.Dim{reports.DimSubcategory}})
+	res := f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}})
 	vals := map[string]string{}
 	for _, c := range res.Cells {
 		vals[c.Row[0]] = c.Value.String()
@@ -218,7 +218,7 @@ func TestPivot_BudgetDimension(t *testing.T) {
 	testdb.Require(t, err == nil, "rule: %v", err)
 	f.spend("2026-02-10", f.food, "60")
 	f.spend("2026-02-11", f.med, "25")
-	q := reports.PivotQuery{Rows: []reports.Dim{reports.DimBudget}}
+	q := pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimBudget}}
 	res := f.pivot(q)
 	vals := map[string]string{}
 	for _, c := range res.Cells {
@@ -236,9 +236,9 @@ func TestPivot_CategoryFilterIncludesChildren(t *testing.T) {
 	other := f.category(categories.KindExpense, "交通", nil)
 	f.spend("2026-01-10", f.food, "10")
 	f.spend("2026-01-11", other, "99")
-	res := f.pivot(reports.PivotQuery{CategoryIDs: []uuid.UUID{f.life}})
+	res := f.pivot(pivot.PivotQuery{CategoryIDs: []uuid.UUID{f.life}})
 	wantTotal(t, res, "10")
-	res = f.pivot(reports.PivotQuery{CategoryIDs: []uuid.UUID{f.food}, Measure: "count"})
+	res = f.pivot(pivot.PivotQuery{CategoryIDs: []uuid.UUID{f.food}, Measure: "count"})
 	wantTotal(t, res, "1")
 }
 
@@ -246,24 +246,24 @@ func TestPivot_TagFilter(t *testing.T) {
 	f := setup(t)
 	f.spend("2026-01-10", f.med, "300", f.prp)
 	f.spend("2026-01-11", f.med, "80")
-	res := f.pivot(reports.PivotQuery{TagIDs: []uuid.UUID{f.prp}})
+	res := f.pivot(pivot.PivotQuery{TagIDs: []uuid.UUID{f.prp}})
 	wantTotal(t, res, "300")
 	testdb.Require(t, res.Basis.LineCount == 1, "basis %+v", res.Basis)
 }
 
 func TestPivot_RejectsTooManyDims(t *testing.T) {
 	f := setup(t)
-	_, err := f.rep.Pivot(f.ctx, f.uid, reports.PivotQuery{
+	_, err := f.rep.Pivot(f.ctx, f.uid, pivot.PivotQuery{
 		From: "2026-01-01", To: "2026-12-31",
-		Rows: []reports.Dim{reports.DimYear, reports.DimMonth},
-		Cols: []reports.Dim{reports.DimCategory, reports.DimSubcategory},
+		Rows: []pivot.Dim{pivot.DimYear, pivot.DimMonth},
+		Cols: []pivot.Dim{pivot.DimCategory, pivot.DimSubcategory},
 	})
 	ae, ok := err.(*apperr.Error)
 	testdb.Require(t, ok && ae.Code == "invalid", "got %v", err)
 
-	for name, q := range map[string]reports.PivotQuery{
-		"dup":      {From: "2026-01-01", To: "2026-12-31", Rows: []reports.Dim{reports.DimYear}, Cols: []reports.Dim{reports.DimYear}},
-		"unknown":  {From: "2026-01-01", To: "2026-12-31", Rows: []reports.Dim{"foo"}},
+	for name, q := range map[string]pivot.PivotQuery{
+		"dup":      {From: "2026-01-01", To: "2026-12-31", Rows: []pivot.Dim{pivot.DimYear}, Cols: []pivot.Dim{pivot.DimYear}},
+		"unknown":  {From: "2026-01-01", To: "2026-12-31", Rows: []pivot.Dim{"foo"}},
 		"badDate":  {From: "2026-13-01", To: "2026-12-31"},
 		"reversed": {From: "2026-12-31", To: "2026-01-01"},
 		"measure":  {From: "2026-01-01", To: "2026-12-31", Measure: "avg"},
@@ -283,11 +283,17 @@ func TestPivot_ChildOfMergedParent(t *testing.T) {
 	_, err := f.cat.Merge(f.ctx, f.uid, f.life, daily)
 	testdb.Require(t, err == nil, "merge: %v", err)
 
-	res := f.pivot(reports.PivotQuery{Rows: []reports.Dim{reports.DimCategory, reports.DimSubcategory}})
+	res := f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimCategory, pivot.DimSubcategory}})
 	testdb.Require(t, len(res.Cells) == 1 && res.Cells[0].Row[0] == "日常" && res.Cells[0].Row[1] == "伙食" &&
 		res.Cells[0].Value.Equal(decimal.NewFromInt(100)), "cells %+v", res.Cells)
 	for _, id := range []uuid.UUID{f.life, daily} {
-		res = f.pivot(reports.PivotQuery{Rows: []reports.Dim{reports.DimYear}, CategoryIDs: []uuid.UUID{id}})
+		res = f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimYear}, CategoryIDs: []uuid.UUID{id}})
 		wantTotal(t, res, "100")
 	}
+}
+
+// inTx 在使用者的 RLS 交易內執行 fn。
+func (f *fixture) inTx(fn func(tx pgx.Tx) error) {
+	f.t.Helper()
+	testdb.Require(f.t, db.WithUserTx(f.ctx, f.pool, f.uid, fn) == nil, "tx failed")
 }
