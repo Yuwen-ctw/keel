@@ -60,6 +60,11 @@ func main() {
 		log.Fatalf("附件儲存: %v", err)
 	}
 	log.Printf("附件儲存：%s", blobDesc)
+	// 啟動時就取得或驗證儲存區歸屬：上傳檔案的環境最先成為擁有者，設定錯指向別人儲存區的 API 拒絕啟動，
+	// 避免上傳到別的資料庫的儲存區、日後被對方的每日清理當成孤兒刪除。
+	if err := chat.ClaimStorage(ctx, pool, store); err != nil {
+		log.Fatalf("附件儲存: %v", err)
+	}
 
 	// 模型未設定時 API 仍照常啟動，只有對話端點回錯誤。
 	llm, err := agent.NewModelFromEnv(ctx)

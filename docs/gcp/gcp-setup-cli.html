@@ -268,7 +268,7 @@ gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
   --member="serviceAccount:$JOB_SA" --role=roles/storage.objectUser</code></pre>
 <p><strong>一個值區只給一個環境（資料庫）使用。</strong>每日排程會刪除「資料庫裡沒有對應資料列」的檔案；若兩個資料庫共用值區，會把對方的附件當成孤兒刪掉。因此：</p>
 <ul>
-<li>值區根目錄有一個歸屬標記檔 <code>keel-storage-owner</code>，第一次執行清理時寫入資料庫的識別碼。之後若與目前資料庫不符，排程會跳過「無資料列檔案」的清理並回報失敗，不會誤刪。</li>
+<li>值區根目錄有一個歸屬標記檔 <code>keel-storage-owner</code>，API 啟動時寫入資料庫的識別碼（已存在時驗證）。與目前資料庫不符時，API 拒絕啟動，排程跳過「無資料列檔案」的清理並回報失敗，不會誤刪。</li>
 <li>本機開發預設把附件存在硬碟（<code>backend/var/blobs</code>）。要在本機測 GCS，另建開發用值區，不要指向正式值區。</li>
 <li>從正式資料庫複製或還原出的資料庫，必須改用別的值區。</li>
 </ul>

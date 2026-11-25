@@ -156,3 +156,44 @@ func TestCleanupResult_OK(t *testing.T) {
 	testdb.Require(t, !(chat.CleanupResult{Failed: 1}).OK(), "Failed should not be OK")
 	testdb.Require(t, !(chat.CleanupResult{OwnerMismatch: true}).OK(), "mismatch should not be OK")
 }
+
+func TestClaimStorage(t *testing.T) {
+	_, c, _, _ := cleanSetup(t)
+	ctx := context.Background()
+	testdb.Require(t, chat.ClaimStorage(ctx, c.Pool, c.Blob) == nil, "first claim should succeed")
+	v, ok, _ := c.Blob.ReadMarker(ctx)
+	testdb.Require(t, ok && v == ownerID(t, c), "marker = %q", v)
+	testdb.Require(t, chat.ClaimStorage(ctx, c.Pool, c.Blob) == nil, "same owner should pass")
+}
+
+func TestClaimStorage_Mismatch(t *testing.T) {
+	_, c, _, _ := cleanSetup(t)
+	ctx := context.Background()
+	testdb.Require(t, c.Blob.WriteMarker(ctx, "other/db") == nil, "write marker")
+	err := chat.ClaimStorage(ctx, c.Pool, c.Blob)
+	testdb.Require(t, errors.Is(err, chat.ErrStorageOwnerMismatch), "want mismatch, got %v", err)
+}
+
+func TestCleaner_DeletesStaleInBatches(t *testing.T) {
+	s, c, _, uid := cleanSetup(t)
+	c.Batch = 2
+	for range 5 {
+		a, _ := uploadAtt(t, s, uid)
+		ageAtt(t, s, a.ID, 25)
+	}
+	res := runCleaner(t, c)
+	testdb.Require(t, res.StaleRows == 5, "res = %+v", res)
+}
+
+func TestCleaner_OrphansRunEvenIfStaleFails(t *testing.T) {
+	s, c, dir, _ := cleanSetup(t)
+	_, err := testdb.Superuser(t, s.Pool).Exec(context.Background(),
+		`REVOKE EXECUTE ON FUNCTION chat.delete_stale_attachments(timestamptz, integer) FROM keel_app`)
+	testdb.Require(t, err == nil, "revoke: %v", err)
+	orphan := uuid.NewString()
+	writeFile(t, dir, orphan)
+	ageFile(t, dir, orphan, 25)
+	res, err := c.Run(context.Background(), time.Now())
+	testdb.Require(t, err != nil, "step 1 failure should be reported")
+	testdb.Require(t, res.OrphanObjects == 1 && !fileExists(dir, orphan), "step 2 should still run: %+v", res)
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -91,5 +92,25 @@ func TestRunSteps_AllOK(t *testing.T) {
 	ok := func() bool { return true }
 	if got := runSteps([]step{{"a", ok}, {"b", ok}}); got != 0 {
 		t.Fatalf("runSteps = %d, want 0", got)
+	}
+}
+
+func envMap(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestCleanupStep_OpenFailureOnlyFailsCleanup(t *testing.T) {
+	// BLOB_BUCKET 格式錯誤：只讓清理步驟失敗，不能讓整個工作提早結束。
+	s, closeFn := newCleanupStep(context.Background(), nil, envMap(map[string]string{"BLOB_BUCKET": "gs://x"}))
+	defer closeFn()
+	if s.run() {
+		t.Fatal("cleanup should fail when storage cannot be opened")
+	}
+}
+
+func TestCleanupStep_CloudRunWithoutBucketFails(t *testing.T) {
+	// Cloud Run 工作漏設 BLOB_BUCKET 時會清到容器內的空目錄，必須回報失敗而不是默默成功。
+	s, closeFn := newCleanupStep(context.Background(), nil, envMap(map[string]string{"CLOUD_RUN_JOB": "keel-job-daily"}))
+	defer closeFn()
+	if s.run() {
+		t.Fatal("cleanup should fail on Cloud Run without BLOB_BUCKET")
 	}
 }

@@ -81,7 +81,7 @@ func TestAttachments_DeleteReferencedRejected(t *testing.T) {
 
 func staleKeys(t *testing.T, s *chat.AttachmentService) []string {
 	t.Helper()
-	rows, err := s.Pool.Query(context.Background(), `SELECT * FROM chat.delete_stale_attachments(now() - interval '24 hours')`)
+	rows, err := s.Pool.Query(context.Background(), `SELECT * FROM chat.delete_stale_attachments(now() - interval '24 hours', 1000)`)
 	testdb.Require(t, err == nil, "call: %v", err)
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	testdb.Require(t, err == nil, "collect: %v", err)

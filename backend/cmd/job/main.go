@@ -62,13 +62,8 @@ func main() {
 	var steps []step
 	closeBlob := func() error { return nil }
 	if *task == "daily" || *task == "cleanup" {
-		store, desc, closeFn, err := blob.Open(ctx, os.Getenv)
-		if err != nil {
-			log.Fatalf("附件儲存: %v", err)
-		}
-		log.Printf("附件儲存：%s", desc)
-		closeBlob = closeFn
-		cleanupStep := step{"cleanup", func() bool { return runCleanup(ctx, pool, store) }}
+		var cleanupStep step
+		cleanupStep, closeBlob = newCleanupStep(ctx, pool, os.Getenv)
 		if *task == "cleanup" {
 			steps = []step{cleanupStep}
 		} else {
@@ -104,6 +99,26 @@ func runSteps(steps []step) int {
 		}
 	}
 	return code
+}
+
+// newCleanupStep 建立附件清理步驟。附件儲存設定有誤時只讓這個步驟失敗，不影響其他步驟：
+//   - blob.Open 失敗（例如 BLOB_BUCKET 帶 gs://）
+//   - 在 Cloud Run 工作中（有 CLOUD_RUN_JOB）卻沒設 BLOB_BUCKET：此時會清到容器內的空目錄，
+//     資料列刪了、值區的檔案卻留著，必須回報失敗而不是默默成功。
+func newCleanupStep(ctx context.Context, pool *pgxpool.Pool, getenv func(string) string) (step, func() error) {
+	noop := func() error { return nil }
+	fail := func(msg string) (step, func() error) {
+		return step{"cleanup", func() bool { log.Printf("cleanup: %s", msg); return false }}, noop
+	}
+	if getenv("CLOUD_RUN_JOB") != "" && getenv("BLOB_BUCKET") == "" {
+		return fail("Cloud Run 工作未設定 BLOB_BUCKET，略過清理")
+	}
+	store, desc, closeFn, err := blob.Open(ctx, getenv)
+	if err != nil {
+		return fail("附件儲存設定錯誤：" + err.Error())
+	}
+	log.Printf("附件儲存：%s", desc)
+	return step{"cleanup", func() bool { return runCleanup(ctx, pool, store) }}, closeFn
 }
 
 // runCleanup 對帳附件；查詢或列舉出錯、歸屬不一致或有檔案刪除失敗都視為失敗。
