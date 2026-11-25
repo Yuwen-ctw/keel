@@ -3,6 +3,9 @@ package auth
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +17,8 @@ type fakeClient struct {
 	verr     error
 	disabled bool
 	getUsers int
+	// getUser 不為 nil 時改由它回應 GetUser（模擬查詢失敗）
+	getUser func(ctx context.Context, uid string) (*fbauth.UserRecord, error)
 }
 
 func (f *fakeClient) VerifyIDToken(ctx context.Context, idToken string) (*fbauth.Token, error) {
@@ -22,6 +27,9 @@ func (f *fakeClient) VerifyIDToken(ctx context.Context, idToken string) (*fbauth
 
 func (f *fakeClient) GetUser(ctx context.Context, uid string) (*fbauth.UserRecord, error) {
 	f.getUsers++
+	if f.getUser != nil {
+		return f.getUser(ctx, uid)
+	}
 	return &fbauth.UserRecord{UserInfo: &fbauth.UserInfo{UID: uid}, Disabled: f.disabled}, nil
 }
 
@@ -110,5 +118,42 @@ func TestFirebaseVerifier_CachesDisabledCheckFor5Minutes(t *testing.T) {
 	}
 	if f.getUsers != 2 {
 		t.Fatalf("getUsers = %d, want 2", f.getUsers)
+	}
+}
+
+func TestFirebaseVerifier_GetUserTransientErrorIsUnavailable(t *testing.T) {
+	f := &fakeClient{token: tokenFor("me@gmail.com", true)}
+	f.getUser = func(context.Context, string) (*fbauth.UserRecord, error) {
+		return nil, errors.New("dial tcp: connection refused")
+	}
+	v := NewFirebaseVerifier(f, mustAllow(t), time.Now)
+	_, err := v.Verify(context.Background(), "tok")
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("err = %v", err)
+	}
+	// 失敗不快取：再驗一次仍會查詢。
+	_, _ = v.Verify(context.Background(), "tok")
+	if f.getUsers != 2 {
+		t.Fatalf("getUsers = %d, want 2", f.getUsers)
+	}
+}
+
+func TestFirebaseVerifier_UserNotFoundIsNotUnavailable(t *testing.T) {
+	// 以假的模擬器端點產生 SDK 真正的「使用者不存在」錯誤
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	t.Setenv("FIREBASE_AUTH_EMULATOR_HOST", strings.TrimPrefix(srv.URL, "http://"))
+	real, err := NewFirebaseClient(context.Background(), "demo-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeClient{token: tokenFor("me@gmail.com", true), getUser: real.GetUser}
+	v := NewFirebaseVerifier(f, mustAllow(t), time.Now)
+	_, err = v.Verify(context.Background(), "tok")
+	if err == nil || errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("err = %v", err)
 	}
 }

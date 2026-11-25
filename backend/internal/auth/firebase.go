@@ -71,8 +71,12 @@ func (v *FirebaseVerifier) checkNotDisabled(ctx context.Context, uid string) err
 		return nil
 	}
 	u, err := v.client.GetUser(ctx, uid)
+	if fbauth.IsUserNotFound(err) {
+		return fmt.Errorf("帳號不存在：%w", err)
+	}
 	if err != nil {
-		return fmt.Errorf("查詢帳號失敗：%w", err)
+		// 網路錯誤、5xx 等暫時性失敗：回 503 而非 401，避免前端把使用者登出；失敗不快取
+		return fmt.Errorf("%w：%w", ErrUnavailable, err)
 	}
 	if u.Disabled {
 		return errors.New("帳號已停用")

@@ -168,3 +168,12 @@ func TestRouter_ForbiddenCountsAgainstStrictIPLimit(t *testing.T) {
 		t.Fatalf("第 31 次 = %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestRouter_UnavailableDoesNotCountAgainstStrictIPLimit(t *testing.T) {
+	site := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "")
+	for i := 1; i <= 35; i++ { // 超過 unauthPerIPPerMinute 仍是 503
+		if rec := tokenGet(site, "/api/v1/ping", "test-unavailable:x", "8.8.4.4"); rec.Code != 503 {
+			t.Fatalf("第 %d 次 = %d", i, rec.Code)
+		}
+	}
+}

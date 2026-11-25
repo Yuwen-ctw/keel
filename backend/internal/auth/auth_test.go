@@ -98,3 +98,24 @@ func TestMiddleware_NotAllowedIs403WithoutCreatingUser(t *testing.T) {
 		t.Fatalf("users = %d, err = %v", n, err)
 	}
 }
+
+func TestMiddleware_UnavailableIs503WithoutCreatingUser(t *testing.T) {
+	pool := testdb.New(t)
+	h := auth.Middleware(authtest.Verifier{}, pool)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("不應進入下一層")
+	}))
+	rec := call(h, "test-unavailable:carol")
+	if rec.Code != 503 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var body struct{ Error struct{ Code string } }
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body.Error.Code != "unavailable" {
+		t.Fatalf("code = %q", body.Error.Code)
+	}
+	var n int
+	err := testdb.Superuser(t, pool).QueryRow(context.Background(), `SELECT count(*) FROM core.users WHERE subject = 'carol'`).Scan(&n)
+	if err != nil || n != 0 {
+		t.Fatalf("users = %d, err = %v", n, err)
+	}
+}

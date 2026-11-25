@@ -9,7 +9,8 @@ import (
 	"keel/internal/auth"
 )
 
-// Verifier 接受 "test:<subject>"（通過）與 "test-denied:<subject>"（回 auth.ErrNotAllowed）。
+// Verifier 接受 "test:<subject>"（通過）與 "test-denied:<subject>"（回 auth.ErrNotAllowed）、
+// "test-unavailable:<subject>"（回 auth.ErrUnavailable）。
 type Verifier struct{}
 
 func (Verifier) Verify(_ context.Context, token string) (auth.Identity, error) {
@@ -18,6 +19,9 @@ func (Verifier) Verify(_ context.Context, token string) (auth.Identity, error) {
 	}
 	if s, ok := strings.CutPrefix(token, "test-denied:"); ok && s != "" {
 		return auth.Identity{}, auth.ErrNotAllowed
+	}
+	if s, ok := strings.CutPrefix(token, "test-unavailable:"); ok && s != "" {
+		return auth.Identity{}, auth.ErrUnavailable
 	}
 	return auth.Identity{}, errors.New("無效的測試權杖")
 }
