@@ -23,8 +23,8 @@ func insertUsage(t *testing.T, s *chat.Service, uid, cid uuid.UUID, userMsg, ass
 }
 
 type usageRow struct {
-	kind, model                                    string
-	userMsg, asstMsg                               *uuid.UUID
+	kind, model                                  string
+	userMsg, asstMsg                             *uuid.UUID
 	prompt, cached, output, thinking, toolPrompt int32
 }
 

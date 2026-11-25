@@ -158,7 +158,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		timeout = replyTimeout
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
-	final, err := s.run(rctx, uid, tb, prompt, history, userContent(text, atts), emit)
+	final, calls, err := s.run(rctx, uid, tb, prompt, history, userContent(text, atts), emit)
 	cancel()
 	keep := context.WithoutCancel(ctx)
 	if err != nil {
@@ -175,6 +175,8 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 				log.Printf("agent reply conversation=%s store_interrupted code=%s", convID, errCode(serr))
 			}
 		}
+		// 已發生的模型呼叫照樣記錄用量；有「回覆中斷」訊息時連到它。
+		s.storeReplyUsage(keep, uid, convID, &res, calls)
 		return res, err
 	}
 	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
@@ -195,6 +197,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		log.Printf("agent reply conversation=%s store_assistant code=%s", convID, errCode(err))
 		return res, err
 	}
+	s.storeReplyUsage(keep, uid, convID, &res, calls)
 
 	// 標題與摘要是額外的模型呼叫，在背景執行，不延遲回覆；失敗只記錄錯誤代碼。
 	needTitle := conv.Title == ""
@@ -277,10 +280,11 @@ func (s *Service) now() time.Time {
 // 每次回覆建立新的記憶體 session，依序放入最近的歷史訊息（只帶文字），
 // 再以 runner.Run 送出本次訊息。串流模式下 ADK 先送出 Partial 文字片段，
 // 每次模型呼叫結束後再送出一個非 Partial 的完整回應；只有後者計入回覆文字，避免重複。
-func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, prompt string, history []chat.Message, msg *genai.Content, emit func(Delta)) (string, error) {
+func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, prompt string, history []chat.Message, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
+	var calls []chat.LLMCall // 每次模型呼叫的用量；失敗時也回傳已發生的呼叫
 	tls, err := tb.ADKTools()
 	if err != nil {
-		return "", err
+		return "", calls, err
 	}
 	ag, err := llmagent.New(llmagent.Config{
 		Name:        agentName,
@@ -292,13 +296,13 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 		Tools:               tls,
 	})
 	if err != nil {
-		return "", err
+		return "", calls, err
 	}
 
 	sessions := session.InMemoryService()
 	created, err := sessions.Create(ctx, &session.CreateRequest{AppName: appName, UserID: uid.String()})
 	if err != nil {
-		return "", err
+		return "", calls, err
 	}
 	sess := created.Session
 	for _, m := range history {
@@ -311,13 +315,13 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 			ev.Content = genai.NewContentFromText(historyText(m), genai.RoleUser)
 		}
 		if err := sessions.AppendEvent(ctx, sess, ev); err != nil {
-			return "", err
+			return "", calls, err
 		}
 	}
 
 	r, err := runner.New(runner.Config{AppName: appName, Agent: ag, SessionService: sessions})
 	if err != nil {
-		return "", err
+		return "", calls, err
 	}
 	cfg := agent.RunConfig{StreamingMode: agent.StreamingModeSSE, MaxLLMCalls: maxLLMCalls}
 
@@ -330,13 +334,17 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 			if done && ctx.Err() != nil {
 				break
 			}
-			return "", err
+			return "", calls, err
 		}
 		if ev == nil || ev.Author != agentName {
 			continue
 		}
+		// 每次模型呼叫只有最後的非 Partial 回應算一次用量；模型中止的回應也照算。
+		if !ev.Partial && ev.UsageMetadata != nil {
+			calls = append(calls, llmCall("reply", s.Model.Name(), ev.UsageMetadata))
+		}
 		if !ev.Partial && ev.ErrorCode != "" {
-			return "", fmt.Errorf("agent: 模型回應中止 (%s)", ev.ErrorCode)
+			return "", calls, fmt.Errorf("agent: 模型回應中止 (%s)", ev.ErrorCode)
 		}
 		// 不同次模型呼叫（例如工具呼叫前後）的文字以空行分隔；串流在新一輪的第一段文字前送出一次分隔。
 		t := modelText(ev.Content)
@@ -365,7 +373,7 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 		streamed = false
 		done = ev.IsFinalResponse()
 	}
-	return final.String(), nil
+	return final.String(), calls, nil
 }
 
 // modelText 取出模型回應中給使用者看的文字（不含思考內容）。
@@ -414,8 +422,59 @@ func firstUserText(history []chat.Message, current string) string {
 	return current
 }
 
-// generate 呼叫一次模型（不帶工具、不串流），回傳文字。
-func (s *Service) generate(ctx context.Context, system string, contents []*genai.Content) (string, error) {
+// llmCall 把模型回應的用量轉成一筆用量紀錄。
+func llmCall(kind, model string, u *genai.GenerateContentResponseUsageMetadata) chat.LLMCall {
+	return chat.LLMCall{
+		Kind:             kind,
+		Model:            model,
+		PromptTokens:     u.PromptTokenCount,
+		CachedTokens:     u.CachedContentTokenCount,
+		OutputTokens:     u.CandidatesTokenCount,
+		ThinkingTokens:   u.ThoughtsTokenCount,
+		ToolPromptTokens: u.ToolUsePromptTokenCount,
+	}
+}
+
+// storeReplyUsage 在自己的交易中寫入這一輪回覆的用量，連到使用者訊息；有保存 AI 回覆時也連到它，
+// 並把用量摘要放進 res.AssistantMessage.Usage。用量寫入失敗只記錄錯誤代碼，不影響回覆。
+func (s *Service) storeReplyUsage(ctx context.Context, uid, convID uuid.UUID, res *ReplyResult, calls []chat.LLMCall) {
+	if len(calls) == 0 {
+		return
+	}
+	var asst *uuid.UUID
+	if res.AssistantMessage.ID != uuid.Nil {
+		asst = &res.AssistantMessage.ID
+	}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return chat.InsertUsage(ctx, tx, uid, convID, &res.UserMessage.ID, asst, calls)
+	})
+	if err != nil {
+		log.Printf("agent reply conversation=%s store_usage code=%s", convID, errCode(err))
+		return
+	}
+	if asst != nil {
+		res.AssistantMessage.Usage = chat.SummarizeUsage(calls)
+	}
+}
+
+// storeSideUsage 寫入標題或摘要呼叫的用量（不連到訊息）；失敗只記錄錯誤代碼。
+func (s *Service) storeSideUsage(ctx context.Context, uid, convID uuid.UUID, kind string, call *chat.LLMCall) {
+	if call == nil {
+		return
+	}
+	c := *call
+	c.Kind = kind
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return chat.InsertUsage(ctx, tx, uid, convID, nil, nil, []chat.LLMCall{c})
+	})
+	if err != nil {
+		log.Printf("agent %s conversation=%s store_usage code=%s", kind, convID, errCode(err))
+	}
+}
+
+// generate 呼叫一次模型（不帶工具、不串流），回傳文字與用量（沒有用量時為 nil，失敗時也回傳）。
+func (s *Service) generate(ctx context.Context, system string, contents []*genai.Content) (string, *chat.LLMCall, error) {
+	var call *chat.LLMCall // 最後一個帶用量的回應
 	ctx, cancel := context.WithTimeout(ctx, sideCallTime)
 	defer cancel()
 	req := &model.LLMRequest{
@@ -425,26 +484,31 @@ func (s *Service) generate(ctx context.Context, system string, contents []*genai
 	var sb strings.Builder
 	for resp, err := range s.Model.GenerateContent(ctx, req, false) {
 		if err != nil {
-			return "", err
+			return "", call, err
 		}
 		if resp == nil {
 			continue
 		}
+		if !resp.Partial && resp.UsageMetadata != nil {
+			c := llmCall("", s.Model.Name(), resp.UsageMetadata)
+			call = &c
+		}
 		if resp.ErrorCode != "" {
-			return "", fmt.Errorf("agent: 模型回應中止 (%s)", resp.ErrorCode)
+			return "", call, fmt.Errorf("agent: 模型回應中止 (%s)", resp.ErrorCode)
 		}
 		if !resp.Partial {
 			sb.WriteString(modelText(resp.Content))
 		}
 	}
-	return sb.String(), nil
+	return sb.String(), call, nil
 }
 
 // generateTitle 以模型產生 20 字以內的標題；失敗或空白時取使用者第一則訊息的前 20 字。
 func (s *Service) generateTitle(ctx context.Context, uid, convID uuid.UUID, first string) {
 	title := ""
 	if first != "" {
-		out, err := s.generate(ctx, titlePrompt, []*genai.Content{genai.NewContentFromText(first, genai.RoleUser)})
+		out, call, err := s.generate(ctx, titlePrompt, []*genai.Content{genai.NewContentFromText(first, genai.RoleUser)})
+		s.storeSideUsage(ctx, uid, convID, "title", call)
 		if err != nil {
 			log.Printf("agent title conversation=%s code=%s", convID, errCode(err))
 		} else {
@@ -511,7 +575,8 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 		}
 		sb.WriteString("\n" + who + "：" + historyText(m))
 	}
-	out, err := s.generate(ctx, summaryPrompt, []*genai.Content{genai.NewContentFromText(sb.String(), genai.RoleUser)})
+	out, call, err := s.generate(ctx, summaryPrompt, []*genai.Content{genai.NewContentFromText(sb.String(), genai.RoleUser)})
+	s.storeSideUsage(ctx, uid, conv.ID, "summary", call)
 	if err == nil && strings.TrimSpace(out) == "" {
 		err = errors.New("empty summary")
 	}
