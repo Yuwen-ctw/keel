@@ -1,4 +1,4 @@
-// Package blob 提供檔案內容的儲存介面；目前只有本機磁碟實作。
+// Package blob 提供檔案內容的儲存介面，有本機磁碟（Local）與 GCS 兩種實作。
 package blob
 
 import (

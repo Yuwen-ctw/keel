@@ -11,5 +11,14 @@ services:
       - pgdata:/var/lib/postgresql
       - ./deploy/local/initdb:/docker-entrypoint-initdb.d:ro
 
+  # GCS 模擬器，只給 blob.GCS 整合測試用：docker compose --profile gcs up -d gcs
+  gcs:
+    image: fsouza/fake-gcs-server:1.56.1
+    profiles: ["gcs"]
+    # 不用預設的 4443：Windows 常把 3350～4587 一帶保留給 Hyper-V。
+    command: ["-scheme", "http", "-port", "9023", "-external-url", "http://localhost:9023", "-public-host", "localhost:9023", "-backend", "memory"]
+    ports:
+      - "9023:9023"
+
 volumes:
   pgdata:

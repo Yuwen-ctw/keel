@@ -15,10 +15,18 @@ import (
 // Local 把內容存在本機目錄；key 只能是 uuid 字串，避免路徑穿越。
 type Local struct{ Dir string }
 
-func (l Local) path(key string) (string, error) {
+// validKey 只接受正規格式（小寫、含連字號）的 UUID 字串，避免路徑穿越與重複命名。
+func validKey(key string) error {
 	id, err := uuid.Parse(key)
 	if err != nil || id.String() != key {
-		return "", fmt.Errorf("blob: invalid key")
+		return fmt.Errorf("blob: invalid key")
+	}
+	return nil
+}
+
+func (l Local) path(key string) (string, error) {
+	if err := validKey(key); err != nil {
+		return "", err
 	}
 	return filepath.Join(l.Dir, key), nil
 }
