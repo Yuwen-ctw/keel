@@ -161,7 +161,7 @@ body[data-mode="console"] .only-cli{display:none}
 <tr><td>排程工作</td><td>Cloud Run 工作 <code>keel-job-daily</code></td><td><code>keel-job</code> SA</td><td>Cloud SQL Client、執行期資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
 <tr><td>觸發排程</td><td>Cloud Scheduler</td><td><code>keel-scheduler</code> SA</td><td>排程工作的 Run Invoker</td></tr>
 <tr><td>資料庫</td><td>Cloud SQL PostgreSQL 18（Enterprise）<code>keel-db</code></td><td colspan="2"><code>keel_owner</code> 執行 migration；<code>keel_app</code> 執行期連線（NOBYPASSRLS）</td></tr>
-<tr><td>AI</td><td>Vertex AI，<code>gemini-3.5-flash</code>，位置 <code>global</code></td><td colspan="2">ADC，無 API key</td></tr>
+<tr><td>AI</td><td>Vertex AI，<code>gemini-3.8-flash</code>，位置 <code>global</code>；系統提示與工具定義走顯式快取（<code>cachedContents</code>）</td><td colspan="2">ADC，無 API key；Vertex AI User 已含建立與使用快取的權限</td></tr>
 </table>
 <div class="box warn"><strong>重要：</strong>API 目前只接受 <code>APP_ENV=dev</code>（DevVerifier，任何人都能冒充任何使用者）。在實作正式驗證前，Cloud Run 服務一律設為<strong>需要驗證</strong>，只透過 <code>gcloud run services proxy</code> 存取，<strong>不可開放公開存取</strong>。</div>
 <div class="box note only-console">Console 介面會依語言設定顯示中文或英文，以下路徑寫成「中文（English）」。找不到選單時，直接用頂端的搜尋列搜尋服務名稱最快。</div>
@@ -496,6 +496,9 @@ gcloud run jobs update keel-job-daily --image=<span data-v="IMAGE_REF"></span> -
 <h2>清理與成本</h2>
 <ul>
 <li>主要固定成本是 Cloud SQL（即使沒流量也照時計費）；Cloud Run、Scheduler、Secret Manager 在個人用量下多半落在免費額度內。</li>
+<li>AI 對話按 token 計費（<code>gemini-3.8-flash</code>，Global：2026 年底前每百萬 token 輸入 $0.75、快取輸入 $0.075、輸出含思考 $3.75；2027-01-01 起 $1.50、$0.15、$7.50）。一般記一筆支出約呼叫模型 2 次、約 US$0.0075（2026 年優惠價）。App 內每則 AI 回覆可看到呼叫次數、token 與估算金額，明細存在資料庫的 <code>chat.llm_usage</code>。</li>
+<li class="only-cli">和帳單對帳時，先看 Vertex AI 端的 token 數：Cloud Monitoring 指標 <code>aiplatform.googleapis.com/publisher/online_serving/token_count</code>（<code>type</code> 分 input、output）。實際金額看 <strong>帳單（Billing）→ 報表（Reports）</strong>，依 SKU 篩選 Gemini，帳單資料可能晚約一天。</li>
+<li class="only-console">和帳單對帳時，先看 Vertex AI 端的 token 數：<strong>Monitoring → Metrics Explorer</strong>，指標選 <code>Vertex AI → publisher/online_serving/token_count</code>，依 <code>type</code>（input、output）分組。實際金額看 <strong>帳單（Billing）→ 報表（Reports）</strong>，依 SKU 篩選 Gemini，帳單資料可能晚約一天。</li>
 <li class="only-cli">暫時不用可停止執行個體：<code>gcloud sql instances patch keel-db --activation-policy=NEVER</code>（恢復用 <code>ALWAYS</code>），儲存空間仍計費。</li>
 <li class="only-console">暫時不用可在 <strong>keel-db 總覽按「停止」</strong>，儲存空間仍計費。</li>
 <li class="only-cli">整個刪除專案：<code>gcloud projects delete <span data-v="PROJECT_ID"></span></code>（30 天內可復原）。Cloud SQL 有刪除保護，需先 <code>--no-deletion-protection</code>。</li>
