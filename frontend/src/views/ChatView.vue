@@ -6,7 +6,9 @@ import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
 import { ApiError, api, upload } from '../lib/api'
 import { discardAttachment } from '../lib/attachments'
+import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
 import { compressImage } from '../lib/compressImage'
+import { todayTaipei } from '../lib/dates'
 import type { Conversation, Message } from '../lib/chatTypes'
 import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
 import { bumpEvents } from '../lib/eventRevision'
@@ -52,6 +54,17 @@ const noticeText = computed(() => {
     ? `另有 ${s.count} 筆草稿尚未入帳`
     : `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未入帳`
 })
+
+// 日期分隔線：第一則或與前一則不同天（台北時區）時顯示
+const today = computed(() => {
+  void messages.value.length // 新訊息進來時重新取今天，跨午夜後標籤會更新
+  return todayTaipei()
+})
+function newDay(i: number): boolean {
+  const cur = messages.value[i]
+  const prev = messages.value[i - 1]
+  return !prev || taipeiDay(prev.created_at) !== taipeiDay(cur.created_at)
+}
 
 function nearBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 80
@@ -303,22 +316,31 @@ onBeforeUnmount(() => {
       </button>
       <p v-if="messages.length === 0 && !sending" class="empty">說說今天的花費，例如「午餐 120」，或拍下收據。</p>
 
-      <div v-for="m in messages" :key="m.id" class="msg" :class="m.role === 'user' ? 'mine' : 'theirs'">
-        <template v-if="m.role === 'user'">
-          <div class="bubble user">
-            <div v-if="m.attachment_ids?.length" class="pics">
-              <AttachmentImg v-for="a in m.attachment_ids" :id="a" :key="a" :size="96" @loaded="scrollToBottom()" />
+      <template v-for="(m, i) in messages" :key="m.id">
+        <div v-if="newDay(i)" class="day-sep">{{ dayLabel(m.created_at, today) }}</div>
+        <div class="msg" :class="m.role === 'user' ? 'mine' : 'theirs'">
+          <template v-if="m.role === 'user'">
+            <div class="line">
+              <time class="msg-time" :datetime="m.created_at">{{ timeLabel(m.created_at) }}</time>
+              <div class="bubble user">
+                <div v-if="m.attachment_ids?.length" class="pics">
+                  <AttachmentImg v-for="a in m.attachment_ids" :id="a" :key="a" :size="96" @loaded="scrollToBottom()" />
+                </div>
+                <span class="plain">{{ m.content }}</span>
+              </div>
             </div>
-            <span class="plain">{{ m.content }}</span>
-          </div>
-        </template>
-        <template v-else>
-          <div class="bubble ai"><RichText :text="m.content" /></div>
-          <div v-if="m.event_ids?.length" class="cards">
-            <DraftCard v-for="id in m.event_ids" :key="id" :event-id="id" />
-          </div>
-        </template>
-      </div>
+          </template>
+          <template v-else>
+            <div class="line">
+              <div class="bubble ai"><RichText :text="m.content" /></div>
+              <time class="msg-time" :datetime="m.created_at">{{ timeLabel(m.created_at) }}</time>
+            </div>
+            <div v-if="m.event_ids?.length" class="cards">
+              <DraftCard v-for="id in m.event_ids" :key="id" :event-id="id" />
+            </div>
+          </template>
+        </div>
+      </template>
 
       <div v-if="streamingText" class="msg theirs">
         <div class="bubble ai"><RichText :text="streamingText" /></div>
@@ -479,6 +501,25 @@ onBeforeUnmount(() => {
 }
 .msg.theirs {
   align-self: flex-start;
+}
+.line {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.msg-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.day-sep {
+  align-self: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
 }
 .bubble {
   padding: 10px 14px;

@@ -268,4 +268,30 @@ describe('ChatView', () => {
     expect(src).toContain('.remove::before')
     expect(src).toContain('inset: calc((24px - var(--tap)) / 2)')
   })
+
+  it('跨日插入日期分隔線，每則訊息顯示台北時間', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-25T04:00:00Z')) // 台北 11/25 12:00
+    try {
+      apiMock.mockImplementation(async (_method: string, path: string) => {
+        if (path.startsWith('/v1/conversations/c1/messages'))
+          return {
+            items: [
+              { ...m('m3', 'assistant', '好的'), created_at: '2026-11-25T01:01:00Z' },
+              { ...m('m2', 'user', '晚餐 200'), created_at: '2026-11-25T01:00:00Z' },
+              { ...m('m1', 'user', '午餐 120'), created_at: '2026-11-23T04:30:00Z' },
+            ],
+            next: '',
+          }
+        if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話', archived: false }
+        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+        return {}
+      })
+      const w = await mountView()
+      expect(w.findAll('.day-sep').map((x) => x.text())).toEqual(['11/23（一）', '今天'])
+      expect(w.findAll('.msg-time').map((x) => x.text())).toEqual(['12:30', '09:00', '09:01'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
