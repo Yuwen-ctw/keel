@@ -31,13 +31,19 @@ docker compose exec -T db psql -U postgres -c "CREATE DATABASE keel OWNER keel_o
 
 ### 2. 啟動 API
 
+第一次先建立本機設定檔（`.env` 不進 git）：
+
 ```bash
-cd backend
-APP_ENV=dev \
-DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
-MIGRATE_DATABASE_URL=postgres://keel_owner:keel_owner@localhost:5433/keel \
-go run ./cmd/api
+cp .env.example .env
 ```
+
+之後每次啟動：
+
+```bash
+./scripts/dev-api.sh
+```
+
+腳本會啟動資料庫容器（已啟動則略過）、載入根目錄的 `.env`，再以 `go run ./cmd/api` 啟動 API。環境變數都在 `.env` 調整：
 
 - 啟動時以 `MIGRATE_DATABASE_URL`（`keel_owner`）執行 migration；未設定時會記錄一行訊息並略過 migration。
 - `APP_ENV` 必須是 `dev`（目前只有開發用的身分驗證）。
@@ -125,16 +131,18 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -
    gcloud services enable aiplatform.googleapis.com --project your_project_id
    ```
 
-4. 啟動 API 時設定環境變數（`your_project_id` 請換成你的專案 ID）：
+4. 在 `.env` 填入專案 ID，再啟動 API：
 
    ```bash
-   cd backend
-   APP_ENV=dev \
-   DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
-   MIGRATE_DATABASE_URL=postgres://keel_owner:keel_owner@localhost:5433/keel \
-   GOOGLE_CLOUD_PROJECT=your_project_id \
-   go run ./cmd/api
+   # .env
+   GOOGLE_CLOUD_PROJECT=your_project_id
    ```
+
+   ```bash
+   ./scripts/dev-api.sh
+   ```
+
+   啟動訊息中沒有「AI 對話端點停用」即表示模型已接上。
 
    | 環境變數 | 說明 | 預設 |
    |---|---|---|
@@ -237,6 +245,14 @@ curl localhost:8081/chat/x                                        # 前端路由
 ```
 
 基底映像目前只標註版本；正式部署時請改用 digest 固定版本。
+
+### 推送到 Artifact Registry
+
+```bash
+./scripts/push-image.sh
+```
+
+以目前 git commit 為標籤建置 `linux/amd64` 映像，推送到 `asia-east1-docker.pkg.dev/<專案>/keel/keel`，完成後印出 digest 與部署指令。專案、區域、存放區與映像名稱讀自 `.env` 的 `GOOGLE_CLOUD_PROJECT`、`GCP_REGION`、`ARTIFACT_REPOSITORY`、`IMAGE_NAME`（見 `.env.example`）；`gcloud` 預設專案與 `.env` 不同時會提醒，但仍以 `.env` 為準。`backend`、`frontend` 或 `Dockerfile` 有未 commit 的變更時會拒絕執行（標籤會對不上程式碼），確定要推送可加 `ALLOW_DIRTY=1`，標籤會帶 `-dirty`。存放區需先建立，GCP 專案建置步驟見 `docs/gcp/`。
 
 ## API 慣例
 
