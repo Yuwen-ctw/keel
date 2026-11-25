@@ -302,7 +302,7 @@ docker run --rm -p 8081:8080 \
   -e KEEL_ALLOWED_EMAILS=me@example.com keel:local
 ```
 
-容器內以 `host.docker.internal` 連到本機的資料庫與 Auth 模擬器；`TOKEN` 的取得方式見「啟動 API」。
+容器內以 `host.docker.internal` 連到本機的資料庫與 Auth 模擬器；`TOKEN` 的取得方式見「啟動 API」。這裡的 `FIREBASE_AUTH_EMULATOR_HOST=host.docker.internal:9099` 只供下面的 curl 驗證使用：後端會把它當成模擬器位址回給前端，但瀏覽器連不到 `host.docker.internal`，所以無法在瀏覽器登入；要在瀏覽器測試請用 `./scripts/dev-api.sh`。
 
 驗證：
 
