@@ -115,7 +115,7 @@ func runCleanup(ctx context.Context, pool *pgxpool.Pool, store blob.Store) bool 
 }
 
 func runRecurring(ctx context.Context, pool *pgxpool.Pool, today string) (recurring.GenerateResult, error) {
-	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}, networth.RevisionModule{Valuer: &reports.Service{Pool: pool}}}}
 	svc := &recurring.Service{Pool: pool, Events: ev}
 	res, err := svc.GenerateDue(ctx, today)
 	// 日誌只記錄筆數、範本 ID 與錯誤代碼，不記錄範本或草稿內容。

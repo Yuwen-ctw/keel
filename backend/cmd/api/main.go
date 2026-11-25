@@ -19,7 +19,6 @@ import (
 	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/core/events"
-	"keel/internal/finance"
 	"keel/internal/platform/db"
 	"keel/internal/server"
 )
@@ -74,7 +73,7 @@ func main() {
 	} else if err != nil {
 		log.Fatalf("建立模型失敗: %v", err)
 	}
-	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	ev := &events.Service{Pool: pool, Modules: server.EventModules(pool)}
 	ag := &agent.Service{
 		Pool:        pool,
 		Model:       llm,

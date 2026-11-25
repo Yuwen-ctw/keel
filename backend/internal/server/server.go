@@ -214,7 +214,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&investments.Handler{Svc: &investments.Service{Pool: pool}}).Register(r.Authed)
 	(&budgetrules.Handler{Svc: &budgetrules.Service{Pool: pool}}).Register(r.Authed)
 	(&prices.Handler{Svc: &prices.Service{Pool: pool}}).Register(r.Authed)
-	evSvc := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	evSvc := &events.Service{Pool: pool, Modules: EventModules(pool)}
 	(&events.Handler{Svc: evSvc}).Register(r.Authed)
 	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
@@ -237,3 +237,8 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 
 // Flush 讓 SSE 串流經過本包裝層後仍能送出（內層的日誌包裝以 http.Flusher 斷言找 Flush）。
 func (g *authFailGuard) Flush() { _ = http.NewResponseController(g.ResponseWriter).Flush() }
+
+// EventModules 是掛進事件生命週期的業務模組：財務明細與分析層的快照修正。
+func EventModules(pool *pgxpool.Pool) []events.Module {
+	return []events.Module{finance.Module{}, networth.RevisionModule{Valuer: &reports.Service{Pool: pool}}}
+}
