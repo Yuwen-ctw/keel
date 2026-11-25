@@ -8,6 +8,9 @@ CREATE FUNCTION chat.attachments_referenced_guard() RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    -- 與送出訊息（chat.AppendMessage 取同 key 的共享鎖）互斥：送出中的訊息提交後才檢查引用，
+    -- 檢查用的查詢在鎖取得後才建立快照，因此看得到剛提交的訊息。
+    PERFORM pg_advisory_xact_lock(hashtextextended(OLD.id::text, 0));
     IF EXISTS (SELECT 1 FROM chat.messages m WHERE OLD.id = ANY (m.attachment_ids)) THEN
         RAISE EXCEPTION 'attachment is referenced by a message' USING ERRCODE = '23503';
     END IF;

@@ -57,6 +57,9 @@ func AppendMessage(ctx context.Context, tx pgx.Tx, uid, convID uuid.UUID, role, 
 	if err != nil {
 		return m, err
 	}
+	if err := lockAttachments(ctx, tx, attachmentIDs); err != nil {
+		return m, err
+	}
 	m, err = scanMsg(tx.QueryRow(ctx,
 		`INSERT INTO chat.messages (user_id, conversation_id, seq, role, content, attachment_ids, event_ids)
 		 VALUES ($1, $2, (SELECT coalesce(max(seq), 0) + 1 FROM chat.messages WHERE conversation_id = $2), $3, $4, $5, $6)
@@ -119,4 +122,32 @@ func RecentMessages(ctx context.Context, tx pgx.Tx, convID uuid.UUID, n int) ([]
 	return queryMsgs(ctx, tx,
 		`SELECT `+msgCols+` FROM (SELECT `+msgCols+` FROM chat.messages WHERE conversation_id = $1 ORDER BY seq DESC LIMIT $2) r ORDER BY seq`,
 		convID, n)
+}
+
+// lockAttachments 對訊息要引用的每個附件取交易層級的共享 advisory lock（trigger
+// chat.attachments_referenced_guard 刪除前取同 key 的排他鎖），再確認附件都存在：
+// 刪除進行中時等它結束，之後看到已刪除而回 not_found；送出先取得鎖時，刪除等到訊息提交，trigger 看到引用而拒絕。
+// 不用 SELECT … FOR KEY SHARE：列鎖需要 UPDATE 權限，而 keel_app 刻意沒有附件表的 UPDATE。
+func lockAttachments(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	want := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		want[id] = true
+	}
+	// 依 key 排序取鎖，避免多則訊息以不同順序引用同一組附件時死結。
+	if _, err := tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock_shared(k) FROM (SELECT DISTINCT hashtextextended(x::text, 0) AS k FROM unnest($1::uuid[]) x) s ORDER BY k`,
+		ids); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM chat.attachments WHERE id = ANY($1)`, ids).Scan(&n); err != nil {
+		return err
+	}
+	if n < len(want) {
+		return apperr.NotFound("找不到附件")
+	}
+	return nil
 }

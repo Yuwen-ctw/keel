@@ -93,4 +93,3 @@ func TestAttachments_OtherUserNotFound(t *testing.T) {
 	_, err = s.Load(ctx, b, []uuid.UUID{att.ID})
 	wantApp(t, err, "not_found", "")
 }
-
