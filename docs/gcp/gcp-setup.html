@@ -518,12 +518,12 @@ gcloud run jobs update keel-job-daily --image=<span data-v="IMAGE_REF"></span> -
 <section id="cleanup">
 <h2>清理與成本</h2>
 <ul>
-<li>主要固定成本是 Cloud SQL（即使沒流量也照時計費）；Cloud Run、Scheduler、Secret Manager 在個人用量下多半落在免費額度內。</li>
+<li>主要固定成本是 Cloud SQL（即使沒流量也照時計費；執行中的公開 IP 不另外收費）；Cloud Run、Scheduler、Secret Manager 在個人用量下多半落在免費額度內。</li>
 <li>AI 對話按 token 計費（<code>gemini-3.8-flash</code>，Global：2026 年底前每百萬 token 輸入 $0.75、快取輸入 $0.075、輸出含思考 $3.75；2027-01-01 起 $1.50、$0.15、$7.50）。一般記一筆支出約呼叫模型 2 次、約 US$0.0075（2026 年優惠價）。App 內每則 AI 回覆可看到呼叫次數、token 與估算金額，明細存在資料庫的 <code>chat.llm_usage</code>。</li>
 <li class="only-cli">和帳單對帳時，先看 Vertex AI 端的 token 數：Cloud Monitoring 指標 <code>aiplatform.googleapis.com/publisher/online_serving/token_count</code>（<code>type</code> 分 input、output）。實際金額看 <strong>帳單（Billing）→ 報表（Reports）</strong>，依 SKU 篩選 Gemini，帳單資料可能晚約一天。</li>
 <li class="only-console">和帳單對帳時，先看 Vertex AI 端的 token 數：<strong>Monitoring → Metrics Explorer</strong>，指標選 <code>Vertex AI → publisher/online_serving/token_count</code>，依 <code>type</code>（input、output）分組。實際金額看 <strong>帳單（Billing）→ 報表（Reports）</strong>，依 SKU 篩選 Gemini，帳單資料可能晚約一天。</li>
-<li class="only-cli">暫時不用可停止執行個體：<code>gcloud sql instances patch keel-db --activation-policy=NEVER</code>（恢復用 <code>ALWAYS</code>），儲存空間仍計費。</li>
-<li class="only-console">暫時不用可在 <strong>keel-db 總覽按「停止」</strong>，儲存空間仍計費。</li>
+<li class="only-cli">長期不用才停止執行個體：<code>gcloud sql instances patch keel-db --activation-policy=NEVER</code>（恢復用 <code>ALWAYS</code>）。停止後儲存空間照常計費，公開 IP 也改按閒置計費（約 US$0.01／小時），和 <code>db-f1-micro</code> 執行時的運算費（約 US$0.0105／小時）差不多，所以<strong>不適合夜間關機省錢</strong>，而且停止期間 App 無法使用。</li>
+<li class="only-console">長期不用才在 <strong>keel-db 總覽按「停止」</strong>。停止後儲存空間照常計費，公開 IP 也改按閒置計費（約 US$0.01／小時），和 <code>db-f1-micro</code> 執行時的運算費（約 US$0.0105／小時）差不多，所以<strong>不適合夜間關機省錢</strong>，而且停止期間 App 無法使用。</li>
 <li class="only-cli">整個刪除專案：<code>gcloud projects delete <span data-v="PROJECT_ID"></span></code>（30 天內可復原）。Cloud SQL 有刪除保護，需先 <code>--no-deletion-protection</code>。</li>
 <li class="only-console">整個刪除專案：<strong>IAM 與管理 → 設定 → 關閉（Shut down）</strong>，30 天內可復原。Cloud SQL 有防止刪除，需先在執行個體編輯頁取消。</li>
 </ul>
