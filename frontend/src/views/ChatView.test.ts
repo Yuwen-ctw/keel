@@ -294,4 +294,64 @@ describe('ChatView', () => {
       vi.useRealTimers()
     }
   })
+
+  describe('用量浮出框', () => {
+    const usage = { calls: 3, tokens: 12340, cost_usd: 0.0041 }
+    function withMessages(items: unknown[]) {
+      apiMock.mockImplementation(async (_method: string, path: string) => {
+        if (path.startsWith('/v1/conversations/c1/messages')) return { items: [...items].reverse(), next: '' }
+        if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話', archived: false }
+        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+        return {}
+      })
+    }
+
+    it('平常不顯示；點擊 AI 回覆後顯示呼叫次數、token 與金額，點其他地方關閉', async () => {
+      withMessages([m('m1', 'user', '午餐 120'), { ...m('m2', 'assistant', '好的'), usage }])
+      const w = await mountView()
+      expect(w.find('.usage-pop').exists()).toBe(false)
+      await w.find('.bubble.ai').trigger('click')
+      const pop = w.find('.usage-pop')
+      expect(pop.text()).toContain('3 次呼叫')
+      expect(pop.text()).toContain('12,340 tokens')
+      expect(pop.text()).toContain('約 US$0.0041')
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      await flushPromises()
+      expect(w.find('.usage-pop').exists()).toBe(false)
+    })
+
+    it('再點同一則回覆關閉；同時只開一個', async () => {
+      withMessages([{ ...m('a1', 'assistant', '一'), usage }, { ...m('a2', 'assistant', '二'), usage: { ...usage, calls: 1 } }])
+      const w = await mountView()
+      const bubbles = w.findAll('.bubble.ai')
+      await bubbles[0].trigger('click')
+      await bubbles[1].trigger('click')
+      expect(w.findAll('.usage-pop')).toHaveLength(1)
+      expect(w.find('.usage-pop').text()).toContain('1 次呼叫')
+      await bubbles[1].trigger('click')
+      expect(w.find('.usage-pop').exists()).toBe(false)
+    })
+
+    it('沒有價格時只顯示 token；沒有用量的回覆點了沒有反應', async () => {
+      withMessages([{ ...m('a1', 'assistant', '一'), usage: { ...usage, cost_usd: null } }, m('a2', 'assistant', '二')])
+      const w = await mountView()
+      const bubbles = w.findAll('.bubble.ai')
+      await bubbles[0].trigger('click')
+      expect(w.find('.usage-pop').text()).toContain('12,340 tokens')
+      expect(w.find('.usage-pop').text()).not.toContain('US$')
+      await bubbles[1].trigger('click')
+      expect(w.find('.usage-pop').exists()).toBe(false)
+    })
+
+    it('串流完成的新回覆也能看到用量', async () => {
+      sendMock.mockImplementation(async (_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+        on({ type: 'user', message: m('u1', 'user', '午餐 120') })
+        on({ type: 'done', message: { ...m('a1', 'assistant', '好的'), usage }, event_ids: [] })
+      })
+      const w = await mountView()
+      await send(w, '午餐 120')
+      await w.find('.bubble.ai').trigger('click')
+      expect(w.find('.usage-pop').text()).toContain('3 次呼叫')
+    })
+  })
 })
