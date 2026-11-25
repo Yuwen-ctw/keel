@@ -83,8 +83,8 @@ main>p:first-child{margin-top:0}
 <table>
 <tr><th>元件</th><th>GCP 服務</th><th>身分</th><th>權限</th></tr>
 <tr><td>API＋前端</td><td>Cloud Run 服務 <code>keel-api</code></td><td><code>keel-api</code> SA</td><td>Vertex AI User、Cloud SQL Client、兩個資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
-<tr><td>排程工作</td><td>Cloud Run 工作 <code>keel-job-daily</code>、<code>keel-job-market-tw</code></td><td><code>keel-job</code> SA</td><td>Cloud SQL Client、執行期資料庫密鑰的 Accessor</td></tr>
-<tr><td>觸發排程</td><td>Cloud Scheduler</td><td><code>keel-scheduler</code> SA</td><td>兩個工作的 Run Invoker</td></tr>
+<tr><td>排程工作</td><td>Cloud Run 工作 <code>keel-job-daily</code></td><td><code>keel-job</code> SA</td><td>Cloud SQL Client、執行期資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
+<tr><td>觸發排程</td><td>Cloud Scheduler</td><td><code>keel-scheduler</code> SA</td><td>排程工作的 Run Invoker</td></tr>
 <tr><td>資料庫</td><td>Cloud SQL PostgreSQL 18（Enterprise）</td><td colspan="2"><code>keel_owner</code> 執行 migration；<code>keel_app</code> 執行期連線（NOBYPASSRLS）</td></tr>
 <tr><td>AI</td><td>Vertex AI，<code>gemini-3.5-flash</code>，位置 <code>global</code></td><td colspan="2">ADC，無 API key</td></tr>
 </table>
@@ -162,7 +162,7 @@ for ROLE in roles/aiplatform.user roles/cloudsql.client; do
     --member="serviceAccount:$API_SA" --role=$ROLE --condition=None
 done
 
-# keel-job：只連 Cloud SQL
+# keel-job：連 Cloud SQL（附件值區的權限在第 8 步設定）
 gcloud projects add-iam-policy-binding $PROJECT_ID \
   --member="serviceAccount:$JOB_SA" --role=roles/cloudsql.client --condition=None
 
@@ -261,7 +261,17 @@ gcloud secrets add-iam-policy-binding keel-database-url \
   --public-access-prevention
 
 gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
-  --member="serviceAccount:$API_SA" --role=roles/storage.objectUser</code></pre>
+  --member="serviceAccount:$API_SA" --role=roles/storage.objectUser
+
+# 每日排程要列出與刪除孤兒附件
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
+  --member="serviceAccount:$JOB_SA" --role=roles/storage.objectUser</code></pre>
+<p><strong>一個值區只給一個環境（資料庫）使用。</strong>每日排程會刪除「資料庫裡沒有對應資料列」的檔案；若兩個資料庫共用值區，會把對方的附件當成孤兒刪掉。因此：</p>
+<ul>
+<li>值區根目錄有一個歸屬標記檔 <code>keel-storage-owner</code>，第一次執行清理時寫入資料庫的識別碼。之後若與目前資料庫不符，排程會跳過「無資料列檔案」的清理並回報失敗，不會誤刪。</li>
+<li>本機開發預設把附件存在硬碟（<code>backend/var/blobs</code>）。要在本機測 GCS，另建開發用值區，不要指向正式值區。</li>
+<li>從正式資料庫複製或還原出的資料庫，必須改用別的值區。</li>
+</ul>
 </section>
 
 <section id="s9">
@@ -294,40 +304,41 @@ gcloud run services logs read keel-api --region=$REGION --limit=50</code></pre>
 
 <section id="s10">
 <h2><span class="n">10</span>排程工作（Cloud Run 工作＋Cloud Scheduler）</h2>
-<p>映像的預設進入點是 API，工作要改用 <code>/app/job</code>。</p>
-<pre><code>for T in daily market-tw; do
-  gcloud run jobs create keel-job-$T \
-    --image=$IMAGE:$TAG \
-    --region=$REGION \
-    --service-account=$JOB_SA \
-    --command=/app/job --args=-task=$T \
-    --set-cloudsql-instances=$CONN \
-    --set-secrets=DATABASE_URL=keel-database-url:1 \
-    --max-retries=1 --task-timeout=15m
-done
+<p>只有一個工作 <code>keel-job-daily</code>，每天 07:30 與 15:30 各跑一次，依序執行：週期性草稿 → 美股與匯率 → 台股 → 月底淨值快照 → 附件清理。每個步驟都可以重複執行；某步驟失敗不會中斷後面的步驟，但整個工作會回報失敗，下一次執行就是自動重試。映像的預設進入點是 API，工作要改用 <code>/app/job</code>。</p>
+<pre><code>gcloud run jobs create keel-job-daily \
+  --image=$IMAGE:$TAG \
+  --region=$REGION \
+  --service-account=$JOB_SA \
+  --command=/app/job --args=-task=daily \
+  --set-cloudsql-instances=$CONN \
+  --set-env-vars=BLOB_BUCKET=$BUCKET \
+  --set-secrets=DATABASE_URL=keel-database-url:1 \
+  --max-retries=1 --task-timeout=15m
 
 # 先手動跑一次確認
 gcloud run jobs execute keel-job-daily --region=$REGION --wait</code></pre>
-<p>讓 <code>keel-scheduler</code> 可以觸發兩個工作，再建立排程：</p>
-<pre><code>for T in daily market-tw; do
-  gcloud run jobs add-iam-policy-binding keel-job-$T --region=$REGION \
-    --member="serviceAccount:$SCHED_SA" --role=roles/run.invoker
-done
+<p><code>BLOB_BUCKET</code> 必須與 API 相同：漏設時排程會把附件當成存在容器的本機目錄，清理不到值區裡的檔案（補上設定後的下一次執行會清掉）。</p>
+<p>讓 <code>keel-scheduler</code> 可以觸發工作，再建立排程：</p>
+<pre><code>gcloud run jobs add-iam-policy-binding keel-job-daily --region=$REGION \
+  --member="serviceAccount:$SCHED_SA" --role=roles/run.invoker
 
 gcloud scheduler jobs create http keel-daily \
   --location=$REGION \
-  --schedule="0 7 * * *" --time-zone="Asia/Taipei" \
+  --schedule="30 7,15 * * *" --time-zone="Asia/Taipei" \
   --http-method=POST \
   --uri="https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/jobs/keel-job-daily:run" \
-  --oauth-service-account-email=$SCHED_SA
-
-gcloud scheduler jobs create http keel-market-tw \
-  --location=$REGION \
-  --schedule="30 15 * * 1-5" --time-zone="Asia/Taipei" \
-  --http-method=POST \
-  --uri="https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/jobs/keel-job-market-tw:run" \
   --oauth-service-account-email=$SCHED_SA</code></pre>
 <p>呼叫 <code>*.googleapis.com</code> 要用 OAuth token（<code>--oauth-service-account-email</code>），不是 OIDC。可用 <code>gcloud scheduler jobs run keel-daily --location=$REGION</code> 立即觸發測試。</p>
+<h3>從舊版（兩組排程）升級</h3>
+<p>舊版另有台股工作 <code>keel-job-market-tw</code> 與排程 <code>keel-market-tw</code>，現已併入 <code>keel-daily</code>。部署新映像後：</p>
+<pre><code>gcloud scheduler jobs delete keel-market-tw --location=$REGION
+gcloud run jobs delete keel-job-market-tw --region=$REGION
+gcloud scheduler jobs update http keel-daily --location=$REGION \
+  --schedule="30 7,15 * * *" --time-zone="Asia/Taipei"
+gcloud run jobs update keel-job-daily --region=$REGION --update-env-vars=BLOB_BUCKET=$BUCKET
+gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
+  --member="serviceAccount:$JOB_SA" --role=roles/storage.objectUser</code></pre>
+<p>手動補跑單一步驟：<code>--args=-task=recurring</code>、<code>market-tw</code>、<code>snapshot</code> 或 <code>cleanup</code>（以 <code>gcloud run jobs execute keel-job-daily --args=…</code> 覆寫）。</p>
 </section>
 
 <section id="s11">
@@ -337,9 +348,7 @@ gcloud scheduler jobs create http keel-market-tw \
 TAG=$(git rev-parse --short HEAD)
 
 gcloud run deploy keel-api --image=$IMAGE:$TAG --region=$REGION
-for T in daily market-tw; do
-  gcloud run jobs update keel-job-$T --image=$IMAGE:$TAG --region=$REGION
-done</code></pre>
+gcloud run jobs update keel-job-daily --image=$IMAGE:$TAG --region=$REGION</code></pre>
 <p>只帶 <code>--image</code> 時，其他設定沿用上一版。輪替資料庫密碼：在 Cloud SQL 改密碼 → <code>gcloud secrets versions add</code> 新增版本 → 把部署指令中的 <code>:1</code> 改成新版本號重新部署 → 停用舊版本。</p>
 </section>
 
