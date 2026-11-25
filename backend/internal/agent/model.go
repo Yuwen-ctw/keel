@@ -31,15 +31,22 @@ func NewModelFromEnv(ctx context.Context) (model.LLM, error) {
 	}
 	location := envOr("GOOGLE_CLOUD_LOCATION", defaultLocation)
 	name := envOr("KEEL_GEMINI_MODEL", defaultModel)
-	m, err := gemini.NewModel(ctx, name, &genai.ClientConfig{
+	cfg := genai.ClientConfig{
 		Backend:  genai.BackendVertexAI,
 		Project:  project,
 		Location: location,
-	})
+	}
+	cc := cfg // gemini.NewModel 會修改自己的設定，快取用的 client 另外複製一份
+	m, err := gemini.NewModel(ctx, name, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("agent: 建立模型: %w", err)
 	}
-	return m, nil
+	client, err := genai.NewClient(ctx, &cc)
+	if err != nil {
+		return nil, fmt.Errorf("agent: 建立快取用的 client: %w", err)
+	}
+	// 系統提示與工具定義走顯式快取（global 端點的隱式快取不會命中）。
+	return &CachingLLM{Inner: m, Caches: client.Caches, Model: name}, nil
 }
 
 func envOr(key, def string) string {
