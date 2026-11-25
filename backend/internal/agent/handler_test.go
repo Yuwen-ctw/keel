@@ -15,6 +15,7 @@ import (
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
 	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/chat"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/testdb"
@@ -27,7 +28,7 @@ type sseEvent struct {
 }
 
 func (f *fixture) handler() http.Handler {
-	r := server.NewRouter(f.pool, auth.DevVerifier{})
+	r := server.NewRouter(f.pool, authtest.Verifier{})
 	(&chat.Handler{Svc: f.svc.Chat}).Register(r.Authed)
 	(&agent.Handler{Svc: f.svc}).Register(r.Authed)
 	r.Authed("GET /v1/ping", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -76,7 +77,7 @@ func parseSSE(t *testing.T, body string) []sseEvent {
 	return out
 }
 
-// devFixture 建立 fixture 與 handler；請求用 dev:alice 登入，對話由 createConv 在 handler 上建立。
+// devFixture 建立 fixture 與 handler；請求用 test:alice 登入，對話由 createConv 在 handler 上建立。
 func devFixture(t *testing.T, steps ...agenttest.Step) (*fixture, http.Handler) {
 	f := setup(t, steps...)
 	return f, f.handler()
@@ -85,7 +86,7 @@ func devFixture(t *testing.T, steps ...agenttest.Step) (*fixture, http.Handler) 
 func TestSSE_StreamsUserDeltaDone(t *testing.T) {
 	_, h := devFixture(t, agenttest.Step{Text: "已建立草稿，請確認"})
 	conv := createConv(t, h)
-	rec := post(h, conv, "dev:alice", `{"text":"午餐"}`)
+	rec := post(h, conv, "test:alice", `{"text":"午餐"}`)
 	testdb.Require(t, rec.Code == 200, "status %d %s", rec.Code, rec.Body)
 	testdb.Require(t, rec.Header().Get("Content-Type") == "text/event-stream", "content-type %q", rec.Header().Get("Content-Type"))
 	testdb.Require(t, rec.Header().Get("Cache-Control") == "no-cache" && rec.Header().Get("X-Accel-Buffering") == "no", "headers %v", rec.Header())
@@ -111,7 +112,7 @@ func TestSSE_StreamsUserDeltaDone(t *testing.T) {
 func TestSSE_ModelErrorEmitsErrorEvent(t *testing.T) {
 	f, h := devFixture(t, agenttest.Step{Err: errors.New("secret upstream boom")})
 	conv := createConv(t, h)
-	rec := post(h, conv, "dev:alice", `{"text":"午餐"}`)
+	rec := post(h, conv, "test:alice", `{"text":"午餐"}`)
 	testdb.Require(t, rec.Code == 200, "status %d", rec.Code)
 	evs := parseSSE(t, rec.Body.String())
 	testdb.Require(t, len(evs) == 2 && evs[0].Name == "user" && evs[1].Name == "error", "events %v", evs)
@@ -125,12 +126,12 @@ func TestSSE_ModelErrorEmitsErrorEvent(t *testing.T) {
 
 func TestSSE_ValidationErrorIsPlainJSON(t *testing.T) {
 	_, h := devFixture(t, agenttest.Step{Text: "x"})
-	rec := post(h, uuid.New(), "dev:alice", `{"text":"hi"}`)
+	rec := post(h, uuid.New(), "test:alice", `{"text":"hi"}`)
 	testdb.Require(t, rec.Code == 404, "status %d %s", rec.Code, rec.Body)
 	testdb.Require(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"), "content-type %q", rec.Header().Get("Content-Type"))
 	testdb.Require(t, strings.Contains(rec.Body.String(), `"not_found"`), "body %s", rec.Body)
 	conv := createConv(t, h)
-	rec = post(h, conv, "dev:alice", `{"text":"  "}`)
+	rec = post(h, conv, "test:alice", `{"text":"  "}`)
 	testdb.Require(t, rec.Code == 400 && strings.Contains(rec.Body.String(), `"invalid"`), "empty text %d %s", rec.Code, rec.Body)
 }
 
@@ -139,7 +140,7 @@ func TestSSE_ModelNotConfigured(t *testing.T) {
 	f.svc.Model = nil
 	h := f.handler()
 	conv := createConv(t, h)
-	rec := post(h, conv, "dev:alice", `{"text":"hi"}`)
+	rec := post(h, conv, "test:alice", `{"text":"hi"}`)
 	testdb.Require(t, rec.Code == 500 && strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"), "status %d %s", rec.Code, rec.Body)
 	testdb.Require(t, strings.Contains(rec.Body.String(), `"internal"`) && strings.Contains(rec.Body.String(), "AI 服務未設定"), "body %s", rec.Body)
 }
@@ -153,7 +154,7 @@ func TestSSE_RequiresAuth(t *testing.T) {
 func createConv(t *testing.T, h http.Handler) string {
 	t.Helper()
 	req := httptest.NewRequest("POST", "/v1/conversations", nil)
-	req.Header.Set("Authorization", "Bearer dev:alice")
+	req.Header.Set("Authorization", "Bearer test:alice")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	var c struct{ ID string }
@@ -164,7 +165,7 @@ func createConv(t *testing.T, h http.Handler) string {
 func userID(t *testing.T, f *fixture, h http.Handler) uuid.UUID {
 	t.Helper()
 	req := httptest.NewRequest("GET", "/v1/ping", nil)
-	req.Header.Set("Authorization", "Bearer dev:alice")
+	req.Header.Set("Authorization", "Bearer test:alice")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	var p struct {
@@ -183,7 +184,7 @@ func TestSSE_ErrorEventCarriesEventIDs(t *testing.T) {
 	food, err := (&categories.Service{Pool: f.pool}).Create(f.ctx, uid, categories.CreateInput{Kind: categories.KindExpense, Name: "伙食"})
 	testdb.Require(t, err == nil, "category: %v", err)
 	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food.ID, "2026-11-19")), {Err: errors.New("model down")}}
-	rec := post(h, conv, "dev:alice", `{"text":"記午餐"}`)
+	rec := post(h, conv, "test:alice", `{"text":"記午餐"}`)
 	evs := parseSSE(t, rec.Body.String())
 	last := evs[len(evs)-1]
 	testdb.Require(t, last.Name == "error", "last %v", last)
@@ -197,7 +198,7 @@ func TestSSE_ErrorEventCarriesEventIDs(t *testing.T) {
 func TestSSE_ModelRejectsRequest(t *testing.T) {
 	_, h := devFixture(t, agenttest.Step{Err: genai.APIError{Code: 400, Message: "secret detail"}})
 	conv := createConv(t, h)
-	rec := post(h, conv, "dev:alice", `{"text":"午餐"}`)
+	rec := post(h, conv, "test:alice", `{"text":"午餐"}`)
 	evs := parseSSE(t, rec.Body.String())
 	last := evs[len(evs)-1]
 	testdb.Require(t, last.Name == "error", "last %v", last)

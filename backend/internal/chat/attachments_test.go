@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/platform/testdb"
@@ -60,7 +60,7 @@ func TestUpload_RejectsNonImageAndTooLarge(t *testing.T) {
 
 func TestUpload_SniffsContentType(t *testing.T) {
 	pool := testdb.New(t)
-	h := server.New(pool, auth.DevVerifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()}))
+	h := server.New(pool, authtest.Verifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()}))
 	post := func(declared string, data []byte) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
@@ -72,7 +72,7 @@ func TestUpload_SniffsContentType(t *testing.T) {
 		mw.Close()
 		req := httptest.NewRequest("POST", "/v1/attachments", &buf)
 		req.Header.Set("Content-Type", mw.FormDataContentType())
-		req.Header.Set("Authorization", "Bearer dev:alice")
+		req.Header.Set("Authorization", "Bearer test:alice")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec

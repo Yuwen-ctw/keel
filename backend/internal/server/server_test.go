@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
@@ -34,7 +34,7 @@ func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 }
 
 func TestServer(t *testing.T) {
-	h := server.New(testdb.New(t), auth.DevVerifier{})
+	h := server.New(testdb.New(t), authtest.Verifier{})
 
 	if rec := do(h, "GET", "/healthz", ""); rec.Code != 200 {
 		t.Errorf("healthz = %d", rec.Code)
@@ -44,7 +44,7 @@ func TestServer(t *testing.T) {
 		t.Errorf("ping no token = %d %s", rec.Code, rec.Body)
 	}
 	for _, c := range [][2]string{{"GET", "/nope"}, {"POST", "/healthz"}, {"GET", "/v1/nope"}} {
-		rec := do(h, c[0], c[1], "dev:alice")
+		rec := do(h, c[0], c[1], "test:alice")
 		if rec.Code != 404 || errCode(t, rec) != "not_found" {
 			t.Errorf("%v = %d %s", c, rec.Code, rec.Body)
 		}
@@ -55,8 +55,8 @@ func TestLogging_RecordsRoutePattern(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	defer log.SetOutput(log.Writer())
-	h := server.New(testdb.New(t), auth.DevVerifier{})
-	if rec := do(h, "GET", "/v1/ping", "dev:alice"); rec.Code != 200 {
+	h := server.New(testdb.New(t), authtest.Verifier{})
+	if rec := do(h, "GET", "/v1/ping", "test:alice"); rec.Code != 200 {
 		t.Fatalf("status %d", rec.Code)
 	}
 	if !strings.Contains(buf.String(), "GET GET /v1/ping 200") {

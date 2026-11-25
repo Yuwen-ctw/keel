@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/finance/accounts"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/testdb"
@@ -46,10 +46,10 @@ func TestCreate_ValidatesTypeAndCurrency(t *testing.T) {
 
 func TestUpdate_CannotChangeTypeOrCurrency(t *testing.T) {
 	pool := testdb.New(t)
-	h := server.New(pool, auth.DevVerifier{})
+	h := server.New(pool, authtest.Verifier{})
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer dev:alice")
+		req.Header.Set("Authorization", "Bearer test:alice")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
@@ -124,9 +124,9 @@ func TestCreate_BrokerageRequiresBasketMode(t *testing.T) {
 
 func TestUpdate_CannotChangeBasketMode(t *testing.T) {
 	pool := testdb.New(t)
-	h := server.New(pool, auth.DevVerifier{})
+	h := server.New(pool, authtest.Verifier{})
 	req := httptest.NewRequest("POST", "/v1/accounts", strings.NewReader(`{"name":"券商","type":"brokerage","currency":"TWD","basket_mode":"account"}`))
-	req.Header.Set("Authorization", "Bearer dev:alice")
+	req.Header.Set("Authorization", "Bearer test:alice")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	testdb.Require(t, rec.Code == http.StatusCreated, "create = %d %s", rec.Code, rec.Body)
@@ -134,7 +134,7 @@ func TestUpdate_CannotChangeBasketMode(t *testing.T) {
 	i := strings.Index(body, `"id":"`)
 	id := body[i+6 : i+6+36]
 	req = httptest.NewRequest("PATCH", "/v1/accounts/"+id, strings.NewReader(`{"basket_mode":"holdings"}`))
-	req.Header.Set("Authorization", "Bearer dev:alice")
+	req.Header.Set("Authorization", "Bearer test:alice")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "patch = %d %s", rec.Code, rec.Body)

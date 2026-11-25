@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/blob"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
@@ -47,18 +47,18 @@ func siteFixture(t *testing.T) (root, static string) {
 }
 
 func newSite(t *testing.T, static string) http.Handler {
-	return server.Site(server.New(testdb.New(t), auth.DevVerifier{}), static)
+	return server.Site(server.New(testdb.New(t), authtest.Verifier{}), static)
 }
 
 func TestSite_API(t *testing.T) {
 	_, static := siteFixture(t)
 	h := newSite(t, static)
 
-	if rec := do(h, "GET", "/api/v1/ping", "dev:alice"); rec.Code != 200 {
+	if rec := do(h, "GET", "/api/v1/ping", "test:alice"); rec.Code != 200 {
 		t.Errorf("ping = %d %s", rec.Code, rec.Body)
 	}
 	for _, p := range []string{"/api/nope", "/api", "/api/", "/api/../go.mod", "/api/v1/nope", "/api/v1//ping", "/api/x/../v1/ping", "/api/v1/./ping"} {
-		rec := do(h, "GET", p, "dev:alice")
+		rec := do(h, "GET", p, "test:alice")
 		if rec.Code != 404 || errCode(t, rec) != "not_found" {
 			t.Errorf("%s = %d %s", p, rec.Code, rec.Body)
 		}
@@ -66,7 +66,7 @@ func TestSite_API(t *testing.T) {
 	if rec := do(h, "GET", "/healthz", ""); rec.Code != 200 {
 		t.Errorf("healthz = %d", rec.Code)
 	}
-	rec := do(h, "GET", "/api/v1/ping", "dev:alice")
+	rec := do(h, "GET", "/api/v1/ping", "test:alice")
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Errorf("api cache-control = %q", got)
 	}
@@ -201,7 +201,7 @@ func TestSite_StreamingFlush(t *testing.T) {
 }
 
 func TestSite_AttachmentDownloadNoStore(t *testing.T) {
-	h := server.Site(server.New(testdb.New(t), auth.DevVerifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()})), "")
+	h := server.Site(server.New(testdb.New(t), authtest.Verifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()})), "")
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	hd := textproto.MIMEHeader{}
@@ -212,7 +212,7 @@ func TestSite_AttachmentDownloadNoStore(t *testing.T) {
 	mw.Close()
 	req := httptest.NewRequest("POST", "/api/v1/attachments", &buf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("Authorization", "Bearer dev:alice")
+	req.Header.Set("Authorization", "Bearer test:alice")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 201 {
@@ -222,7 +222,7 @@ func TestSite_AttachmentDownloadNoStore(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &a); err != nil || a.ID == "" {
 		t.Fatalf("upload body %q", rec.Body)
 	}
-	rec = do(h, "GET", "/api/v1/attachments/"+a.ID, "dev:alice")
+	rec = do(h, "GET", "/api/v1/attachments/"+a.ID, "test:alice")
 	if rec.Code != 200 {
 		t.Fatalf("download = %d %s", rec.Code, rec.Body)
 	}

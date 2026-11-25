@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/platform/apperr"
@@ -92,7 +92,7 @@ func TestAppendMessage_DeletedAttachment(t *testing.T) {
 
 func TestAttachmentHandler_Delete(t *testing.T) {
 	pool := testdb.New(t)
-	h := server.New(pool, auth.DevVerifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()}))
+	h := server.New(pool, authtest.Verifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()}))
 	do := func(method, path, user string, body *bytes.Buffer, ct string) *httptest.ResponseRecorder {
 		if body == nil {
 			body = &bytes.Buffer{}
@@ -101,7 +101,7 @@ func TestAttachmentHandler_Delete(t *testing.T) {
 		if ct != "" {
 			req.Header.Set("Content-Type", ct)
 		}
-		req.Header.Set("Authorization", "Bearer dev:"+user)
+		req.Header.Set("Authorization", "Bearer test:"+user)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec

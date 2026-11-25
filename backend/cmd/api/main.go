@@ -27,8 +27,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if os.Getenv("APP_ENV") != "dev" {
-		log.Fatal("APP_ENV 不是 dev：尚未提供正式的身分驗證，拒絕使用 DevVerifier")
+	// Task 2 會換成 Firebase 驗證器。
+	var verifier auth.Verifier
+	if verifier == nil {
+		log.Fatal("身分驗證未設定")
 	}
 	staticDir := os.Getenv("KEEL_STATIC_DIR")
 	if staticDir != "" {
@@ -90,7 +92,7 @@ func main() {
 	defer cancelRoot()
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.Site(server.New(pool, auth.DevVerifier{}, server.WithBlob(store), server.WithAgent(ag)), staticDir),
+		Handler:           server.Site(server.New(pool, verifier, server.WithBlob(store), server.WithAgent(ag)), staticDir),
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return root },
 	}

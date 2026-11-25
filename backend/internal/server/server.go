@@ -99,7 +99,7 @@ func (r *Router) limitUser(l *ratelimit.Limiter, next http.Handler) http.Handler
 
 // limitIP 依用戶端 IP 計數，套在驗證之前；/healthz 不受限。
 //   - 所有 /api 請求先計入寬鬆的每 IP 上限（600/min，NAT 友善）。
-//   - 沒帶 Authorization 的請求，以及 token 驗證失敗（驗證中介層回 401）的請求，另計入嚴格的每 IP 30/min。
+//   - 沒帶 Authorization 的請求，以及 token 驗證失敗（驗證中介層回 401）或帳號不在允許名單（回 403）的請求，另計入嚴格的每 IP 30/min。
 //     沒帶 token 時在進入前就檢查；帶 token 時要驗證過才知道是否有效，所以驗證失敗那一刻才扣額度，
 //     額度已用完則改回 429。有效 token 不受嚴格額度影響，只受每人限制。
 func (r *Router) limitIP(next http.Handler) http.Handler {
@@ -125,7 +125,7 @@ func (r *Router) limitIP(next http.Handler) http.Handler {
 	})
 }
 
-// authFailGuard 攔截驗證失敗的 401：從嚴格的每 IP 額度扣一次，額度用完就改回 429。
+// authFailGuard 攔截驗證失敗的 401 與不在名單的 403：從嚴格的每 IP 額度扣一次，額度用完就改回 429。
 type authFailGuard struct {
 	http.ResponseWriter
 	strict  *ratelimit.Limiter
@@ -134,7 +134,7 @@ type authFailGuard struct {
 }
 
 func (g *authFailGuard) WriteHeader(code int) {
-	if code == http.StatusUnauthorized {
+	if code == http.StatusUnauthorized || code == http.StatusForbidden {
 		if allowed, retry := g.strict.Allow(g.ip); !allowed {
 			g.Header().Del("Content-Length")
 			tooMany(g.ResponseWriter, retry)

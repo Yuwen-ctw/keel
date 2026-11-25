@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/core/events"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/reports"
@@ -135,10 +135,10 @@ func TestBudgetEntries_NotFoundAndRLS(t *testing.T) {
 	notFound(f.food, f.uid) // 不是 budget 類型
 	notFound(b, testdb.NewUser(t, f.pool))
 
-	h := server.New(f.pool, auth.DevVerifier{})
+	h := server.New(f.pool, authtest.Verifier{})
 	get := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", path, nil)
-		req.Header.Set("Authorization", "Bearer dev:alice")
+		req.Header.Set("Authorization", "Bearer test:alice")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec

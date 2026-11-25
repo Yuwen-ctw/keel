@@ -38,6 +38,7 @@ var statusByCode = map[string]int{
 	"not_found":    http.StatusNotFound,
 	"conflict":     http.StatusConflict,
 	"unauthorized": http.StatusUnauthorized,
+	"forbidden":    http.StatusForbidden,
 	"rate_limited": http.StatusTooManyRequests,
 	"internal":     http.StatusInternalServerError, // 訊息為已寫好的繁體中文，可直接回給呼叫端
 }
