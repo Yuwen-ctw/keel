@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const m = vi.hoisted(() => ({
   initializeApp: vi.fn((o: unknown) => o),
-  initializeAuth: vi.fn(() => ({})),
+  authObj: {} as { currentUser: unknown },
+  initializeAuth: vi.fn(() => m.authObj),
   connectAuthEmulator: vi.fn(),
-  onAuthStateChanged: vi.fn((_a: unknown, cb: (u: null) => void) => cb(null)),
+  cb: null as null | ((u: unknown) => void),
+  onAuthStateChanged: vi.fn((_a: unknown, cb: (u: unknown) => void) => {
+    m.cb = cb
+  }),
 }))
 vi.mock('firebase/app', () => ({ initializeApp: m.initializeApp }))
 vi.mock('firebase/auth', () => ({
@@ -42,5 +46,25 @@ describe('initAuth', () => {
     await initAuth()
     expect((m.initializeApp.mock.calls[0][0] as { apiKey: string }).apiKey).toBe('real-key')
     expect(m.connectAuthEmulator).not.toHaveBeenCalled()
+  })
+
+  it('getIdToken 在登入狀態還原前不會提早回 null', async () => {
+    mockConfig({ projectId: 'p', apiKey: 'k', googleClientId: 'c' })
+    const { getIdToken } = await import('./auth')
+    let result: string | null | undefined
+    const p = getIdToken().then((t) => (result = t))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(result).toBeUndefined()
+    const user = { uid: 'u', email: 'a@b.c', getIdToken: async () => 'tok' }
+    m.authObj.currentUser = user
+    m.cb!(user)
+    await p
+    expect(result).toBe('tok')
+  })
+
+  it('initAuth 失敗時 getIdToken 回 null 而不丟錯', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
+    const { getIdToken } = await import('./auth')
+    await expect(getIdToken()).resolves.toBeNull()
   })
 })

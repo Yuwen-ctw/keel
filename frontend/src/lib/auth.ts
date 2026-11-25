@@ -119,6 +119,12 @@ export async function emulatorLogin(email: string): Promise<void> {
 }
 
 export async function getIdToken(): Promise<string | null> {
+  // 啟動時的 API 請求要等 Firebase 還原登入狀態，否則會因沒帶權杖而被當成未登入
+  try {
+    await authReady()
+  } catch {
+    return null
+  }
   const u = auth?.currentUser
   if (!u) return null
   try {
