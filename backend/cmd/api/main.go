@@ -27,10 +27,19 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Task 2 會換成 Firebase 驗證器。
-	var verifier auth.Verifier
-	if verifier == nil {
-		log.Fatal("身分驗證未設定")
+	cfg, err := auth.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fbClient, err := auth.NewFirebaseClient(ctx, cfg.ProjectID)
+	if err != nil {
+		log.Fatalf("建立 Firebase 驗證失敗: %v", err)
+	}
+	verifier := auth.NewFirebaseVerifier(fbClient, cfg.Allowed, time.Now)
+	if cfg.EmulatorHost != "" {
+		log.Printf("身分驗證：Firebase 專案 %s（模擬器 %s）", cfg.ProjectID, cfg.EmulatorHost)
+	} else {
+		log.Printf("身分驗證：Firebase 專案 %s", cfg.ProjectID)
 	}
 	staticDir := os.Getenv("KEEL_STATIC_DIR")
 	if staticDir != "" {
