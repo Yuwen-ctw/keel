@@ -232,7 +232,7 @@ gcloud auth application-default login \
 
 <section id="s8">
 <h2><span class="n">8</span>附件儲存（Cloud Storage）</h2>
-<p>API 把附件寫在 <code>BLOB_DIR</code> 這個本機目錄。Cloud Run 的檔案系統是暫存的，重啟就會消失，所以要掛載一個 Cloud Storage 值區當作這個目錄。</p>
+<p>API 以環境變數 <code>BLOB_BUCKET</code> 指定值區，直接呼叫 Cloud Storage API 讀寫附件（物件名稱為附件的 UUID）。不需要掛載磁碟區；權限只要值區上的 Object User。</p>
 <ol>
 <li><strong>Cloud Storage → 值區（Buckets）→ 建立</strong>：名稱 <code>&lt;專案 ID&gt;-blobs</code>；位置類型「區域」選 <code>asia-east1</code>；儲存空間級別「標準」；勾選<strong>強制禁止公開存取</strong>；存取控制選<strong>統一</strong>。</li>
 <li>進入值區 → <strong>權限（Permissions）→ 授予存取權</strong>：主體 <code>keel-api</code>，角色<strong>Storage 物件使用者（Storage Object User）</strong>。</li>
@@ -250,10 +250,8 @@ gcloud auth application-default login \
 <tr><td>計費</td><td>以要求計費（Request-based）</td></tr>
 <tr><td>服務調度</td><td>執行個體數下限 0、上限 1</td></tr>
 <tr><td>容器 → 設定</td><td>連接埠 8080、記憶體 512 MiB、CPU 1、要求逾時 300 秒</td></tr>
-<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>APP_ENV=dev</code>、<code>GOOGLE_CLOUD_PROJECT=&lt;專案 ID&gt;</code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>BLOB_DIR=/mnt/blobs</code></td></tr>
+<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>APP_ENV=dev</code>、<code>GOOGLE_CLOUD_PROJECT=&lt;專案 ID&gt;</code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>BLOB_BUCKET=&lt;專案 ID&gt;-blobs</code></td></tr>
 <tr><td>容器 → 變數與密鑰 → 以環境變數形式公開的密鑰</td><td><code>DATABASE_URL</code> ← <code>keel-database-url</code> 版本 1；<code>MIGRATE_DATABASE_URL</code> ← <code>keel-migrate-database-url</code> 版本 1</td></tr>
-<tr><td>磁碟區（Volumes）</td><td>新增磁碟區：類型 Cloud Storage 值區，名稱 <code>blobs</code>，選附件值區（不勾唯讀）</td></tr>
-<tr><td>容器 → 磁碟區掛接</td><td><code>blobs</code> 掛在 <code>/mnt/blobs</code></td></tr>
 <tr><td>Cloud SQL 連線</td><td>新增 <code>keel-db</code></td></tr>
 <tr><td>安全性 → 服務帳戶</td><td><code>keel-api</code></td></tr>
 <tr><td>執行環境</td><td>第二代</td></tr>

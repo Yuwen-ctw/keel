@@ -254,7 +254,7 @@ gcloud secrets add-iam-policy-binding keel-database-url \
 
 <section id="s8">
 <h2><span class="n">8</span>附件儲存（Cloud Storage）</h2>
-<p>API 把附件寫在 <code>BLOB_DIR</code> 這個本機目錄。Cloud Run 的檔案系統是暫存的，重啟就會消失，所以要掛載一個 Cloud Storage 值區當作這個目錄。</p>
+<p>API 以環境變數 <code>BLOB_BUCKET</code> 指定值區，直接呼叫 Cloud Storage API 讀寫附件（物件名稱為附件的 UUID）。不需要掛載磁碟區；權限只要值區上的 Object User。</p>
 <pre><code>gcloud storage buckets create gs://$BUCKET \
   --location=$REGION \
   --uniform-bucket-level-access \
@@ -277,10 +277,8 @@ gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
   --min-instances=0 --max-instances=1 \
   --timeout=300 \
   --set-cloudsql-instances=$CONN \
-  --set-env-vars=APP_ENV=dev,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=global,BLOB_DIR=/mnt/blobs \
-  --set-secrets=DATABASE_URL=keel-database-url:1,MIGRATE_DATABASE_URL=keel-migrate-database-url:1 \
-  --add-volume=name=blobs,type=cloud-storage,bucket=$BUCKET \
-  --add-volume-mount=volume=blobs,mount-path=/mnt/blobs</code></pre>
+  --set-env-vars=APP_ENV=dev,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=global,BLOB_BUCKET=$BUCKET \
+  --set-secrets=DATABASE_URL=keel-database-url:1,MIGRATE_DATABASE_URL=keel-migrate-database-url:1</code></pre>
 <ul>
 <li><code>--max-instances=1</code>：限流是記憶體內、單一執行個體的設計，多個執行個體會讓限制失準。</li>
 <li><code>--timeout=300</code>：單次 AI 回覆最長 3 分鐘，SSE 連線需要比它長。</li>

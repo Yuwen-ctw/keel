@@ -49,6 +49,7 @@ cp .env.example .env
 - `APP_ENV` 必須是 `dev`（目前只有開發用的身分驗證）。
 - 預設埠為 `8080`，可用 `PORT` 變更。
 - API 的路徑都在 `/api` 前綴下（例如 `/api/v1/events`），只有 `/healthz` 維持在根路徑。
+- 附件儲存：設定 `BLOB_BUCKET`（值區名稱，不含 `gs://`）時直接呼叫 GCS API 存取，憑證使用 ADC；未設定時寫到本機目錄 `BLOB_DIR`（預設 `./var/blobs`）。兩者都設定時以 `BLOB_BUCKET` 為準。啟動訊息會印出目前使用哪一種。
 - `KEEL_STATIC_DIR`：設定為前端建置輸出目錄（例如 `frontend/dist`）時，服務會一併提供靜態檔並以 `index.html` 作為前端路由的回退；未設定時只提供 API。所有回應都帶安全標頭。
 
 確認服務正常：
@@ -68,6 +69,14 @@ curl -H "Authorization: Bearer dev:alice" http://localhost:8080/api/v1/events
 ```bash
 cd backend
 go test ./...
+```
+
+GCS 附件儲存（`blob.GCS`）的整合測試需要 fake-gcs-server，未設定 `STORAGE_EMULATOR_HOST` 時自動略過：
+
+```bash
+docker compose --profile gcs up -d gcs
+cd backend
+STORAGE_EMULATOR_HOST=localhost:9023 go test ./internal/blob/
 ```
 
 測試需要資料庫已啟動。每個測試會從範本資料庫複製一份全新的資料庫；範本名稱為 `keel_template_<migration 雜湊>`，migration 檔案有變更時會自動重建，不需要手動刪除。管理連線預設為 `postgres://postgres:postgres@localhost:5433/postgres`，可用 `TEST_ADMIN_DATABASE_URL` 變更。
