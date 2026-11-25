@@ -99,9 +99,13 @@ func main() {
 	// http.Server.Shutdown 本身不會取消進行中請求的 context。
 	root, cancelRoot := context.WithCancel(context.Background())
 	defer cancelRoot()
+	var extraConnectSrc []string
+	if cfg.EmulatorHost != "" {
+		extraConnectSrc = append(extraConnectSrc, "http://"+cfg.EmulatorHost)
+	}
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.Site(server.New(pool, verifier, server.WithBlob(store), server.WithAgent(ag)), staticDir),
+		Handler:           server.Site(server.New(pool, verifier, server.WithBlob(store), server.WithAgent(ag), server.WithAuthConfig(cfg)), staticDir, extraConnectSrc...),
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return root },
 	}

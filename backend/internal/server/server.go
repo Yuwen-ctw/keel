@@ -180,8 +180,9 @@ func (r *Router) Handler() http.Handler {
 type Option func(*options)
 
 type options struct {
-	blob  blob.Store
-	agent *agent.Service
+	blob       blob.Store
+	agent      *agent.Service
+	authConfig *auth.Config
 }
 
 // WithBlob 指定附件的檔案儲存；未指定時不掛附件路由。
@@ -189,6 +190,9 @@ func WithBlob(b blob.Store) Option { return func(o *options) { o.blob = b } }
 
 // WithAgent 指定 AI 代理服務；未指定或沒有模型時，對話端點回「AI 服務未設定」。
 func WithAgent(a *agent.Service) Option { return func(o *options) { o.agent = a } }
+
+// WithAuthConfig 指定前端用的公開驗證設定；有設定時掛上免驗證的 GET /v1/auth/config。
+func WithAuthConfig(c auth.Config) Option { return func(o *options) { o.authConfig = &c } }
 
 // New 建立 HTTP handler：/healthz 免驗證，/v1/ 底下全部需要驗證。
 func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
@@ -200,6 +204,9 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	r.Public("GET /healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}))
+	if o.authConfig != nil {
+		r.Public("GET /v1/auth/config", auth.ConfigHandler(*o.authConfig))
+	}
 	r.Authed("GET /v1/ping", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		p, _ := auth.FromContext(req.Context())
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"user_id": p.UserID.String()})

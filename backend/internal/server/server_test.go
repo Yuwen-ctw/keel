@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"keel/internal/auth"
 	"keel/internal/auth/authtest"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
@@ -61,5 +62,13 @@ func TestLogging_RecordsRoutePattern(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "GET GET /v1/ping 200") {
 		t.Fatalf("log = %q", buf.String())
+	}
+}
+
+func TestServer_AuthConfigIsPublic(t *testing.T) {
+	h := server.New(testdb.New(t), authtest.Verifier{}, server.WithAuthConfig(auth.Config{ProjectID: "p", APIKey: "k", GoogleClientID: "c"}))
+	rec := do(h, "GET", "/v1/auth/config", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"projectId":"p"`) {
+		t.Errorf("auth config = %d %s", rec.Code, rec.Body)
 	}
 }

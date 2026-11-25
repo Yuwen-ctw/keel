@@ -145,7 +145,7 @@ func TestSite_SecurityHeaders(t *testing.T) {
 		"Referrer-Policy":            "no-referrer",
 		"Permissions-Policy":         "camera=(), microphone=(), geolocation=()",
 		"Cross-Origin-Opener-Policy": "same-origin",
-		"Content-Security-Policy":    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; manifest-src 'self'; worker-src 'self'",
+		"Content-Security-Policy":    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; manifest-src 'self'; worker-src 'self'",
 	}
 	for _, p := range []string{"/", "/assets/a.js", "/api/nope", "/api/v1/ping", "/healthz", "/.env", "/assets/missing.js"} {
 		rec := do(h, "GET", p, "")
@@ -299,5 +299,18 @@ func TestCheckStaticDir(t *testing.T) {
 	}
 	if err := server.CheckStaticDir(filepath.Join(static, "index.html")); err == nil {
 		t.Error("file instead of dir should fail")
+	}
+}
+
+func TestSite_CSPAddsExtraConnectSrc(t *testing.T) {
+	h := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "", "http://localhost:9099")
+	got := do(h, "GET", "/healthz", "").Header().Get("Content-Security-Policy")
+	want := "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com http://localhost:9099; font-src 'self'"
+	if !strings.Contains(got, want) {
+		t.Errorf("CSP = %q", got)
+	}
+	if !strings.HasPrefix(got, "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; ") ||
+		!strings.HasSuffix(got, "font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; manifest-src 'self'; worker-src 'self'") {
+		t.Errorf("other directives changed: %q", got)
 	}
 }
