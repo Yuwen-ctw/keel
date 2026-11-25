@@ -8,8 +8,8 @@ import { getIdToken, initAuth, signOutAll } from './lib/auth'
 
 setTokenProvider(getIdToken)
 setSignOutHandler(signOutAll)
-setUnauthorizedHandler(() => {
-  void router.replace('/login')
+setUnauthorizedHandler((reason) => {
+  void router.replace(reason ? { path: '/login', query: { reason } } : '/login')
 })
 // 不擋掛載；路由守衛會等 authReady
 void initAuth().catch(() => {})

@@ -94,10 +94,15 @@ export function startGoogleLogin(): void {
   )
 }
 
-export async function completeGoogleLogin(): Promise<boolean> {
-  const hash = location.hash
-  if (!/(^#|&)(id_token|error)=/.test(hash)) return false
-  history.replaceState(null, '', location.pathname + location.search)
+// 網址 fragment 是否為 Google 登入的回傳（#id_token=… 或 #error=…）
+export function isGoogleRedirectHash(hash: string): boolean {
+  return /(^#|&)(id_token|error)=/.test(hash)
+}
+
+// hash 預設讀目前網址；登入頁會先擷取再清掉網址上的 fragment，再把擷取到的值傳進來
+export async function completeGoogleLogin(hash: string = location.hash): Promise<boolean> {
+  if (!isGoogleRedirectHash(hash)) return false
+  if (isGoogleRedirectHash(location.hash)) history.replaceState(history.state, '', location.pathname + location.search)
   let saved: { state?: string; nonce?: string } = {}
   try {
     saved = JSON.parse(sessionStorage.getItem(OAUTH_KEY) ?? '{}')

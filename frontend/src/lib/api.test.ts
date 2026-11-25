@@ -73,7 +73,7 @@ describe('api', () => {
     const err = (await api('GET', '/v1/ping').catch((e: ApiError) => e)) as ApiError
     expect(err.status).toBe(403)
     expect(signOut).toHaveBeenCalledTimes(1)
-    expect(handler).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledWith('forbidden')
   })
 
   it('403 但 code 不是 forbidden 時不登出', async () => {
@@ -120,9 +120,11 @@ describe('api', () => {
     expect(err.status).toBe(502)
   })
 
-  it('401 登出並呼叫未授權處理器（導向 /login）', async () => {
+  it('帶權杖的請求收到 401：登出並呼叫未授權處理器（導向 /login）', async () => {
     setTokenProvider(async () => 'tok-1')
+    const signOut = vi.fn(async () => {})
     const handler = vi.fn()
+    setSignOutHandler(signOut)
     setUnauthorizedHandler(handler)
     fetchMock.mockResolvedValue(
       jsonResponse(401, { error: { code: 'unauthorized', message: '請先登入' } }),
@@ -130,10 +132,43 @@ describe('api', () => {
     const err = await api('GET', '/v1/ping').catch((e: ApiError) => e) as ApiError
     expect(err).toBeInstanceOf(ApiError)
     expect(err.status).toBe(401)
+    expect(signOut).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledWith(undefined)
+  })
+
+  it('沒帶權杖的請求收到 401：不登出，只導向 /login', async () => {
+    setTokenProvider(async () => null)
+    const signOut = vi.fn(async () => {})
+    const handler = vi.fn()
+    setSignOutHandler(signOut)
+    setUnauthorizedHandler(handler)
+    fetchMock.mockResolvedValue(jsonResponse(401, { error: { code: 'unauthorized', message: '未授權' } }))
+    const err = (await api('GET', '/v1/drafts/summary').catch((e: ApiError) => e)) as ApiError
+    expect(err.status).toBe(401)
+    expect(signOut).not.toHaveBeenCalled()
     expect(handler).toHaveBeenCalledTimes(1)
   })
 
+  it('已在 /login 時收到 401 不再導向（避免打斷帶 #id_token 的初始導覽）', async () => {
+    history.replaceState(null, '', '/login')
+    try {
+      const signOut = vi.fn(async () => {})
+      const handler = vi.fn()
+      setSignOutHandler(signOut)
+      setUnauthorizedHandler(handler)
+      fetchMock.mockResolvedValue(jsonResponse(401, { error: { code: 'unauthorized', message: '未授權' } }))
+      await api('GET', '/v1/ping').catch(() => undefined)
+      expect(signOut).not.toHaveBeenCalled()
+      expect(handler).not.toHaveBeenCalled()
+    } finally {
+      history.replaceState(null, '', '/')
+    }
+  })
+
   it('401 清掉上一位使用者的快取：分類／帳戶、草稿摘要、全域提示', async () => {
+    setTokenProvider(async () => 'tok-1')
+    setSignOutHandler(vi.fn(async () => {}))
     setUnauthorizedHandler(vi.fn())
     fetchMock.mockImplementation(async () => jsonResponse(200, { items: [] }))
     const before = useCatalog()

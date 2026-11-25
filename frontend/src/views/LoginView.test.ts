@@ -5,7 +5,8 @@ const auth = vi.hoisted(() => ({
   authReady: vi.fn(async () => {}),
   isEmulator: vi.fn(() => false),
   startGoogleLogin: vi.fn(),
-  completeGoogleLogin: vi.fn(async () => false),
+  completeGoogleLogin: vi.fn(async (_hash?: string) => false),
+  isGoogleRedirectHash: (h: string) => /(^#|&)(id_token|error)=/.test(h),
   emulatorLogin: vi.fn(async () => {}),
   signOutAll: vi.fn(async () => {}),
 }))
@@ -19,7 +20,8 @@ vi.mock('../lib/api', async (orig) => ({
 const resetSession = vi.fn()
 vi.mock('../lib/session', () => ({ resetSession: () => resetSession() }))
 const replace = vi.fn()
-vi.mock('vue-router', () => ({ useRouter: () => ({ replace }) }))
+const route = vi.hoisted(() => ({ query: {} as Record<string, string> }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ replace }), useRoute: () => route }))
 
 import LoginView from './LoginView.vue'
 import { ApiError } from '../lib/api'
@@ -30,6 +32,33 @@ describe('LoginView', () => {
     auth.authReady.mockResolvedValue(undefined)
     auth.isEmulator.mockReturnValue(false)
     auth.completeGoogleLogin.mockResolvedValue(false)
+    route.query = {}
+    history.replaceState(null, '', '/login')
+  })
+
+  it('authReady 失敗時也會立刻清掉網址上的 #id_token', async () => {
+    history.replaceState(null, '', '/login#id_token=secret&state=s')
+    auth.authReady.mockRejectedValue(new Error('無法取得登入設定，請稍後再試'))
+    const w = mount(LoginView)
+    await flushPromises()
+    expect(location.hash).toBe('')
+    expect(location.pathname).toBe('/login')
+    expect(w.text()).toContain('無法取得登入設定，請稍後再試')
+  })
+
+  it('把清掉前擷取的 hash 交給 completeGoogleLogin', async () => {
+    history.replaceState(null, '', '/login#id_token=secret&state=s')
+    mount(LoginView)
+    expect(location.hash).toBe('') // 掛載時同步清掉，不等 authReady
+    await flushPromises()
+    expect(auth.completeGoogleLogin).toHaveBeenCalledWith('#id_token=secret&state=s')
+  })
+
+  it('帶 ?reason=forbidden 進入時顯示「此 Google 帳號沒有使用權限」', async () => {
+    route.query = { reason: 'forbidden' }
+    const w = mount(LoginView)
+    await flushPromises()
+    expect(w.text()).toContain('此 Google 帳號沒有使用權限')
   })
 
   it('正式模式顯示「使用 Google 登入」按鈕，點擊呼叫 startGoogleLogin', async () => {

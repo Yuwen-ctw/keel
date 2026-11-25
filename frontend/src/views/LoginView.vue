@@ -1,17 +1,29 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api } from '../lib/api'
-import { authReady, completeGoogleLogin, emulatorLogin, isEmulator, signOutAll, startGoogleLogin } from '../lib/auth'
+import {
+  authReady,
+  completeGoogleLogin,
+  emulatorLogin,
+  isEmulator,
+  isGoogleRedirectHash,
+  signOutAll,
+  startGoogleLogin,
+} from '../lib/auth'
 import { errorMessage } from '../lib/notice'
 import { resetSession } from '../lib/session'
 import Button from '../components/Button.vue'
 
+const FORBIDDEN_MESSAGE = '此 Google 帳號沒有使用權限'
+
 const router = useRouter()
+const route = useRoute()
 const emulator = ref(false)
 const email = ref('')
 const busy = ref(false)
-const error = ref('')
+// 使用中被後端以 403 forbidden 拒絕時，會帶 ?reason=forbidden 導回來
+const error = ref(route.query.reason === 'forbidden' ? FORBIDDEN_MESSAGE : '')
 
 // 登入後向後端確認身分（允許名單、帳號停用）；通過才進入應用
 async function enter() {
@@ -21,7 +33,7 @@ async function enter() {
     // 無論哪種失敗都不能留著登入狀態，否則重新整理會略過登入頁
     await signOutAll().catch(() => {})
     if (e instanceof ApiError && e.status === 403 && e.code === 'forbidden') {
-      error.value = '此 Google 帳號沒有使用權限'
+      error.value = FORBIDDEN_MESSAGE
       return
     }
     throw e
@@ -35,6 +47,9 @@ function messageOf(e: unknown): string {
 }
 
 onMounted(async () => {
+  // 先擷取再立刻清掉網址上的 #id_token／#error，即使後面初始化失敗，權杖也不會留在網址列
+  const hash = location.hash
+  if (isGoogleRedirectHash(hash)) history.replaceState(history.state, '', location.pathname + location.search)
   try {
     await authReady()
   } catch (e) {
@@ -43,7 +58,7 @@ onMounted(async () => {
   }
   emulator.value = isEmulator()
   try {
-    if (await completeGoogleLogin()) {
+    if (await completeGoogleLogin(hash)) {
       busy.value = true
       await enter()
     }

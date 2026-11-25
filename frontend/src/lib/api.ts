@@ -26,24 +26,33 @@ export function setSignOutHandler(h: (() => Promise<void>) | null): void {
   signOutHandler = h
 }
 
-// 401 時的導向處理。預設延遲載入 router，避免 api ↔ router 循環匯入；測試可注入替代處理器。
-type UnauthorizedHandler = () => void
+// 401／403 時的導向處理。預設延遲載入 router，避免 api ↔ router 循環匯入；測試可注入替代處理器。
+// reason 為 forbidden 時，登入頁會說明「此 Google 帳號沒有使用權限」。
+export type UnauthorizedReason = 'forbidden'
+type UnauthorizedHandler = (reason?: UnauthorizedReason) => void
 let unauthorizedHandler: UnauthorizedHandler | null = null
 
 export function setUnauthorizedHandler(h: UnauthorizedHandler | null): void {
   unauthorizedHandler = h
 }
 
-function handleUnauthorized(): void {
+function redirectToLogin(reason?: UnauthorizedReason): void {
+  // 已在登入頁就不再導向：登入頁自己顯示錯誤，也避免打斷帶著 #id_token 的初始導覽
+  if (location.pathname === '/login') return
+  if (unauthorizedHandler) {
+    unauthorizedHandler(reason)
+    return
+  }
+  const to = reason ? `/login?reason=${reason}` : '/login'
+  void import('../router').then((m) => m.default.replace(to))
+}
+
+function handleUnauthorized(reason?: UnauthorizedReason): void {
   const out = signOutHandler ? signOutHandler() : import('./auth').then((m) => m.signOutAll())
   void out.catch(() => undefined)
   // 清掉上一位使用者的快取（分類、帳戶、草稿摘要、提示）；延遲載入避免 api ↔ catalog 循環匯入
   void import('./session').then((m) => m.resetSession())
-  if (unauthorizedHandler) {
-    unauthorizedHandler()
-    return
-  }
-  void import('../router').then((m) => m.default.replace('/login'))
+  redirectToLogin(reason)
 }
 
 async function authHeaders(extra?: Record<string, string>): Promise<Headers> {
@@ -96,8 +105,12 @@ async function errorCode(res: Response): Promise<string | undefined> {
 async function send(path: string, init: RequestInit): Promise<Response> {
   const res = await fetch('/api' + path, init)
   if (!res.ok) {
-    if (res.status === 401) handleUnauthorized()
-    else if (res.status === 403 && (await errorCode(res)) === 'forbidden') handleUnauthorized()
+    if (res.status === 401) {
+      // 只有帶了權杖卻被拒才登出；沒帶權杖（尚未登入、登入狀態還在還原）的 401
+      // 若也登出，可能把剛完成的登入登出掉
+      if (new Headers(init.headers).has('Authorization')) handleUnauthorized()
+      else redirectToLogin()
+    } else if (res.status === 403 && (await errorCode(res)) === 'forbidden') handleUnauthorized('forbidden')
     throw await toError(res)
   }
   return res

@@ -68,3 +68,23 @@ describe('initAuth', () => {
     await expect(getIdToken()).resolves.toBeNull()
   })
 })
+
+describe('completeGoogleLogin', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.clearAllMocks()
+    sessionStorage.clear()
+    history.replaceState(null, '', '/login')
+  })
+
+  it('使用傳入的 hash（網址上的 fragment 已被清掉）', async () => {
+    const { completeGoogleLogin } = await import('./auth')
+    // state 不符：證明確實解析了傳入的 hash，而不是因網址沒有 fragment 而回 false
+    await expect(completeGoogleLogin('#id_token=x&state=wrong')).rejects.toThrow()
+  })
+
+  it('傳入的 hash 不是登入回傳時回 false', async () => {
+    const { completeGoogleLogin } = await import('./auth')
+    await expect(completeGoogleLogin('')).resolves.toBe(false)
+  })
+})
