@@ -90,3 +90,69 @@ describe('compressImage', () => {
     expect(calls.indexOf('drawImage')).toBeGreaterThan(calls.indexOf('fillRect'))
   })
 })
+
+describe('compressImage 相容性與品質', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function mockCanvasCtx() {
+    const calls: string[] = []
+    const ctx = {
+      set fillStyle(_v: string) {},
+      set imageSmoothingEnabled(v: boolean) {
+        calls.push(`smoothing=${v}`)
+      },
+      set imageSmoothingQuality(v: string) {
+        calls.push(`quality=${v}`)
+      },
+      fillRect: () => {},
+      drawImage: () => calls.push('drawImage'),
+    }
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ctx,
+      toBlob: (cb: (b: Blob | null) => void) => cb(new Blob([new Uint8Array([9])], { type: 'image/jpeg' })),
+    }
+    const orig = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) =>
+      tag === 'canvas' ? canvas : orig(tag)) as typeof document.createElement)
+    return calls
+  }
+
+  const png = () => new File([new Uint8Array([1])], 'a.png', { type: 'image/png' })
+
+  it('不支援 imageOrientation 時不帶選項重試', async () => {
+    const bitmap = { width: 10, height: 10, close: () => {} }
+    const cib = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('bad enum'))
+      .mockResolvedValueOnce(bitmap)
+    vi.stubGlobal('createImageBitmap', cib)
+    mockCanvasCtx()
+    const out = await compressImage(png())
+    expect(out.type).toBe('image/jpeg')
+    expect(cib).toHaveBeenCalledTimes(2)
+    expect(cib.mock.calls[1]).toHaveLength(1)
+  })
+
+  it('非圖片直接回傳原檔', async () => {
+    const cib = vi.fn()
+    vi.stubGlobal('createImageBitmap', cib)
+    const pdf = new File([new Uint8Array([1])], 'a.pdf', { type: 'application/pdf' })
+    expect(await compressImage(pdf)).toBe(pdf)
+    expect(cib).not.toHaveBeenCalled()
+  })
+
+  it('使用高品質縮放', async () => {
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 10, height: 10, close: () => {} })))
+    const calls = mockCanvasCtx()
+    await compressImage(png())
+    const q = calls.indexOf('quality=high')
+    expect(q).toBeGreaterThanOrEqual(0)
+    expect(calls).toContain('smoothing=true')
+    expect(calls.indexOf('drawImage')).toBeGreaterThan(q)
+  })
+})

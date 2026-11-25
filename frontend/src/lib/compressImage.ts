@@ -23,10 +23,22 @@ function jpegName(name: string): string {
   return (dot > 0 ? name.slice(0, dot) : name) + '.jpg'
 }
 
-// 任何一步失敗都回傳原檔，由後端照常檢查。
-export async function compressImage(file: File): Promise<File> {
+// decode 依 EXIF 轉正解碼；舊版瀏覽器（iOS 15、Chrome 111 以下）不認得 imageOrientation 會丟 TypeError，
+// 改以不帶選項重試（這些版本預設也會依 EXIF 轉正），重新輸出仍會去除 EXIF。
+async function decode(file: File): Promise<ImageBitmap> {
   try {
-    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+    return await createImageBitmap(file, { imageOrientation: 'from-image' })
+  } catch (e) {
+    if (e instanceof TypeError) return createImageBitmap(file)
+    throw e
+  }
+}
+
+// 只處理圖片（非圖片直接回傳）；任何一步失敗都回傳原檔，由後端照常檢查。
+export async function compressImage(file: File): Promise<File> {
+  if (file.type && !file.type.startsWith('image/')) return file // 類型不明時仍嘗試，解碼失敗即回傳原檔
+  try {
+    const bitmap = await decode(file)
     try {
       const { width, height } = fitDimensions(bitmap.width, bitmap.height)
       const canvas = document.createElement('canvas')
@@ -37,6 +49,9 @@ export async function compressImage(file: File): Promise<File> {
       // JPEG 沒有透明度：先填白底，透明處才不會變黑。
       ctx.fillStyle = '#fff'
       ctx.fillRect(0, 0, width, height)
+      // 大幅縮小時，預設的低品質縮放會讓收據上的細字出現鋸齒。
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(bitmap, 0, 0, width, height)
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', JPEG_QUALITY))
       if (!blob) return file
