@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -144,4 +145,26 @@ func TestListMessages_AttachesUsage(t *testing.T) {
 	got := byID[a.ID].Usage
 	testdb.Require(t, got != nil && got.Calls == 2 && got.Tokens == 330 && got.CostUSD != nil, "assistant usage %+v", got)
 	testdb.Require(t, byID[u.ID].Usage == nil && byID[bare.ID].Usage == nil, "unexpected usage")
+}
+
+func TestCostUSD_ByDate(t *testing.T) {
+	before := time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)
+	after := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	cost := func(model string, at time.Time, c chat.LLMCall) float64 {
+		t.Helper()
+		c.Model, c.At = model, at
+		v, ok := chat.CostUSD(c)
+		testdb.Require(t, ok, "%s: no price", model)
+		return v
+	}
+	in := chat.LLMCall{PromptTokens: 1_000_000}
+	out := chat.LLMCall{OutputTokens: 1_000_000}
+	cached := chat.LLMCall{PromptTokens: 1_000_000, CachedTokens: 1_000_000}
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+	for _, m := range []string{"gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"} {
+		testdb.Require(t, near(cost(m, before, in), 0.75) && near(cost(m, after, in), 1.50), "%s input", m)
+		testdb.Require(t, near(cost(m, before, out), 3.75) && near(cost(m, after, out), 7.50), "%s output", m)
+		testdb.Require(t, near(cost(m, before, cached), 0.075) && near(cost(m, after, cached), 0.15), "%s cached", m)
+	}
+	testdb.Require(t, near(cost("gemini-3.5-flash", before, in), 1.50) && near(cost("gemini-3.5-flash", after, in), 1.50), "3.5 input")
 }
