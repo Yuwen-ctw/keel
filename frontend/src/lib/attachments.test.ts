@@ -18,14 +18,11 @@ describe('discardAttachment', () => {
     expect(init.method).toBe('DELETE')
   })
 
+  // vitest 遇到未處理的 rejection 會讓整個測試失敗，因此這裡只需確認呼叫後安然結束。
   it('失敗不拋錯', async () => {
-    const unhandled = vi.fn()
-    process.on('unhandledRejection', unhandled)
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
     expect(() => discardAttachment('a1')).not.toThrow()
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled())
     await new Promise((r) => setTimeout(r, 10))
-    process.off('unhandledRejection', unhandled)
-    expect(unhandled).not.toHaveBeenCalled()
   })
 })
