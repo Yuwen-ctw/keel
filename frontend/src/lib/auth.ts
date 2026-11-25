@@ -35,7 +35,8 @@ export function initAuth(): Promise<void> {
     if (!res.ok) throw new Error('無法取得登入設定，請稍後再試')
     const cfg = (await res.json()) as AuthConfig
     const app = initializeApp({
-      apiKey: cfg.apiKey,
+      // 模擬器不驗證金鑰，但 Firebase 不接受空字串
+      apiKey: cfg.apiKey || (cfg.emulatorHost ? 'demo-api-key' : cfg.apiKey),
       projectId: cfg.projectId,
       authDomain: `${cfg.projectId}.firebaseapp.com`,
     })

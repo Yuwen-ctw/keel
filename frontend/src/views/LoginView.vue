@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, api } from '../lib/api'
-import { completeGoogleLogin, emulatorLogin, isEmulator, signOutAll, startGoogleLogin } from '../lib/auth'
+import { authReady, completeGoogleLogin, emulatorLogin, isEmulator, signOutAll, startGoogleLogin } from '../lib/auth'
 import { errorMessage } from '../lib/notice'
 import { resetSession } from '../lib/session'
 import Button from '../components/Button.vue'
@@ -18,9 +18,10 @@ async function enter() {
   try {
     await api('GET', '/v1/ping')
   } catch (e) {
+    // 無論哪種失敗都不能留著登入狀態，否則重新整理會略過登入頁
+    await signOutAll().catch(() => {})
     if (e instanceof ApiError && e.status === 403 && e.code === 'forbidden') {
       error.value = '此 Google 帳號沒有使用權限'
-      await signOutAll().catch(() => {})
       return
     }
     throw e
@@ -29,7 +30,17 @@ async function enter() {
   await router.replace('/chat')
 }
 
+function messageOf(e: unknown): string {
+  return e instanceof ApiError ? e.message : e instanceof Error && e.message ? e.message : errorMessage(e)
+}
+
 onMounted(async () => {
+  try {
+    await authReady()
+  } catch (e) {
+    error.value = messageOf(e) || '無法取得登入設定，請稍後再試'
+    return
+  }
   emulator.value = isEmulator()
   try {
     if (await completeGoogleLogin()) {
@@ -37,7 +48,7 @@ onMounted(async () => {
       await enter()
     }
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : e instanceof Error && e.message ? e.message : errorMessage(e)
+    error.value = messageOf(e)
   } finally {
     busy.value = false
   }
@@ -50,7 +61,7 @@ async function submitEmulator() {
     await emulatorLogin(email.value.trim())
     await enter()
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : errorMessage(e)
+    error.value = messageOf(e)
   } finally {
     busy.value = false
   }

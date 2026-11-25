@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const auth = vi.hoisted(() => ({
+  authReady: vi.fn(async () => {}),
   isEmulator: vi.fn(() => false),
   startGoogleLogin: vi.fn(),
   completeGoogleLogin: vi.fn(async () => false),
@@ -26,6 +27,7 @@ import { ApiError } from '../lib/api'
 describe('LoginView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    auth.authReady.mockResolvedValue(undefined)
     auth.isEmulator.mockReturnValue(false)
     auth.completeGoogleLogin.mockResolvedValue(false)
   })
@@ -77,6 +79,24 @@ describe('LoginView', () => {
     const w = mount(LoginView)
     await flushPromises()
     expect(w.text()).toContain('登入狀態不符，請重試')
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('authReady 失敗時顯示錯誤，按鈕仍可使用', async () => {
+    auth.authReady.mockRejectedValue(new Error('無法取得登入設定，請稍後再試'))
+    const w = mount(LoginView)
+    await flushPromises()
+    expect(w.text()).toContain('無法取得登入設定，請稍後再試')
+    expect(w.findAll('button').some((b) => b.text() === '使用 Google 登入')).toBe(true)
+  })
+
+  it('/v1/ping 回 500 時顯示錯誤、呼叫 signOutAll、不導向', async () => {
+    auth.completeGoogleLogin.mockResolvedValue(true)
+    apiMock.mockRejectedValue(new ApiError(500, 'internal', '伺服器錯誤'))
+    const w = mount(LoginView)
+    await flushPromises()
+    expect(w.text()).toContain('伺服器錯誤')
+    expect(auth.signOutAll).toHaveBeenCalled()
     expect(replace).not.toHaveBeenCalled()
   })
 })
