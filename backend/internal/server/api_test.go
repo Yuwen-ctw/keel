@@ -224,3 +224,10 @@ func TestMessagesList_NextIsOldestSeqWhenFull(t *testing.T) {
 	p = get("?limit=2&before=" + p.Next)
 	testdb.Require(t, len(p.Items) == 1 && p.Items[0].Seq == 1 && p.Next == "", "page3 %+v", p)
 }
+
+// 事件 API 掛有快照修正模組：沒有快照的日期回 invalid（date），而不是「未知的模組」。
+func TestEvents_SnapshotRevisionModuleWired(t *testing.T) {
+	a := newAPI(t)
+	rec := a.do("alice", "POST", "/v1/events", `{"kind":"snapshot_revision","occurred_on":"2026-11-25","payload":{"analytics":{"date":"2026-10-31"}}}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"field":"date"`), "got %d %s", rec.Code, rec.Body.String())
+}
