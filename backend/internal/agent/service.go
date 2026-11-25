@@ -152,7 +152,16 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	tb.Attachments = s.Attachments
 
 	start := time.Now()
-	prompt := systemPrompt(clock.TodayTaipei(s.now()), insts, conv.Summary)
+	// 分類與帳戶帶進系統提示，模型記帳時不必先呼叫查詢工具。
+	cats, err := tb.ListCategories(ctx, tools.ListCategoriesArgs{})
+	if err != nil {
+		return res, err
+	}
+	accts, err := tb.ListAccounts(ctx, tools.NoArgs{})
+	if err != nil {
+		return res, err
+	}
+	prompt := systemPrompt(clock.TodayTaipei(s.now()), insts, conv.Summary, directory{Categories: cats.Categories, Accounts: accts.Accounts})
 	timeout := s.ReplyTimeout
 	if timeout <= 0 {
 		timeout = replyTimeout
@@ -341,7 +350,7 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 		}
 		// 每次模型呼叫只有最後的非 Partial 回應算一次用量；模型中止的回應也照算。
 		if !ev.Partial && ev.UsageMetadata != nil {
-			calls = append(calls, llmCall("reply", s.Model.Name(), ev.UsageMetadata))
+			calls = append(calls, llmCall("reply", s.Model.Name(), s.now(), ev.UsageMetadata))
 		}
 		if !ev.Partial && ev.ErrorCode != "" {
 			return "", calls, fmt.Errorf("agent: 模型回應中止 (%s)", ev.ErrorCode)
@@ -423,7 +432,7 @@ func firstUserText(history []chat.Message, current string) string {
 }
 
 // llmCall 把模型回應的用量轉成一筆用量紀錄。
-func llmCall(kind, model string, u *genai.GenerateContentResponseUsageMetadata) chat.LLMCall {
+func llmCall(kind, model string, at time.Time, u *genai.GenerateContentResponseUsageMetadata) chat.LLMCall {
 	return chat.LLMCall{
 		Kind:             kind,
 		Model:            model,
@@ -432,6 +441,7 @@ func llmCall(kind, model string, u *genai.GenerateContentResponseUsageMetadata) 
 		OutputTokens:     u.CandidatesTokenCount,
 		ThinkingTokens:   u.ThoughtsTokenCount,
 		ToolPromptTokens: u.ToolUsePromptTokenCount,
+		At:               at,
 	}
 }
 
@@ -490,7 +500,7 @@ func (s *Service) generate(ctx context.Context, system string, contents []*genai
 			continue
 		}
 		if !resp.Partial && resp.UsageMetadata != nil {
-			c := llmCall("", s.Model.Name(), resp.UsageMetadata)
+			c := llmCall("", s.Model.Name(), s.now(), resp.UsageMetadata)
 			call = &c
 		}
 		if resp.ErrorCode != "" {

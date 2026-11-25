@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,8 @@ type LLMCall struct {
 	OutputTokens     int32
 	ThinkingTokens   int32
 	ToolPromptTokens int32
+	// At 是呼叫時間，用來選價；寫入時以資料庫的 created_at 為準，不另存欄位。
+	At time.Time
 }
 
 // MessageUsage 是一則 AI 回覆的用量摘要。CostUSD 為估算的美金金額，任一呼叫的模型沒有價格時為 nil。
@@ -73,7 +76,7 @@ func UsageByAssistantMessage(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (m
 		return out, nil
 	}
 	rows, err := tx.Query(ctx,
-		`SELECT assistant_message_id, kind, model, prompt_tokens, cached_tokens, output_tokens, thinking_tokens, tool_prompt_tokens
+		`SELECT assistant_message_id, kind, model, prompt_tokens, cached_tokens, output_tokens, thinking_tokens, tool_prompt_tokens, created_at
 		 FROM chat.llm_usage WHERE assistant_message_id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
@@ -83,7 +86,7 @@ func UsageByAssistantMessage(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (m
 	for rows.Next() {
 		var id uuid.UUID
 		var c LLMCall
-		if err := rows.Scan(&id, &c.Kind, &c.Model, &c.PromptTokens, &c.CachedTokens, &c.OutputTokens, &c.ThinkingTokens, &c.ToolPromptTokens); err != nil {
+		if err := rows.Scan(&id, &c.Kind, &c.Model, &c.PromptTokens, &c.CachedTokens, &c.OutputTokens, &c.ThinkingTokens, &c.ToolPromptTokens, &c.At); err != nil {
 			return nil, err
 		}
 		calls[id] = append(calls[id], c)

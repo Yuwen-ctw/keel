@@ -171,7 +171,19 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
    |---|---|---|
    | `GOOGLE_CLOUD_PROJECT` | GCP 專案 ID，必填才會啟用 AI | 無 |
    | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
-   | `KEEL_GEMINI_MODEL` | Gemini 模型名稱 | `gemini-3.5-flash` |
+   | `KEEL_GEMINI_MODEL` | Gemini 模型名稱 | `gemini-3.8-flash` |
+
+#### 用量與費用
+
+- 每次模型呼叫（回覆、標題、摘要）都寫一筆到 `chat.llm_usage`：輸入、快取命中、輸出、思考 token，以及模型名稱。只存 token，不存金額；回覆失敗時已發生的呼叫也會記錄。
+- 金額由 `backend/internal/chat/pricing.go` 的價格表依呼叫時間換算（美金，Vertex AI Global 區域標準價；思考 token 按輸出價）。`gemini-3.6`～`3.8-flash` 在 2026 年底前為優惠價，2027-01-01 起自動改用正式價。價格表沒有的模型只顯示 token。
+- 訊息列表與串流 `done` 事件的 AI 回覆帶 `usage`（`calls`、`tokens`、`cost_usd`）。前端在 AI 回覆上滑鼠移入（電腦）或點一下（手機）時顯示。
+- 要和 GCP 對帳：Cloud Monitoring 的指標 `aiplatform.googleapis.com/publisher/online_serving/token_count`（依 `type` 分 input、output）是 Vertex AI 端的 token 數；實際金額看帳單報表。
+
+#### 降低成本的做法
+
+- 系統提示直接帶入使用中的分類與帳戶（含 ID），模型記帳時不必先呼叫查詢工具；`create_draft` 會一併回傳 `possible_duplicates`（前後一天內、同類型且金額相同的紀錄），不必事先搜尋。一般記一筆支出只呼叫模型 2 次。
+- global 端點的隱式快取不會命中，所以帶工具的請求改走顯式快取（`cachedContents`）：系統提示與工具定義以雜湊為鍵，保留 10 分鐘。Vertex AI 要求至少 4,096 token 才能建立快取，不到門檻時照一般請求呼叫，同樣的內容 10 分鐘內不再嘗試。
 
 #### 串流端點
 
@@ -210,7 +222,7 @@ cd backend
 GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```
 
-未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。
+未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。測試會印出這次回覆的呼叫次數、總 token、估算金額，以及每次呼叫的輸入、快取命中、輸出、思考 token。
 
 ## 前端（`frontend/`）
 

@@ -1,9 +1,14 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"keel/internal/chat"
+	"keel/internal/finance/accounts"
+	"keel/internal/finance/categories"
 )
 
 // basePrompt 是固定的系統指示；今天的日期、使用者自訂指示與對話摘要由 systemPrompt 附加。
@@ -26,9 +31,9 @@ const basePrompt = `你是 Keel，一個個人記帳與財務分析助理。請�
 - 日期一律為 YYYY-MM-DD。使用者說「今天」「昨天」「上個月」時，以下方的今天日期換算。
 
 ## 記帳
-- 記帳前先用 search_records 查同一天附近、金額相近的紀錄（include_drafts=true），確認是否已經記過；疑似重複時先詢問。
-- 分類、帳戶不確定時先用 list_categories、list_accounts 查詢；仍無法判斷就先詢問使用者，不要猜。
-- 網銀截圖只取最新餘額與收入（利息、股息、薪資等）；轉帳、扣款、繳卡費等其他交易不處理。收入同樣先用 search_records 確認沒記過。
+- 分類與帳戶直接使用下方「分類」「帳戶」清單的 ID，不需要再呼叫 list_categories、list_accounts；清單中沒有合適的就先詢問使用者，不要猜。
+- 不要事先用 search_records 查是否重複：create_draft 會一併檢查，回傳 possible_duplicates（前後一天內、金額相同的紀錄）時，告訴使用者可能重複，請他確認或捨棄草稿。
+- 網銀截圖只取最新餘額與收入（利息、股息、薪資等）；轉帳、扣款、繳卡費等其他交易不處理。
 - 發票或交易紀錄截圖：辨識品項與金額後建立支出草稿。
 - 工具回傳錯誤時，依錯誤訊息修正參數再試，或向使用者說明。
 
@@ -37,13 +42,46 @@ const basePrompt = `你是 Keel，一個個人記帳與財務分析助理。請�
 - 缺的資料要先補登：先建立餘額或交易草稿，請使用者確認入帳後，再產生快照修正。
 - 數字一律以工具回傳為準，不要自行計算。依回傳的 before、after、change、diff 說明淨值與各帳戶的變化，並請使用者在卡片上按「確認更新」；使用者在對話中回覆「OK」不代表快照已更新。`
 
+// directory 是帶進系統提示的使用者分類與帳戶，讓模型記帳時不必先呼叫查詢工具。
+type directory struct {
+	Categories []categories.Category
+	Accounts   []accounts.Account
+}
+
+// writeDirectory 以精簡格式列出使用中的分類（子分類標出上層）與帳戶。
+func writeDirectory(sb *strings.Builder, dir directory) {
+	names := map[uuid.UUID]string{}
+	for _, c := range dir.Categories {
+		names[c.ID] = c.Name
+	}
+	sb.WriteString("\n\n## 分類\n使用中的分類（種類｜名稱｜ID）：")
+	for _, c := range dir.Categories {
+		if c.Status != "active" || c.MergedInto != nil { // 已合併的分類仍是 active，但不該再用
+			continue
+		}
+		name := c.Name
+		if c.ParentID != nil && names[*c.ParentID] != "" {
+			name = names[*c.ParentID] + " > " + c.Name
+		}
+		fmt.Fprintf(sb, "\n- %s｜%s｜%s", c.Kind, name, c.ID)
+	}
+	sb.WriteString("\n\n## 帳戶\n使用中的帳戶（名稱｜類型｜幣別｜ID）：")
+	for _, a := range dir.Accounts {
+		if a.Status != "active" {
+			continue
+		}
+		fmt.Fprintf(sb, "\n- %s｜%s｜%s｜%s", a.Name, a.Type, a.Currency, a.ID)
+	}
+}
+
 // systemPrompt 組合完整的系統指示。today 為 Asia/Taipei 的 YYYY-MM-DD。
-func systemPrompt(today string, instructions []chat.Instruction, summary string) string {
+func systemPrompt(today string, instructions []chat.Instruction, summary string, dir directory) string {
 	var sb strings.Builder
 	sb.WriteString(basePrompt)
 	sb.WriteString("\n\n## 今天\n今天是 ")
 	sb.WriteString(today)
 	sb.WriteString("（Asia/Taipei）。")
+	writeDirectory(&sb, dir)
 	if len(instructions) > 0 {
 		sb.WriteString("\n\n## 使用者自訂分析指示\n分析對話與圖片時遵守以下指示：")
 		for _, in := range instructions {
