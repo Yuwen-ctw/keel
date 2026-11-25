@@ -56,7 +56,7 @@ func writeDirectory(sb *strings.Builder, dir directory) {
 	}
 	sb.WriteString("\n\n## 分類\n使用中的分類（種類｜名稱｜ID）：")
 	for _, c := range dir.Categories {
-		if c.Status != "active" {
+		if c.Status != "active" || c.MergedInto != nil { // 已合併的分類仍是 active，但不該再用
 			continue
 		}
 		name := c.Name

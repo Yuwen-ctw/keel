@@ -13,6 +13,7 @@ import (
 	"keel/internal/analytics/metrics"
 	"keel/internal/core/events"
 	"keel/internal/finance"
+	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -353,4 +354,22 @@ func TestCreateDraft_ReportsPossibleDuplicates(t *testing.T) {
 
 	d := create("2026-11-19", "200")
 	testdb.Require(t, len(d.PossibleDuplicates) == 0, "different amount dups %+v", d.PossibleDuplicates)
+}
+
+// 退款（負數）不和原本的購買比中；支出與收入不互相比中。
+func TestCreateDraft_DuplicatesMatchTypeAndSign(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	salary := f.category(f.uid, categories.KindIncome, "薪資")
+	acct, aerr := (&accounts.Service{Pool: f.pool}).Create(f.ctx, f.uid, accounts.Account{Name: "銀行", Type: accounts.TypeCash, Currency: "TWD"})
+	testdb.Require(t, aerr == nil, "account: %v", aerr)
+	_, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-11-19", Note: "買東西", Finance: expenseLines(food, "120")})
+	testdb.Require(t, err == nil, "purchase: %v", err)
+
+	refund, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-11-20", Note: "退貨", Finance: expenseLines(food, "-120")})
+	testdb.Require(t, err == nil && len(refund.PossibleDuplicates) == 0, "refund dups %+v %v", refund.PossibleDuplicates, err)
+
+	income, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-11-19", Note: "收入",
+		Finance: map[string]any{"incomes": []any{map[string]any{"amount": "120", "category_id": salary.String(), "account_id": acct.ID.String()}}}})
+	testdb.Require(t, err == nil && len(income.PossibleDuplicates) == 0, "income dups %+v %v", income.PossibleDuplicates, err)
 }

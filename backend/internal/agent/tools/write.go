@@ -159,7 +159,7 @@ func (tb *Toolbox) CreateDraft(ctx context.Context, args DraftArgs) (DraftResult
 }
 
 // possibleDuplicates 找出與新草稿同一筆的可能紀錄：發生日前後一天、含草稿、
-// 金額絕對值等於新草稿任一支出或收入明細，排除新草稿本身。查詢失敗只記錄錯誤代碼，不影響建立結果。
+// 類型與金額（含正負號）等於新草稿任一支出或收入明細，排除新草稿本身。查詢失敗只記錄錯誤代碼，不影響建立結果。
 func (tb *Toolbox) possibleDuplicates(ctx context.Context, ev events.Event) []reports.SearchHit {
 	if tb.Reports == nil {
 		return nil
@@ -168,14 +168,16 @@ func (tb *Toolbox) possibleDuplicates(ctx context.Context, ev events.Event) []re
 	if err := json.Unmarshal(ev.Payload["finance"], &l); err != nil {
 		return nil
 	}
-	var amounts []decimal.Decimal
+	// 依類型與含正負號的金額比對：退款（負數支出）不和原本的購買比中，支出與收入也不互相比中。
+	// 用 Equal 比較，不受小數位數表示（120 與 120.00）影響。
+	want := map[string][]decimal.Decimal{}
 	for _, e := range l.Expenses {
-		amounts = append(amounts, e.Amount.Abs())
+		want["expense"] = append(want["expense"], e.Amount)
 	}
 	for _, in := range l.Incomes {
-		amounts = append(amounts, in.Amount.Abs())
+		want["income"] = append(want["income"], in.Amount)
 	}
-	if len(amounts) == 0 {
+	if len(want) == 0 {
 		return nil
 	}
 	day, err := time.Parse(time.DateOnly, ev.OccurredOn)
@@ -187,7 +189,7 @@ func (tb *Toolbox) possibleDuplicates(ctx context.Context, ev events.Event) []re
 		Types: []string{"expense", "income"}, IncludeDrafts: true, Limit: 100,
 	})
 	if err != nil {
-		log.Printf("agent tool create_draft duplicate_check code=%T", err)
+		log.Printf("agent tool create_draft duplicate_check code=%T", err) // tools 套件沒有 errCode，只記型別、不含內容
 		return nil
 	}
 	var out []reports.SearchHit
@@ -195,8 +197,8 @@ func (tb *Toolbox) possibleDuplicates(ctx context.Context, ev events.Event) []re
 		if h.EventID == ev.ID {
 			continue
 		}
-		for _, a := range amounts {
-			if h.Amount.Abs().Equal(a) {
+		for _, a := range want[h.Type] {
+			if h.Amount.Equal(a) {
 				out = append(out, h)
 				break
 			}

@@ -45,3 +45,19 @@ func TestReply_PromptListsCategoriesAndAccounts(t *testing.T) {
 	// 記帳規則：直接用清單 ID、依 create_draft 回傳的 possible_duplicates 提醒，不再要求先查。
 	testdb.Require(t, strings.Contains(sys, "possible_duplicates") && !strings.Contains(sys, "記帳前先用 search_records"), "rules:\n%s", sys)
 }
+
+func TestReply_PromptOmitsMergedCategories(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	cs := &categories.Service{Pool: f.pool}
+	old, err := cs.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindExpense, Name: "餐費舊"})
+	testdb.Require(t, err == nil, "old: %v", err)
+	_, err = cs.Merge(f.ctx, f.uid, old.ID, food)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	f.setTitle(f.conv.ID, "記帳")
+	f.model.Steps = []agenttest.Step{{Text: "好的"}}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	sys := systemText(f.model.Requests[0])
+	testdb.Require(t, strings.Contains(sys, food.String()) && !strings.Contains(sys, old.ID.String()), "merged category listed:\n%s", sys)
+}
