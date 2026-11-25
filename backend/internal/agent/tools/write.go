@@ -5,16 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
 	"keel/internal/core/events"
 	"keel/internal/finance"
+	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
 )
 
@@ -50,6 +54,8 @@ type DiscardDraftArgs struct {
 // DraftResult 是寫入工具回傳的事件（含明細 id；修改提案含 current）。
 type DraftResult struct {
 	Event events.Event `json:"event"`
+	// PossibleDuplicates 只有 create_draft 會填：發生日前後一天內、金額相同的其他紀錄（含草稿）。
+	PossibleDuplicates []reports.SearchHit `json:"possible_duplicates,omitempty"`
 }
 
 // AmendmentArg 是修改提案中的一項修改。
@@ -149,7 +155,54 @@ func (tb *Toolbox) CreateDraft(ctx context.Context, args DraftArgs) (DraftResult
 		return DraftResult{}, appErr(err)
 	}
 	tb.touch(ev.ID)
-	return DraftResult{Event: ev}, nil
+	return DraftResult{Event: ev, PossibleDuplicates: tb.possibleDuplicates(ctx, ev)}, nil
+}
+
+// possibleDuplicates 找出與新草稿同一筆的可能紀錄：發生日前後一天、含草稿、
+// 金額絕對值等於新草稿任一支出或收入明細，排除新草稿本身。查詢失敗只記錄錯誤代碼，不影響建立結果。
+func (tb *Toolbox) possibleDuplicates(ctx context.Context, ev events.Event) []reports.SearchHit {
+	if tb.Reports == nil {
+		return nil
+	}
+	var l finance.Lines
+	if err := json.Unmarshal(ev.Payload["finance"], &l); err != nil {
+		return nil
+	}
+	var amounts []decimal.Decimal
+	for _, e := range l.Expenses {
+		amounts = append(amounts, e.Amount.Abs())
+	}
+	for _, in := range l.Incomes {
+		amounts = append(amounts, in.Amount.Abs())
+	}
+	if len(amounts) == 0 {
+		return nil
+	}
+	day, err := time.Parse(time.DateOnly, ev.OccurredOn)
+	if err != nil {
+		return nil
+	}
+	hits, err := tb.Reports.Search(ctx, tb.UserID, reports.SearchQuery{
+		From: day.AddDate(0, 0, -1).Format(time.DateOnly), To: day.AddDate(0, 0, 1).Format(time.DateOnly),
+		Types: []string{"expense", "income"}, IncludeDrafts: true, Limit: 100,
+	})
+	if err != nil {
+		log.Printf("agent tool create_draft duplicate_check code=%T", err)
+		return nil
+	}
+	var out []reports.SearchHit
+	for _, h := range hits {
+		if h.EventID == ev.ID {
+			continue
+		}
+		for _, a := range amounts {
+			if h.Amount.Abs().Equal(a) {
+				out = append(out, h)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // ReplaceDraft 以新內容整份替換草稿；來源改為目前的訊息。非草稿回 conflict。

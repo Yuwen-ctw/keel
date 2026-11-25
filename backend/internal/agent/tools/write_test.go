@@ -331,3 +331,26 @@ func TestReplaceDraft_KeepsRecurringSource(t *testing.T) {
 	got, err = f.ev.Get(f.ctx, f.uid, am.Event.ID)
 	testdb.Require(t, err == nil && got.Kind == "amendment", "amendment replaced: %+v %v", got, err)
 }
+
+// 建立草稿時回傳前後一天內、金額相同的紀錄（含草稿），排除新草稿本身。
+func TestCreateDraft_ReportsPossibleDuplicates(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	create := func(day, amount string) tools.DraftResult {
+		t.Helper()
+		res, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: day, Note: "午餐", Finance: expenseLines(food, amount)})
+		testdb.Require(t, err == nil, "create %s %s: %v", day, amount, err)
+		return res
+	}
+	a := create("2026-11-19", "120")
+	testdb.Require(t, len(a.PossibleDuplicates) == 0, "first draft dups %+v", a.PossibleDuplicates)
+
+	b := create("2026-11-20", "120")
+	testdb.Require(t, len(b.PossibleDuplicates) == 1 && b.PossibleDuplicates[0].EventID == a.Event.ID, "next-day dups %+v", b.PossibleDuplicates)
+
+	c := create("2026-11-25", "120")
+	testdb.Require(t, len(c.PossibleDuplicates) == 0, "far date dups %+v", c.PossibleDuplicates)
+
+	d := create("2026-11-19", "200")
+	testdb.Require(t, len(d.PossibleDuplicates) == 0, "different amount dups %+v", d.PossibleDuplicates)
+}
