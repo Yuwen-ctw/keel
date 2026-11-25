@@ -54,35 +54,6 @@ func TestMarketJob_FetchErrorExits1(t *testing.T) {
 	}
 }
 
-func TestExitCode_DailyCombinesRecurringAndMarket(t *testing.T) {
-	inv := recurring.GenerateResult{Failed: 1, Failures: []recurring.Failure{{Code: "invalid"}}}
-	bad := recurring.GenerateResult{Failed: 1, Failures: []recurring.Failure{{Code: "error"}}}
-	mkOK := market.RunResult{Written: 2}
-	mkBad := market.RunResult{Failures: []market.Failure{{Market: "US", Symbol: "VT", Code: "parse"}}}
-	boom := errors.New("boom")
-	cases := []struct {
-		name  string
-		rec   recurring.GenerateResult
-		recEr error
-		mk    market.RunResult
-		mkEr  error
-		want  int
-	}{
-		{"都成功", recurring.GenerateResult{Created: 1}, nil, mkOK, nil, 0},
-		{"草稿只有 invalid 且市場成功", inv, nil, mkOK, nil, 0},
-		{"草稿有失敗", bad, nil, mkOK, nil, 1},
-		{"草稿執行出錯", recurring.GenerateResult{}, boom, mkOK, nil, 1},
-		{"市場有失敗", recurring.GenerateResult{}, nil, mkBad, nil, 1},
-		{"市場執行出錯", recurring.GenerateResult{}, nil, market.RunResult{}, boom, 1},
-		{"兩者都失敗", bad, nil, mkBad, nil, 1},
-	}
-	for _, c := range cases {
-		if got := dailyExitCode(c.rec, c.recEr, c.mk, c.mkEr); got != c.want {
-			t.Errorf("%s: dailyExitCode = %d, want %d", c.name, got, c.want)
-		}
-	}
-}
-
 func TestSnapshotExitCode(t *testing.T) {
 	cases := []struct {
 		name string
@@ -99,5 +70,26 @@ func TestSnapshotExitCode(t *testing.T) {
 		if got := snapshotExitCode(c.res, c.err); got != c.want {
 			t.Errorf("%s: snapshotExitCode = %d, want %d", c.name, got, c.want)
 		}
+	}
+}
+
+func TestRunSteps_ContinuesAfterFailure(t *testing.T) {
+	var called []string
+	mk := func(name string, ok bool) step {
+		return step{name: name, run: func() bool { called = append(called, name); return ok }}
+	}
+	got := runSteps([]step{mk("a", true), mk("b", false), mk("c", true)})
+	if got != 1 {
+		t.Fatalf("runSteps = %d, want 1", got)
+	}
+	if len(called) != 3 || called[2] != "c" {
+		t.Fatalf("called = %v, want all three steps", called)
+	}
+}
+
+func TestRunSteps_AllOK(t *testing.T) {
+	ok := func() bool { return true }
+	if got := runSteps([]step{{"a", ok}, {"b", ok}}); got != 0 {
+		t.Fatalf("runSteps = %d, want 0", got)
 	}
 }
