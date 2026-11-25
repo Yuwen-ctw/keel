@@ -1,0 +1,158 @@
+package chat_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"keel/internal/blob"
+	"keel/internal/chat"
+	"keel/internal/platform/testdb"
+)
+
+// cleanSetup 回傳共用同一個本機目錄的附件服務與清理器。
+func cleanSetup(t *testing.T) (*chat.AttachmentService, *chat.Cleaner, string, uuid.UUID) {
+	t.Helper()
+	s, uid, _ := attSetup(t)
+	dir := s.Blob.(blob.Local).Dir
+	return s, &chat.Cleaner{Pool: s.Pool, Blob: s.Blob}, dir, uid
+}
+
+// ageFile 把檔案修改時間改到 hours 小時前。
+func ageFile(t *testing.T, dir, name string, hours int) {
+	t.Helper()
+	old := time.Now().Add(-time.Duration(hours) * time.Hour)
+	testdb.Require(t, os.Chtimes(filepath.Join(dir, name), old, old) == nil, "chtimes %s", name)
+}
+
+func fileExists(dir, name string) bool {
+	_, err := os.Stat(filepath.Join(dir, name))
+	return err == nil
+}
+
+func writeFile(t *testing.T, dir, name string) {
+	t.Helper()
+	testdb.Require(t, os.MkdirAll(dir, 0o755) == nil, "mkdir")
+	testdb.Require(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644) == nil, "write %s", name)
+}
+
+func runCleaner(t *testing.T, c *chat.Cleaner) chat.CleanupResult {
+	t.Helper()
+	res, err := c.Run(context.Background(), time.Now())
+	testdb.Require(t, err == nil, "run: %v", err)
+	return res
+}
+
+func TestCleaner_DeletesStaleUnreferenced(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	a, key := uploadAtt(t, s, uid)
+	ageAtt(t, s, a.ID, 25)
+	ageFile(t, dir, key, 25)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.StaleRows == 1 && res.OK(), "res = %+v", res)
+	testdb.Require(t, !attExists(t, s, a.ID) && !fileExists(dir, key), "row and file should be gone")
+}
+
+func TestCleaner_KeepsReferenced(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	a, key := uploadAtt(t, s, uid)
+	referenceAtt(t, s, uid, a.ID)
+	ageAtt(t, s, a.ID, 25)
+	ageFile(t, dir, key, 25)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.StaleRows == 0 && res.OrphanObjects == 0 && res.OK(), "res = %+v", res)
+	testdb.Require(t, attExists(t, s, a.ID) && fileExists(dir, key), "referenced row and file should stay")
+}
+
+func TestCleaner_KeepsRecent(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	a, key := uploadAtt(t, s, uid)
+	ageAtt(t, s, a.ID, 1)
+	ageFile(t, dir, key, 1)
+	orphan := uuid.NewString()
+	writeFile(t, dir, orphan)
+	ageFile(t, dir, orphan, 1)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.StaleRows == 0 && res.OrphanObjects == 0, "res = %+v", res)
+	testdb.Require(t, attExists(t, s, a.ID) && fileExists(dir, key) && fileExists(dir, orphan), "recent items should stay")
+}
+
+func TestCleaner_DeletesOrphanObjects(t *testing.T) {
+	_, c, dir, _ := cleanSetup(t)
+	orphan := uuid.NewString()
+	for _, n := range []string{orphan, ".tmp-x"} {
+		writeFile(t, dir, n)
+		ageFile(t, dir, n, 25)
+	}
+	res := runCleaner(t, c)
+	testdb.Require(t, res.OrphanObjects == 2 && res.OK(), "res = %+v", res)
+	testdb.Require(t, !fileExists(dir, orphan) && !fileExists(dir, ".tmp-x"), "orphans should be gone")
+}
+
+func TestCleaner_RowGoneFileRemains(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	a, key := uploadAtt(t, s, uid)
+	// 模擬步驟 1 刪掉資料列但刪檔失敗。
+	_, err := testdb.Superuser(t, s.Pool).Exec(context.Background(), `DELETE FROM chat.attachments WHERE id = $1`, a.ID)
+	testdb.Require(t, err == nil, "delete row: %v", err)
+	ageFile(t, dir, key, 25)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.OrphanObjects == 1 && !fileExists(dir, key), "res = %+v", res)
+}
+
+func ownerID(t *testing.T, c *chat.Cleaner) string {
+	t.Helper()
+	var id string
+	err := c.Pool.QueryRow(context.Background(), `SELECT id::text || '/' || current_database() FROM chat.storage_owner`).Scan(&id)
+	testdb.Require(t, err == nil, "owner id: %v", err)
+	return id
+}
+
+func TestCleaner_WritesMarkerWhenMissing(t *testing.T) {
+	_, c, _, _ := cleanSetup(t)
+	runCleaner(t, c)
+	v, ok, err := c.Blob.ReadMarker(context.Background())
+	testdb.Require(t, err == nil && ok && v == ownerID(t, c), "marker = %q %v %v", v, ok, err)
+}
+
+func TestCleaner_OwnerMismatchSkipsOrphans(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	testdb.Require(t, c.Blob.WriteMarker(context.Background(), "other/db") == nil, "write marker")
+	orphan := uuid.NewString()
+	writeFile(t, dir, orphan)
+	ageFile(t, dir, orphan, 25)
+	a, key := uploadAtt(t, s, uid)
+	ageAtt(t, s, a.ID, 25)
+	ageFile(t, dir, key, 25)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.OwnerMismatch && !res.OK(), "res = %+v", res)
+	testdb.Require(t, fileExists(dir, orphan), "orphan must stay when owner mismatches")
+	testdb.Require(t, res.StaleRows == 1 && !attExists(t, s, a.ID), "step 1 still runs: %+v", res)
+}
+
+// failingDelete 包住 blob.Local，讓 Delete 一律失敗。
+type failingDelete struct{ blob.Local }
+
+func (failingDelete) Delete(context.Context, string) error { return errors.New("boom") }
+
+func TestCleaner_DeleteFailureCounted(t *testing.T) {
+	s, c, dir, _ := cleanSetup(t)
+	c.Blob = failingDelete{s.Blob.(blob.Local)}
+	orphan := uuid.NewString()
+	writeFile(t, dir, orphan)
+	ageFile(t, dir, orphan, 25)
+	res, err := c.Run(context.Background(), time.Now())
+	testdb.Require(t, err == nil, "run should not error: %v", err)
+	testdb.Require(t, res.Failed > 0 && !res.OK(), "res = %+v", res)
+}
+
+func TestCleanupResult_OK(t *testing.T) {
+	testdb.Require(t, (chat.CleanupResult{}).OK(), "empty should be OK")
+	testdb.Require(t, !(chat.CleanupResult{Failed: 1}).OK(), "Failed should not be OK")
+	testdb.Require(t, !(chat.CleanupResult{OwnerMismatch: true}).OK(), "mismatch should not be OK")
+}
