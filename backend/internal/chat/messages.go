@@ -21,6 +21,8 @@ type Message struct {
 	AttachmentIDs  []uuid.UUID `json:"attachment_ids"`
 	EventIDs       []uuid.UUID `json:"event_ids"`
 	CreatedAt      time.Time   `json:"created_at"`
+	// Usage 只有 AI 回覆才有：這一輪模型呼叫的用量摘要；沒有用量紀錄時為 nil。
+	Usage *MessageUsage `json:"usage,omitempty"`
 }
 
 const msgCols = `id, conversation_id, seq, role, content, attachment_ids, event_ids, created_at`
@@ -112,7 +114,23 @@ func (s *Service) ListMessages(ctx context.Context, uid, convID uuid.UUID, befor
 		out, err = queryMsgs(ctx, tx,
 			`SELECT `+msgCols+` FROM chat.messages WHERE conversation_id = $1 AND ($2 <= 0 OR seq < $2)
 			 ORDER BY seq DESC LIMIT $3`, convID, beforeSeq, limit)
-		return err
+		if err != nil {
+			return err
+		}
+		var ids []uuid.UUID
+		for _, m := range out {
+			if m.Role == "assistant" {
+				ids = append(ids, m.ID)
+			}
+		}
+		usage, err := UsageByAssistantMessage(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		for i := range out {
+			out[i].Usage = usage[out[i].ID]
+		}
+		return nil
 	})
 	return out, err
 }

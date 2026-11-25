@@ -122,3 +122,26 @@ func TestSummarizeUsage(t *testing.T) {
 	u = chat.SummarizeUsage(append(calls, chat.LLMCall{Kind: "reply", Model: "unknown", PromptTokens: 10}))
 	testdb.Require(t, u.Calls == 3 && u.Tokens == 3610 && u.CostUSD == nil, "unknown model %+v", u)
 }
+
+func TestListMessages_AttachesUsage(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid)
+	u := appendMsg(t, s, uid, c.ID, "user", "午餐 120")
+	a := appendMsg(t, s, uid, c.ID, "assistant", "好的")
+	bare := appendMsg(t, s, uid, c.ID, "assistant", "沒有用量")
+	err := insertUsage(t, s, uid, c.ID, &u.ID, &a.ID,
+		chat.LLMCall{Kind: "reply", Model: "gemini-3.5-flash", PromptTokens: 100, OutputTokens: 10},
+		chat.LLMCall{Kind: "reply", Model: "gemini-3.5-flash", PromptTokens: 200, OutputTokens: 20},
+	)
+	testdb.Require(t, err == nil, "insert: %v", err)
+	ms, err := s.ListMessages(ctx, uid, c.ID, 0, 50)
+	testdb.Require(t, err == nil && len(ms) == 3, "list %v %d", err, len(ms))
+	byID := map[uuid.UUID]chat.Message{}
+	for _, m := range ms {
+		byID[m.ID] = m
+	}
+	got := byID[a.ID].Usage
+	testdb.Require(t, got != nil && got.Calls == 2 && got.Tokens == 330 && got.CostUSD != nil, "assistant usage %+v", got)
+	testdb.Require(t, byID[u.ID].Usage == nil && byID[bare.ID].Usage == nil, "unexpected usage")
+}

@@ -65,3 +65,34 @@ func SummarizeUsage(calls []LLMCall) *MessageUsage {
 	}
 	return u
 }
+
+// UsageByAssistantMessage 回傳每則 AI 回覆的用量摘要；沒有用量紀錄的訊息不在結果中。
+func UsageByAssistantMessage(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]*MessageUsage, error) {
+	out := map[uuid.UUID]*MessageUsage{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT assistant_message_id, kind, model, prompt_tokens, cached_tokens, output_tokens, thinking_tokens, tool_prompt_tokens
+		 FROM chat.llm_usage WHERE assistant_message_id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	calls := map[uuid.UUID][]LLMCall{}
+	for rows.Next() {
+		var id uuid.UUID
+		var c LLMCall
+		if err := rows.Scan(&id, &c.Kind, &c.Model, &c.PromptTokens, &c.CachedTokens, &c.OutputTokens, &c.ThinkingTokens, &c.ToolPromptTokens); err != nil {
+			return nil, err
+		}
+		calls[id] = append(calls[id], c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for id, cs := range calls {
+		out[id] = SummarizeUsage(cs)
+	}
+	return out, nil
+}
