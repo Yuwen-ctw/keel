@@ -152,7 +152,16 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	tb.Attachments = s.Attachments
 
 	start := time.Now()
-	prompt := systemPrompt(clock.TodayTaipei(s.now()), insts, conv.Summary)
+	// 分類與帳戶帶進系統提示，模型記帳時不必先呼叫查詢工具。
+	cats, err := tb.ListCategories(ctx, tools.ListCategoriesArgs{})
+	if err != nil {
+		return res, err
+	}
+	accts, err := tb.ListAccounts(ctx, tools.NoArgs{})
+	if err != nil {
+		return res, err
+	}
+	prompt := systemPrompt(clock.TodayTaipei(s.now()), insts, conv.Summary, directory{Categories: cats.Categories, Accounts: accts.Accounts})
 	timeout := s.ReplyTimeout
 	if timeout <= 0 {
 		timeout = replyTimeout
