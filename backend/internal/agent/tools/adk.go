@@ -115,6 +115,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "discard_draft", "捨棄一筆草稿（只能捨棄草稿）。", tb.DiscardDraft)
 	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。回傳的提案含各目標目前的值 current。"+dateHint, tb.ProposeAmendment)
 	add(b, "propose_metric_definition", "驗證新的或修改後的指標／報表定義，回傳整理後的內容與目前定義，不會儲存；由使用者在介面確認後儲存。新建時回傳的 id 為全零。"+metricShape, tb.ProposeMetricDefinition)
+	add(b, "propose_snapshot_revision", "建立月底淨值快照修正草稿：只指定日期，程式以目前已入帳的資料重算該月底淨值，回傳修正前（before）、修正後（after）、淨值差額（change）與各項目差異（diff），不會改寫快照；由使用者在介面按「確認更新」才改寫。只有排程計算的快照（source=computed）可以修正；重算結果相同或缺價格、匯率時回傳錯誤。"+dateHint, tb.ProposeSnapshotRevision)
 	if b.err != nil {
 		return nil, b.err
 	}
