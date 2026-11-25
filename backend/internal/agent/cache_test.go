@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,23 +17,40 @@ import (
 )
 
 // recordLLM 記錄收到的請求，回傳一個固定回應。
-type recordLLM struct{ reqs []*model.LLMRequest }
+type recordLLM struct {
+	mu         sync.Mutex
+	reqs       []*model.LLMRequest
+	failCached bool // 帶 CachedContent 的請求回錯（模擬快取在伺服器端失效）
+}
 
 func (r *recordLLM) Name() string { return "gemini-test" }
 func (r *recordLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
+	r.mu.Lock()
 	r.reqs = append(r.reqs, req)
+	r.mu.Unlock()
 	return func(yield func(*model.LLMResponse, error) bool) {
+		if r.failCached && req.Config != nil && req.Config.CachedContent != "" {
+			yield(nil, errors.New("cached content not found"))
+			return
+		}
 		yield(&model.LLMResponse{Content: genai.NewContentFromText("ok", genai.RoleModel)}, nil)
 	}
 }
 
 type fakeCaches struct {
+	mu    sync.Mutex
 	calls []*genai.CreateCachedContentConfig
 	err   error
 	now   func() time.Time
+	block map[string]chan struct{} // 系統提示 → 等到關閉才回傳
 }
 
 func (f *fakeCaches) Create(_ context.Context, _ string, cfg *genai.CreateCachedContentConfig) (*genai.CachedContent, error) {
+	if ch := f.block[cfg.SystemInstruction.Parts[0].Text]; ch != nil {
+		<-ch
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, cfg)
 	if f.err != nil {
 		return nil, f.err
@@ -136,4 +154,43 @@ func TestCachingLLM_FallsBackOnCreateError(t *testing.T) {
 	f.now = f.now.Add(11 * time.Minute)
 	f.call(t, toolReq("提示"))
 	testdb.Require(t, len(f.caches.calls) == 2, "no retry after TTL: %d", len(f.caches.calls))
+}
+
+// 命中快取後呼叫失敗（快取在伺服器端被刪除等）：改用原請求重試一次，且 TTL 內不再使用這個快取。
+func TestCachingLLM_RetriesWithoutCacheOnError(t *testing.T) {
+	f := newCacheFixture()
+	f.inner.failCached = true
+	req := toolReq("提示")
+	f.call(t, req)
+	testdb.Require(t, len(f.inner.reqs) == 2 && f.inner.reqs[0].Config.CachedContent != "" && f.inner.reqs[1] == req, "retry reqs %+v", f.inner.reqs)
+	f.call(t, toolReq("提示"))
+	testdb.Require(t, len(f.inner.reqs) == 3 && f.inner.reqs[2].Config.CachedContent == "" && len(f.caches.calls) == 1, "cache still used: %+v", f.inner.reqs[2].Config)
+}
+
+// 建立快取的網路請求進行中，不同內容的請求不必排隊等待。
+func TestCachingLLM_CreateDoesNotBlockOtherKeys(t *testing.T) {
+	f := newCacheFixture()
+	release := make(chan struct{})
+	f.caches.block = map[string]chan struct{}{"慢": release}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range f.llm.GenerateContent(context.Background(), toolReq("慢"), false) {
+		}
+	}()
+	time.Sleep(50 * time.Millisecond) // 讓「慢」先進入 Create
+	fast := make(chan struct{})
+	go func() {
+		defer close(fast)
+		for range f.llm.GenerateContent(context.Background(), toolReq("快"), false) {
+		}
+	}()
+	select {
+	case <-fast:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("other key blocked by an in-flight cache create")
+	}
+	close(release)
+	<-done
 }

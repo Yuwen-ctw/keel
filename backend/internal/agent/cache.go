@@ -46,7 +46,7 @@ func (c *CachingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest,
 	if req == nil || req.Config == nil || len(req.Config.Tools) == 0 {
 		return c.Inner.GenerateContent(ctx, req, stream)
 	}
-	name := c.cacheFor(ctx, req.Config)
+	key, name := c.cacheFor(ctx, req.Config)
 	if name == "" {
 		return c.Inner.GenerateContent(ctx, req, stream)
 	}
@@ -56,30 +56,66 @@ func (c *CachingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest,
 	cfg.SystemInstruction, cfg.Tools, cfg.ToolConfig = nil, nil, nil
 	r := *req
 	r.Config = &cfg
-	return c.Inner.GenerateContent(ctx, &r, stream)
+	return func(yield func(*model.LLMResponse, error) bool) {
+		yielded := false
+		for resp, err := range c.Inner.GenerateContent(ctx, &r, stream) {
+			if err != nil && !yielded && ctx.Err() == nil {
+				// 還沒送出任何回應就失敗（例如快取在伺服器端已被刪除）：這個快取 TTL 內不再使用，改用原請求重試一次。
+				log.Printf("agent cache use code=%s", errCode(err))
+				c.invalidate(key, name)
+				for resp, err := range c.Inner.GenerateContent(ctx, req, stream) {
+					if !yield(resp, err) {
+						return
+					}
+				}
+				return
+			}
+			yielded = true
+			if !yield(resp, err) {
+				return
+			}
+		}
+	}
 }
 
-// cacheFor 回傳可用的快取名稱；建立失敗時回傳空字串。
-func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentConfig) string {
-	key, err := cacheKey(cfg)
-	if err != nil {
-		return ""
-	}
+// invalidate 把仍指向 name 的快取改記成失敗，TTL 內不再使用也不重建。
+func (c *CachingLLM) invalidate(key, name string) {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if cc, ok := c.entries[key]; ok && cc.Name == name {
+		c.remember(key, &genai.CachedContent{ExpireTime: now.Add(c.ttl())}, now)
+	}
+}
+
+func (c *CachingLLM) ttl() time.Duration {
+	if c.TTL <= 0 {
+		return defaultCacheTTL
+	}
+	return c.TTL
+}
+
+// cacheFor 回傳快取鍵與可用的快取名稱；建立失敗時名稱為空字串。
+// 建立快取的網路請求不持有鎖，其他內容的請求不必排隊；同一內容同時建立時可能多建一個，到期後自動刪除。
+func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentConfig) (string, string) {
+	key, err := cacheKey(cfg)
+	if err != nil {
+		return "", ""
+	}
+	now := c.now()
+	c.mu.Lock()
 	if cc, ok := c.entries[key]; ok {
 		if cc.Name == "" && cc.ExpireTime.After(now) {
-			return "" // 先前建立失敗，TTL 內不重試
+			c.mu.Unlock()
+			return key, "" // 先前建立失敗，TTL 內不重試
 		}
 		if cc.Name != "" && cc.ExpireTime.Sub(now) > cacheMinLeft {
-			return cc.Name
+			c.mu.Unlock()
+			return key, cc.Name
 		}
 	}
-	ttl := c.TTL
-	if ttl <= 0 {
-		ttl = defaultCacheTTL
-	}
+	c.mu.Unlock()
+	ttl := c.ttl()
 	cc, err := c.Caches.Create(ctx, c.Model, &genai.CreateCachedContentConfig{
 		TTL:               ttl,
 		DisplayName:       "keel-agent",
@@ -90,14 +126,18 @@ func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentCon
 	if err != nil {
 		// 建立失敗（例如不到 4,096 token 的最低門檻）：同樣的內容在 TTL 內不再嘗試，避免每次多打一個失敗的請求。
 		log.Printf("agent cache create code=%s", errCode(err))
+		c.mu.Lock()
 		c.remember(key, &genai.CachedContent{ExpireTime: now.Add(ttl)}, now)
-		return ""
+		c.mu.Unlock()
+		return key, ""
 	}
 	if cc.ExpireTime.IsZero() {
 		cc.ExpireTime = now.Add(ttl)
 	}
+	c.mu.Lock()
 	c.remember(key, cc, now)
-	return cc.Name
+	c.mu.Unlock()
+	return key, cc.Name
 }
 
 // remember 記下 key 對應的快取（Name 為空表示建立失敗），並移除已過期的項目，避免長時間執行時累積。呼叫端須持有 mu。
