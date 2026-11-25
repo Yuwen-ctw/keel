@@ -305,9 +305,9 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT
 </table>
 </div>
 <h3>資料庫與角色</h3>
-<p>密碼用隨機十六進位字串，放進連線網址時不需要跳脫。<strong>先別關終端機</strong>，第 7 步會用到。</p>
-<pre class="only-cli"><code>OWNER_PW=$(openssl rand -hex 24)
-APP_PW=$(openssl rand -hex 24)
+<p>密碼用隨機十六進位字串，結尾補上 <code>Aa1-</code>：Cloud SQL 的密碼原則要求同時有大寫、小寫、數字與符號，<code>-</code> 放進連線網址也不需要跳脫。用不到 <code>postgres</code> 使用者的密碼。<strong>先別關終端機</strong>，第 7 步會用到這兩個變數。</p>
+<pre class="only-cli"><code>OWNER_PW="$(openssl rand -hex 20)Aa1-"
+APP_PW="$(openssl rand -hex 20)Aa1-"
 
 gcloud sql databases create keel --instance=keel-db
 gcloud sql users create keel_owner --instance=keel-db --password="$OWNER_PW"
@@ -315,7 +315,7 @@ gcloud sql users create keel_owner --instance=keel-db --password="$OWNER_PW"
 echo "keel_owner 密碼：$OWNER_PW"
 echo "keel_app   密碼：$APP_PW"</code></pre>
 <div class="only-console">
-<p>先在 Git Bash 執行兩次 <code>openssl rand -hex 24</code>，第一組給 <code>keel_owner</code>、第二組給 <code>keel_app</code>，暫存在記事本，第 7 步存進 Secret Manager 後就刪掉。</p>
+<p>先在 Git Bash 執行兩次 <code>echo "$(openssl rand -hex 20)Aa1-"</code>（Cloud SQL 的密碼原則要求同時有大寫、小寫、數字與符號），第一組給 <code>keel_owner</code>、第二組給 <code>keel_app</code>，暫存在記事本，第 7 步存進 Secret Manager 後就刪掉。</p>
 <ol>
 <li><strong>keel-db → 資料庫（Databases）→ 建立資料庫</strong>：名稱 <code>keel</code>。</li>
 <li><strong>keel-db → 使用者（Users）→ 新增使用者帳戶</strong>：內建驗證，名稱 <code>keel_owner</code>，填第一組密碼。</li>
