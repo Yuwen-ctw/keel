@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, getToken, setToken } from '../lib/api'
+import { emulatorLogin } from '../lib/auth'
 import { errorMessage } from '../lib/notice'
 import { resetSession } from '../lib/session'
 import Button from '../components/Button.vue'
 
-// 開發模式登入：token 為 dev:<名稱>
+// 暫時的模擬器登入（Task 6 會改寫為 Google 登入）
 const router = useRouter()
 const name = ref('')
 const busy = ref(false)
@@ -20,13 +20,11 @@ async function submit() {
   }
   busy.value = true
   error.value = ''
-  setToken('dev:' + n)
   try {
-    await api('GET', '/v1/ping')
+    await emulatorLogin(n)
     resetSession() // 換人登入：不沿用上一位使用者的快取
     await router.replace('/chat')
   } catch (e) {
-    if (getToken()) setToken(null)
     error.value = errorMessage(e)
   } finally {
     busy.value = false

@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { getToken } from './lib/api'
+import { currentUser } from './lib/auth'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -33,8 +33,8 @@ const router = createRouter({
 })
 
 router.beforeEach((to) => {
-  if (!to.meta.public && !getToken()) return '/login'
-  if (to.path === '/login' && getToken()) return '/chat'
+  if (!to.meta.public && !currentUser.value) return '/login'
+  if (to.path === '/login' && currentUser.value) return '/chat'
 })
 
 export default router

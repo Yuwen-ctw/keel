@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, setToken } from './api'
+import { ApiError, setTokenProvider } from './api'
 import { sendMessage, type ChatEvent } from './sse'
 
 const enc = new TextEncoder()
@@ -26,10 +26,13 @@ describe('sendMessage', () => {
   const fetchMock = vi.fn()
   beforeEach(() => {
     fetchMock.mockReset()
-    setToken('dev:alice')
+    setTokenProvider(async () => 'tok-1')
     vi.stubGlobal('fetch', fetchMock)
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setTokenProvider(null)
+  })
 
   async function run(): Promise<ChatEvent[]> {
     const events: ChatEvent[] = []
@@ -55,7 +58,7 @@ describe('sendMessage', () => {
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('/api/v1/conversations/c1/messages')
     expect(init.method).toBe('POST')
-    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer dev:alice')
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok-1')
     expect(JSON.parse(init.body)).toEqual({ text: 'hi', attachment_ids: [] })
   })
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, api, getToken, setToken, setUnauthorizedHandler, upload } from './api'
+import { ApiError, api, setSignOutHandler, setTokenProvider, setUnauthorizedHandler, upload } from './api'
 import { useCatalog } from './catalog'
 import { draftSummary } from './draftSummary'
 import { notice, showNotice } from './notice'
@@ -21,21 +21,65 @@ describe('api', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     setUnauthorizedHandler(null)
+    setTokenProvider(null)
+    setSignOutHandler(null)
   })
 
   it('加上 /api 前綴與 Authorization', async () => {
-    setToken('dev:alice')
+    setTokenProvider(async () => 'tok-1')
     fetchMock.mockResolvedValue(jsonResponse(200, { user_id: 'u1' }))
     const res = await api<{ user_id: string }>('GET', '/v1/ping')
     expect(res.user_id).toBe('u1')
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('/api/v1/ping')
     expect(init.method).toBe('GET')
-    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer dev:alice')
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok-1')
+  })
+
+  it('每次請求都重新取權杖', async () => {
+    const tokens = ['a', 'b']
+    setTokenProvider(async () => tokens.shift() ?? null)
+    fetchMock.mockImplementation(async () => jsonResponse(200, {}))
+    await api('GET', '/v1/ping')
+    await api('GET', '/v1/ping')
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe('Bearer a')
+    expect(new Headers(fetchMock.mock.calls[1][1].headers).get('Authorization')).toBe('Bearer b')
+  })
+
+  it('沒有權杖時不帶 Authorization', async () => {
+    setTokenProvider(async () => null)
+    fetchMock.mockResolvedValue(jsonResponse(200, {}))
+    await api('GET', '/v1/ping')
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBeNull()
+  })
+
+  it('403 forbidden 時登出並導向登入頁', async () => {
+    const signOut = vi.fn(async () => {})
+    const handler = vi.fn()
+    setSignOutHandler(signOut)
+    setUnauthorizedHandler(handler)
+    fetchMock.mockResolvedValue(
+      jsonResponse(403, { error: { code: 'forbidden', message: '此 Google 帳號沒有使用權限' } }),
+    )
+    const err = (await api('GET', '/v1/ping').catch((e: ApiError) => e)) as ApiError
+    expect(err.status).toBe(403)
+    expect(signOut).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('403 但 code 不是 forbidden 時不登出', async () => {
+    const signOut = vi.fn(async () => {})
+    const handler = vi.fn()
+    setSignOutHandler(signOut)
+    setUnauthorizedHandler(handler)
+    fetchMock.mockResolvedValue(jsonResponse(403, { error: { code: 'other', message: 'x' } }))
+    await api('GET', '/v1/ping').catch(() => undefined)
+    expect(signOut).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
   })
 
   it('以 JSON 送出 body', async () => {
-    setToken('dev:alice')
+    setTokenProvider(async () => 'tok-1')
     fetchMock.mockResolvedValue(jsonResponse(200, {}))
     await api('POST', '/v1/conversations', { title: 'x' })
     const [, init] = fetchMock.mock.calls[0]
@@ -67,8 +111,8 @@ describe('api', () => {
     expect(err.status).toBe(502)
   })
 
-  it('401 清除 token 並呼叫未授權處理器（導向 /login）', async () => {
-    setToken('dev:alice')
+  it('401 登出並呼叫未授權處理器（導向 /login）', async () => {
+    setTokenProvider(async () => 'tok-1')
     const handler = vi.fn()
     setUnauthorizedHandler(handler)
     fetchMock.mockResolvedValue(
@@ -77,7 +121,6 @@ describe('api', () => {
     const err = await api('GET', '/v1/ping').catch((e: ApiError) => e) as ApiError
     expect(err).toBeInstanceOf(ApiError)
     expect(err.status).toBe(401)
-    expect(getToken()).toBeNull()
     expect(handler).toHaveBeenCalledTimes(1)
   })
 
@@ -103,7 +146,7 @@ describe('api', () => {
   })
 
   it('upload 以 multipart 欄位 file 送出，不手動設定 Content-Type', async () => {
-    setToken('dev:alice')
+    setTokenProvider(async () => 'tok-1')
     fetchMock.mockResolvedValue(jsonResponse(200, { id: 'a1' }))
     const file = new File(['x'], 'a.png', { type: 'image/png' })
     await upload('/v1/attachments', file)
@@ -112,6 +155,6 @@ describe('api', () => {
     expect(init.body).toBeInstanceOf(FormData)
     expect((init.body as FormData).get('file')).toBeInstanceOf(File)
     expect(new Headers(init.headers).get('Content-Type')).toBeNull()
-    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer dev:alice')
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok-1')
   })
 })
