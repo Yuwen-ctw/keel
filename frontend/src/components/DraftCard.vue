@@ -31,14 +31,28 @@ interface Finance {
   trades?: { account_id: string; quantity: string; price: string; fee?: string; tax?: string; note?: string }[]
   amendments?: Amendment[]
 }
+interface RevisionItemDiff {
+  label: string
+  account_id: string | null
+  before: string | null
+  after: string | null
+  change: string
+}
+interface Revision {
+  date: string
+  before: { net_worth: string }
+  after: { net_worth: string }
+  change: string
+  diff: RevisionItemDiff[]
+}
 interface EventDoc {
   id: string
-  kind: 'general' | 'salary' | 'amendment' | string
+  kind: 'general' | 'salary' | 'amendment' | 'snapshot_revision' | string
   status: 'draft' | 'confirmed' | 'discarded' | string
   occurred_on: string
   note: string
   source?: unknown
-  payload?: Record<string, unknown> & { finance?: Finance }
+  payload?: Record<string, unknown> & { finance?: Finance; analytics?: Revision }
 }
 
 const catalog = useCatalog()
@@ -71,7 +85,15 @@ watch([() => props.eventId, () => eventRevision[props.eventId]], load, { immedia
 
 const finance = computed<Finance>(() => ev.value?.payload?.finance ?? {})
 const isAmendment = computed(() => ev.value?.kind === 'amendment')
-const statusText: Record<string, string> = { draft: '待確認', confirmed: '已入帳', discarded: '已捨棄' }
+const revision = computed<Revision | null>(() =>
+  ev.value?.kind === 'snapshot_revision' ? (ev.value.payload?.analytics ?? null) : null,
+)
+const isRevision = computed(() => ev.value?.kind === 'snapshot_revision')
+const statusText = computed<Record<string, string>>(() => ({
+  draft: '待確認',
+  confirmed: isRevision.value ? '已更新' : '已入帳',
+  discarded: '已捨棄',
+}))
 // 標題依明細種類：只有支出為支出草稿、只有收入為收入草稿，其他或混合為草稿
 function lineTitle(f: Finance): string {
   const kinds = (['expenses', 'incomes', 'budget_entries', 'transfers', 'balances', 'trades'] as const).filter(
@@ -83,6 +105,7 @@ function lineTitle(f: Finance): string {
 }
 const headTitle = computed(() => {
   const k = ev.value?.kind
+  if (k === 'snapshot_revision') return `快照修正 · ${revision.value ? formatDate(revision.value.date) : ''}`
   const base = k === 'amendment' ? '修改提案' : k === 'salary' ? '薪資草稿' : lineTitle(finance.value)
   return `${base} · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
 })
@@ -232,7 +255,7 @@ const editIndex = ref(0)
 const saving = ref(false)
 const fieldErrors = ref<Record<string, string>>({})
 const expenses = computed(() => finance.value.expenses ?? [])
-const canEdit = computed(() => !isAmendment.value && expenses.value.length > 0)
+const canEdit = computed(() => !isAmendment.value && !isRevision.value && expenses.value.length > 0)
 
 function openEdit() {
   fieldErrors.value = {}
@@ -282,7 +305,28 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
         <span class="pill" :class="ev.status">{{ statusText[ev.status] ?? ev.status }}</span>
       </header>
 
-      <template v-if="isAmendment">
+      <template v-if="isRevision">
+        <template v-if="revision">
+          <div class="main">
+            <span class="what">月底淨值</span>
+            <span class="amount">{{ formatMoney(revision.after.net_worth) }}</span>
+          </div>
+          <p class="change">
+            {{ formatMoney(revision.before.net_worth) }} → {{ formatMoney(revision.after.net_worth) }}（{{ formatMoney(revision.change, { sign: true }) }}）
+          </p>
+          <ul class="rows diff">
+            <li v-for="(d, i) in revision.diff" :key="i" class="row">
+              <span class="tag-label">{{ d.label }}</span>
+              <span class="change">
+                {{ d.before === null ? '—' : formatMoney(d.before) }} → {{ d.after === null ? '—' : formatMoney(d.after) }}（{{ formatMoney(d.change, { sign: true }) }}）
+              </span>
+            </li>
+          </ul>
+        </template>
+        <p v-if="ev.note" class="note">{{ ev.note }}</p>
+      </template>
+
+      <template v-else-if="isAmendment">
         <ul class="rows">
           <li v-for="r in amendRows" :key="r.key" class="row">
             <span class="tag-label">{{ r.label }}{{ r.voided ? ' · 作廢' : '' }}</span>
@@ -315,8 +359,8 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
 
       <p v-if="actionError" class="err" role="alert">{{ actionError }}</p>
       <div v-if="ev.status === 'draft'" class="actions">
-        <Button :disabled="busy" @click="act('confirm')">確認入帳</Button>
-        <Button variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
+        <Button :disabled="busy" @click="act('confirm')">{{ isRevision ? '確認更新' : '確認入帳' }}</Button>
+        <Button v-if="!isRevision" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
         <Button variant="danger" :disabled="busy" @click="confirmDiscard = true">捨棄</Button>
       </div>
     </template>
@@ -457,6 +501,11 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
 .change {
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+.diff {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 .actions {
   display: flex;

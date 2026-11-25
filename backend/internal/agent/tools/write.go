@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"keel/internal/analytics/metrics"
+	"keel/internal/analytics/networth"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/platform/apperr"
@@ -307,4 +308,29 @@ func decimalStrings(path string, v any) (any, error) {
 	default:
 		return v, nil
 	}
+}
+
+// ProposeSnapshotRevisionArgs 是 propose_snapshot_revision 的參數：只指定要重算的月底快照日期，數字由程式計算。
+type ProposeSnapshotRevisionArgs struct {
+	Date       string `json:"date" jsonschema:"要重算的月底淨值快照日期（月底），格式 YYYY-MM-DD"`
+	OccurredOn string `json:"occurred_on" jsonschema:"提案日期（今天），格式 YYYY-MM-DD"`
+	Note       string `json:"note,omitempty" jsonschema:"修正原因，最多 500 字"`
+}
+
+// ProposeSnapshotRevision 建立 kind=snapshot_revision 的快照修正草稿：程式以目前已入帳的資料重算該月底淨值，
+// 回傳的事件含修正前、修正後與各項目差異（payload.analytics）。使用者在介面確認後才改寫快照。
+func (tb *Toolbox) ProposeSnapshotRevision(ctx context.Context, args ProposeSnapshotRevisionArgs) (DraftResult, error) {
+	raw, err := json.Marshal(map[string]string{"date": args.Date})
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	ev, err := tb.Events.CreateDraft(ctx, tb.UserID, events.CreateInput{
+		Kind: networth.KindRevision, OccurredOn: args.OccurredOn, Note: args.Note, Source: tb.source(),
+		Payload: map[string]json.RawMessage{networth.ModuleName: raw},
+	})
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	tb.touch(ev.ID)
+	return DraftResult{Event: ev}, nil
 }

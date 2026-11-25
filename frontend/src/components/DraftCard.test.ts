@@ -331,3 +331,73 @@ describe('DraftCard', () => {
     expect(a.text()).toContain('稅：US$0.5 → US$0')
   })
 })
+
+const revisionEvent = (status = 'draft') => ({
+  id: 'e3',
+  kind: 'snapshot_revision',
+  status,
+  occurred_on: '2026-11-25',
+  note: '月底餘額漏更新',
+  source: { type: 'chat', ref: 'c1' },
+  payload: {
+    finance: { expenses: [], incomes: [], budget_entries: [], transfers: [], balances: [], trades: [], amendments: [] },
+    analytics: {
+      date: '2026-10-31',
+      before: { net_worth: '500.0000', items: [] },
+      after: { net_worth: '800', items: [] },
+      change: '300',
+      diff: [{ label: '國泰活存', account_id: 'acc-twd', before: '500.0000', after: '800', change: '300' }],
+    },
+  },
+})
+
+describe('DraftCard 快照修正', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+
+  it('顯示修正前後與各帳戶差異，沒有「修改」按鈕', async () => {
+    route({ '/v1/events/e3': () => revisionEvent() })
+    const w = await mountCard('e3')
+    expect(w.text()).toContain('快照修正')
+    expect(w.text()).toContain('500 → 800（+300）')
+    expect(w.text()).toContain('國泰活存')
+    expect(w.text()).toContain('月底餘額漏更新')
+    const labels = w.findAll('button').map((b) => b.text())
+    expect(labels).toContain('確認更新')
+    expect(labels).not.toContain('修改')
+    expect(labels).not.toContain('確認入帳')
+  })
+
+  it('按「確認更新」呼叫確認 API，之後顯示已更新', async () => {
+    let confirmed = false
+    route({
+      '/v1/events/e3/confirm': () => {
+        confirmed = true
+        return revisionEvent('confirmed')
+      },
+      '/v1/events/e3': () => revisionEvent(confirmed ? 'confirmed' : 'draft'),
+    })
+    const w = await mountCard('e3')
+    await w.findAll('button').find((b) => b.text() === '確認更新')!.trigger('click')
+    await flushPromises()
+    expect(confirmed).toBe(true)
+    expect(w.text()).toContain('已更新')
+    expect(w.emitted('changed')).toBeTruthy()
+  })
+
+  it('確認時資料已變動（conflict 且仍是草稿）：顯示錯誤訊息', async () => {
+    route({
+      '/v1/events/e3/confirm': () => {
+        throw new ApiError(409, 'conflict', '草稿產生後資料有變動，請重新產生快照修正')
+      },
+      '/v1/events/e3': () => revisionEvent('draft'),
+    })
+    const w = await mountCard('e3')
+    await w.findAll('button').find((b) => b.text() === '確認更新')!.trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('請重新產生快照修正')
+  })
+})

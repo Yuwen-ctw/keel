@@ -15,6 +15,7 @@ import (
 
 	"keel/internal/agent/tools"
 	"keel/internal/analytics/metrics"
+	"keel/internal/analytics/networth"
 	"keel/internal/analytics/pivot"
 	"keel/internal/core/events"
 	"keel/internal/finance"
@@ -36,7 +37,7 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	pool := testdb.New(t)
-	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}, networth.RevisionModule{Valuer: &reports.Service{Pool: pool}}}}
 	uid := testdb.NewUser(t, pool)
 	return &fixture{t: t, ctx: context.Background(), pool: pool, ev: ev, uid: uid,
 		tb: tools.New(pool, ev, uid, uuid.New())}
@@ -168,7 +169,7 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	want := []string{"list_categories", "list_accounts", "list_instruments", "list_budget_rules", "list_events",
 		"get_event", "search_records", "pivot", "budget_balances", "account_balances", "investments_summary",
 		"net_worth", "net_worth_change", "unallocated", "list_metrics", "evaluate_metric",
-		"create_draft", "replace_draft", "discard_draft", "propose_amendment", "propose_metric_definition"}
+		"create_draft", "replace_draft", "discard_draft", "propose_amendment", "propose_metric_definition", "propose_snapshot_revision"}
 	byName := map[string]bool{}
 	for _, tl := range ts {
 		testdb.Require(t, !byName[tl.Name()], "duplicate tool %s", tl.Name())

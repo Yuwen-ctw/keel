@@ -98,7 +98,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "list_accounts", "列出帳戶（現金、證券、估值資產、貸款、信用卡），含幣別與狀態。", tb.ListAccounts)
 	add(b, "list_instruments", "列出投資標的（代號、市場、幣別、股債類別）。", tb.ListInstruments)
 	add(b, "list_budget_rules", "列出預算規則：哪個支出分類自哪天起從哪個預算扣款。", tb.ListBudgetRules)
-	add(b, "list_events", "依建立時間由新到舊列出事件摘要（不含明細），可依狀態與類型篩選。例如 kind=salary 可找上個月的薪資分配。", tb.ListEvents)
+	add(b, "list_events", "依建立時間由新到舊列出事件摘要（不含明細），可依狀態與類型篩選。", tb.ListEvents)
 	add(b, "get_event", "取得單一事件與全部明細；明細的 id 為唯讀，可作為修改提案的目標。", tb.GetEvent)
 	add(b, "search_records", "依日期區間、金額範圍、關鍵字（店家、品項、備註）與類型搜尋既有的支出、收入與轉帳明細，結果依日期由新到舊。記帳前用來確認是否已經記過。"+dateHint, tb.SearchRecords)
 	add(b, "pivot", "樞紐分析：依年、月、分類、子分類、預算等維度彙總期間內已入帳的支出（退款為負數）；同期間的草稿另列於 excluded，不計入數字。"+dateHint, tb.Pivot)
@@ -115,6 +115,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "discard_draft", "捨棄一筆草稿（只能捨棄草稿）。", tb.DiscardDraft)
 	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。回傳的提案含各目標目前的值 current。"+dateHint, tb.ProposeAmendment)
 	add(b, "propose_metric_definition", "驗證新的或修改後的指標／報表定義，回傳整理後的內容與目前定義，不會儲存；由使用者在介面確認後儲存。新建時回傳的 id 為全零。"+metricShape, tb.ProposeMetricDefinition)
+	add(b, "propose_snapshot_revision", "建立月底淨值快照修正草稿：只指定日期，程式以目前已入帳的資料重算該月底淨值，回傳修正前（before）、修正後（after）、淨值差額（change）與各項目差異（diff），不會改寫快照；由使用者在介面按「確認更新」才改寫。只有排程計算的快照（source=computed）可以修正；重算結果相同或缺價格、匯率時回傳錯誤。"+dateHint, tb.ProposeSnapshotRevision)
 	if b.err != nil {
 		return nil, b.err
 	}

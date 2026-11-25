@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/finance/accounts"
+	"keel/internal/finance/reports"
 	"keel/internal/platform/db"
 )
 
@@ -54,6 +55,25 @@ func (s *Service) CaptureMonthEnds(ctx context.Context, today string) (CaptureRe
 	return res, nil
 }
 
+// itemsFromNetWorth 把即時計算的資產負債轉成快照的組成項目：各帳戶的台幣價值（負債為負數），
+// 依名稱排序；缺金額的帳戶不列入。
+func itemsFromNetWorth(nw reports.NetWorth) []Item {
+	items := []Item{}
+	for _, l := range slices.Concat(nw.Assets, nw.Liabilities) {
+		if l.AmountTWD == nil {
+			continue
+		}
+		amt := *l.AmountTWD
+		if accounts.Type(l.Type).IsLiability() {
+			amt = amt.Neg()
+		}
+		id := l.AccountID
+		items = append(items, Item{Label: l.Name, AccountID: &id, AmountTWD: amt})
+	}
+	slices.SortStableFunc(items, func(a, b Item) int { return strings.Compare(a.Label, b.Label) })
+	return items
+}
+
 func (s *Service) captureUser(ctx context.Context, tx pgx.Tx, uid uuid.UUID, last time.Time, r *CaptureResult) error {
 	start, err := s.Valuer.ValuationStart(ctx, tx)
 	if err != nil || start == "" {
@@ -85,20 +105,7 @@ func (s *Service) captureUser(ctx context.Context, tx pgx.Tx, uid uuid.UUID, las
 			r.Deferred++
 			continue
 		}
-		items := []Item{}
-		for _, l := range slices.Concat(nw.Assets, nw.Liabilities) {
-			if l.AmountTWD == nil {
-				continue
-			}
-			amt := *l.AmountTWD
-			if accounts.Type(l.Type).IsLiability() {
-				amt = amt.Neg()
-			}
-			id := l.AccountID
-			items = append(items, Item{Label: l.Name, AccountID: &id, AmountTWD: amt})
-		}
-		slices.SortStableFunc(items, func(a, b Item) int { return strings.Compare(a.Label, b.Label) })
-		err = insertSnapshot(ctx, tx, uid, Snapshot{Date: d, Source: SourceComputed, NetWorth: nw.NetWorth, Items: items}, "")
+		err = insertSnapshot(ctx, tx, uid, Snapshot{Date: d, Source: SourceComputed, NetWorth: nw.NetWorth, Items: itemsFromNetWorth(nw)}, "")
 		if errors.Is(err, errSnapshotExists) {
 			// 另一個同時執行的排程已先寫入：快照凍結，視為跳過。
 			r.Skipped++

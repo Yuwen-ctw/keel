@@ -25,7 +25,7 @@ type Source struct {
 
 type Event struct {
 	ID          uuid.UUID                  `json:"id"`
-	Kind        string                     `json:"kind"`        // general|salary|amendment
+	Kind        string                     `json:"kind"`        // general|salary|amendment|snapshot_revision
 	Status      string                     `json:"status"`      // draft|confirmed|discarded
 	OccurredOn  string                     `json:"occurred_on"` // 2006-01-02
 	Source      Source                     `json:"source"`
@@ -115,7 +115,7 @@ const (
 )
 
 var (
-	validKinds    = map[string]bool{"general": true, "salary": true, "amendment": true}
+	validKinds    = map[string]bool{"general": true, "salary": true, "amendment": true, "snapshot_revision": true}
 	validStatuses = map[string]bool{"draft": true, "confirmed": true, "discarded": true}
 	validSources  = map[string]bool{"chat": true, "upload": true, "manual": true, "import": true, "recurring": true}
 )
