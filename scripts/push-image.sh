@@ -77,5 +77,4 @@ cat <<EOF
 部署（第一次部署請依 docs/gcp 教學第 9、10 步帶完整參數）：
   gcloud run deploy keel-api --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
   gcloud run jobs update keel-job-daily --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
-  gcloud run jobs update keel-job-market-tw --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
 EOF
