@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,7 +56,7 @@ func TestGCS_RejectsBadKey(t *testing.T) {
 	ctx := context.Background()
 	bad := []string{"../x", strings.ToUpper(uuid.NewString()), ""}
 	for _, k := range bad {
-		if err := g.Put(ctx, k, bytes.NewReader([]byte("a"))); err == nil {
+		if err := g.Put(ctx, k, "image/png", bytes.NewReader([]byte("a"))); err == nil {
 			t.Errorf("Put(%q) should fail", k)
 		}
 		if _, err := g.Get(ctx, k); err == nil {
@@ -67,7 +68,7 @@ func TestGCS_RejectsBadKey(t *testing.T) {
 func TestGCS_PutGet(t *testing.T) {
 	g := newTestGCS(t)
 	key := uuid.NewString()
-	if err := g.Put(context.Background(), key, strings.NewReader("hello")); err != nil {
+	if err := g.Put(context.Background(), key, "image/png", strings.NewReader("hello")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 	if got := readAll(t, g, key); got != "hello" {
@@ -86,10 +87,10 @@ func TestGCS_PutExistingKeyFails(t *testing.T) {
 	g := newTestGCS(t)
 	ctx := context.Background()
 	key := uuid.NewString()
-	if err := g.Put(ctx, key, strings.NewReader("a")); err != nil {
+	if err := g.Put(ctx, key, "image/png", strings.NewReader("a")); err != nil {
 		t.Fatalf("first put: %v", err)
 	}
-	if err := g.Put(ctx, key, strings.NewReader("b")); err == nil {
+	if err := g.Put(ctx, key, "image/png", strings.NewReader("b")); err == nil {
 		t.Fatal("second put should fail")
 	}
 	if got := readAll(t, g, key); got != "a" {
@@ -115,10 +116,52 @@ func TestGCS_PutReaderErrorLeavesNothing(t *testing.T) {
 	g := newTestGCS(t)
 	ctx := context.Background()
 	key := uuid.NewString()
-	if err := g.Put(ctx, key, &failingReader{data: []byte("abc")}); err == nil {
+	if err := g.Put(ctx, key, "image/png", &failingReader{data: []byte("abc")}); err == nil {
 		t.Fatal("put should fail")
 	}
 	if _, err := g.Get(ctx, key); !errors.Is(err, blob.ErrNotFound) {
 		t.Fatalf("want ErrNotFound after failed put, got %v", err)
 	}
+}
+
+func TestGCS_PutSetsContentType(t *testing.T) {
+	g := newTestGCS(t)
+	ctx := context.Background()
+	key := uuid.NewString()
+	if err := g.Put(ctx, key, "image/jpeg", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	attrs, err := g.Client.Bucket(g.Bucket).Object(key).Attrs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attrs.ContentType != "image/jpeg" {
+		t.Fatalf("ContentType = %q", attrs.ContentType)
+	}
+}
+
+func TestGCS_DeleteIsIdempotent(t *testing.T) {
+	checkDeleteIsIdempotent(t, newTestGCS(t))
+}
+
+func TestGCS_ListSkipsMarker(t *testing.T) {
+	g := newTestGCS(t)
+	ctx := context.Background()
+	want := []string{uuid.NewString(), uuid.NewString()}
+	for _, k := range want {
+		if err := g.Put(ctx, k, "image/png", strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := g.WriteMarker(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	if got := listKeys(t, g); !slices.Equal(got, want) {
+		t.Fatalf("List = %v, want %v", got, want)
+	}
+}
+
+func TestGCS_Marker(t *testing.T) {
+	checkMarker(t, newTestGCS(t))
 }

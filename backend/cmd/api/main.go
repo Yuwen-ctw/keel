@@ -16,6 +16,7 @@ import (
 	"keel/internal/agent"
 	"keel/internal/agent/tools"
 	"keel/internal/auth"
+	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/finance"
@@ -54,7 +55,7 @@ func main() {
 	}
 	defer pool.Close()
 
-	store, blobDesc, closeBlob, err := newBlobStore(ctx, os.Getenv)
+	store, blobDesc, closeBlob, err := blob.Open(ctx, os.Getenv)
 	if err != nil {
 		log.Fatalf("附件儲存: %v", err)
 	}

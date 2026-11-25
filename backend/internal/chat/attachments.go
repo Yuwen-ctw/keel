@@ -66,7 +66,7 @@ func (s *AttachmentService) Upload(ctx context.Context, uid uuid.UUID, r io.Read
 	sum := sha256.Sum256(data)
 	a := Attachment{ID: uuid.New(), ContentType: ct, SizeBytes: len(data), SHA256: hex.EncodeToString(sum[:])}
 	key := uuid.NewString()
-	if err := s.Blob.Put(ctx, key, bytes.NewReader(data)); err != nil {
+	if err := s.Blob.Put(ctx, key, ct, bytes.NewReader(data)); err != nil {
 		return Attachment{}, err
 	}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
