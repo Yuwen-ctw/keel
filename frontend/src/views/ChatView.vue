@@ -4,9 +4,12 @@ import { useRoute, useRouter } from 'vue-router'
 import AttachmentImg from '../components/AttachmentImg.vue'
 import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
+import UsagePopover from '../components/UsagePopover.vue'
 import { ApiError, api, upload } from '../lib/api'
 import { discardAttachment } from '../lib/attachments'
+import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
 import { compressImage } from '../lib/compressImage'
+import { todayTaipei } from '../lib/dates'
 import type { Conversation, Message } from '../lib/chatTypes'
 import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
 import { bumpEvents } from '../lib/eventRevision'
@@ -52,6 +55,40 @@ const noticeText = computed(() => {
     ? `另有 ${s.count} 筆草稿尚未入帳`
     : `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未入帳`
 })
+
+// 日期分隔線：第一則或與前一則不同天（台北時區）時顯示
+const today = computed(() => {
+  void messages.value.length // 新訊息進來時重新取今天，跨午夜後標籤會更新
+  return todayTaipei()
+})
+function newDay(i: number): boolean {
+  const cur = messages.value[i]
+  const prev = messages.value[i - 1]
+  return !prev || taipeiDay(prev.created_at) !== taipeiDay(cur.created_at)
+}
+
+// 用量浮出框：可 hover 的裝置（電腦）移入時顯示；其他裝置點擊切換，點其他地方關閉。同時只開一個。
+const openUsageId = ref<string | null>(null)
+const canHover = typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover) and (pointer: fine)').matches
+function onAiClick(m: Message, e: MouseEvent) {
+  if (canHover) return
+  if (!m.usage) {
+    openUsageId.value = null // 點了沒有用量的回覆：關掉其他回覆的浮出框
+    return
+  }
+  if ((e.target as Element | null)?.closest('a, button')) return
+  if (window.getSelection()?.toString()) return // 拖曳選取文字
+  openUsageId.value = openUsageId.value === m.id ? null : m.id
+}
+function onAiHover(m: Message, inside: boolean) {
+  if (!canHover || !m.usage) return
+  openUsageId.value = inside ? m.id : null
+}
+function onDocPointerDown(e: Event) {
+  if (openUsageId.value && !(e.target as Element | null)?.closest('.usage-anchor')) openUsageId.value = null
+}
+document.addEventListener('pointerdown', onDocPointerDown)
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocPointerDown))
 
 function nearBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 80
@@ -303,22 +340,39 @@ onBeforeUnmount(() => {
       </button>
       <p v-if="messages.length === 0 && !sending" class="empty">說說今天的花費，例如「午餐 120」，或拍下收據。</p>
 
-      <div v-for="m in messages" :key="m.id" class="msg" :class="m.role === 'user' ? 'mine' : 'theirs'">
-        <template v-if="m.role === 'user'">
-          <div class="bubble user">
-            <div v-if="m.attachment_ids?.length" class="pics">
-              <AttachmentImg v-for="a in m.attachment_ids" :id="a" :key="a" :size="96" @loaded="scrollToBottom()" />
+      <template v-for="(m, i) in messages" :key="m.id">
+        <div v-if="newDay(i)" class="day-sep">{{ dayLabel(m.created_at, today) }}</div>
+        <div class="msg" :class="m.role === 'user' ? 'mine' : 'theirs'">
+          <template v-if="m.role === 'user'">
+            <div class="line">
+              <time class="msg-time" :datetime="m.created_at">{{ timeLabel(m.created_at) }}</time>
+              <div class="bubble user">
+                <div v-if="m.attachment_ids?.length" class="pics">
+                  <AttachmentImg v-for="a in m.attachment_ids" :id="a" :key="a" :size="96" @loaded="scrollToBottom()" />
+                </div>
+                <span class="plain">{{ m.content }}</span>
+              </div>
             </div>
-            <span class="plain">{{ m.content }}</span>
-          </div>
-        </template>
-        <template v-else>
-          <div class="bubble ai"><RichText :text="m.content" /></div>
-          <div v-if="m.event_ids?.length" class="cards">
-            <DraftCard v-for="id in m.event_ids" :key="id" :event-id="id" />
-          </div>
-        </template>
-      </div>
+          </template>
+          <template v-else>
+            <div class="line">
+              <div
+                class="usage-anchor"
+                @click="onAiClick(m, $event)"
+                @pointerenter="onAiHover(m, true)"
+                @pointerleave="onAiHover(m, false)"
+              >
+                <div class="bubble ai"><RichText :text="m.content" /></div>
+                <UsagePopover v-if="m.usage && openUsageId === m.id" :usage="m.usage" />
+              </div>
+              <time class="msg-time" :datetime="m.created_at">{{ timeLabel(m.created_at) }}</time>
+            </div>
+            <div v-if="m.event_ids?.length" class="cards">
+              <DraftCard v-for="id in m.event_ids" :key="id" :event-id="id" />
+            </div>
+          </template>
+        </div>
+      </template>
 
       <div v-if="streamingText" class="msg theirs">
         <div class="bubble ai"><RichText :text="streamingText" /></div>
@@ -479,6 +533,29 @@ onBeforeUnmount(() => {
 }
 .msg.theirs {
   align-self: flex-start;
+}
+.line {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.usage-anchor {
+  position: relative;
+  min-width: 0;
+}
+.msg-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.day-sep {
+  align-self: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
 }
 .bubble {
   padding: 10px 14px;

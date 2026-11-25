@@ -21,6 +21,9 @@ type Step struct {
 	Calls []genai.FunctionCall
 	Err   error
 	Block bool
+	// Usage 附在最後的非 Partial 回應上；PartialUsage 為 true 時 Partial 片段也帶同一份（模擬重複出現）。
+	Usage        *genai.GenerateContentResponseUsageMetadata
+	PartialUsage bool
 }
 
 // Scripted 依序以 Steps 回應每次 GenerateContent（用掉的步驟會移除，剩下的仍在 Steps），並記錄每次請求供斷言。
@@ -67,6 +70,9 @@ func (s *Scripted) GenerateContent(ctx context.Context, req *model.LLMRequest, s
 		if stream {
 			for _, chunk := range halves(st.Text) {
 				part := &model.LLMResponse{Content: genai.NewContentFromText(chunk, genai.RoleModel), Partial: true}
+				if st.PartialUsage {
+					part.UsageMetadata = st.Usage
+				}
 				if !yield(part, nil) {
 					return
 				}
@@ -80,7 +86,7 @@ func (s *Scripted) GenerateContent(ctx context.Context, req *model.LLMRequest, s
 			fc := st.Calls[i]
 			content.Parts = append(content.Parts, &genai.Part{FunctionCall: &fc})
 		}
-		yield(&model.LLMResponse{Content: content, TurnComplete: true, FinishReason: genai.FinishReasonStop}, nil)
+		yield(&model.LLMResponse{Content: content, TurnComplete: true, FinishReason: genai.FinishReasonStop, UsageMetadata: st.Usage}, nil)
 	}
 }
 

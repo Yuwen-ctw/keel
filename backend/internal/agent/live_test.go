@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"keel/internal/agent"
 	"keel/internal/agent/tools"
@@ -17,6 +18,7 @@ import (
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/categories"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
 
@@ -51,6 +53,27 @@ func TestLive_RecordsLunchAsDraft(t *testing.T) {
 	res, err := svc.Reply(ctx, uid, conv.ID, "今天午餐 120 元", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	t.Logf("assistant: %s", res.AssistantMessage.Content)
+	// 真模型在串流模式下要帶回用量，且模型名稱查得到價格。
+	u := res.AssistantMessage.Usage
+	testdb.Require(t, u != nil && u.Calls >= 1 && u.Tokens > 0 && u.CostUSD != nil, "usage %+v", u)
+	t.Logf("usage: calls=%d tokens=%d cost=US$%.6f", u.Calls, u.Tokens, *u.CostUSD)
+	err = db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT kind, prompt_tokens, cached_tokens, output_tokens, thinking_tokens FROM chat.llm_usage ORDER BY created_at, id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind string
+			var p, c, o, th int32
+			if err := rows.Scan(&kind, &p, &c, &o, &th); err != nil {
+				return err
+			}
+			t.Logf("  %s prompt=%d cached=%d output=%d thinking=%d", kind, p, c, o, th)
+		}
+		return rows.Err()
+	})
+	testdb.Require(t, err == nil, "usage rows: %v", err)
 
 	drafts, err := ev.List(ctx, uid, events.ListFilter{Status: "draft"})
 	testdb.Require(t, err == nil && len(drafts) == 1, "drafts %d %v", len(drafts), err)
