@@ -6,10 +6,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/core/events"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/reports"
+	"keel/internal/market"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/testdb"
 )
@@ -212,4 +214,26 @@ func appExec(f *fixture, sql string) error {
 	}
 	_, err = tx.Exec(f.ctx, sql)
 	return err
+}
+
+// 快照以 4 位小數保存；外幣帳戶重算會有更多小數位，資料沒變時仍視為相同，不產生草稿。
+func TestRevisionRoundsLikeSnapshot(t *testing.T) {
+	f := revSetup(t)
+	usd := f.acct("美元活存", accounts.TypeCash, "USD")
+	f.balance("2026-10-15", usd, "100.1234")
+	_, err := (&market.Store{Pool: f.pool}).UpsertRates(f.ctx, []market.Rate{{Pair: "USDTWD", Date: "2026-10-31", Rate: decimal.RequireFromString("32.12345678"), Source: "test"}})
+	testdb.Require(t, err == nil, "rate: %v", err)
+	f.capture("2026-11-01")
+	_, err = f.propose("2026-10-31")
+	wantInvalid(t, err, "date")
+
+	// 有變動時，修正後的金額同樣是 4 位小數，確認後與重算一致。
+	f.balance("2026-10-31", usd, "200.5678")
+	ev := f.mustPropose("2026-10-31")
+	r := revisionOf(t, ev)
+	testdb.Require(t, r.After.NetWorth.Equal(r.After.NetWorth.Round(4)), "after not rounded: %s", r.After.NetWorth)
+	_, err = f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	_, err = f.propose("2026-10-31")
+	wantInvalid(t, err, "date")
 }

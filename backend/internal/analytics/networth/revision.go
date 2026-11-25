@@ -23,6 +23,8 @@ const (
 	ModuleName = "analytics"
 	// KindRevision 是快照修正的事件類型。
 	KindRevision = "snapshot_revision"
+	// snapshotScale 是快照金額保存的小數位數。
+	snapshotScale = 4
 )
 
 // State 是快照的內容：淨值與組成項目（依順序）。
@@ -135,12 +137,17 @@ VALUES ($1, $2, $3, $4::date, $5, $6)`, uid, eventID, snapID, in.Date, beforeRaw
 }
 
 // recompute 以目前已入帳的資料重算 date 的淨值，組成項目與排程產生快照的方式相同。
+// 金額四捨五入到 4 位小數，與快照欄位（numeric(18,4)）保存的精度一致，才能與快照比較。
 func (m RevisionModule) recompute(ctx context.Context, tx pgx.Tx, date string) (State, bool, error) {
 	nw, err := m.Valuer.ComputeNetWorth(ctx, tx, date)
 	if err != nil {
 		return State{}, false, err
 	}
-	return State{NetWorth: nw.NetWorth, Items: itemsFromNetWorth(nw)}, nw.Incomplete, nil
+	items := itemsFromNetWorth(nw)
+	for i := range items {
+		items[i].AmountTWD = items[i].AmountTWD.Round(snapshotScale)
+	}
+	return State{NetWorth: nw.NetWorth.Round(snapshotScale), Items: items}, nw.Incomplete, nil
 }
 
 type revisionRow struct {
