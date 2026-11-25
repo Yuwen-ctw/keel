@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 本機啟動 API：啟動 docker 資料庫、載入根目錄 .env，再以 go run 執行。
+# 本機啟動 API：啟動 docker 資料庫與 Firebase Auth 模擬器、載入根目錄 .env，再以 go run 執行。
 # 用法（Git Bash，repo 任意位置）：./scripts/dev-api.sh
 set -euo pipefail
 
@@ -10,7 +10,7 @@ if [ ! -f "$root/.env" ]; then
   exit 1
 fi
 
-docker compose -f "$root/docker-compose.yml" up -d db
+docker compose -f "$root/docker-compose.yml" up -d db auth
 
 set -a
 . "$root/.env"

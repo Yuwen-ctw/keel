@@ -43,10 +43,10 @@ cp .env.example .env
 ./scripts/dev-api.sh
 ```
 
-腳本會啟動資料庫容器（已啟動則略過）、載入根目錄的 `.env`，再以 `go run ./cmd/api` 啟動 API。環境變數都在 `.env` 調整：
+腳本會啟動資料庫與 Firebase Auth 模擬器容器（已啟動則略過）、載入根目錄的 `.env`，再以 `go run ./cmd/api` 啟動 API。環境變數都在 `.env` 調整：
 
 - 啟動時以 `MIGRATE_DATABASE_URL`（`keel_owner`）執行 migration；未設定時會記錄一行訊息並略過 migration。
-- `APP_ENV` 必須是 `dev`（目前只有開發用的身分驗證）。
+- 登入驗證 Firebase ID 權杖。本機由 `auth` 容器（Firebase Auth 模擬器，`localhost:9099`）簽發，`.env` 設 `FIREBASE_AUTH_EMULATOR_HOST` 即啟用模擬器模式（啟動訊息會註明「模擬器 localhost:9099」）；`FIREBASE_PROJECT_ID` 用 `demo-keel`，不會連到真的 Firebase，`KEEL_FIREBASE_API_KEY` 與 `KEEL_GOOGLE_CLIENT_ID` 可留空。只有 `KEEL_ALLOWED_EMAILS`（逗號分隔）內的 email 能使用，其他回 403 `forbidden`。公開設定端點為 `GET /api/v1/auth/config`。
 - 預設埠為 `8080`，可用 `PORT` 變更。
 - API 的路徑都在 `/api` 前綴下（例如 `/api/v1/events`），只有 `/healthz` 維持在根路徑。
 - 附件儲存：設定 `BLOB_BUCKET`（值區名稱，不含 `gs://`）時直接呼叫 GCS API 存取，憑證使用 ADC；未設定時寫到本機目錄 `BLOB_DIR`（預設 `./var/blobs`）。兩者都設定時以 `BLOB_BUCKET` 為準。啟動訊息會印出目前使用哪一種。
@@ -58,11 +58,17 @@ cp .env.example .env
 curl http://localhost:8080/healthz
 ```
 
-開發用身分驗證以 `Authorization: Bearer dev:<subject>` 指定使用者，例如：
+API 只接受 Firebase ID 權杖。本機先向模擬器取得權杖（email 可換成任意值，需在 `KEEL_ALLOWED_EMAILS` 內才能使用）：
 
 ```bash
-curl -H "Authorization: Bearer dev:alice" http://localhost:8080/api/v1/events
+TOKEN=$(curl -s -X POST "http://localhost:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=fake-api-key" \
+  -H 'Content-Type: application/json' \
+  -d '{"postBody":"id_token={\"sub\":\"me\",\"email\":\"me@example.com\",\"email_verified\":true}&providerId=google.com","requestUri":"http://localhost","returnSecureToken":true}' \
+  | sed -E 's/.*"idToken": *"([^"]+)".*/\1/')
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/events
 ```
+
+把 `sub` 與 `email` 一起改成不在名單內的帳號（例如 `x`、`x@example.com`）會回 403 `forbidden`；模擬器以 `sub` 辨識帳號，只改 email 時仍沿用先前的 email。
 
 ### 3. 執行測試
 
@@ -173,6 +179,30 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
    | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
    | `KEEL_GEMINI_MODEL` | Gemini 模型名稱 | `gemini-3.8-flash` |
 
+#### 本機使用 AI 對話（與雲端相同的權限）
+
+上面步驟 2 的個人 ADC 權限可能比雲端寬。要讓本機的權限和雲端上完全一樣，改以模擬 `keel-api` 服務帳戶的方式建立 ADC（`<PROJECT_ID>` 為你的 GCP 專案 ID）：
+
+```bash
+gcloud auth application-default login --impersonate-service-account=keel-api@<PROJECT_ID>.iam.gserviceaccount.com
+```
+
+在 repo 根目錄建立本機設定檔（`.env` 不進 git），並填入專案與區域：
+
+```bash
+cp .env.example .env
+sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
+       -e "s/^GCP_REGION=.*/GCP_REGION=<REGION>/" .env
+```
+
+之後每次啟動只要一行，腳本會啟動資料庫與 Auth 模擬器容器、載入 `.env` 再執行 API。啟動訊息中沒有「AI 對話端點停用」就代表模型已接上：
+
+```bash
+./scripts/dev-api.sh
+```
+
+不要下載 service account 金鑰 JSON，也不要建立 Gemini API key。不再需要本機憑證時執行 `gcloud auth application-default revoke`。
+
 #### 用量與費用
 
 - 每次模型呼叫（回覆、標題、摘要）都寫一筆到 `chat.llm_usage`：輸入、快取命中、輸出、思考 token，以及模型名稱。只存 token，不存金額；回覆失敗時已發生的呼叫也會記錄。
@@ -201,10 +231,10 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
 先建立對話，再以 `curl -N` 送出訊息（Git Bash 請用 `--data-binary @-` 與 heredoc 傳送 UTF-8 本文）：
 
 ```bash
-CONV=$(curl -s -X POST -H "Authorization: Bearer dev:alice" http://localhost:8080/api/v1/conversations | sed -E 's/.*"id":"([^"]+)".*/\1/')
+CONV=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/conversations | sed -E 's/.*"id":"([^"]+)".*/\1/')
 
 curl -N -X POST \
-  -H "Authorization: Bearer dev:alice" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   --data-binary @- "http://localhost:8080/api/v1/conversations/$CONV/messages" <<'JSON'
 {"text": "今天午餐 120 元"}
@@ -226,7 +256,7 @@ GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 
 ## 前端（`frontend/`）
 
-需求：Node 24 以上、[pnpm](https://pnpm.io)。後端需先依上方「本機開發」步驟 1、2 啟動（資料庫與 API，`APP_ENV=dev`，API 在 8080；不需要設定模型）。
+需求：Node 24 以上、[pnpm](https://pnpm.io)。後端需先依上方「本機開發」步驟 1、2 啟動（資料庫、Auth 模擬器與 API，API 在 8080；不需要設定模型）。
 
 ```bash
 cd frontend
@@ -243,9 +273,9 @@ pnpm build        # 產出 dist/（含 manifest.webmanifest、service worker 與
 pnpm preview      # 在本機預覽建置結果
 ```
 
-### 開發登入
+### 本機登入
 
-登入頁輸入任意名稱，即以 `dev:<名稱>` 登入（對應後端的開發用身分驗證）；不同名稱的資料互相獨立。
+本機使用 Firebase Auth 模擬器：登入頁在模擬器模式下請你輸入任意 email 登入；只有 `KEEL_ALLOWED_EMAILS` 內的 email 能使用，其他 email 會被拒絕（403）。不同 email 的資料互相獨立。
 
 ### 用手機開啟（同一個區網）
 
@@ -265,17 +295,20 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 
 ```bash
 docker build -t keel:local .
-docker run --rm -p 8081:8080 -e APP_ENV=dev \
-  -e DATABASE_URL=postgres://keel_app:keel_app@host.docker.internal:5433/keel keel:local
+docker run --rm -p 8081:8080 \
+  -e DATABASE_URL=postgres://keel_app:keel_app@host.docker.internal:5433/keel \
+  -e FIREBASE_PROJECT_ID=demo-keel \
+  -e FIREBASE_AUTH_EMULATOR_HOST=host.docker.internal:9099 \
+  -e KEEL_ALLOWED_EMAILS=me@example.com keel:local
 ```
 
-> **警告**：映像目前以 `APP_ENV=dev` 執行（使用 DevVerifier，任何人都能冒充任何使用者）。在實作 Firebase 驗證之前，**不得公開部署**。
+容器內以 `host.docker.internal` 連到本機的資料庫與 Auth 模擬器；`TOKEN` 的取得方式見「啟動 API」。
 
 驗證：
 
 ```bash
 curl -sI localhost:8081/                                          # 200，帶 Content-Security-Policy
-curl localhost:8081/api/v1/ping -H "Authorization: Bearer dev:alice"  # 回 user_id
+curl localhost:8081/api/v1/ping -H "Authorization: Bearer $TOKEN"  # 回 user_id
 curl localhost:8081/chat/x                                        # 前端路由，回 index.html
 ```
 

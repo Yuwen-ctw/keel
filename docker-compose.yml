@@ -11,6 +11,12 @@ services:
       - pgdata:/var/lib/postgresql
       - ./deploy/local/initdb:/docker-entrypoint-initdb.d:ro
 
+  # Firebase Auth 模擬器：本機登入用，demo- 專案不會連到真的 Firebase。
+  auth:
+    build: ./deploy/local/firebase
+    ports:
+      - "9099:9099"
+
   # GCS 模擬器，只給 blob.GCS 整合測試用：docker compose --profile gcs up -d gcs
   gcs:
     image: fsouza/fake-gcs-server:1.56.1
