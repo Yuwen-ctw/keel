@@ -98,7 +98,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "list_accounts", "列出帳戶（現金、證券、估值資產、貸款、信用卡），含幣別與狀態。", tb.ListAccounts)
 	add(b, "list_instruments", "列出投資標的（代號、市場、幣別、股債類別）。", tb.ListInstruments)
 	add(b, "list_budget_rules", "列出預算規則：哪個支出分類自哪天起從哪個預算扣款。", tb.ListBudgetRules)
-	add(b, "list_events", "依建立時間由新到舊列出事件摘要（不含明細），可依狀態與類型篩選。例如 kind=salary 可找上個月的薪資分配。", tb.ListEvents)
+	add(b, "list_events", "依建立時間由新到舊列出事件摘要（不含明細），可依狀態與類型篩選。", tb.ListEvents)
 	add(b, "get_event", "取得單一事件與全部明細；明細的 id 為唯讀，可作為修改提案的目標。", tb.GetEvent)
 	add(b, "search_records", "依日期區間、金額範圍、關鍵字（店家、品項、備註）與類型搜尋既有的支出、收入與轉帳明細，結果依日期由新到舊。記帳前用來確認是否已經記過。"+dateHint, tb.SearchRecords)
 	add(b, "pivot", "樞紐分析：依年、月、分類、子分類、預算等維度彙總期間內已入帳的支出（退款為負數）；同期間的草稿另列於 excluded，不計入數字。"+dateHint, tb.Pivot)
