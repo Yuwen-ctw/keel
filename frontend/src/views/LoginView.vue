@@ -1,49 +1,88 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { emulatorLogin } from '../lib/auth'
+import { ApiError, api } from '../lib/api'
+import { completeGoogleLogin, emulatorLogin, isEmulator, signOutAll, startGoogleLogin } from '../lib/auth'
 import { errorMessage } from '../lib/notice'
 import { resetSession } from '../lib/session'
 import Button from '../components/Button.vue'
 
-// 暫時的模擬器登入（Task 6 會改寫為 Google 登入）
 const router = useRouter()
-const name = ref('')
+const emulator = ref(false)
+const email = ref('')
 const busy = ref(false)
 const error = ref('')
 
-async function submit() {
-  const n = name.value.trim()
-  if (!n) {
-    error.value = '請輸入名稱'
-    return
+// 登入後向後端確認身分（允許名單、帳號停用）；通過才進入應用
+async function enter() {
+  try {
+    await api('GET', '/v1/ping')
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 403 && e.code === 'forbidden') {
+      error.value = '此 Google 帳號沒有使用權限'
+      await signOutAll().catch(() => {})
+      return
+    }
+    throw e
   }
+  resetSession() // 換人登入：不沿用上一位使用者的快取
+  await router.replace('/chat')
+}
+
+onMounted(async () => {
+  emulator.value = isEmulator()
+  try {
+    if (await completeGoogleLogin()) {
+      busy.value = true
+      await enter()
+    }
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : e instanceof Error && e.message ? e.message : errorMessage(e)
+  } finally {
+    busy.value = false
+  }
+})
+
+async function submitEmulator() {
   busy.value = true
   error.value = ''
   try {
-    await emulatorLogin(n)
-    resetSession() // 換人登入：不沿用上一位使用者的快取
-    await router.replace('/chat')
+    await emulatorLogin(email.value.trim())
+    await enter()
   } catch (e) {
-    error.value = errorMessage(e)
+    error.value = e instanceof ApiError ? e.message : errorMessage(e)
   } finally {
     busy.value = false
+  }
+}
+
+function google() {
+  error.value = ''
+  try {
+    startGoogleLogin()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : errorMessage(e)
   }
 }
 </script>
 
 <template>
   <div class="login">
-    <form class="box" @submit.prevent="submit">
+    <form v-if="emulator" class="box" @submit.prevent="submitEmulator">
       <h1 class="brand">Keel</h1>
-      <p class="hint">開發模式登入，輸入名稱即可</p>
+      <p class="hint">本機模擬器登入，輸入任意 email</p>
       <label class="field">
-        <span class="label">名稱</span>
-        <input v-model="name" autocomplete="username" autocapitalize="none" required />
+        <span class="label">Email</span>
+        <input v-model="email" type="email" autocomplete="email" autocapitalize="none" required />
       </label>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <Button type="submit" block :disabled="busy">{{ busy ? '登入中…' : '登入' }}</Button>
     </form>
+    <div v-else class="box">
+      <h1 class="brand">Keel</h1>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <Button block :disabled="busy" @click="google">使用 Google 登入</Button>
+    </div>
   </div>
 </template>
 

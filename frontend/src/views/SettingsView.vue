@@ -1,8 +1,28 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { currentUser, signOutAll } from '../lib/auth'
+import { resetSession } from '../lib/session'
+import { showNotice } from '../lib/notice'
+import Button from '../components/Button.vue'
 
 const route = useRoute()
+const router = useRouter()
+
+async function copyUid() {
+  try {
+    await navigator.clipboard.writeText(currentUser.value?.uid ?? '')
+    showNotice('已複製帳號 ID')
+  } catch {
+    showNotice('無法複製，請長按帳號 ID 手動複製')
+  }
+}
+
+async function logout() {
+  await signOutAll().catch(() => {})
+  resetSession()
+  await router.replace('/login')
+}
 
 const items = [
   { to: '/settings/accounts', label: '帳戶', hint: '現金、證券、貸款、信用卡' },
@@ -36,6 +56,23 @@ const current = computed(() => items.find((i) => route.path === i.to || route.pa
         </router-link>
       </li>
     </ul>
+
+    <section v-if="!current && currentUser" class="account" aria-label="帳號">
+      <h2 class="account-title">帳號</h2>
+      <div class="row">
+        <span class="label">Email</span>
+        <span class="value">{{ currentUser.email }}</span>
+      </div>
+      <div class="row">
+        <span class="label">帳號 ID</span>
+        <span class="uid-line">
+          <code class="uid">{{ currentUser.uid }}</code>
+          <Button variant="secondary" @click="copyUid">複製</Button>
+        </span>
+        <span class="hint">匯入歷史資料時填入此 ID</span>
+      </div>
+      <Button variant="secondary" block @click="logout">登出</Button>
+    </section>
   </section>
 </template>
 
@@ -91,5 +128,39 @@ const current = computed(() => items.find((i) => route.path === i.to || route.pa
 .hint {
   font-size: 13px;
   color: var(--text-muted);
+}
+.account {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card-sm);
+}
+.account-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.value {
+  overflow-wrap: anywhere;
+}
+.uid-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.uid {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 </style>

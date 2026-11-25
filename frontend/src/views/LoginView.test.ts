@@ -1,0 +1,82 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const auth = vi.hoisted(() => ({
+  isEmulator: vi.fn(() => false),
+  startGoogleLogin: vi.fn(),
+  completeGoogleLogin: vi.fn(async () => false),
+  emulatorLogin: vi.fn(async () => {}),
+  signOutAll: vi.fn(async () => {}),
+}))
+vi.mock('../lib/auth', () => auth)
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+const resetSession = vi.fn()
+vi.mock('../lib/session', () => ({ resetSession: () => resetSession() }))
+const replace = vi.fn()
+vi.mock('vue-router', () => ({ useRouter: () => ({ replace }) }))
+
+import LoginView from './LoginView.vue'
+import { ApiError } from '../lib/api'
+
+describe('LoginView', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    auth.isEmulator.mockReturnValue(false)
+    auth.completeGoogleLogin.mockResolvedValue(false)
+  })
+
+  it('正式模式顯示「使用 Google 登入」按鈕，點擊呼叫 startGoogleLogin', async () => {
+    const w = mount(LoginView)
+    await flushPromises()
+    expect(w.find('input').exists()).toBe(false)
+    const btn = w.findAll('button').find((b) => b.text() === '使用 Google 登入')!
+    await btn.trigger('click')
+    expect(auth.startGoogleLogin).toHaveBeenCalled()
+  })
+
+  it('模擬器模式顯示 email 輸入框，送出呼叫 emulatorLogin(email)', async () => {
+    auth.isEmulator.mockReturnValue(true)
+    apiMock.mockResolvedValue({})
+    const w = mount(LoginView)
+    await flushPromises()
+    expect(w.text()).toContain('本機模擬器登入，輸入任意 email')
+    await w.find('input').setValue('me@example.com')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(auth.emulatorLogin).toHaveBeenCalledWith('me@example.com')
+    expect(replace).toHaveBeenCalledWith('/chat')
+  })
+
+  it('completeGoogleLogin 回 true 後呼叫 /v1/ping，成功則 resetSession 並導向 /chat', async () => {
+    auth.completeGoogleLogin.mockResolvedValue(true)
+    apiMock.mockResolvedValue({})
+    mount(LoginView)
+    await flushPromises()
+    expect(apiMock).toHaveBeenCalledWith('GET', '/v1/ping')
+    expect(resetSession).toHaveBeenCalled()
+    expect(replace).toHaveBeenCalledWith('/chat')
+  })
+
+  it('/v1/ping 回 403 forbidden 時顯示「此 Google 帳號沒有使用權限」並呼叫 signOutAll', async () => {
+    auth.completeGoogleLogin.mockResolvedValue(true)
+    apiMock.mockRejectedValue(new ApiError(403, 'forbidden', 'nope'))
+    const w = mount(LoginView)
+    await flushPromises()
+    expect(w.text()).toContain('此 Google 帳號沒有使用權限')
+    expect(auth.signOutAll).toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('completeGoogleLogin 丟錯時顯示錯誤訊息', async () => {
+    auth.completeGoogleLogin.mockRejectedValue(new Error('登入狀態不符，請重試'))
+    const w = mount(LoginView)
+    await flushPromises()
+    expect(w.text()).toContain('登入狀態不符，請重試')
+    expect(replace).not.toHaveBeenCalled()
+  })
+})

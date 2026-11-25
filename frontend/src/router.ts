@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { currentUser } from './lib/auth'
+import { authReady, currentUser } from './lib/auth'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -32,7 +32,12 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
+  try {
+    await authReady()
+  } catch {
+    // 初始化失敗視為未登入，由登入頁顯示錯誤
+  }
   if (!to.meta.public && !currentUser.value) return '/login'
   if (to.path === '/login' && currentUser.value) return '/chat'
 })
