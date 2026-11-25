@@ -141,7 +141,10 @@ export async function getIdToken(): Promise<string | null> {
 }
 
 export async function signOutAll(): Promise<void> {
-  if (auth) await signOut(auth)
-  // signOut 完成時 onAuthStateChanged 不一定已觸發；先清空，讓接著的路由守衛看到已登出
-  currentUser.value = null
+  try {
+    if (auth) await signOut(auth)
+  } finally {
+    // signOut 完成時 onAuthStateChanged 不一定已觸發，失敗時也不會觸發；一律清空，讓接著的路由守衛看到已登出
+    currentUser.value = null
+  }
 }

@@ -103,4 +103,15 @@ describe('signOutAll', () => {
     await signOutAll()
     expect(currentUser.value).toBeNull()
   })
+
+  it('signOut 失敗時仍清空 currentUser，並把錯誤往外丟', async () => {
+    mockConfig({ projectId: 'p', apiKey: 'k', googleClientId: 'c' })
+    const fb = await import('firebase/auth')
+    vi.mocked(fb.signOut).mockRejectedValueOnce(new Error('indexedDB failed'))
+    const { initAuth, signOutAll, currentUser } = await import('./auth')
+    await initAuth()
+    currentUser.value = { uid: 'u', email: 'a@b.c' }
+    await expect(signOutAll()).rejects.toThrow('indexedDB failed')
+    expect(currentUser.value).toBeNull()
+  })
 })
