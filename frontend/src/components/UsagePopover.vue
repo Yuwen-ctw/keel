@@ -21,7 +21,8 @@ const cost = computed(() => {
 <style scoped>
 .usage-pop {
   position: absolute;
-  top: calc(100% + 4px);
+  /* 往上展開：最常查看的是最新一則回覆，它在捲動區底部，往下會被裁掉 */
+  bottom: calc(100% + 4px);
   left: 0;
   z-index: 5;
   padding: 6px 10px;

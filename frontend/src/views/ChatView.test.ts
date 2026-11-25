@@ -343,6 +343,12 @@ describe('ChatView', () => {
       expect(w.find('.usage-pop').exists()).toBe(false)
     })
 
+    it('浮出框往上展開，最新一則回覆的浮出框不會被捲動區底部裁掉（jsdom 不計算版面，改檢查樣式原始碼）', async () => {
+      const src = (await import('../components/UsagePopover.vue?raw')).default
+      expect(src).toContain('bottom: calc(100% + 4px)')
+      expect(src).not.toContain('top: calc(100% + 4px)')
+    })
+
     it('串流完成的新回覆也能看到用量', async () => {
       sendMock.mockImplementation(async (_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
         on({ type: 'user', message: m('u1', 'user', '午餐 120') })
