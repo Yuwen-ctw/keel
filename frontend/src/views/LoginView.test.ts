@@ -54,11 +54,18 @@ describe('LoginView', () => {
     expect(auth.completeGoogleLogin).toHaveBeenCalledWith('#id_token=secret&state=s')
   })
 
-  it('帶 ?reason=forbidden 進入時顯示「此 Google 帳號沒有使用權限」', async () => {
+  it('帶 ?reason=forbidden 進入時顯示「此 Google 帳號沒有使用權限」，並拿掉網址的 reason', async () => {
     route.query = { reason: 'forbidden' }
     const w = mount(LoginView)
     await flushPromises()
     expect(w.text()).toContain('此 Google 帳號沒有使用權限')
+    expect(replace).toHaveBeenCalledWith({ path: '/login' })
+  })
+
+  it('沒有 reason 時不改寫網址', async () => {
+    mount(LoginView)
+    await flushPromises()
+    expect(replace).not.toHaveBeenCalled()
   })
 
   it('正式模式顯示「使用 Google 登入」按鈕，點擊呼叫 startGoogleLogin', async () => {

@@ -50,6 +50,8 @@ onMounted(async () => {
   // 先擷取再立刻清掉網址上的 #id_token／#error，即使後面初始化失敗，權杖也不會留在網址列
   const hash = location.hash
   if (isGoogleRedirectHash(hash)) history.replaceState(history.state, '', location.pathname + location.search)
+  // 說明已顯示；拿掉 ?reason，重新整理或返回時不會再出現過期的訊息
+  if (route.query.reason) void router.replace({ path: '/login' })
   try {
     await authReady()
   } catch (e) {

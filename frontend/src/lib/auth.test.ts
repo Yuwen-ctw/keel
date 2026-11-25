@@ -88,3 +88,19 @@ describe('completeGoogleLogin', () => {
     await expect(completeGoogleLogin('')).resolves.toBe(false)
   })
 })
+
+describe('signOutAll', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.clearAllMocks()
+  })
+
+  it('signOut 完成後立即清空 currentUser，不等 onAuthStateChanged', async () => {
+    mockConfig({ projectId: 'p', apiKey: 'k', googleClientId: 'c' })
+    const { initAuth, signOutAll, currentUser } = await import('./auth')
+    await initAuth()
+    currentUser.value = { uid: 'u', email: 'a@b.c' }
+    await signOutAll()
+    expect(currentUser.value).toBeNull()
+  })
+})

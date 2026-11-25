@@ -49,10 +49,10 @@ function redirectToLogin(reason?: UnauthorizedReason): void {
 
 function handleUnauthorized(reason?: UnauthorizedReason): void {
   const out = signOutHandler ? signOutHandler() : import('./auth').then((m) => m.signOutAll())
-  void out.catch(() => undefined)
   // 清掉上一位使用者的快取（分類、帳戶、草稿摘要、提示）；延遲載入避免 api ↔ catalog 循環匯入
   void import('./session').then((m) => m.resetSession())
-  redirectToLogin(reason)
+  // 等登出完成（currentUser 已清空）才導向，否則路由守衛仍視為已登入，會把 /login 轉回 /chat
+  void out.catch(() => undefined).then(() => redirectToLogin(reason))
 }
 
 async function authHeaders(extra?: Record<string, string>): Promise<Headers> {
@@ -106,10 +106,9 @@ async function send(path: string, init: RequestInit): Promise<Response> {
   const res = await fetch('/api' + path, init)
   if (!res.ok) {
     if (res.status === 401) {
-      // 只有帶了權杖卻被拒才登出；沒帶權杖（尚未登入、登入狀態還在還原）的 401
-      // 若也登出，可能把剛完成的登入登出掉
-      if (new Headers(init.headers).has('Authorization')) handleUnauthorized()
-      else redirectToLogin()
+      // 在登入頁上沒帶權杖的 401（登入狀態還在還原、尚未登入）不登出，以免把剛完成的登入登出掉；
+      // 其他頁面即使沒帶權杖（取權杖一直失敗）也要登出，否則守衛會在 /login 與 /chat 間來回
+      if (new Headers(init.headers).has('Authorization') || location.pathname !== '/login') handleUnauthorized()
     } else if (res.status === 403 && (await errorCode(res)) === 'forbidden') handleUnauthorized('forbidden')
     throw await toError(res)
   }
