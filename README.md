@@ -49,6 +49,7 @@ cp .env.example .env
 - `APP_ENV` 必須是 `dev`（目前只有開發用的身分驗證）。
 - 預設埠為 `8080`，可用 `PORT` 變更。
 - API 的路徑都在 `/api` 前綴下（例如 `/api/v1/events`），只有 `/healthz` 維持在根路徑。
+- 附件儲存：設定 `BLOB_BUCKET`（值區名稱，不含 `gs://`）時直接呼叫 GCS API 存取，憑證使用 ADC；未設定時寫到本機目錄 `BLOB_DIR`（預設 `./var/blobs`）。兩者都設定時以 `BLOB_BUCKET` 為準。啟動訊息會印出目前使用哪一種。
 - `KEEL_STATIC_DIR`：設定為前端建置輸出目錄（例如 `frontend/dist`）時，服務會一併提供靜態檔並以 `index.html` 作為前端路由的回退；未設定時只提供 API。所有回應都帶安全標頭。
 
 確認服務正常：
@@ -70,47 +71,60 @@ cd backend
 go test ./...
 ```
 
+GCS 附件儲存（`blob.GCS`）的整合測試需要 fake-gcs-server，未設定 `STORAGE_EMULATOR_HOST` 時自動略過：
+
+```bash
+docker compose --profile gcs up -d gcs
+cd backend
+STORAGE_EMULATOR_HOST=localhost:9023 go test ./internal/blob/
+```
+
 測試需要資料庫已啟動。每個測試會從範本資料庫複製一份全新的資料庫；範本名稱為 `keel_template_<migration 雜湊>`，migration 檔案有變更時會自動重建，不需要手動刪除。管理連線預設為 `postgres://postgres:postgres@localhost:5433/postgres`，可用 `TEST_ADMIN_DATABASE_URL` 變更。
 
-### 4. 執行排程工作
+### 4. 每日排程工作
 
-依週期性範本產生到期的草稿：
+只有一個排程工作 `daily`，每天 07:30 與 15:30（Asia/Taipei）各執行一次，依序：
 
-```bash
-cd backend
-DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -task=recurring
-```
+1. 週期性草稿：依範本產生到期的草稿
+2. 美股收盤價與 USD/TWD 匯率
+3. 台股收盤價
+4. 月底淨值快照（見第 6 節）
+5. 附件清理（見第 6.1 節）
 
-可加上 `-today=YYYY-MM-DD` 指定「今天」（預設為 Asia/Taipei 的今天）。
-
-### 5. 價格與匯率排程工作
-
-三個價格來源都不需要金鑰：美股收盤價與 USD/TWD 匯率來自 Yahoo Finance chart 端點，台股上市收盤價來自證交所 OpenAPI，上櫃（含債券 ETF）收盤價來自櫃買中心 OpenAPI。Yahoo Finance 為非官方端點，可能被限流（HTTP 429），失敗時會記為 `http_429` 並以 1 結束，稍後重跑即可。
+每個步驟都可以重複執行（草稿以唯一索引防重複、價格同日覆寫、快照已存在即略過）。某步驟失敗不會中斷後面的步驟，但工作以 1 結束；下一次執行就是自動重試。
 
 ```bash
 cd backend
-
-# 每天 07:00（Asia/Taipei）：先產生週期性草稿，再抓美股與 USD/TWD，最後補產生月底淨值快照
-DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
-go run ./cmd/job -task=daily
-
-# 平日 15:30（Asia/Taipei）：抓台股收盤價
-DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel \
-go run ./cmd/job -task=market-tw
+DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
 ```
+
+要補跑任何步驟就再執行一次整個工作。可加上 `-today=YYYY-MM-DD` 指定「今天」（預設為 Asia/Taipei 的今天）。附件清理讀取與 API 相同的 `BLOB_BUCKET`／`BLOB_DIR`。
+
+### 5. 價格與匯率
+
+三個價格來源都不需要金鑰：美股收盤價與 USD/TWD 匯率來自 Yahoo Finance chart 端點，台股上市收盤價來自證交所 OpenAPI，上櫃（含債券 ETF）收盤價來自櫃買中心 OpenAPI。Yahoo Finance 為非官方端點，可能被限流（HTTP 429），失敗時會記為 `http_429`，下一次執行再補。台股來源只提供最新交易日，早上那次會補上前一交易日、下午那次補上當天。
 
 只會抓有啟用標的的代號；每個代號從已存最新日期的隔天開始抓，沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗、台股代號不在證交所與櫃買中心任一回應中（記為 `missing`），或其中一個台股來源失敗（記為 `*`）時，工作會以 1 結束。
 
 ### 6. 月底淨值快照
 
-`daily` 會在抓完價格後補產生缺的月底淨值快照，也可以單獨執行：
-
-```bash
-cd backend
-DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -task=snapshot
-```
+每日排程在抓完價格後補產生缺的月底淨值快照。
 
 範圍是每位使用者淨值資料起點（最早一筆已入帳餘額）所在月的月底，到「今天」上個月的月底。已有快照的月份跳過；快照寫入後不再改寫。即時計算缺價格或匯率時不寫入（記為 deferred），下次執行再補，不算失敗。任一使用者失敗時以 1 結束。日誌只記錄筆數。
+
+### 6.1 附件清理
+
+已被訊息引用的附件永遠保留（資料庫以 trigger 保證）。其餘的孤兒附件分三層清除：
+
+- 上傳時寫入資料列失敗：立即刪除剛存的檔案。
+- 使用者在預覽按 ✕，或上傳期間切換對話：前端呼叫 `DELETE /api/v1/attachments/{id}`（未引用 204、已引用 409、不存在 404）。
+- 每日排程的附件清理步驟（寬限期 24 小時，保護剛上傳、還在輸入訊息的附件）：
+  - 刪除建立超過 24 小時、未被任何訊息引用的附件（資料列與檔案）。
+  - 刪除儲存區裡超過 24 小時、資料庫沒有對應資料列的檔案（含中止留下的 `.tmp-*`）。
+
+**一個儲存區（值區或本機目錄）只給一個資料庫使用。**儲存區根目錄的 `keel-storage-owner` 記錄它屬於哪個資料庫，API 啟動時寫入（已存在時驗證）。不符時 API 拒絕啟動；排程跳過「無資料列檔案」的清理並以 1 結束，不會誤刪。在 Cloud Run 工作中（有 `CLOUD_RUN_JOB`）卻沒設 `BLOB_BUCKET` 時，清理步驟直接回報失敗。過期附件每批 500 筆分批刪除。GCS 上的附件放在 `attachments/` 前綴下，清理只看這個前綴。本機要測 GCS 時另建開發用值區，不要指向正式值區。
+
+日誌只記錄筆數：`cleanup: stale_rows=<n> orphan_objects=<n> failed=<n>`。
 
 ### 7. AI 對話（Gemini on Vertex AI）
 

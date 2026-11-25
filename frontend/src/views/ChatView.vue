@@ -5,6 +5,8 @@ import AttachmentImg from '../components/AttachmentImg.vue'
 import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
 import { ApiError, api, upload } from '../lib/api'
+import { discardAttachment } from '../lib/attachments'
+import { compressImage } from '../lib/compressImage'
 import type { Conversation, Message } from '../lib/chatTypes'
 import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
 import { bumpEvents } from '../lib/eventRevision'
@@ -187,8 +189,11 @@ async function onFiles(ev: Event) {
   uploading.value = true
   try {
     for (const f of files.slice(0, Math.max(room, 0))) {
-      const a = (await upload('/v1/attachments', f)) as { id: string }
-      if (convId.value !== startedIn) return // 上傳期間切換了對話：丟棄，不附到新對話
+      const a = (await upload('/v1/attachments', await compressImage(f))) as { id: string }
+      if (convId.value !== startedIn) {
+        discardAttachment(a.id) // 上傳期間切換了對話：丟棄並刪除，不附到新對話
+        return
+      }
       attachments.value.push({ id: a.id })
     }
   } catch (e) {
@@ -200,6 +205,7 @@ async function onFiles(ev: Event) {
 
 function removeAttachment(id: string) {
   attachments.value = attachments.value.filter((a) => a.id !== id)
+  discardAttachment(id)
 }
 
 function upsert(m: Message) {

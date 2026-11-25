@@ -1,4 +1,6 @@
-// Command job 執行排程工作，例如：go run ./cmd/job -task=daily|market-tw|recurring|snapshot [-today=2006-01-02]
+// Command job 執行每日排程：週期性草稿 → 美股與匯率 → 台股 → 月底淨值快照 → 附件清理。
+// 每個步驟都可重複執行，前一步失敗不中斷後面的步驟；任一步驟失敗以 1 結束，下一次執行即是重試。
+// 用法：go run ./cmd/job [-today=2006-01-02]
 package main
 
 import (
@@ -11,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/analytics/networth"
+	"keel/internal/blob"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
 	"keel/internal/finance"
@@ -21,13 +25,8 @@ import (
 )
 
 func main() {
-	task := flag.String("task", "", "要執行的工作：recurring、daily、market-tw、snapshot")
 	today := flag.String("today", clock.TodayTaipei(time.Now()), "以哪一天為今天（YYYY-MM-DD，預設為 Asia/Taipei 今天）")
 	flag.Parse()
-
-	if *task != "recurring" && *task != "daily" && *task != "market-tw" && *task != "snapshot" {
-		log.Fatalf("未知的工作：-task 只能是 recurring、daily、market-tw 或 snapshot")
-	}
 	if _, err := time.Parse(time.DateOnly, *today); err != nil {
 		log.Fatalf("-today 格式須為 YYYY-MM-DD")
 	}
@@ -37,7 +36,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("open db: %v", err)
 	}
-	defer pool.Close()
 
 	mj := &market.Job{
 		Pool:  pool,
@@ -47,27 +45,73 @@ func main() {
 	yahoo := market.Yahoo{}
 	mj.US, mj.FX = yahoo, yahoo
 
-	var code int
-	switch *task {
-	case "recurring":
-		res, err := runRecurring(ctx, pool, *today)
-		code = exitCode(res, err)
-	case "daily":
-		res, err := runRecurring(ctx, pool, *today)
-		mres, merr := runMarket("market-us", func() (market.RunResult, error) { return mj.RunUS(ctx, *today) })
-		code = dailyExitCode(res, err, mres, merr)
-		// 價格更新後才補月底快照，避免因缺價格而延後。
-		if sc := snapshotExitCode(runSnapshot(ctx, pool, *today)); sc != 0 {
-			code = sc
-		}
-	case "snapshot":
-		code = snapshotExitCode(runSnapshot(ctx, pool, *today))
-	case "market-tw":
-		mres, merr := runMarket("market-tw", func() (market.RunResult, error) { return mj.RunTW(ctx, *today) })
-		code = marketExitCode(mres, merr)
+	cleanupStep, closeBlob := newCleanupStep(ctx, pool, os.Getenv)
+	// 價格更新後才補月底快照，避免因缺價格而延後。
+	code := runSteps([]step{
+		{"recurring", func() bool { return recurringOK(runRecurring(ctx, pool, *today)) }},
+		{"market-us", func() bool {
+			return marketOK(runMarket("market-us", func() (market.RunResult, error) { return mj.RunUS(ctx, *today) }))
+		}},
+		{"market-tw", func() bool {
+			return marketOK(runMarket("market-tw", func() (market.RunResult, error) { return mj.RunTW(ctx, *today) }))
+		}},
+		{"snapshot", func() bool { return snapshotOK(runSnapshot(ctx, pool, *today)) }},
+		cleanupStep,
+	})
+	if err := closeBlob(); err != nil {
+		log.Printf("關閉附件儲存: %v", err)
 	}
 	pool.Close()
 	os.Exit(code)
+}
+
+// step 是排程工作的一個步驟；run 回傳該步驟是否成功（已依各自規則判定）。
+type step struct {
+	name string
+	run  func() bool
+}
+
+// runSteps 依序執行全部步驟，不因失敗中斷；任一失敗回 1，否則 0。
+// 每個步驟都可重複執行，失敗由下一次排程重試。
+func runSteps(steps []step) int {
+	code := 0
+	for _, s := range steps {
+		if !s.run() {
+			log.Printf("%s: 步驟失敗", s.name)
+			code = 1
+		}
+	}
+	return code
+}
+
+// newCleanupStep 建立附件清理步驟。附件儲存設定有誤時只讓這個步驟失敗，不影響其他步驟：
+//   - blob.Open 失敗（例如 BLOB_BUCKET 帶 gs://）
+//   - 在 Cloud Run 工作中（有 CLOUD_RUN_JOB）卻沒設 BLOB_BUCKET：此時會清到容器內的空目錄，
+//     資料列刪了、值區的檔案卻留著，必須回報失敗而不是默默成功。
+func newCleanupStep(ctx context.Context, pool *pgxpool.Pool, getenv func(string) string) (step, func() error) {
+	noop := func() error { return nil }
+	fail := func(msg string) (step, func() error) {
+		return step{"cleanup", func() bool { log.Printf("cleanup: %s", msg); return false }}, noop
+	}
+	if getenv("CLOUD_RUN_JOB") != "" && getenv("BLOB_BUCKET") == "" {
+		return fail("Cloud Run 工作未設定 BLOB_BUCKET，略過清理")
+	}
+	store, desc, closeFn, err := blob.Open(ctx, getenv)
+	if err != nil {
+		return fail("附件儲存設定錯誤：" + err.Error())
+	}
+	log.Printf("附件儲存：%s", desc)
+	return step{"cleanup", func() bool { return runCleanup(ctx, pool, store) }}, closeFn
+}
+
+// runCleanup 對帳附件；查詢或列舉出錯、歸屬不一致或有檔案刪除失敗都視為失敗。
+func runCleanup(ctx context.Context, pool *pgxpool.Pool, store blob.Store) bool {
+	res, err := (&chat.Cleaner{Pool: pool, Blob: store}).Run(ctx, time.Now())
+	if err != nil {
+		log.Printf("cleanup: 執行失敗")
+		return false
+	}
+	return res.OK()
 }
 
 func runRecurring(ctx context.Context, pool *pgxpool.Pool, today string) (recurring.GenerateResult, error) {
@@ -109,40 +153,26 @@ func runMarket(name string, run func() (market.RunResult, error)) (market.RunRes
 	return res, err
 }
 
-// exitCode 決定週期性草稿的結束代碼：執行本身出錯，或有 invalid 以外的範本失敗 → 1。
+// recurringOK：執行本身出錯，或有 invalid 以外的範本失敗即為失敗。
 // invalid（例如範本引用的分類已封存）是使用者資料的問題，只記錄、不讓每天的排程都變成失敗。
-func exitCode(res recurring.GenerateResult, err error) int {
+func recurringOK(res recurring.GenerateResult, err error) bool {
 	if err != nil {
-		return 1
+		return false
 	}
 	for _, f := range res.Failures {
 		if f.Code != "invalid" {
-			return 1
+			return false
 		}
 	}
-	return 0
+	return true
 }
 
-// marketExitCode：價格工作執行本身出錯，或任何代號失敗 → 1。
-func marketExitCode(res market.RunResult, err error) int {
-	if err != nil || len(res.Failures) > 0 {
-		return 1
-	}
-	return 0
+// marketOK：價格工作執行本身出錯，或任何代號失敗即為失敗。
+func marketOK(res market.RunResult, err error) bool {
+	return err == nil && len(res.Failures) == 0
 }
 
-// snapshotExitCode：執行出錯或有使用者失敗 → 1；缺價格而延後不算失敗。
-func snapshotExitCode(res networth.CaptureResult, err error) int {
-	if err != nil || res.Failed > 0 {
-		return 1
-	}
-	return 0
-}
-
-// dailyExitCode：週期性草稿與價格工作任一方要求失敗就是 1。
-func dailyExitCode(rec recurring.GenerateResult, recErr error, mk market.RunResult, mkErr error) int {
-	if exitCode(rec, recErr) != 0 || marketExitCode(mk, mkErr) != 0 {
-		return 1
-	}
-	return 0
+// snapshotOK：執行出錯或有使用者失敗即為失敗；缺價格而延後不算失敗。
+func snapshotOK(res networth.CaptureResult, err error) bool {
+	return err == nil && res.Failed == 0
 }

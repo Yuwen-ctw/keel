@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -14,13 +13,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"keel/internal/auth"
 	"keel/internal/blob"
 	"keel/internal/chat"
-	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
@@ -96,18 +92,4 @@ func TestAttachments_OtherUserNotFound(t *testing.T) {
 	wantApp(t, err, "not_found", "")
 	_, err = s.Load(ctx, b, []uuid.UUID{att.ID})
 	wantApp(t, err, "not_found", "")
-}
-
-func TestAttachments_AreInsertOnly(t *testing.T) {
-	s, uid, _ := attSetup(t)
-	_, err := s.Upload(context.Background(), uid, bytes.NewReader(pngBytes))
-	testdb.Require(t, err == nil, "upload: %v", err)
-	for _, q := range []string{`UPDATE chat.attachments SET sha256 = 'x'`, `DELETE FROM chat.attachments`} {
-		err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
-			_, err := tx.Exec(context.Background(), q)
-			return err
-		})
-		var pe *pgconn.PgError
-		testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "%s: want 42501, got %v", q, err)
-	}
 }

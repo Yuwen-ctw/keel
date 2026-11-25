@@ -83,8 +83,8 @@ main>p:first-child{margin-top:0}
 <table>
 <tr><th>元件</th><th>GCP 服務</th><th>身分</th><th>權限</th></tr>
 <tr><td>API＋前端</td><td>Cloud Run 服務 <code>keel-api</code></td><td><code>keel-api</code> SA</td><td>Vertex AI User、Cloud SQL Client、兩個資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
-<tr><td>排程工作</td><td>Cloud Run 工作 <code>keel-job-daily</code>、<code>keel-job-market-tw</code></td><td><code>keel-job</code> SA</td><td>Cloud SQL Client、執行期資料庫密鑰的 Accessor</td></tr>
-<tr><td>觸發排程</td><td>Cloud Scheduler</td><td><code>keel-scheduler</code> SA</td><td>兩個工作的 Run Invoker</td></tr>
+<tr><td>排程工作</td><td>Cloud Run 工作 <code>keel-job-daily</code></td><td><code>keel-job</code> SA</td><td>Cloud SQL Client、執行期資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
+<tr><td>觸發排程</td><td>Cloud Scheduler</td><td><code>keel-scheduler</code> SA</td><td>排程工作的 Run Invoker</td></tr>
 <tr><td>資料庫</td><td>Cloud SQL PostgreSQL 18（Enterprise）</td><td colspan="2"><code>keel_owner</code> 執行 migration；<code>keel_app</code> 執行期連線（NOBYPASSRLS）</td></tr>
 <tr><td>AI</td><td>Vertex AI，<code>gemini-3.5-flash</code>，位置 <code>global</code></td><td colspan="2">ADC，無 API key</td></tr>
 </table>
@@ -232,11 +232,17 @@ gcloud auth application-default login \
 
 <section id="s8">
 <h2><span class="n">8</span>附件儲存（Cloud Storage）</h2>
-<p>API 把附件寫在 <code>BLOB_DIR</code> 這個本機目錄。Cloud Run 的檔案系統是暫存的，重啟就會消失，所以要掛載一個 Cloud Storage 值區當作這個目錄。</p>
+<p>API 以環境變數 <code>BLOB_BUCKET</code> 指定值區，直接呼叫 Cloud Storage API 讀寫附件（物件名稱為 <code>attachments/&lt;附件 UUID&gt;</code>）。不需要掛載磁碟區；權限只要值區上的 Object User。</p>
 <ol>
 <li><strong>Cloud Storage → 值區（Buckets）→ 建立</strong>：名稱 <code>&lt;專案 ID&gt;-blobs</code>；位置類型「區域」選 <code>asia-east1</code>；儲存空間級別「標準」；勾選<strong>強制禁止公開存取</strong>；存取控制選<strong>統一</strong>。</li>
-<li>進入值區 → <strong>權限（Permissions）→ 授予存取權</strong>：主體 <code>keel-api</code>，角色<strong>Storage 物件使用者（Storage Object User）</strong>。</li>
+<li>進入值區 → <strong>權限（Permissions）→ 授予存取權</strong>：主體 <code>keel-api</code> 與 <code>keel-job</code>（每日排程要列出與刪除孤兒附件），角色<strong>Storage 物件使用者（Storage Object User）</strong>。</li>
 </ol>
+<p><strong>一個值區只給一個環境（資料庫）使用。</strong>每日排程會刪除「資料庫裡沒有對應資料列」的檔案；若兩個資料庫共用值區，會把對方的附件當成孤兒刪掉。因此：</p>
+<ul>
+<li>值區根目錄有一個歸屬標記檔 <code>keel-storage-owner</code>，API 啟動時寫入資料庫的識別碼（已存在時驗證）。與目前資料庫不符時，API 拒絕啟動，排程跳過「無資料列檔案」的清理並回報失敗，不會誤刪。</li>
+<li>本機開發預設把附件存在硬碟（<code>backend/var/blobs</code>）。要在本機測 GCS，另建開發用值區，不要指向正式值區。</li>
+<li>從正式資料庫複製或還原出的資料庫，必須改用別的值區。</li>
+</ul>
 </section>
 
 <section id="s9">
@@ -250,10 +256,8 @@ gcloud auth application-default login \
 <tr><td>計費</td><td>以要求計費（Request-based）</td></tr>
 <tr><td>服務調度</td><td>執行個體數下限 0、上限 1</td></tr>
 <tr><td>容器 → 設定</td><td>連接埠 8080、記憶體 512 MiB、CPU 1、要求逾時 300 秒</td></tr>
-<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>APP_ENV=dev</code>、<code>GOOGLE_CLOUD_PROJECT=&lt;專案 ID&gt;</code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>BLOB_DIR=/mnt/blobs</code></td></tr>
+<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>APP_ENV=dev</code>、<code>GOOGLE_CLOUD_PROJECT=&lt;專案 ID&gt;</code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>BLOB_BUCKET=&lt;專案 ID&gt;-blobs</code></td></tr>
 <tr><td>容器 → 變數與密鑰 → 以環境變數形式公開的密鑰</td><td><code>DATABASE_URL</code> ← <code>keel-database-url</code> 版本 1；<code>MIGRATE_DATABASE_URL</code> ← <code>keel-migrate-database-url</code> 版本 1</td></tr>
-<tr><td>磁碟區（Volumes）</td><td>新增磁碟區：類型 Cloud Storage 值區，名稱 <code>blobs</code>，選附件值區（不勾唯讀）</td></tr>
-<tr><td>容器 → 磁碟區掛接</td><td><code>blobs</code> 掛在 <code>/mnt/blobs</code></td></tr>
 <tr><td>Cloud SQL 連線</td><td>新增 <code>keel-db</code></td></tr>
 <tr><td>安全性 → 服務帳戶</td><td><code>keel-api</code></td></tr>
 <tr><td>執行環境</td><td>第二代</td></tr>
@@ -271,14 +275,15 @@ gcloud auth application-default login \
 
 <section id="s10">
 <h2><span class="n">10</span>排程工作（Cloud Run 工作＋排程觸發）</h2>
-<p><strong>Cloud Run → 部署容器 → 工作（Job）</strong>，建立兩個工作，設定相同、只差引數：</p>
+<p>只有一個工作 <code>keel-job-daily</code>，每天 07:30 與 15:30 各跑一次，依序執行：週期性草稿 → 美股與匯率 → 台股 → 月底淨值快照 → 附件清理。每個步驟都可以重複執行；某步驟失敗不會中斷後面的步驟，但整個工作會回報失敗，下一次執行就是自動重試。</p>
+<p><strong>Cloud Run → 部署容器 → 工作（Job）</strong>：</p>
 <table>
 <tr><th>位置</th><th>設定</th></tr>
 <tr><td>容器映像網址</td><td>與 API 相同的映像</td></tr>
-<tr><td>工作名稱 / 區域</td><td><code>keel-job-daily</code> 或 <code>keel-job-market-tw</code> / <code>asia-east1</code></td></tr>
+<tr><td>工作名稱 / 區域</td><td><code>keel-job-daily</code> / <code>asia-east1</code></td></tr>
 <tr><td>容器 → 設定 → 容器指令</td><td><code>/app/job</code>（映像預設進入點是 API，這裡要覆寫）</td></tr>
-<tr><td>容器 → 設定 → 容器引數</td><td><code>-task=daily</code> 或 <code>-task=market-tw</code></td></tr>
 <tr><td>工作逾時 / 重試次數上限</td><td>15 分鐘 / 1</td></tr>
+<tr><td>環境變數</td><td><code>BLOB_BUCKET=&lt;專案 ID&gt;-blobs</code>（必須與 API 相同；漏設時清理不到值區裡的檔案）</td></tr>
 <tr><td>以環境變數形式公開的密鑰</td><td><code>DATABASE_URL</code> ← <code>keel-database-url</code> 版本 1</td></tr>
 <tr><td>Cloud SQL 連線</td><td><code>keel-db</code></td></tr>
 <tr><td>安全性 → 服務帳戶</td><td><code>keel-job</code></td></tr>
@@ -288,10 +293,10 @@ gcloud auth application-default login \
 <p>工作頁 → <strong>觸發條件（Triggers）→ 新增排程器觸發條件</strong>：</p>
 <table>
 <tr><th>工作</th><th>頻率</th><th>時區</th><th>服務帳戶</th></tr>
-<tr><td><code>keel-job-daily</code></td><td><code>0 7 * * *</code></td><td>Asia/Taipei</td><td><code>keel-scheduler</code></td></tr>
-<tr><td><code>keel-job-market-tw</code></td><td><code>30 15 * * 1-5</code></td><td>Asia/Taipei</td><td><code>keel-scheduler</code></td></tr>
+<tr><td><code>keel-job-daily</code></td><td><code>30 7,15 * * *</code></td><td>Asia/Taipei</td><td><code>keel-scheduler</code></td></tr>
 </table>
-<p>最後在每個工作頁的<strong>權限</strong>，授予 <code>keel-scheduler</code> <strong>Cloud Run 叫用者（Cloud Run Invoker）</strong>角色。建立好的排程可在 <strong>Cloud Scheduler</strong> 頁面按「強制執行」測試。</p>
+<p>最後在工作頁的<strong>權限</strong>，授予 <code>keel-scheduler</code> <strong>Cloud Run 叫用者（Cloud Run Invoker）</strong>角色。建立好的排程可在 <strong>Cloud Scheduler</strong> 頁面按「強制執行」測試。</p>
+<p>每個步驟都可以重複執行，要補跑時在工作頁按<strong>執行</strong>即可。</p>
 </section>
 
 <section id="s11">
@@ -299,7 +304,7 @@ gcloud auth application-default login \
 <ol>
 <li>執行 <code>./scripts/push-image.sh</code> 建置並推送新的標籤。</li>
 <li><strong>Cloud Run → keel-api → 編輯並部署新的修訂版本</strong>，只換映像，其他設定沿用。</li>
-<li>兩個工作各自 <strong>編輯</strong>，換成同一個映像。</li>
+<li><code>keel-job-daily</code> <strong>編輯</strong>，換成同一個映像。</li>
 </ol>
 <p>輪替資料庫密碼：在 Cloud SQL「使用者」改密碼 → Secret Manager 對應密鑰<strong>新增版本</strong> → 服務與工作改用新版本重新部署 → 停用舊版本。</p>
 </section>

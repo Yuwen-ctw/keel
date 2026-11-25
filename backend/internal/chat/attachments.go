@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/blob"
@@ -47,7 +49,7 @@ type AttachmentService struct {
 }
 
 // Upload 以內容判斷類型（忽略用戶端宣告），先寫入 blob 再新增中繼資料列；
-// 若新增列失敗，已寫入的 blob 會成為孤兒檔，不做清理。
+// 若新增列失敗，立即刪除剛寫入的 blob（刪除失敗時由每日清理處理）。
 func (s *AttachmentService) Upload(ctx context.Context, uid uuid.UUID, r io.Reader) (Attachment, error) {
 	data, err := io.ReadAll(io.LimitReader(r, MaxAttachmentBytes+1))
 	if err != nil {
@@ -66,7 +68,7 @@ func (s *AttachmentService) Upload(ctx context.Context, uid uuid.UUID, r io.Read
 	sum := sha256.Sum256(data)
 	a := Attachment{ID: uuid.New(), ContentType: ct, SizeBytes: len(data), SHA256: hex.EncodeToString(sum[:])}
 	key := uuid.NewString()
-	if err := s.Blob.Put(ctx, key, bytes.NewReader(data)); err != nil {
+	if err := s.Blob.Put(ctx, key, ct, bytes.NewReader(data)); err != nil {
 		return Attachment{}, err
 	}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
@@ -75,10 +77,47 @@ func (s *AttachmentService) Upload(ctx context.Context, uid uuid.UUID, r io.Read
 			a.ID, uid, a.ContentType, a.SizeBytes, a.SHA256, key).Scan(&a.CreatedAt)
 	})
 	if err != nil {
+		s.deleteBlob(ctx, key) // 沒有資料列的檔案即是孤兒，立即刪除；失敗由每日對帳清除
 		return Attachment{}, err
 	}
 	return a, nil
 }
+
+// blobDeleteTimeout 是補償刪除檔案的時間上限；請求可能已取消，因此另起 context。
+const blobDeleteTimeout = 10 * time.Second
+
+// deleteBlob 盡力刪除檔案，失敗只記錄（不含 key 與內容），由每日對帳清除。
+func (s *AttachmentService) deleteBlob(ctx context.Context, key string) {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), blobDeleteTimeout)
+	defer cancel()
+	if err := s.Blob.Delete(dctx, key); err != nil {
+		log.Printf("attachment: 刪除檔案失敗，留待每日對帳清除")
+	}
+}
+
+// Delete 刪除使用者自己、尚未被任何訊息引用的附件：先刪資料列再刪檔案。
+// 已被引用時回 conflict（資料庫 trigger 保證）；不存在或不屬於此使用者回 not_found。
+func (s *AttachmentService) Delete(ctx context.Context, uid, id uuid.UUID) error {
+	var key string
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `DELETE FROM chat.attachments WHERE id = $1 RETURNING storage_key`, id).Scan(&key)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apperr.NotFound("找不到附件")
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23503" && pe.Message == referencedGuardMessage {
+		return apperr.Conflict("附件已用於訊息，不能刪除")
+	}
+	if err != nil {
+		return err
+	}
+	s.deleteBlob(ctx, key)
+	return nil
+}
+
+// referencedGuardMessage 是 trigger chat.attachments_referenced_guard 拒絕刪除時的訊息。
+const referencedGuardMessage = "attachment is referenced by a message"
 
 func (s *AttachmentService) meta(ctx context.Context, uid uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]Attachment, map[uuid.UUID]string, error) {
 	atts := map[uuid.UUID]Attachment{}
@@ -224,7 +263,26 @@ func (h *AttachmentHandler) Get(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, rc)
 }
 
+func (h *AttachmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := idOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := h.Svc.Delete(r.Context(), u, id); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *AttachmentHandler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/attachments", http.HandlerFunc(h.Upload))
 	authed("GET /v1/attachments/{id}", http.HandlerFunc(h.Get))
+	authed("DELETE /v1/attachments/{id}", http.HandlerFunc(h.Delete))
 }

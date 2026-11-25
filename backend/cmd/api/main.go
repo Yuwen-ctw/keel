@@ -55,11 +55,16 @@ func main() {
 	}
 	defer pool.Close()
 
-	blobDir := os.Getenv("BLOB_DIR")
-	if blobDir == "" {
-		blobDir = "./var/blobs"
+	store, blobDesc, closeBlob, err := blob.Open(ctx, os.Getenv)
+	if err != nil {
+		log.Fatalf("附件儲存: %v", err)
 	}
-	store := blob.Local{Dir: blobDir}
+	log.Printf("附件儲存：%s", blobDesc)
+	// 啟動時就取得或驗證儲存區歸屬：上傳檔案的環境最先成為擁有者，設定錯指向別人儲存區的 API 拒絕啟動，
+	// 避免上傳到別的資料庫的儲存區、日後被對方的每日清理當成孤兒刪除。
+	if err := chat.ClaimStorage(ctx, pool, store); err != nil {
+		log.Fatalf("附件儲存: %v", err)
+	}
 
 	// 模型未設定時 API 仍照常啟動，只有對話端點回錯誤。
 	llm, err := agent.NewModelFromEnv(ctx)
@@ -115,6 +120,9 @@ func main() {
 	cancelRoot()
 	// 停止接受新的背景工作並等進行中的標題與摘要；期限到時取消它們，之後才關閉資料庫連線池。
 	ag.Shutdown(sctx)
+	if err := closeBlob(); err != nil {
+		log.Printf("關閉附件儲存: %v", err)
+	}
 }
 
 const (
