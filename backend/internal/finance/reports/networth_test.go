@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/investments"
@@ -273,10 +273,10 @@ func TestUnallocated_MissingFxIncomplete(t *testing.T) {
 
 func TestUnallocated_Handler(t *testing.T) {
 	pool := testdb.New(t)
-	h := server.New(pool, auth.DevVerifier{})
+	h := server.New(pool, authtest.Verifier{})
 	get := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", path, nil)
-		req.Header.Set("Authorization", "Bearer dev:alice")
+		req.Header.Set("Authorization", "Bearer test:alice")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec

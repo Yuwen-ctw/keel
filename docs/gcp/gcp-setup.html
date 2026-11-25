@@ -87,7 +87,7 @@ body[data-mode="console"] .only-cli{display:none}
 <div class="wrap">
 <header>
   <h1>Keel：從零建置 GCP 專案</h1>
-  <p class="sub">建置 Cloud Run、Cloud SQL（PostgreSQL 18）、Vertex AI、Secret Manager 與排程工作。先在下方填好設定，頁面上的指令與設定值會自動代入，<span class="v">標色</span>的部分就是來自你的設定。指令皆在 Git Bash 執行。</p>
+  <p class="sub">建置 Cloud Run、Cloud SQL（PostgreSQL 18）、Vertex AI、Identity Platform（Google 登入）、Secret Manager 與排程工作。先在下方填好設定，頁面上的指令與設定值會自動代入，<span class="v">標色</span>的部分就是來自你的設定。指令皆在 Git Bash 執行。</p>
 </header>
 
 <section class="settings" id="settings">
@@ -95,6 +95,8 @@ body[data-mode="console"] .only-cli{display:none}
   <p class="hint">填過的值會記在這個瀏覽器，下次開啟自動帶回；不會寫進 repo。密碼不在這裡填，由指令產生後直接存進 Secret Manager。</p>
   <div class="grid">
     <div class="field"><label for="f-PROJECT_ID">專案 ID</label><input id="f-PROJECT_ID" data-key="PROJECT_ID" spellcheck="false"><small>全域唯一，6–30 字元，建立後不能改</small></div>
+    <div class="field"><label for="f-PROJECT_NUMBER">專案編號</label><input id="f-PROJECT_NUMBER" data-key="PROJECT_NUMBER" spellcheck="false"><small>建立專案後以 <code>gcloud projects describe <span data-v="PROJECT_ID"></span> --format="value(projectNumber)"</code> 查詢，或看主控台首頁的「專案資訊」</small></div>
+    <div class="field"><label for="f-ALLOWED_EMAILS">允許登入的 Gmail</label><input id="f-ALLOWED_EMAILS" data-key="ALLOWED_EMAILS" spellcheck="false"><small>多個以逗號分隔；只有名單內的帳號能使用</small></div>
     <div class="field"><label for="f-BILLING_ACCOUNT">帳單帳戶 ID</label><input id="f-BILLING_ACCOUNT" data-key="BILLING_ACCOUNT" spellcheck="false"><small>以 <code>gcloud billing accounts list</code> 查詢</small></div>
     <div class="field"><label for="f-TAG">映像標籤</label><input id="f-TAG" data-key="TAG" spellcheck="false"><small><code>push-image.sh</code> 印出的標籤；預設取目前的 git commit</small></div>
   </div>
@@ -117,6 +119,7 @@ body[data-mode="console"] .only-cli{display:none}
     <b>由設定推導（不可單獨修改）</b>
     <table>
       <tr><td>附件值區</td><td><code><span data-v="BUCKET"></span></code></td></tr>
+      <tr><td>服務網址</td><td><code><span data-v="RUN_URL"></span></code></td></tr>
       <tr><td>Cloud SQL 連線名稱</td><td><code><span data-v="CONN"></span></code></td></tr>
       <tr><td>映像</td><td><code><span data-v="IMAGE_REF"></span></code></td></tr>
       <tr><td>服務帳號</td><td><code><span data-v="API_SA"></span></code><br><code><span data-v="JOB_SA"></span></code><br><code><span data-v="SCHED_SA"></span></code></td></tr>
@@ -140,12 +143,13 @@ body[data-mode="console"] .only-cli{display:none}
   <a href="#s1">1. 專案與帳單</a>
   <a href="#s2">2. 啟用 API</a>
   <a href="#s3">3. 服務帳號與 IAM</a>
-  <a href="#s4">4. 本機使用 AI</a>
+  <a href="#s4">4. Google 登入</a>
   <a href="#s5">5. 映像存放區</a>
   <a href="#s6">6. Cloud SQL</a>
   <a href="#s7">7. Secret Manager</a>
   <a href="#s8">8. 附件儲存</a>
   <a href="#s9">9. 部署 API</a>
+  <a href="#first-login">首次登入</a>
   <a href="#s10">10. 排程工作</a>
   <a href="#s11">11. 更新版本</a>
   <a href="#kms">關於 KMS</a>
@@ -157,20 +161,20 @@ body[data-mode="console"] .only-cli{display:none}
 <p>整體設計原則：<strong>不使用任何長期金鑰</strong>。服務以綁定的 service account 取得權限；真正的祕密（資料庫連線字串）只放在 Secret Manager；每個身分只拿到最小權限。</p>
 <table>
 <tr><th>元件</th><th>GCP 服務</th><th>身分</th><th>權限</th></tr>
-<tr><td>API＋前端</td><td>Cloud Run 服務 <code>keel-api</code></td><td><code>keel-api</code> SA</td><td>Vertex AI User、Cloud SQL Client、兩個資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
+<tr><td>API＋前端</td><td>Cloud Run 服務 <code>keel-api</code></td><td><code>keel-api</code> SA</td><td>Vertex AI User、Cloud SQL Client、Firebase Authentication 檢視者、兩個資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
 <tr><td>排程工作</td><td>Cloud Run 工作 <code>keel-job-daily</code></td><td><code>keel-job</code> SA</td><td>Cloud SQL Client、執行期資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
 <tr><td>觸發排程</td><td>Cloud Scheduler</td><td><code>keel-scheduler</code> SA</td><td>排程工作的 Run Invoker</td></tr>
 <tr><td>資料庫</td><td>Cloud SQL PostgreSQL 18（Enterprise）<code>keel-db</code></td><td colspan="2"><code>keel_owner</code> 執行 migration；<code>keel_app</code> 執行期連線（NOBYPASSRLS）</td></tr>
+<tr><td>登入</td><td>Identity Platform，Google 提供者</td><td colspan="2">App 自己導向 Google 登入，再以 Google ID 權杖向 Identity Platform 換取權杖；後端只允許名單 <code>KEEL_ALLOWED_EMAILS</code> 內的帳號，並以 Admin SDK 檢查帳號是否被停用</td></tr>
 <tr><td>AI</td><td>Vertex AI，<code>gemini-3.8-flash</code>，位置 <code>global</code>；系統提示與工具定義走顯式快取（<code>cachedContents</code>）</td><td colspan="2">ADC，無 API key；Vertex AI User 已含建立與使用快取的權限</td></tr>
 </table>
-<div class="box warn"><strong>重要：</strong>API 目前只接受 <code>APP_ENV=dev</code>（DevVerifier，任何人都能冒充任何使用者）。在實作正式驗證前，Cloud Run 服務一律設為<strong>需要驗證</strong>，只透過 <code>gcloud run services proxy</code> 存取，<strong>不可開放公開存取</strong>。</div>
 <div class="box note only-console">Console 介面會依語言設定顯示中文或英文，以下路徑寫成「中文（English）」。找不到選單時，直接用頂端的搜尋列搜尋服務名稱最快。</div>
 </section>
 
 <section id="s0">
 <h2><span class="n">0</span>前置準備</h2>
 <ol>
-<li>安裝 <a href="https://cloud.google.com/sdk/docs/install">Google Cloud CLI</a>（並 <code>gcloud components update</code>）與 Docker Desktop。<span class="only-console">主控台版的第 4、5 步與存取服務仍需要指令。</span></li>
+<li>安裝 <a href="https://cloud.google.com/sdk/docs/install">Google Cloud CLI</a>（並 <code>gcloud components update</code>）與 Docker Desktop。<span class="only-console">主控台版的第 5 步（推送映像）仍需要指令。</span></li>
 <li>在上方<a href="#settings">設定</a>填好專案 ID 與帳單帳戶。</li>
 <li>登入 CLI：</li>
 </ol>
@@ -210,13 +214,15 @@ gcloud billing budgets create \
   secretmanager.googleapis.com \
   artifactregistry.googleapis.com \
   aiplatform.googleapis.com \
+  identitytoolkit.googleapis.com \
+  securetoken.googleapis.com \
   cloudscheduler.googleapis.com \
   iamcredentials.googleapis.com \
   storage.googleapis.com</code></pre>
 <div class="only-console">
-<p><strong>API 和服務（APIs &amp; Services）→ 程式庫（Library）</strong>，逐一搜尋並按「啟用」：Cloud Run Admin、Cloud SQL Admin、Secret Manager、Artifact Registry、Vertex AI（搜尋 <code>aiplatform</code> 最準）、Cloud Scheduler、IAM Service Account Credentials、Cloud Storage。</p>
+<p><strong>API 和服務（APIs &amp; Services）→ 程式庫（Library）</strong>，逐一搜尋並按「啟用」：Cloud Run Admin、Cloud SQL Admin、Secret Manager、Artifact Registry、Vertex AI（搜尋 <code>aiplatform</code> 最準）、Identity Toolkit API、Token Service API、Cloud Scheduler、IAM Service Account Credentials、Cloud Storage。</p>
 </div>
-<p><code>iamcredentials</code> 是本機模擬 service account 時要用的；<code>sqladmin</code> 是 Cloud Run 連 Cloud SQL 時要用的。</p>
+<p><code>iamcredentials</code> 是本機模擬 service account 時要用的；<code>sqladmin</code> 是 Cloud Run 連 Cloud SQL 時要用的；<code>identitytoolkit</code> 是 Identity Platform 登入用的；<code>securetoken</code>（Token Service API）負責每小時更新登入權杖，要明確啟用，否則第 4 節限制 API 金鑰時選不到它，登入一小時後權杖更新會失敗。</p>
 </section>
 
 <section id="s3">
@@ -225,8 +231,8 @@ gcloud billing budgets create \
 gcloud iam service-accounts create keel-job       --display-name="Keel 排程工作"
 gcloud iam service-accounts create keel-scheduler --display-name="Keel 排程觸發"
 
-# keel-api：呼叫 Vertex AI、連 Cloud SQL
-for ROLE in roles/aiplatform.user roles/cloudsql.client; do
+# keel-api：呼叫 Vertex AI、連 Cloud SQL、檢查登入帳號是否被停用
+for ROLE in roles/aiplatform.user roles/cloudsql.client roles/firebaseauth.viewer; do
   gcloud projects add-iam-policy-binding <span data-v="PROJECT_ID"></span> \
     --member="serviceAccount:<span data-v="API_SA"></span>" --role=$ROLE --condition=None
 done
@@ -242,7 +248,7 @@ gcloud iam service-accounts add-iam-policy-binding <span data-v="API_SA"></span>
 <p><strong>IAM 與管理（IAM &amp; Admin）→ 服務帳戶（Service accounts）→ 建立服務帳戶</strong>，依序建立（精靈第 3 步留空）：</p>
 <table>
 <tr><th>名稱 / ID</th><th>精靈第 2 步授予的角色</th></tr>
-<tr><td><code>keel-api</code></td><td>Vertex AI 使用者（Vertex AI User）、Cloud SQL 用戶端（Cloud SQL Client）</td></tr>
+<tr><td><code>keel-api</code></td><td>Vertex AI 使用者（Vertex AI User）、Cloud SQL 用戶端（Cloud SQL Client）、Firebase Authentication 檢視者（Firebase Authentication Viewer）</td></tr>
 <tr><td><code>keel-job</code></td><td>Cloud SQL 用戶端（Cloud SQL Client）</td></tr>
 <tr><td><code>keel-scheduler</code></td><td>不授予（第 10 步在工作上授權）</td></tr>
 </table>
@@ -252,16 +258,19 @@ gcloud iam service-accounts add-iam-policy-binding <span data-v="API_SA"></span>
 </section>
 
 <section id="s4">
-<h2><span class="n">4</span>本機使用 AI 對話<span class="tag only-console">需要指令</span></h2>
-<p>以模擬 <code>keel-api</code> 的方式建立 ADC，權限就和雲端上完全一樣：</p>
-<pre><code>gcloud auth application-default login --impersonate-service-account=<span data-v="API_SA"></span></code></pre>
-<p>在 repo 根目錄建立本機設定檔（<code>.env</code> 不進 git）：</p>
-<pre><code>cp .env.example .env
-sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>/" \
-       -e "s/^GCP_REGION=.*/GCP_REGION=<span data-v="REGION"></span>/" .env</code></pre>
-<p>之後每次啟動只要一行，腳本會啟動資料庫容器、載入 <code>.env</code> 再執行 API。啟動訊息中<strong>沒有</strong>「AI 對話端點停用」就代表模型已接上：</p>
-<pre><code>./scripts/dev-api.sh</code></pre>
-<div class="box warn">不要下載 service account 金鑰 JSON，也不要建立 Gemini API key。不再需要本機憑證時執行 <code>gcloud auth application-default revoke</code>。</div>
+<h2><span class="n">4</span>設定 Google 登入（Identity Platform）<span class="tag">只能用主控台</span></h2>
+<p>App 自己把整個頁面導向 Google 登入，登入後以 Google 回傳的 ID 權杖向 Identity Platform 換取權杖。所以需要一個 OAuth 網頁用戶端（Identity Platform 的 Google 提供者與 App 共用同一個），並把服務網址 <code><span data-v="RUN_URL"></span></code> 加進授權設定。服務網址由專案編號決定，現在就能算出來，不必等部署。以下步驟沒有對應的 <code>gcloud</code> 指令，指令版與主控台版相同。</p>
+<ol>
+<li><strong>啟用 Identity Platform：</strong>在頂端搜尋列搜尋 <strong>Identity Platform</strong>，開啟後按「啟用 Identity Platform（Enable Identity Platform）」。</li>
+<li><strong>建立 OAuth 網頁用戶端：</strong><strong>API 和服務（APIs &amp; Services）→ 憑證（Credentials）→ 建立憑證 → OAuth 用戶端 ID</strong>，應用程式類型選「網頁應用程式（Web application）」。第一次使用時主控台會先要求設定 OAuth 同意畫面（Google Auth Platform）：使用者類型選「外部（External）」，填入應用程式名稱與你的 email 即可。在<strong>已授權的重新導向 URI（Authorized redirect URIs）</strong>加入：<br><code><span data-v="RUN_URL"></span>/login</code><br>建立後記下<strong>用戶端 ID</strong>（以 <code>.apps.googleusercontent.com</code> 結尾，後面部署時填入 <code>KEEL_GOOGLE_CLIENT_ID</code>）與用戶端密鑰。</li>
+<li><strong>加入測試使用者：</strong>「外部」的同意畫面預設是「測試中（Testing）」，只有列為測試使用者的帳號能完成 Google 登入，其他帳號會看到存取被封鎖。到 <strong>Google Auth Platform → 目標對象（Audience）→ 測試使用者（Test users）→ Add users</strong>，加入 <code><span data-v="ALLOWED_EMAILS"></span></code>。個人使用不需要「發布到正式環境」；真正的存取控制是後端的 <code>KEEL_ALLOWED_EMAILS</code> 名單。</li>
+<li><strong>新增 Google 提供者：</strong><strong>Identity Platform → 提供者（Providers）→ 新增提供者（Add a provider）→ Google</strong>，填入第 2 步建立的 OAuth 網頁用戶端的用戶端 ID 與密鑰並啟用。App 本身不使用密鑰，這裡填只是 Identity Platform 設定的必填欄位，之後不必另外保存。</li>
+<li><strong>授權網域：</strong><strong>Identity Platform → 設定（Settings）→ 安全性（Security）→ 授權網域（Authorized domains）</strong>，加入 <code><span data-v="RUN_HOST"></span></code>（服務網址的主機名稱，不含 <code>https://</code>），並刪除其他預設項目（<code>localhost</code>，以及若有的 <code><span data-v="PROJECT_ID"></span>.firebaseapp.com</code>、<code><span data-v="PROJECT_ID"></span>.web.app</code>），只留下 <code><span data-v="RUN_HOST"></span></code>。</li>
+<li><strong>取得 API 金鑰並限制用途：</strong>在 Identity Platform 的「應用程式設定詳細資料（Application setup details）」複製 <code>apiKey</code>（後面部署時填入 <code>KEEL_FIREBASE_API_KEY</code>）。接著到 <strong>API 和服務 → 憑證</strong>，點進這把 API 金鑰：<strong>API 限制</strong>選「限制金鑰（Restrict key）」，只勾 <strong>Identity Toolkit API</strong> 與 <strong>Token Service API</strong>。</li>
+<li><strong>保持允許註冊：</strong>現在先不要關閉註冊，否則你自己也登不進去；第 9 節首次登入後再關閉。</li>
+</ol>
+<div class="box warn">API 金鑰<strong>不要</strong>設定「HTTP 參照網址」應用程式限制：App 送出 <code>Referrer-Policy: no-referrer</code>，瀏覽器不會帶參照網址，設了反而會讓所有登入請求被擋。以 API 限制縮小用途即可；這把金鑰本來就會出現在前端，不是祕密，真正的存取控制是後端的 <code>KEEL_ALLOWED_EMAILS</code> 名單。</div>
+<p>本機開發（Firebase 模擬器、本機使用 AI 對話）見 repo 根目錄的 <a href="../../README.md">README</a>。</p>
 </section>
 
 <section id="s5">
@@ -272,7 +281,7 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT
 <p class="only-console"><strong>Artifact Registry → 存放區（Repositories）→ 建立存放區</strong>：名稱 <code>keel</code>，格式 Docker，模式「標準」，位置類型「區域」選 <code><span data-v="REGION"></span></code>。</p>
 <p>推送映像（需要指令，在 repo 根目錄）：</p>
 <pre><code>./scripts/push-image.sh</code></pre>
-<p>腳本以 git commit 當標籤建置 <code>linux/amd64</code> 映像並推送，專案與區域讀自第 4 步的 <code>.env</code>。<code>backend</code>、<code>frontend</code> 有未 commit 的變更時會拒絕執行。推送後把印出的標籤填進上方設定的「映像標籤」。</p>
+<p>腳本以 git commit 當標籤建置 <code>linux/amd64</code> 映像並推送，專案與區域讀自 repo 根目錄的 <code>.env</code>（建立方式見 <a href="../../README.md">README</a>，至少要填 <code>GOOGLE_CLOUD_PROJECT</code> 與 <code>GCP_REGION</code>）。<code>backend</code>、<code>frontend</code> 有未 commit 的變更時會拒絕執行。推送後把印出的標籤填進上方設定的「映像標籤」。</p>
 </section>
 
 <section id="s6">
@@ -385,17 +394,21 @@ gcloud storage buckets add-iam-policy-binding gs://<span data-v="BUCKET"></span>
 
 <section id="s9">
 <h2><span class="n">9</span>部署 API 到 Cloud Run</h2>
-<pre class="only-cli"><code>gcloud run deploy keel-api \
+<p class="only-cli">先在終端機設好第 4 步取得的兩個值（變數只在這個終端機有效）。環境變數以 <code>^;^</code> 指定 <code>;</code> 為分隔符號，因為 <code>KEEL_ALLOWED_EMAILS</code> 含逗號與 <code>@</code>，不能用預設的逗號或 <code>@</code> 分隔：</p>
+<pre class="only-cli"><code>KEEL_FIREBASE_API_KEY='貼上第 4 步的 apiKey'
+KEEL_GOOGLE_CLIENT_ID='貼上第 4 步的網頁用戶端 ID'
+
+gcloud run deploy keel-api \
   --image=<span data-v="IMAGE_REF"></span> \
   --region=<span data-v="REGION"></span> \
   --service-account=<span data-v="API_SA"></span> \
-  --no-allow-unauthenticated \
+  --allow-unauthenticated \
   --execution-environment=gen2 \
   --cpu=<span data-v="RUN_CPU"></span> --memory=<span data-v="RUN_MEMORY"></span> \
   --min-instances=<span data-v="RUN_MIN"></span> --max-instances=1 \
   --timeout=300 \
   --set-cloudsql-instances=<span data-v="CONN"></span> \
-  --set-env-vars=APP_ENV=dev,GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>,GOOGLE_CLOUD_LOCATION=global,BLOB_BUCKET=<span data-v="BUCKET"></span> \
+  --set-env-vars="^;^FIREBASE_PROJECT_ID=<span data-v="PROJECT_ID"></span>;KEEL_FIREBASE_API_KEY=$KEEL_FIREBASE_API_KEY;KEEL_GOOGLE_CLIENT_ID=$KEEL_GOOGLE_CLIENT_ID;KEEL_ALLOWED_EMAILS=<span data-v="ALLOWED_EMAILS"></span>;GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>;GOOGLE_CLOUD_LOCATION=global;BLOB_BUCKET=<span data-v="BUCKET"></span>" \
   --set-secrets=DATABASE_URL=keel-database-url:1,MIGRATE_DATABASE_URL=keel-migrate-database-url:1</code></pre>
 <div class="only-console">
 <p><strong>Cloud Run → 部署容器（Deploy container）→ 服務（Service）</strong>：</p>
@@ -403,11 +416,11 @@ gcloud storage buckets add-iam-policy-binding gs://<span data-v="BUCKET"></span>
 <tr><th>位置</th><th>設定</th></tr>
 <tr><td>容器映像網址</td><td><code><span data-v="IMAGE_REF"></span></code></td></tr>
 <tr><td>服務名稱 / 區域</td><td><code>keel-api</code> / <code><span data-v="REGION"></span></code></td></tr>
-<tr><td>驗證</td><td><strong>需要驗證（Require authentication）</strong></td></tr>
+<tr><td>驗證</td><td><strong>允許未經驗證的叫用（Allow unauthenticated invocations）</strong>（登入由 App 自己驗證權杖）</td></tr>
 <tr><td>計費</td><td>以要求計費（Request-based）</td></tr>
 <tr><td>服務調度</td><td>執行個體數下限 <code><span data-v="RUN_MIN"></span></code>、上限 1</td></tr>
 <tr><td>容器 → 設定</td><td>連接埠 8080、記憶體 <code><span data-v="RUN_MEMORY"></span></code>、CPU <code><span data-v="RUN_CPU"></span></code>、要求逾時 300 秒</td></tr>
-<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>APP_ENV=dev</code>、<code>GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span></code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>BLOB_BUCKET=<span data-v="BUCKET"></span></code></td></tr>
+<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>FIREBASE_PROJECT_ID=<span data-v="PROJECT_ID"></span></code>、<code>KEEL_FIREBASE_API_KEY</code>（第 4 步的 apiKey）、<code>KEEL_GOOGLE_CLIENT_ID</code>（第 4 步的網頁用戶端 ID）、<code>KEEL_ALLOWED_EMAILS=<span data-v="ALLOWED_EMAILS"></span></code>、<code>GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span></code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>BLOB_BUCKET=<span data-v="BUCKET"></span></code></td></tr>
 <tr><td>容器 → 變數與密鑰 → 以環境變數形式公開的密鑰</td><td><code>DATABASE_URL</code> ← <code>keel-database-url</code> 版本 1；<code>MIGRATE_DATABASE_URL</code> ← <code>keel-migrate-database-url</code> 版本 1</td></tr>
 <tr><td>Cloud SQL 連線</td><td><code>keel-db</code></td></tr>
 <tr><td>安全性 → 服務帳戶</td><td><code>keel-api</code></td></tr>
@@ -417,14 +430,24 @@ gcloud storage buckets add-iam-policy-binding gs://<span data-v="BUCKET"></span>
 <ul>
 <li>執行個體上限 1：限流是記憶體內、單一執行個體的設計，多個執行個體會讓限制失準。</li>
 <li>逾時 300 秒：單次 AI 回覆最長 3 分鐘，SSE 連線需要比它長。</li>
+<li><strong>不要</strong>在 Cloud Run 設定 <code>FIREBASE_AUTH_EMULATOR_HOST</code>：那是本機模擬器專用，設了服務會拒絕啟動。</li>
+<li>服務對外公開，但 API 都要有效的登入權杖，且 email 必須在 <code>KEEL_ALLOWED_EMAILS</code> 名單內。</li>
 <li>密鑰綁定固定版本（<code>1</code>）：輪替時新增版本並重新部署，部署紀錄能清楚對應用的是哪一版。</li>
 </ul>
-<h3>存取<span class="tag only-console">需要指令</span></h3>
-<p>服務需要驗證，用 proxy 在本機轉發（以你的帳號身分呼叫），再用瀏覽器開 <code>http://localhost:8080</code>：</p>
-<pre><code>gcloud run services proxy keel-api --region=<span data-v="REGION"></span> --port=8080</code></pre>
-<pre class="only-cli"><code>curl http://localhost:8080/healthz
+<h3>開啟服務</h3>
+<p>用手機或電腦的瀏覽器開 <code><span data-v="RUN_URL"></span></code>，會導向 Google 登入頁。</p>
+<pre class="only-cli"><code>curl <span data-v="RUN_URL"></span>/healthz
 gcloud run services logs read keel-api --region=<span data-v="REGION"></span> --limit=50</code></pre>
 <p class="only-console">日誌在 <strong>Cloud Run → keel-api → 記錄（Logs）</strong>。</p>
+<div class="box note">實際網址也可在 <strong>Cloud Run → keel-api</strong> 頁面上方看到；若與 <code><span data-v="RUN_URL"></span></code> 不同，第 4 步的重新導向 URI 與授權網域要改成實際網址。</div>
+<h3 id="first-login">首次登入</h3>
+<ol>
+<li>用 <code><span data-v="ALLOWED_EMAILS"></span></code> 內的 Google 帳號登入一次。</li>
+<li><strong>Identity Platform → 設定（Settings）→ 使用者動作（User actions）</strong>，取消勾選「啟用建立（註冊）（Enable create (sign-up)）」並儲存，之後不會再有新帳號建立。</li>
+<li>用另一個 Google 帳號開 <code><span data-v="RUN_URL"></span></code>，確認無法登入。</li>
+<li>回到自己的帳號，在 App 的設定頁複製<strong>帳號 ID</strong>。</li>
+<li>要匯入歷史資料時，依 <code>tools/excel-import/README.md</code> 操作，把帳號 ID 填進 <code>tools/excel-import</code> 設定檔的 <code>subject</code>。</li>
+</ol>
 </section>
 
 <section id="s10">
@@ -484,7 +507,7 @@ gcloud run jobs update keel-job-daily --image=<span data-v="IMAGE_REF"></span> -
 <li><strong>Cloud Run → keel-api → 編輯並部署新的修訂版本</strong>，映像換成 <code><span data-v="IMAGE_REF"></span></code>，其他設定沿用。</li>
 <li><code>keel-job-daily</code> <strong>編輯</strong>，換成同一個映像。</li>
 </ol>
-<p>只換映像時，其他設定（含環境變數）沿用上一版。輪替資料庫密碼：在 Cloud SQL 改密碼 → Secret Manager 對應密鑰新增版本 → 部署設定中的版本 <code>1</code> 改成新版本號重新部署 → 停用舊版本。</p>
+<p>只換映像時，其他設定（含環境變數與登入設定）沿用上一版。輪替資料庫密碼：在 Cloud SQL 改密碼 → Secret Manager 對應密鑰新增版本 → 部署設定中的版本 <code>1</code> 改成新版本號重新部署 → 停用舊版本。</p>
 </section>
 
 <section id="kms">
@@ -513,6 +536,8 @@ gcloud run jobs update keel-job-daily --image=<span data-v="IMAGE_REF"></span> -
   // 使用者可調整的值與預設值；推導值由 derive 計算。
   var DEFAULTS = {
     PROJECT_ID: 'keel-prod-xxxx',
+    PROJECT_NUMBER: '123456789012',
+    ALLOWED_EMAILS: 'you@gmail.com',
     BILLING_ACCOUNT: 'XXXXXX-XXXXXX-XXXXXX',
     TAG: '$(git rev-parse --short HEAD)',
     REGION: 'asia-east1',
@@ -531,6 +556,8 @@ gcloud run jobs update keel-job-daily --image=<span data-v="IMAGE_REF"></span> -
   function derive(v) {
     var d = {};
     d.BUCKET = v.PROJECT_ID + '-blobs';
+    d.RUN_URL = 'https://keel-api-' + v.PROJECT_NUMBER + '.' + v.REGION + '.run.app';
+    d.RUN_HOST = 'keel-api-' + v.PROJECT_NUMBER + '.' + v.REGION + '.run.app';
     d.CONN = v.PROJECT_ID + ':' + v.REGION + ':keel-db';
     d.API_SA = 'keel-api@' + v.PROJECT_ID + '.iam.gserviceaccount.com';
     d.JOB_SA = 'keel-job@' + v.PROJECT_ID + '.iam.gserviceaccount.com';

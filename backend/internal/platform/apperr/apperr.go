@@ -27,3 +27,11 @@ func Unauthorized() *Error { return &Error{Code: "unauthorized", Message: "未�
 func RateLimited() *Error {
 	return &Error{Code: "rate_limited", Message: "請求太頻繁，請稍後再試"}
 }
+
+func Unavailable() *Error {
+	return &Error{Code: "unavailable", Message: "登入服務暫時無法使用，請稍後再試"}
+}
+
+func Forbidden() *Error {
+	return &Error{Code: "forbidden", Message: "此 Google 帳號沒有使用權限"}
+}

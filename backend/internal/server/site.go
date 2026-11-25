@@ -18,24 +18,29 @@ import (
 )
 
 const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; " +
-	"connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; " +
+	"connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; " +
 	"form-action 'self'; object-src 'none'; manifest-src 'self'; worker-src 'self'"
 
-func setSecurityHeaders(h http.Header) {
+func setSecurityHeaders(h http.Header, policy string) {
 	h.Set("Strict-Transport-Security", "max-age=31536000")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
-	h.Set("Content-Security-Policy", csp)
+	h.Set("Content-Security-Policy", policy)
 }
 
 // Site 是最外層的 handler：/healthz 與 /api/* 交給 api（/api 前綴會被移除），
 // 其餘路徑在 staticDir 非空時提供前端靜態檔並回退到 index.html。
 // 所有回應都帶安全標頭；後端不內含前端檔案。
-func Site(api http.Handler, staticDir string) http.Handler {
+// extraConnectSrc 為額外允許的 connect-src 來源（例如 Firebase 模擬器）。
+func Site(api http.Handler, staticDir string, extraConnectSrc ...string) http.Handler {
+	policy := csp
+	if len(extraConnectSrc) > 0 {
+		policy = strings.Replace(csp, "securetoken.googleapis.com;", "securetoken.googleapis.com "+strings.Join(extraConnectSrc, " ")+";", 1)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setSecurityHeaders(w.Header())
+		setSecurityHeaders(w.Header(), policy)
 		p := r.URL.Path
 		switch {
 		case p == "/healthz":

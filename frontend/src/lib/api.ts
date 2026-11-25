@@ -1,5 +1,3 @@
-const TOKEN_KEY = 'keel.token'
-
 export class ApiError extends Error {
   code: string
   field?: string
@@ -13,45 +11,58 @@ export class ApiError extends Error {
   }
 }
 
-export function setToken(t: string | null): void {
-  try {
-    if (t === null) localStorage.removeItem(TOKEN_KEY)
-    else localStorage.setItem(TOKEN_KEY, t)
-  } catch {
-    // localStorage 不可用時忽略
-  }
+// 權杖由 auth 模組注入（Firebase ID 權杖，每次請求重新取得以便自動更新）
+type TokenProvider = () => Promise<string | null>
+let tokenProvider: TokenProvider | null = null
+
+export function setTokenProvider(p: TokenProvider | null): void {
+  tokenProvider = p
 }
 
-export function getToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY)
-  } catch {
-    return null
-  }
+// 登出處理；預設延遲載入 auth，避免 api ↔ auth 循環匯入
+let signOutHandler: (() => Promise<void>) | null = null
+
+export function setSignOutHandler(h: (() => Promise<void>) | null): void {
+  signOutHandler = h
 }
 
-// 401 時的導向處理。預設延遲載入 router，避免 api ↔ router 循環匯入；測試可注入替代處理器。
-type UnauthorizedHandler = () => void
+// 401／403 時的導向處理。預設延遲載入 router，避免 api ↔ router 循環匯入；測試可注入替代處理器。
+// reason 為 forbidden 時，登入頁會說明「此 Google 帳號沒有使用權限」。
+export type UnauthorizedReason = 'forbidden'
+type UnauthorizedHandler = (reason?: UnauthorizedReason) => void
 let unauthorizedHandler: UnauthorizedHandler | null = null
 
 export function setUnauthorizedHandler(h: UnauthorizedHandler | null): void {
   unauthorizedHandler = h
 }
 
-function handleUnauthorized(): void {
-  setToken(null)
-  // 清掉上一位使用者的快取（分類、帳戶、草稿摘要、提示）；延遲載入避免 api ↔ catalog 循環匯入
-  void import('./session').then((m) => m.resetSession())
+function redirectToLogin(reason?: UnauthorizedReason): void {
+  // 已在登入頁就不再導向：登入頁自己顯示錯誤，也避免打斷帶著 #id_token 的初始導覽
+  if (location.pathname === '/login') return
   if (unauthorizedHandler) {
-    unauthorizedHandler()
+    unauthorizedHandler(reason)
     return
   }
-  void import('../router').then((m) => m.default.replace('/login'))
+  const to = reason ? `/login?reason=${reason}` : '/login'
+  void import('../router').then((m) => m.default.replace(to))
 }
 
-function authHeaders(extra?: Record<string, string>): Headers {
+function handleUnauthorized(reason?: UnauthorizedReason): void {
+  const out = signOutHandler ? signOutHandler() : import('./auth').then((m) => m.signOutAll())
+  // 清掉上一位使用者的快取（分類、帳戶、草稿摘要、提示）；延遲載入避免 api ↔ catalog 循環匯入
+  void import('./session').then((m) => m.resetSession())
+  // 等登出完成（currentUser 已清空）才導向，否則路由守衛仍視為已登入，會把 /login 轉回 /chat
+  void out.catch(() => undefined).then(() => redirectToLogin(reason))
+}
+
+async function authHeaders(extra?: Record<string, string>): Promise<Headers> {
   const h = new Headers(extra)
-  const token = getToken()
+  let token: string | null = null
+  try {
+    token = tokenProvider ? await tokenProvider() : null
+  } catch {
+    // 取權杖失敗視同未登入：不帶 Authorization，由後端回 401
+  }
   if (token) h.set('Authorization', `Bearer ${token}`)
   return h
 }
@@ -83,17 +94,29 @@ function parseJSON(res: Response, text: string): unknown {
   }
 }
 
+async function errorCode(res: Response): Promise<string | undefined> {
+  try {
+    return (await res.clone().json())?.error?.code
+  } catch {
+    return undefined
+  }
+}
+
 async function send(path: string, init: RequestInit): Promise<Response> {
   const res = await fetch('/api' + path, init)
   if (!res.ok) {
-    if (res.status === 401) handleUnauthorized()
+    if (res.status === 401) {
+      // 在登入頁上沒帶權杖的 401（登入狀態還在還原、尚未登入）不登出，以免把剛完成的登入登出掉；
+      // 其他頁面即使沒帶權杖（取權杖一直失敗）也要登出，否則守衛會在 /login 與 /chat 間來回
+      if (new Headers(init.headers).has('Authorization') || location.pathname !== '/login') handleUnauthorized()
+    } else if (res.status === 403 && (await errorCode(res)) === 'forbidden') handleUnauthorized('forbidden')
     throw await toError(res)
   }
   return res
 }
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers = authHeaders(body !== undefined ? { 'Content-Type': 'application/json' } : undefined)
+  const headers = await authHeaders(body !== undefined ? { 'Content-Type': 'application/json' } : undefined)
   const res = await send(path, {
     method,
     headers,
@@ -104,7 +127,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 }
 
 export async function apiBlob(path: string): Promise<Blob> {
-  const res = await send(path, { method: 'GET', headers: authHeaders() })
+  const res = await send(path, { method: 'GET', headers: await authHeaders() })
   return res.blob()
 }
 
@@ -112,7 +135,7 @@ export async function upload(path: string, file: File): Promise<unknown> {
   const form = new FormData()
   form.append('file', file)
   // 不設定 Content-Type，讓瀏覽器帶上 multipart boundary
-  const res = await send(path, { method: 'POST', headers: authHeaders(), body: form })
+  const res = await send(path, { method: 'POST', headers: await authHeaders(), body: form })
   return parseJSON(res, await res.text())
 }
 
@@ -120,7 +143,7 @@ export async function upload(path: string, file: File): Promise<unknown> {
 export async function apiStream(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
   return send(path, {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
+    headers: await authHeaders({ 'Content-Type': 'application/json', Accept: 'text/event-stream' }),
     body: JSON.stringify(body),
     signal,
   })

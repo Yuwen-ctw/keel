@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/chat"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
@@ -30,12 +30,12 @@ type api struct {
 func newAPI(t *testing.T) *api {
 	t.Helper()
 	pool := testdb.New(t)
-	return &api{t: t, h: server.New(pool, auth.DevVerifier{}), pool: pool}
+	return &api{t: t, h: server.New(pool, authtest.Verifier{}), pool: pool}
 }
 
 func (a *api) do(user, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer dev:"+user)
+	req.Header.Set("Authorization", "Bearer test:"+user)
 	rec := httptest.NewRecorder()
 	a.h.ServeHTTP(rec, req)
 	return rec

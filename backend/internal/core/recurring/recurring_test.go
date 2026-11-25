@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
 	"keel/internal/finance"
@@ -406,10 +406,10 @@ func TestRLS_AppRoleSeesOwnRowsOnlyAndCannotDelete(t *testing.T) {
 
 func TestHTTP_RecurringRoutes(t *testing.T) {
 	f := setup(t)
-	h := server.New(f.pool, auth.DevVerifier{})
+	h := server.New(f.pool, authtest.Verifier{})
 	do := func(token, method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer dev:"+token)
+		req.Header.Set("Authorization", "Bearer test:"+token)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec

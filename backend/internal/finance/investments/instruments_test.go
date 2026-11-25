@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/finance/investments"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -62,10 +62,10 @@ func TestCreate_DuplicateIsConflict(t *testing.T) {
 
 func TestUpdate_CannotChangeSymbol(t *testing.T) {
 	pool := testdb.New(t)
-	h := server.New(pool, auth.DevVerifier{})
+	h := server.New(pool, authtest.Verifier{})
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer dev:alice")
+		req.Header.Set("Authorization", "Bearer test:alice")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec

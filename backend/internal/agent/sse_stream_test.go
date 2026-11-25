@@ -16,7 +16,7 @@ import (
 
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/chat"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
@@ -24,7 +24,7 @@ import (
 
 func TestSSE_Heartbeat(t *testing.T) {
 	f := setup(t, agenttest.Step{Block: true}) // 模型卡住，只剩心跳
-	r := server.NewRouter(f.pool, auth.DevVerifier{})
+	r := server.NewRouter(f.pool, authtest.Verifier{})
 	(&chat.Handler{Svc: f.svc.Chat}).Register(r.Authed)
 	(&agent.Handler{Svc: f.svc, HeartbeatInterval: 10 * time.Millisecond}).Register(r.Authed)
 	srv := httptest.NewServer(r.Handler())
@@ -34,7 +34,7 @@ func TestSSE_Heartbeat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", srv.URL+"/v1/conversations/"+conv+"/messages", strings.NewReader(`{"text":"午餐"}`))
-	req.Header.Set("Authorization", "Bearer dev:alice")
+	req.Header.Set("Authorization", "Bearer test:alice")
 	resp, err := http.DefaultClient.Do(req)
 	testdb.Require(t, err == nil, "do: %v", err)
 	defer resp.Body.Close()
@@ -79,13 +79,13 @@ func TestSSE_StreamsIncrementallyThroughFullChain(t *testing.T) {
 	f := setup(t)
 	g := gatedLLM{release: make(chan struct{})}
 	f.svc.Model = g
-	api := server.New(f.pool, auth.DevVerifier{}, server.WithAgent(f.svc))
+	api := server.New(f.pool, authtest.Verifier{}, server.WithAgent(f.svc))
 	srv := httptest.NewServer(server.Site(api, ""))
 	defer srv.Close()
 
 	do := func(method, path, body string) *http.Response {
 		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer dev:alice")
+		req.Header.Set("Authorization", "Bearer test:alice")
 		resp, err := http.DefaultClient.Do(req)
 		testdb.Require(t, err == nil, "do: %v", err)
 		return resp
@@ -128,12 +128,12 @@ func TestSSE_StreamsIncrementallyThroughFullChain(t *testing.T) {
 // 串流結束、handler 回傳後，不得再有任何寫入（心跳 goroutine 已停止）。
 func TestSSE_NoPingAfterStreamEnds(t *testing.T) {
 	f := setup(t, agenttest.Step{Text: "好"})
-	r := server.NewRouter(f.pool, auth.DevVerifier{})
+	r := server.NewRouter(f.pool, authtest.Verifier{})
 	(&chat.Handler{Svc: f.svc.Chat}).Register(r.Authed)
 	(&agent.Handler{Svc: f.svc, HeartbeatInterval: 2 * time.Millisecond}).Register(r.Authed)
 	h := r.Handler()
 	conv := createConv(t, h)
-	rec := post(h, conv, "dev:alice", `{"text":"午餐"}`)
+	rec := post(h, conv, "test:alice", `{"text":"午餐"}`)
 	testdb.Require(t, rec.Code == 200, "status %d", rec.Code)
 	before := rec.Body.String()
 	time.Sleep(60 * time.Millisecond) // 約 30 個心跳週期

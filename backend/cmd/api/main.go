@@ -27,8 +27,19 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if os.Getenv("APP_ENV") != "dev" {
-		log.Fatal("APP_ENV 不是 dev：尚未提供正式的身分驗證，拒絕使用 DevVerifier")
+	cfg, err := auth.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fbClient, err := auth.NewFirebaseClient(ctx, cfg.ProjectID)
+	if err != nil {
+		log.Fatalf("建立 Firebase 驗證失敗: %v", err)
+	}
+	verifier := auth.NewFirebaseVerifier(fbClient, cfg.Allowed, time.Now)
+	if cfg.EmulatorHost != "" {
+		log.Printf("身分驗證：Firebase 專案 %s（模擬器 %s）", cfg.ProjectID, cfg.EmulatorHost)
+	} else {
+		log.Printf("身分驗證：Firebase 專案 %s", cfg.ProjectID)
 	}
 	staticDir := os.Getenv("KEEL_STATIC_DIR")
 	if staticDir != "" {
@@ -88,9 +99,13 @@ func main() {
 	// http.Server.Shutdown 本身不會取消進行中請求的 context。
 	root, cancelRoot := context.WithCancel(context.Background())
 	defer cancelRoot()
+	var extraConnectSrc []string
+	if cfg.EmulatorHost != "" {
+		extraConnectSrc = append(extraConnectSrc, "http://"+cfg.EmulatorHost)
+	}
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.Site(server.New(pool, auth.DevVerifier{}, server.WithBlob(store), server.WithAgent(ag)), staticDir),
+		Handler:           server.Site(server.New(pool, verifier, server.WithBlob(store), server.WithAgent(ag), server.WithAuthConfig(cfg)), staticDir, extraConnectSrc...),
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return root },
 	}

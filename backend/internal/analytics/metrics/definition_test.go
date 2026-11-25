@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/analytics/metrics"
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/accounts"
@@ -299,10 +299,10 @@ func TestMetrics_OtherUserNotFound(t *testing.T) {
 
 func TestHTTP_MetricsRoutes(t *testing.T) {
 	pool := testdb.New(t)
-	h := server.New(pool, auth.DevVerifier{})
+	h := server.New(pool, authtest.Verifier{})
 	do := func(user, method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer dev:"+user)
+		req.Header.Set("Authorization", "Bearer test:"+user)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec

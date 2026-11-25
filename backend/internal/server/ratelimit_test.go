@@ -11,17 +11,17 @@ import (
 	"testing"
 	"time"
 
-	"keel/internal/auth"
+	"keel/internal/auth/authtest"
 	"keel/internal/blob"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
 
 func TestRateLimit_SendPerUser(t *testing.T) {
-	h := server.New(testdb.New(t), auth.DevVerifier{}) // 未設定 AI：通過限制的請求回 500，但仍計入次數
+	h := server.New(testdb.New(t), authtest.Verifier{}) // 未設定 AI：通過限制的請求回 500，但仍計入次數
 	send := func(user string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/v1/conversations/00000000-0000-0000-0000-000000000001/messages", strings.NewReader(`{"text":"x"}`))
-		req.Header.Set("Authorization", "Bearer dev:"+user)
+		req.Header.Set("Authorization", "Bearer test:"+user)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
@@ -44,7 +44,7 @@ func TestRateLimit_SendPerUser(t *testing.T) {
 }
 
 func TestRateLimit_UnauthPerIP_OnlyAPI(t *testing.T) {
-	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	site := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "")
 	get := func(path, xff string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", path, nil)
 		req.Header.Set("X-Forwarded-For", xff)
@@ -81,7 +81,7 @@ func tokenGet(site http.Handler, path, token, xff string) *httptest.ResponseReco
 }
 
 func TestRateLimit_InvalidTokenCountsAgainstStrictIP(t *testing.T) {
-	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	site := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "")
 	for i := 1; i <= 30; i++ {
 		if rec := tokenGet(site, "/api/v1/ping", "garbage", "8.8.8.8"); rec.Code != 401 {
 			t.Fatalf("第 %d 次 = %d", i, rec.Code)
@@ -94,36 +94,36 @@ func TestRateLimit_InvalidTokenCountsAgainstStrictIP(t *testing.T) {
 }
 
 func TestRateLimit_ValidUserBehindSameIPNotBlockedByInvalidTokens(t *testing.T) {
-	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	site := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "")
 	for i := 0; i < 40; i++ { // 另一個用戶端用無效 token 耗盡嚴格額度
 		tokenGet(site, "/api/v1/ping", "garbage", "8.8.8.8")
 	}
-	if rec := tokenGet(site, "/api/v1/ping", "dev:alice", "8.8.8.8"); rec.Code != 200 {
+	if rec := tokenGet(site, "/api/v1/ping", "test:alice", "8.8.8.8"); rec.Code != 200 {
 		t.Fatalf("有效使用者 = %d %s", rec.Code, rec.Body)
 	}
 }
 
 func TestRateLimit_LooseIPCapAt601(t *testing.T) {
-	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	site := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "")
 	// 用 /api 底下不存在的路徑（帶 token，不經驗證、不扣每人額度）只觸發寬鬆上限。
 	for i := 1; i <= 600; i++ {
-		if rec := tokenGet(site, "/api/nope", "dev:alice", "8.8.8.8"); rec.Code == 429 {
+		if rec := tokenGet(site, "/api/nope", "test:alice", "8.8.8.8"); rec.Code == 429 {
 			t.Fatalf("第 %d 次不應被限制", i)
 		}
 	}
-	if rec := tokenGet(site, "/api/nope", "dev:alice", "8.8.8.8"); rec.Code != 429 {
+	if rec := tokenGet(site, "/api/nope", "test:alice", "8.8.8.8"); rec.Code != 429 {
 		t.Fatalf("第 601 次 = %d", rec.Code)
 	}
-	if rec := tokenGet(site, "/api/nope", "dev:alice", "8.8.4.4"); rec.Code == 429 {
+	if rec := tokenGet(site, "/api/nope", "test:alice", "8.8.4.4"); rec.Code == 429 {
 		t.Fatal("其他 IP 不受影響")
 	}
 }
 
 func TestRateLimit_UploadPerUser(t *testing.T) {
-	h := server.New(testdb.New(t), auth.DevVerifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()}))
+	h := server.New(testdb.New(t), authtest.Verifier{}, server.WithBlob(blob.Local{Dir: t.TempDir()}))
 	up := func(user string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/v1/attachments", strings.NewReader("x")) // 非 multipart：通過限制後回 400
-		req.Header.Set("Authorization", "Bearer dev:"+user)
+		req.Header.Set("Authorization", "Bearer test:"+user)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
@@ -146,12 +146,34 @@ func TestRateLimit_429AppearsInAccessLog(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
-	site := server.Site(server.New(testdb.New(t), auth.DevVerifier{}), "")
+	site := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "")
 	time.Sleep(1100 * time.Millisecond) // 429 日誌每秒最多一筆；避開前面測試剛記過的那一秒
 	for i := 0; i < 31; i++ {
 		tokenGet(site, "/api/v1/ping", "garbage", "8.8.8.8")
 	}
 	if !strings.Contains(buf.String(), " 429 ") {
 		t.Fatalf("存取日誌沒有 429: %q", buf.String())
+	}
+}
+
+func TestRouter_ForbiddenCountsAgainstStrictIPLimit(t *testing.T) {
+	site := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "")
+	for i := 1; i <= 30; i++ { // unauthPerIPPerMinute
+		if rec := tokenGet(site, "/api/v1/ping", "test-denied:x", "8.8.8.8"); rec.Code != 403 {
+			t.Fatalf("第 %d 次 = %d", i, rec.Code)
+		}
+	}
+	rec := tokenGet(site, "/api/v1/ping", "test-denied:x", "8.8.8.8")
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("第 31 次 = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestRouter_UnavailableDoesNotCountAgainstStrictIPLimit(t *testing.T) {
+	site := server.Site(server.New(testdb.New(t), authtest.Verifier{}), "")
+	for i := 1; i <= 35; i++ { // 超過 unauthPerIPPerMinute 仍是 503
+		if rec := tokenGet(site, "/api/v1/ping", "test-unavailable:x", "8.8.4.4"); rec.Code != 503 {
+			t.Fatalf("第 %d 次 = %d", i, rec.Code)
+		}
 	}
 }
