@@ -16,21 +16,29 @@ import (
 // 不可設為 0，否則失去自動重試。
 const chunkSize = 10<<20 + 256<<10
 
-// GCS 把內容存在 GCS bucket，物件名稱等於 key（放在 bucket 根目錄）。
+// GCSPrefix 是附件物件的名稱前綴；歸屬標記放在 bucket 根目錄，不在前綴下。
+const GCSPrefix = "attachments/"
+
+// GCS 把附件存在 bucket 的 GCSPrefix 下，物件名稱為 GCSPrefix + key。
 type GCS struct {
 	Bucket string
 	Client *storage.Client
 }
 
+// obj 回傳附件（或 List 列出的名稱）對應的物件。
 func (g GCS) obj(name string) *storage.ObjectHandle {
-	return g.Client.Bucket(g.Bucket).Object(name)
+	return g.Client.Bucket(g.Bucket).Object(GCSPrefix + name)
+}
+
+func (g GCS) marker() *storage.ObjectHandle {
+	return g.Client.Bucket(g.Bucket).Object(MarkerName)
 }
 
 // put 只在物件不存在時寫入；讀取來源失敗時以取消 context 中止上傳，不留下半截物件。
-func (g GCS) put(ctx context.Context, name, contentType string, r io.Reader) error {
+func (g GCS) put(ctx context.Context, o *storage.ObjectHandle, contentType string, r io.Reader) error {
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	w := g.obj(name).If(storage.Conditions{DoesNotExist: true}).NewWriter(cctx)
+	w := o.If(storage.Conditions{DoesNotExist: true}).NewWriter(cctx)
 	w.ChunkSize = chunkSize
 	w.ContentType = contentType
 	if _, err := io.Copy(w, r); err != nil {
@@ -44,7 +52,7 @@ func (g GCS) Put(ctx context.Context, key, contentType string, r io.Reader) erro
 	if err := validKey(key); err != nil {
 		return err
 	}
-	return g.put(ctx, key, contentType, r)
+	return g.put(ctx, g.obj(key), contentType, r)
 }
 
 func (g GCS) Get(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -69,8 +77,9 @@ func (g GCS) Delete(ctx context.Context, name string) error {
 	return err
 }
 
+// List 只列出 GCSPrefix 下一層的物件（Delimiter 讓子資料夾只以前綴出現、不列出內容），Key 去掉前綴。
 func (g GCS) List(ctx context.Context, fn func(Object) error) error {
-	it := g.Client.Bucket(g.Bucket).Objects(ctx, nil)
+	it := g.Client.Bucket(g.Bucket).Objects(ctx, &storage.Query{Prefix: GCSPrefix, Delimiter: "/"})
 	for {
 		attrs, err := it.Next()
 		if errors.Is(err, iterator.Done) {
@@ -79,17 +88,17 @@ func (g GCS) List(ctx context.Context, fn func(Object) error) error {
 		if err != nil {
 			return err
 		}
-		if attrs.Name == MarkerName {
-			continue
+		if attrs.Name == "" || attrs.Name == GCSPrefix {
+			continue // 子資料夾前綴，或資料夾佔位物件本身
 		}
-		if err := fn(Object{Key: attrs.Name, Created: attrs.Created}); err != nil {
+		if err := fn(Object{Key: strings.TrimPrefix(attrs.Name, GCSPrefix), Created: attrs.Created}); err != nil {
 			return err
 		}
 	}
 }
 
 func (g GCS) ReadMarker(ctx context.Context) (string, bool, error) {
-	rc, err := g.obj(MarkerName).NewReader(ctx)
+	rc, err := g.marker().NewReader(ctx)
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		return "", false, nil
 	}
@@ -105,7 +114,7 @@ func (g GCS) ReadMarker(ctx context.Context) (string, bool, error) {
 }
 
 func (g GCS) WriteMarker(ctx context.Context, value string) error {
-	err := g.put(ctx, MarkerName, "text/plain; charset=utf-8", strings.NewReader(value))
+	err := g.put(ctx, g.marker(), "text/plain; charset=utf-8", strings.NewReader(value))
 	var ge *googleapi.Error
 	if errors.As(err, &ge) && ge.Code == http.StatusPreconditionFailed {
 		return ErrMarkerExists

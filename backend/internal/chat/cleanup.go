@@ -147,7 +147,7 @@ func (c *Cleaner) deleteOrphans(ctx context.Context, cutoff time.Time, res *Clea
 		return nil
 	}
 	err = c.Blob.List(ctx, func(o blob.Object) error {
-		if !o.Created.Before(cutoff) {
+		if o.Created.IsZero() || !o.Created.Before(cutoff) { // 建立時間不明時不當成舊檔
 			return nil
 		}
 		if !blob.ValidKey(o.Key) {

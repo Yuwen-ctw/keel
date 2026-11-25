@@ -10,8 +10,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jackc/pgx/v5"
+
 	"keel/internal/blob"
 	"keel/internal/chat"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
 
@@ -196,4 +199,70 @@ func TestCleaner_OrphansRunEvenIfStaleFails(t *testing.T) {
 	res, err := c.Run(context.Background(), time.Now())
 	testdb.Require(t, err != nil, "step 1 failure should be reported")
 	testdb.Require(t, res.OrphanObjects == 1 && !fileExists(dir, orphan), "step 2 should still run: %+v", res)
+}
+
+// zeroTimeList 包住 blob.Local，讓 List 回傳的建立時間都是零值。
+type zeroTimeList struct{ blob.Local }
+
+func (z zeroTimeList) List(ctx context.Context, fn func(blob.Object) error) error {
+	return z.Local.List(ctx, func(o blob.Object) error { return fn(blob.Object{Key: o.Key}) })
+}
+
+func TestCleaner_SkipsZeroCreated(t *testing.T) {
+	s, c, dir, _ := cleanSetup(t)
+	c.Blob = zeroTimeList{s.Blob.(blob.Local)}
+	orphan := uuid.NewString()
+	writeFile(t, dir, orphan)
+	ageFile(t, dir, orphan, 25)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.OrphanObjects == 0 && fileExists(dir, orphan), "unknown creation time must not be treated as old: %+v", res)
+}
+
+func TestCleaner_WaitsForConcurrentSend(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	a, key := uploadAtt(t, s, uid)
+	ageAtt(t, s, a.ID, 25)
+	ageFile(t, dir, key, 25)
+	ctx := context.Background()
+	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid)
+	testdb.Require(t, err == nil, "conversation: %v", err)
+
+	sent := make(chan struct{})
+	release := make(chan struct{})
+	sendDone := make(chan error, 1)
+	go func() {
+		sendDone <- db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+			_, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{a.ID}, nil)
+			close(sent)
+			if err != nil {
+				return err
+			}
+			<-release // 訊息已寫入但尚未提交
+			return nil
+		})
+	}()
+	<-sent
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+			<-sendDone
+		}
+	})
+
+	cleanDone := make(chan error, 1)
+	go func() {
+		_, err := c.Run(ctx, time.Now())
+		cleanDone <- err
+	}()
+	select {
+	case err := <-cleanDone:
+		t.Fatalf("cleanup should wait for the send transaction, returned %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	released = true
+	testdb.Require(t, <-sendDone == nil, "send failed")
+	<-cleanDone // 該批因附件已被引用而回錯，下一次執行會略過它
+	testdb.Require(t, attExists(t, s, a.ID) && fileExists(dir, key), "referenced attachment and file must stay")
 }

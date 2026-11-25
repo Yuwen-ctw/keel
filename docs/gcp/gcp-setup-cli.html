@@ -254,7 +254,7 @@ gcloud secrets add-iam-policy-binding keel-database-url \
 
 <section id="s8">
 <h2><span class="n">8</span>附件儲存（Cloud Storage）</h2>
-<p>API 以環境變數 <code>BLOB_BUCKET</code> 指定值區，直接呼叫 Cloud Storage API 讀寫附件（物件名稱為附件的 UUID）。不需要掛載磁碟區；權限只要值區上的 Object User。</p>
+<p>API 以環境變數 <code>BLOB_BUCKET</code> 指定值區，直接呼叫 Cloud Storage API 讀寫附件（物件名稱為 <code>attachments/&lt;附件 UUID&gt;</code>）。不需要掛載磁碟區；權限只要值區上的 Object User。</p>
 <pre><code>gcloud storage buckets create gs://$BUCKET \
   --location=$REGION \
   --uniform-bucket-level-access \
@@ -309,7 +309,7 @@ gcloud run services logs read keel-api --region=$REGION --limit=50</code></pre>
   --image=$IMAGE:$TAG \
   --region=$REGION \
   --service-account=$JOB_SA \
-  --command=/app/job --args=-task=daily \
+  --command=/app/job \
   --set-cloudsql-instances=$CONN \
   --set-env-vars=BLOB_BUCKET=$BUCKET \
   --set-secrets=DATABASE_URL=keel-database-url:1 \
@@ -329,16 +329,7 @@ gcloud scheduler jobs create http keel-daily \
   --uri="https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/jobs/keel-job-daily:run" \
   --oauth-service-account-email=$SCHED_SA</code></pre>
 <p>呼叫 <code>*.googleapis.com</code> 要用 OAuth token（<code>--oauth-service-account-email</code>），不是 OIDC。可用 <code>gcloud scheduler jobs run keel-daily --location=$REGION</code> 立即觸發測試。</p>
-<h3>從舊版（兩組排程）升級</h3>
-<p>舊版另有台股工作 <code>keel-job-market-tw</code> 與排程 <code>keel-market-tw</code>，現已併入 <code>keel-daily</code>。部署新映像後：</p>
-<pre><code>gcloud scheduler jobs delete keel-market-tw --location=$REGION
-gcloud run jobs delete keel-job-market-tw --region=$REGION
-gcloud scheduler jobs update http keel-daily --location=$REGION \
-  --schedule="30 7,15 * * *" --time-zone="Asia/Taipei"
-gcloud run jobs update keel-job-daily --region=$REGION --update-env-vars=BLOB_BUCKET=$BUCKET
-gcloud storage buckets add-iam-policy-binding gs://$BUCKET \
-  --member="serviceAccount:$JOB_SA" --role=roles/storage.objectUser</code></pre>
-<p>手動補跑單一步驟：<code>--args=-task=recurring</code>、<code>market-tw</code>、<code>snapshot</code> 或 <code>cleanup</code>（以 <code>gcloud run jobs execute keel-job-daily --args=…</code> 覆寫）。</p>
+<p>每個步驟都可以重複執行，要補跑時直接執行整個工作：<code>gcloud run jobs execute keel-job-daily --region=$REGION --wait</code>。</p>
 </section>
 
 <section id="s11">

@@ -150,3 +150,24 @@ func TestStorageOwner_OneRow(t *testing.T) {
 	var pe *pgconn.PgError
 	testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "insert: want 42501, got %v", err)
 }
+
+func TestAttachments_StorageKeyUnique(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	_, key := uploadAtt(t, s, uid)
+	_, err := testdb.Superuser(t, s.Pool).Exec(context.Background(),
+		`INSERT INTO chat.attachments (user_id, content_type, size_bytes, sha256, storage_key) VALUES ($1, 'image/png', 1, 'x', $2)`, uid, key)
+	var pe *pgconn.PgError
+	testdb.Require(t, errors.As(err, &pe) && pe.Code == "23505", "duplicate storage_key: want 23505, got %v", err)
+}
+
+func TestDeleteStaleAttachments_GraceEnforcedInDB(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	a, _ := uploadAtt(t, s, uid)
+	ageAtt(t, s, a.ID, 1)
+	// 呼叫端傳入未來的截止時間，資料庫仍只刪超過 24 小時的附件。
+	rows, err := s.Pool.Query(context.Background(), `SELECT * FROM chat.delete_stale_attachments(now() + interval '1 day', 1000)`)
+	testdb.Require(t, err == nil, "call: %v", err)
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	testdb.Require(t, err == nil && len(keys) == 0, "keys=%v err=%v", keys, err)
+	testdb.Require(t, attExists(t, s, a.ID), "recent attachment must stay")
+}

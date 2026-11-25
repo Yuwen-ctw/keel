@@ -49,7 +49,7 @@ type AttachmentService struct {
 }
 
 // Upload 以內容判斷類型（忽略用戶端宣告），先寫入 blob 再新增中繼資料列；
-// 若新增列失敗，已寫入的 blob 會成為孤兒檔，不做清理。
+// 若新增列失敗，立即刪除剛寫入的 blob（刪除失敗時由每日清理處理）。
 func (s *AttachmentService) Upload(ctx context.Context, uid uuid.UUID, r io.Reader) (Attachment, error) {
 	data, err := io.ReadAll(io.LimitReader(r, MaxAttachmentBytes+1))
 	if err != nil {

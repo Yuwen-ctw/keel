@@ -95,10 +95,10 @@ STORAGE_EMULATOR_HOST=localhost:9023 go test ./internal/blob/
 
 ```bash
 cd backend
-DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -task=daily
+DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
 ```
 
-手動補跑單一步驟：`-task=recurring`、`-task=market-tw`、`-task=snapshot`、`-task=cleanup`。可加上 `-today=YYYY-MM-DD` 指定「今天」（預設為 Asia/Taipei 的今天）。`daily` 與 `cleanup` 讀取與 API 相同的 `BLOB_BUCKET`／`BLOB_DIR`。
+要補跑任何步驟就再執行一次整個工作。可加上 `-today=YYYY-MM-DD` 指定「今天」（預設為 Asia/Taipei 的今天）。附件清理讀取與 API 相同的 `BLOB_BUCKET`／`BLOB_DIR`。
 
 ### 5. 價格與匯率
 
@@ -108,12 +108,7 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -
 
 ### 6. 月底淨值快照
 
-`daily` 會在抓完價格後補產生缺的月底淨值快照，也可以單獨執行：
-
-```bash
-cd backend
-DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -task=snapshot
-```
+每日排程在抓完價格後補產生缺的月底淨值快照。
 
 範圍是每位使用者淨值資料起點（最早一筆已入帳餘額）所在月的月底，到「今天」上個月的月底。已有快照的月份跳過；快照寫入後不再改寫。即時計算缺價格或匯率時不寫入（記為 deferred），下次執行再補，不算失敗。任一使用者失敗時以 1 結束。日誌只記錄筆數。
 
@@ -123,11 +118,11 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job -
 
 - 上傳時寫入資料列失敗：立即刪除剛存的檔案。
 - 使用者在預覽按 ✕，或上傳期間切換對話：前端呼叫 `DELETE /api/v1/attachments/{id}`（未引用 204、已引用 409、不存在 404）。
-- 每日排程的 `cleanup` 步驟（寬限期 24 小時，保護剛上傳、還在輸入訊息的附件）：
+- 每日排程的附件清理步驟（寬限期 24 小時，保護剛上傳、還在輸入訊息的附件）：
   - 刪除建立超過 24 小時、未被任何訊息引用的附件（資料列與檔案）。
   - 刪除儲存區裡超過 24 小時、資料庫沒有對應資料列的檔案（含中止留下的 `.tmp-*`）。
 
-**一個儲存區（值區或本機目錄）只給一個資料庫使用。**儲存區根目錄的 `keel-storage-owner` 記錄它屬於哪個資料庫，API 啟動時寫入（已存在時驗證）。不符時 API 拒絕啟動；排程跳過「無資料列檔案」的清理並以 1 結束，不會誤刪。在 Cloud Run 工作中（有 `CLOUD_RUN_JOB`）卻沒設 `BLOB_BUCKET` 時，清理步驟直接回報失敗。過期附件每批 500 筆分批刪除。本機要測 GCS 時另建開發用值區，不要指向正式值區。
+**一個儲存區（值區或本機目錄）只給一個資料庫使用。**儲存區根目錄的 `keel-storage-owner` 記錄它屬於哪個資料庫，API 啟動時寫入（已存在時驗證）。不符時 API 拒絕啟動；排程跳過「無資料列檔案」的清理並以 1 結束，不會誤刪。在 Cloud Run 工作中（有 `CLOUD_RUN_JOB`）卻沒設 `BLOB_BUCKET` 時，清理步驟直接回報失敗。過期附件每批 500 筆分批刪除。GCS 上的附件放在 `attachments/` 前綴下，清理只看這個前綴。本機要測 GCS 時另建開發用值區，不要指向正式值區。
 
 日誌只記錄筆數：`cleanup: stale_rows=<n> orphan_objects=<n> failed=<n>`。
 

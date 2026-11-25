@@ -131,7 +131,7 @@ func TestGCS_PutSetsContentType(t *testing.T) {
 	if err := g.Put(ctx, key, "image/jpeg", strings.NewReader("x")); err != nil {
 		t.Fatal(err)
 	}
-	attrs, err := g.Client.Bucket(g.Bucket).Object(key).Attrs(ctx)
+	attrs, err := g.Client.Bucket(g.Bucket).Object(blob.GCSPrefix + key).Attrs(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,4 +164,33 @@ func TestGCS_ListSkipsMarker(t *testing.T) {
 
 func TestGCS_Marker(t *testing.T) {
 	checkMarker(t, newTestGCS(t))
+}
+
+func TestGCS_ObjectsLiveUnderPrefix(t *testing.T) {
+	g := newTestGCS(t)
+	ctx := context.Background()
+	key := uuid.NewString()
+	if err := g.Put(ctx, key, "image/png", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Client.Bucket(g.Bucket).Object(blob.GCSPrefix + key).Attrs(ctx); err != nil {
+		t.Fatalf("object should be stored under %q: %v", blob.GCSPrefix, err)
+	}
+	// 前綴以外與前綴下子資料夾的物件都不是附件：List 不回傳，也就不會被清理。
+	for _, name := range []string{"other.txt", blob.GCSPrefix + "sub/x"} {
+		w := g.Client.Bucket(g.Bucket).Object(name).NewWriter(ctx)
+		w.Write([]byte("x"))
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := listKeys(t, g); !slices.Equal(got, []string{key}) {
+		t.Fatalf("List = %v, want only %v", got, key)
+	}
+	if err := g.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Client.Bucket(g.Bucket).Object(blob.GCSPrefix + key).Attrs(ctx); err == nil {
+		t.Fatal("object under prefix should be deleted")
+	}
 }
