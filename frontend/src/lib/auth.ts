@@ -119,7 +119,13 @@ export async function emulatorLogin(email: string): Promise<void> {
 
 export async function getIdToken(): Promise<string | null> {
   const u = auth?.currentUser
-  return u ? u.getIdToken() : null
+  if (!u) return null
+  try {
+    return await u.getIdToken()
+  } catch {
+    // 重新整理權杖失敗（帳號停用、離線等）視同未登入
+    return null
+  }
 }
 
 export async function signOutAll(): Promise<void> {

@@ -53,6 +53,15 @@ describe('api', () => {
     expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBeNull()
   })
 
+  it('取權杖失敗時視同未登入：不帶 Authorization 仍送出請求', async () => {
+    setTokenProvider(async () => {
+      throw new Error('token refresh failed')
+    })
+    fetchMock.mockResolvedValue(jsonResponse(200, {}))
+    await api('GET', '/v1/ping')
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBeNull()
+  })
+
   it('403 forbidden 時登出並導向登入頁', async () => {
     const signOut = vi.fn(async () => {})
     const handler = vi.fn()

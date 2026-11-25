@@ -48,7 +48,12 @@ function handleUnauthorized(): void {
 
 async function authHeaders(extra?: Record<string, string>): Promise<Headers> {
   const h = new Headers(extra)
-  const token = tokenProvider ? await tokenProvider() : null
+  let token: string | null = null
+  try {
+    token = tokenProvider ? await tokenProvider() : null
+  } catch {
+    // 取權杖失敗視同未登入：不帶 Authorization，由後端回 401
+  }
   if (token) h.set('Authorization', `Bearer ${token}`)
   return h
 }
