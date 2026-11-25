@@ -185,3 +185,20 @@ func Require(t *testing.T, cond bool, format string, args ...any) {
 		t.Fatalf(format, args...)
 	}
 }
+
+// Superuser 以管理者（不受 RLS 限制）連到 pool 所在的測試資料庫，供測試調整資料（例如把建立時間改舊）。
+func Superuser(t *testing.T, pool *pgxpool.Pool) *pgx.Conn {
+	t.Helper()
+	ctx := context.Background()
+	adminURL := os.Getenv("TEST_ADMIN_DATABASE_URL")
+	if adminURL == "" {
+		adminURL = defaultAdminURL
+	}
+	cfg, err := pgx.ParseConfig(adminURL)
+	Require(t, err == nil, "parse admin url: %v", err)
+	cfg.Database = pool.Config().ConnConfig.Database
+	c, err := pgx.ConnectConfig(ctx, cfg)
+	Require(t, err == nil, "connect superuser: %v", err)
+	t.Cleanup(func() { c.Close(ctx) })
+	return c
+}
