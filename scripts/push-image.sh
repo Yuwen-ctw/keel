@@ -39,7 +39,7 @@ fi
 
 if ! gcloud artifacts repositories describe "$REPOSITORY" \
   --project="$PROJECT_ID" --location="$REGION" >/dev/null 2>&1; then
-  echo "找不到存放區 $REGION/$REPOSITORY（專案 $PROJECT_ID），或沒有權限：請先依 docs/gcp 教學第 5 步建立" >&2
+  echo "找不到存放區 $REGION/$REPOSITORY（專案 $PROJECT_ID），或沒有權限：請先依 docs/gcp/gcp-setup.html 第 5 步建立" >&2
   exit 1
 fi
 
@@ -74,7 +74,7 @@ cat <<EOF
   標籤：${IMAGE}
   digest：${DIGEST}
 
-部署（第一次部署請依 docs/gcp 教學第 9、10 步帶完整參數）：
+部署（第一次部署請依 docs/gcp/gcp-setup.html 第 9、10 步帶完整參數）：
   gcloud run deploy keel-api --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
   gcloud run jobs update keel-job-daily --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
 EOF

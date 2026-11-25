@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keel GCP 建置</title>
+<style>
+:root{
+  --bg:#fbfaf7;--surface:#ffffff;--text:#1d1f23;--muted:#5d636e;--line:#e3e0d8;
+  --accent:#1a73e8;--accent-soft:#e8f0fe;--code-bg:#f3f1ec;--code-text:#22252a;
+  --warn-bg:#fff4e0;--warn-line:#e8a33d;--note-bg:#eef6ee;--note-line:#3f9b57;
+  --var-bg:#fde7c2;--var-text:#7a4300;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#15171a;--surface:#1c1f23;--text:#e7e8ea;--muted:#a2a8b3;--line:#2e3238;
+  --accent:#8ab4f8;--accent-soft:#1f2a3a;--code-bg:#0f1114;--code-text:#e2e4e8;
+  --warn-bg:#2f2614;--warn-line:#c98a2c;--note-bg:#16261b;--note-line:#4caf6a;
+  --var-bg:#4a3413;--var-text:#ffd28a;
+}}
+:root[data-theme="dark"]{
+  --bg:#15171a;--surface:#1c1f23;--text:#e7e8ea;--muted:#a2a8b3;--line:#2e3238;
+  --accent:#8ab4f8;--accent-soft:#1f2a3a;--code-bg:#0f1114;--code-text:#e2e4e8;
+  --warn-bg:#2f2614;--warn-line:#c98a2c;--note-bg:#16261b;--note-line:#4caf6a;
+  --var-bg:#4a3413;--var-text:#ffd28a;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.75 system-ui,-apple-system,"Segoe UI","Noto Sans TC","Microsoft JhengHei",sans-serif}
+.wrap{max-width:1120px;margin:0 auto;padding:32px 16px 80px;display:grid;grid-template-columns:240px minmax(0,1fr);gap:40px}
+nav{position:sticky;top:24px;align-self:start;font-size:14px}
+nav b{display:block;color:var(--muted);font-weight:600;margin-bottom:8px}
+nav a{display:block;color:var(--text);text-decoration:none;padding:3px 0 3px 10px;border-left:2px solid var(--line)}
+nav a:hover{border-left-color:var(--accent);color:var(--accent)}
+header{grid-column:1/-1}
+h1{font-size:30px;line-height:1.3;margin:0 0 8px}
+.sub{color:var(--muted);margin:0}
+h2{font-size:22px;margin:48px 0 12px;padding-top:8px;border-top:1px solid var(--line);scroll-margin-top:16px}
+h2 .n{color:var(--accent);margin-right:8px}
+h3{font-size:17px;margin:24px 0 8px}
+code{font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-size:.9em;background:var(--code-bg);padding:1px 5px;border-radius:4px}
+pre{position:relative;background:var(--code-bg);color:var(--code-text);padding:14px 16px;border-radius:10px;overflow-x:auto;font-size:13.5px;line-height:1.6;border:1px solid var(--line)}
+pre code{background:none;padding:0}
+.copy{position:absolute;top:8px;right:8px;font:12px system-ui;padding:3px 9px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--muted);cursor:pointer}
+.copy:hover{color:var(--accent)}
+.box{border-left:4px solid;padding:10px 14px;border-radius:6px;margin:14px 0}
+.warn{background:var(--warn-bg);border-color:var(--warn-line)}
+.note{background:var(--note-bg);border-color:var(--note-line)}
+table{border-collapse:collapse;width:100%;font-size:14.5px;margin:12px 0;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+th{background:var(--accent-soft)}
+ol,ul{padding-left:22px}
+main>section:first-child>p:first-child{margin-top:0}
+
+/* 代入的設定值 */
+.v{background:var(--var-bg);color:var(--var-text);border-radius:3px;padding:0 2px}
+code .v,pre .v{font:inherit}
+
+/* 設定區 */
+.settings{grid-column:1/-1;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:18px 20px}
+.settings h2{margin:0 0 4px;padding:0;border:0;font-size:19px}
+.settings .hint{color:var(--muted);font-size:14px;margin:0 0 14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px 18px}
+.field label{display:block;font-size:13.5px;font-weight:600;margin-bottom:3px}
+.field input{width:100%;font:14px ui-monospace,"Cascadia Code",Consolas,monospace;padding:6px 9px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--text)}
+.field input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.field small{display:block;color:var(--muted);font-size:12.5px;line-height:1.5;margin-top:3px}
+details{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;font-weight:600;font-size:15px}
+details .grid{margin-top:12px}
+.derived{margin-top:14px;font-size:13.5px}
+.derived table{font-size:13px;margin:6px 0 0}
+.derived td:first-child{color:var(--muted);white-space:nowrap}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:14px}
+.mode{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.mode button{font:14px system-ui;padding:6px 14px;border:0;background:var(--surface);color:var(--muted);cursor:pointer}
+.mode button[aria-pressed="true"]{background:var(--accent);color:#fff}
+.reset{font:13px system-ui;padding:5px 11px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--muted);cursor:pointer}
+
+/* CLI／主控台切換 */
+body[data-mode="cli"] .only-console{display:none}
+body[data-mode="console"] .only-cli{display:none}
+.tag{display:inline-block;font-size:12px;font-weight:600;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:0 6px;margin-left:6px;vertical-align:middle}
+
+@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:16px}nav{position:static}}
+</style>
+</head>
+<body data-mode="cli">
+<div class="wrap">
+<header>
+  <h1>Keel：從零建置 GCP 專案</h1>
+  <p class="sub">建置 Cloud Run、Cloud SQL（PostgreSQL 18）、Vertex AI、Secret Manager 與排程工作。先在下方填好設定，頁面上的指令與設定值會自動代入，<span class="v">標色</span>的部分就是來自你的設定。指令皆在 Git Bash 執行。</p>
+</header>
+
+<section class="settings" id="settings">
+  <h2>設定</h2>
+  <p class="hint">填過的值會記在這個瀏覽器，下次開啟自動帶回；不會寫進 repo。密碼不在這裡填，由指令產生後直接存進 Secret Manager。</p>
+  <div class="grid">
+    <div class="field"><label for="f-PROJECT_ID">專案 ID</label><input id="f-PROJECT_ID" data-key="PROJECT_ID" spellcheck="false"><small>全域唯一，6–30 字元，建立後不能改</small></div>
+    <div class="field"><label for="f-BILLING_ACCOUNT">帳單帳戶 ID</label><input id="f-BILLING_ACCOUNT" data-key="BILLING_ACCOUNT" spellcheck="false"><small>以 <code>gcloud billing accounts list</code> 查詢</small></div>
+    <div class="field"><label for="f-TAG">映像標籤</label><input id="f-TAG" data-key="TAG" spellcheck="false"><small><code>push-image.sh</code> 印出的標籤；預設取目前的 git commit</small></div>
+  </div>
+  <details>
+    <summary>進階設定</summary>
+    <div class="grid">
+      <div class="field"><label for="f-REGION">區域</label><input id="f-REGION" data-key="REGION" spellcheck="false"><small>asia-east1 為台灣</small></div>
+      <div class="field"><label for="f-BUDGET">每月預算</label><input id="f-BUDGET" data-key="BUDGET" spellcheck="false"><small>幣別須與帳單帳戶相同，例如 1000TWD</small></div>
+      <div class="field"><label for="f-SQL_TIER">Cloud SQL 機型</label><input id="f-SQL_TIER" data-key="SQL_TIER" spellcheck="false"><small>db-f1-micro 最便宜；嫌慢改 db-g1-small</small></div>
+      <div class="field"><label for="f-SQL_STORAGE">Cloud SQL 儲存空間（GB）</label><input id="f-SQL_STORAGE" data-key="SQL_STORAGE" spellcheck="false"><small>會自動增加，不會自動縮小</small></div>
+      <div class="field"><label for="f-BACKUP_TIME">備份開始時間（UTC）</label><input id="f-BACKUP_TIME" data-key="BACKUP_TIME" spellcheck="false"><small>18:00 UTC 為台北凌晨 2 點</small></div>
+      <div class="field"><label for="f-BACKUP_KEEP">備份保留份數</label><input id="f-BACKUP_KEEP" data-key="BACKUP_KEEP" spellcheck="false"></div>
+      <div class="field"><label for="f-RUN_MEMORY">API 記憶體</label><input id="f-RUN_MEMORY" data-key="RUN_MEMORY" spellcheck="false"><small>例如 512Mi、1Gi</small></div>
+      <div class="field"><label for="f-RUN_CPU">API CPU</label><input id="f-RUN_CPU" data-key="RUN_CPU" spellcheck="false"></div>
+      <div class="field"><label for="f-RUN_MIN">API 最少執行個體</label><input id="f-RUN_MIN" data-key="RUN_MIN" spellcheck="false"><small>0：沒人用時不收運算費用，代價是冷啟動</small></div>
+      <div class="field"><label for="f-SCHEDULE">排程時間（cron，台北時間）</label><input id="f-SCHEDULE" data-key="SCHEDULE" spellcheck="false"><small>預設每天 07:30、15:30</small></div>
+    </div>
+  </details>
+  <div class="derived">
+    <b>由設定推導（不可單獨修改）</b>
+    <table>
+      <tr><td>附件值區</td><td><code><span data-v="BUCKET"></span></code></td></tr>
+      <tr><td>Cloud SQL 連線名稱</td><td><code><span data-v="CONN"></span></code></td></tr>
+      <tr><td>映像</td><td><code><span data-v="IMAGE_REF"></span></code></td></tr>
+      <tr><td>服務帳號</td><td><code><span data-v="API_SA"></span></code><br><code><span data-v="JOB_SA"></span></code><br><code><span data-v="SCHED_SA"></span></code></td></tr>
+    </table>
+  </div>
+  <div class="bar">
+    <span>操作方式：</span>
+    <span class="mode" role="group" aria-label="操作方式">
+      <button type="button" data-mode="cli" aria-pressed="true">指令（CLI）</button>
+      <button type="button" data-mode="console" aria-pressed="false">主控台（Console）</button>
+    </span>
+    <button type="button" class="reset" id="reset">還原預設值</button>
+  </div>
+</section>
+
+<nav>
+  <b>目錄</b>
+  <a href="#settings">設定</a>
+  <a href="#arch">架構總覽</a>
+  <a href="#s0">0. 前置準備</a>
+  <a href="#s1">1. 專案與帳單</a>
+  <a href="#s2">2. 啟用 API</a>
+  <a href="#s3">3. 服務帳號與 IAM</a>
+  <a href="#s4">4. 本機使用 AI</a>
+  <a href="#s5">5. 映像存放區</a>
+  <a href="#s6">6. Cloud SQL</a>
+  <a href="#s7">7. Secret Manager</a>
+  <a href="#s8">8. 附件儲存</a>
+  <a href="#s9">9. 部署 API</a>
+  <a href="#s10">10. 排程工作</a>
+  <a href="#s11">11. 更新版本</a>
+  <a href="#kms">關於 KMS</a>
+  <a href="#cleanup">清理與成本</a>
+</nav>
+
+<main>
+<section id="arch">
+<p>整體設計原則：<strong>不使用任何長期金鑰</strong>。服務以綁定的 service account 取得權限；真正的祕密（資料庫連線字串）只放在 Secret Manager；每個身分只拿到最小權限。</p>
+<table>
+<tr><th>元件</th><th>GCP 服務</th><th>身分</th><th>權限</th></tr>
+<tr><td>API＋前端</td><td>Cloud Run 服務 <code>keel-api</code></td><td><code>keel-api</code> SA</td><td>Vertex AI User、Cloud SQL Client、兩個資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
+<tr><td>排程工作</td><td>Cloud Run 工作 <code>keel-job-daily</code></td><td><code>keel-job</code> SA</td><td>Cloud SQL Client、執行期資料庫密鑰的 Accessor、附件值區的 Object User</td></tr>
+<tr><td>觸發排程</td><td>Cloud Scheduler</td><td><code>keel-scheduler</code> SA</td><td>排程工作的 Run Invoker</td></tr>
+<tr><td>資料庫</td><td>Cloud SQL PostgreSQL 18（Enterprise）<code>keel-db</code></td><td colspan="2"><code>keel_owner</code> 執行 migration；<code>keel_app</code> 執行期連線（NOBYPASSRLS）</td></tr>
+<tr><td>AI</td><td>Vertex AI，<code>gemini-3.5-flash</code>，位置 <code>global</code></td><td colspan="2">ADC，無 API key</td></tr>
+</table>
+<div class="box warn"><strong>重要：</strong>API 目前只接受 <code>APP_ENV=dev</code>（DevVerifier，任何人都能冒充任何使用者）。在實作正式驗證前，Cloud Run 服務一律設為<strong>需要驗證</strong>，只透過 <code>gcloud run services proxy</code> 存取，<strong>不可開放公開存取</strong>。</div>
+<div class="box note only-console">Console 介面會依語言設定顯示中文或英文，以下路徑寫成「中文（English）」。找不到選單時，直接用頂端的搜尋列搜尋服務名稱最快。</div>
+</section>
+
+<section id="s0">
+<h2><span class="n">0</span>前置準備</h2>
+<ol>
+<li>安裝 <a href="https://cloud.google.com/sdk/docs/install">Google Cloud CLI</a>（並 <code>gcloud components update</code>）與 Docker Desktop。<span class="only-console">主控台版的第 4、5 步與存取服務仍需要指令。</span></li>
+<li>在上方<a href="#settings">設定</a>填好專案 ID 與帳單帳戶。</li>
+<li>登入 CLI：</li>
+</ol>
+<pre><code>gcloud auth login</code></pre>
+</section>
+
+<section id="s1">
+<h2><span class="n">1</span>建立專案、連結帳單、設定預算</h2>
+<div class="only-cli">
+<pre><code>gcloud projects create <span data-v="PROJECT_ID"></span> --name="Keel"
+gcloud config set project <span data-v="PROJECT_ID"></span>
+gcloud billing projects link <span data-v="PROJECT_ID"></span> --billing-account=<span data-v="BILLING_ACCOUNT"></span></code></pre>
+<p>設定預算警示：</p>
+<pre><code>gcloud services enable billingbudgets.googleapis.com
+gcloud billing budgets create \
+  --billing-account=<span data-v="BILLING_ACCOUNT"></span> \
+  --display-name="keel 月預算" \
+  --budget-amount=<span data-v="BUDGET"></span> \
+  --filter-projects=projects/<span data-v="PROJECT_ID"></span> \
+  --threshold-rule=percent=0.5 \
+  --threshold-rule=percent=0.9 \
+  --threshold-rule=percent=1.0</code></pre>
+</div>
+<ol class="only-console">
+<li>頂端的<strong>專案選擇器 → 新增專案（New project）</strong>。專案名稱 <code>Keel</code>，點「編輯」把專案 ID 改成 <code><span data-v="PROJECT_ID"></span></code>，按「建立」。</li>
+<li>切換到新專案，左側選單 <strong>帳單（Billing）</strong>，連結帳單帳戶 <code><span data-v="BILLING_ACCOUNT"></span></code>。</li>
+<li><strong>帳單 → 預算與快訊（Budgets &amp; alerts）→ 建立預算</strong>：範圍只勾這個專案；金額 <code><span data-v="BUDGET"></span></code>；門檻 50%、90%、100% 實際支出，勾選寄信給帳單管理員。</li>
+</ol>
+<div class="box note">預算只會寄信通知，不會自動停用服務。</div>
+</section>
+
+<section id="s2">
+<h2><span class="n">2</span>啟用需要的 API</h2>
+<pre class="only-cli"><code>gcloud services enable \
+  run.googleapis.com \
+  sqladmin.googleapis.com \
+  secretmanager.googleapis.com \
+  artifactregistry.googleapis.com \
+  aiplatform.googleapis.com \
+  cloudscheduler.googleapis.com \
+  iamcredentials.googleapis.com \
+  storage.googleapis.com</code></pre>
+<div class="only-console">
+<p><strong>API 和服務（APIs &amp; Services）→ 程式庫（Library）</strong>，逐一搜尋並按「啟用」：Cloud Run Admin、Cloud SQL Admin、Secret Manager、Artifact Registry、Vertex AI（搜尋 <code>aiplatform</code> 最準）、Cloud Scheduler、IAM Service Account Credentials、Cloud Storage。</p>
+</div>
+<p><code>iamcredentials</code> 是本機模擬 service account 時要用的；<code>sqladmin</code> 是 Cloud Run 連 Cloud SQL 時要用的。</p>
+</section>
+
+<section id="s3">
+<h2><span class="n">3</span>建立服務帳號與專案層級權限</h2>
+<pre class="only-cli"><code>gcloud iam service-accounts create keel-api       --display-name="Keel API"
+gcloud iam service-accounts create keel-job       --display-name="Keel 排程工作"
+gcloud iam service-accounts create keel-scheduler --display-name="Keel 排程觸發"
+
+# keel-api：呼叫 Vertex AI、連 Cloud SQL
+for ROLE in roles/aiplatform.user roles/cloudsql.client; do
+  gcloud projects add-iam-policy-binding <span data-v="PROJECT_ID"></span> \
+    --member="serviceAccount:<span data-v="API_SA"></span>" --role=$ROLE --condition=None
+done
+
+# keel-job：連 Cloud SQL（附件值區的權限在第 8 步設定）
+gcloud projects add-iam-policy-binding <span data-v="PROJECT_ID"></span> \
+  --member="serviceAccount:<span data-v="JOB_SA"></span>" --role=roles/cloudsql.client --condition=None
+
+# 讓你的帳號能模擬 keel-api（本機開發用）
+gcloud iam service-accounts add-iam-policy-binding <span data-v="API_SA"></span> \
+  --member="user:$(gcloud config get-value account)" --role=roles/iam.serviceAccountTokenCreator</code></pre>
+<div class="only-console">
+<p><strong>IAM 與管理（IAM &amp; Admin）→ 服務帳戶（Service accounts）→ 建立服務帳戶</strong>，依序建立（精靈第 3 步留空）：</p>
+<table>
+<tr><th>名稱 / ID</th><th>精靈第 2 步授予的角色</th></tr>
+<tr><td><code>keel-api</code></td><td>Vertex AI 使用者（Vertex AI User）、Cloud SQL 用戶端（Cloud SQL Client）</td></tr>
+<tr><td><code>keel-job</code></td><td>Cloud SQL 用戶端（Cloud SQL Client）</td></tr>
+<tr><td><code>keel-scheduler</code></td><td>不授予（第 10 步在工作上授權）</td></tr>
+</table>
+<p>再到 <code>keel-api</code> → <strong>主體與存取權 → 授予存取權</strong>：主體是你的 Google 帳號，角色<strong>服務帳戶憑證建立者（Service Account Token Creator）</strong>。</p>
+</div>
+<p>密鑰、值區、排程的權限都綁在個別資源上，後面對應的步驟再設定。IAM 變更可能要一到兩分鐘才會生效。</p>
+</section>
+
+<section id="s4">
+<h2><span class="n">4</span>本機使用 AI 對話<span class="tag only-console">需要指令</span></h2>
+<p>以模擬 <code>keel-api</code> 的方式建立 ADC，權限就和雲端上完全一樣：</p>
+<pre><code>gcloud auth application-default login --impersonate-service-account=<span data-v="API_SA"></span></code></pre>
+<p>在 repo 根目錄建立本機設定檔（<code>.env</code> 不進 git）：</p>
+<pre><code>cp .env.example .env
+sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>/" \
+       -e "s/^GCP_REGION=.*/GCP_REGION=<span data-v="REGION"></span>/" .env</code></pre>
+<p>之後每次啟動只要一行，腳本會啟動資料庫容器、載入 <code>.env</code> 再執行 API。啟動訊息中<strong>沒有</strong>「AI 對話端點停用」就代表模型已接上：</p>
+<pre><code>./scripts/dev-api.sh</code></pre>
+<div class="box warn">不要下載 service account 金鑰 JSON，也不要建立 Gemini API key。不再需要本機憑證時執行 <code>gcloud auth application-default revoke</code>。</div>
+</section>
+
+<section id="s5">
+<h2><span class="n">5</span>建立映像存放區並推送映像</h2>
+<pre class="only-cli"><code>gcloud artifacts repositories create keel \
+  --repository-format=docker --location=<span data-v="REGION"></span> \
+  --description="Keel 容器映像"</code></pre>
+<p class="only-console"><strong>Artifact Registry → 存放區（Repositories）→ 建立存放區</strong>：名稱 <code>keel</code>，格式 Docker，模式「標準」，位置類型「區域」選 <code><span data-v="REGION"></span></code>。</p>
+<p>推送映像（需要指令，在 repo 根目錄）：</p>
+<pre><code>./scripts/push-image.sh</code></pre>
+<p>腳本以 git commit 當標籤建置 <code>linux/amd64</code> 映像並推送，專案與區域讀自第 4 步的 <code>.env</code>。<code>backend</code>、<code>frontend</code> 有未 commit 的變更時會拒絕執行。推送後把印出的標籤填進上方設定的「映像標籤」。</p>
+</section>
+
+<section id="s6">
+<h2><span class="n">6</span>建立 Cloud SQL（PostgreSQL 18）</h2>
+<p>PostgreSQL 16 以上預設是較貴的 Enterprise Plus，個人使用要明確指定 Enterprise。執行個體有公開 IP，但<strong>不加任何授權網路</strong>：只有經過 IAM 驗證的 Cloud SQL 連接器（Cloud Run、Cloud SQL Studio）連得進來。</p>
+<pre class="only-cli"><code>gcloud sql instances create keel-db \
+  --database-version=POSTGRES_18 \
+  --edition=enterprise \
+  --tier=<span data-v="SQL_TIER"></span> \
+  --region=<span data-v="REGION"></span> \
+  --storage-type=SSD --storage-size=<span data-v="SQL_STORAGE"></span> --storage-auto-increase \
+  --backup-start-time=<span data-v="BACKUP_TIME"></span> \
+  --enable-point-in-time-recovery \
+  --retained-backups-count=<span data-v="BACKUP_KEEP"></span> \
+  --ssl-mode=ENCRYPTED_ONLY \
+  --deletion-protection</code></pre>
+<div class="only-console">
+<p><strong>SQL → 建立執行個體 → 選擇 PostgreSQL</strong>：</p>
+<table>
+<tr><th>設定</th><th>值</th></tr>
+<tr><td>Cloud SQL 版本（Edition）</td><td><strong>Enterprise</strong>（要手動切換）</td></tr>
+<tr><td>資料庫版本</td><td>PostgreSQL 18</td></tr>
+<tr><td>執行個體 ID</td><td><code>keel-db</code></td></tr>
+<tr><td>密碼（postgres 使用者）</td><td>按「產生」，不用另外保存</td></tr>
+<tr><td>區域 / 可用區</td><td><code><span data-v="REGION"></span></code>，單一可用區</td></tr>
+<tr><td>機器設定</td><td><code><span data-v="SQL_TIER"></span></code></td></tr>
+<tr><td>儲存空間</td><td>SSD、<code><span data-v="SQL_STORAGE"></span></code> GB、啟用自動增加</td></tr>
+<tr><td>連線</td><td>公開 IP 保持啟用，<strong>不新增任何授權網路</strong>；SSL 模式「僅允許 SSL 連線」</td></tr>
+<tr><td>資料保護</td><td>自動備份（<code><span data-v="BACKUP_TIME"></span></code> UTC）、時間點復原、保留 <code><span data-v="BACKUP_KEEP"></span></code> 份、<strong>啟用防止刪除</strong></td></tr>
+</table>
+</div>
+<h3>資料庫與角色</h3>
+<p>密碼用隨機十六進位字串，放進連線網址時不需要跳脫。<strong>先別關終端機</strong>，第 7 步會用到。</p>
+<pre class="only-cli"><code>OWNER_PW=$(openssl rand -hex 24)
+APP_PW=$(openssl rand -hex 24)
+
+gcloud sql databases create keel --instance=keel-db
+gcloud sql users create keel_owner --instance=keel-db --password="$OWNER_PW"
+
+echo "keel_owner 密碼：$OWNER_PW"
+echo "keel_app   密碼：$APP_PW"</code></pre>
+<div class="only-console">
+<p>先在 Git Bash 執行兩次 <code>openssl rand -hex 24</code>，第一組給 <code>keel_owner</code>、第二組給 <code>keel_app</code>，暫存在記事本，第 7 步存進 Secret Manager 後就刪掉。</p>
+<ol>
+<li><strong>keel-db → 資料庫（Databases）→ 建立資料庫</strong>：名稱 <code>keel</code>。</li>
+<li><strong>keel-db → 使用者（Users）→ 新增使用者帳戶</strong>：內建驗證，名稱 <code>keel_owner</code>，填第一組密碼。</li>
+</ol>
+</div>
+<p><code>keel_app</code> 必須用 SQL 建立：用 <code>gcloud</code> 或「使用者」頁建立的帳號會自動加入 <code>cloudsqlsuperuser</code>，權限比 App 需要的多。開啟 <strong>Cloud SQL → keel-db → Cloud SQL Studio</strong>，以 <code>keel_owner</code>（內建驗證、資料庫 <code>keel</code>）登入，執行：</p>
+<pre><code>CREATE ROLE keel_app LOGIN PASSWORD '貼上 keel_app 的密碼' NOBYPASSRLS;</code></pre>
+<p>schema 與資料表權限由 API 啟動時的 migration 建立，不必手動處理。</p>
+</section>
+
+<section id="s7">
+<h2><span class="n">7</span>把連線字串存進 Secret Manager</h2>
+<p>Cloud Run 透過 Unix socket <code>/cloudsql/<span data-v="CONN"></span></code> 連 Cloud SQL，所以網址沒有主機名稱，改用 <code>host</code> 參數。</p>
+<div class="only-cli">
+<pre><code>printf '%s' "postgres://keel_app:${APP_PW}@/keel?host=/cloudsql/<span data-v="CONN"></span>" \
+  | gcloud secrets create keel-database-url --data-file=- --replication-policy=automatic
+
+printf '%s' "postgres://keel_owner:${OWNER_PW}@/keel?host=/cloudsql/<span data-v="CONN"></span>" \
+  | gcloud secrets create keel-migrate-database-url --data-file=- --replication-policy=automatic
+
+unset OWNER_PW APP_PW
+
+gcloud secrets add-iam-policy-binding keel-database-url \
+  --member="serviceAccount:<span data-v="API_SA"></span>" --role=roles/secretmanager.secretAccessor
+gcloud secrets add-iam-policy-binding keel-migrate-database-url \
+  --member="serviceAccount:<span data-v="API_SA"></span>" --role=roles/secretmanager.secretAccessor
+gcloud secrets add-iam-policy-binding keel-database-url \
+  --member="serviceAccount:<span data-v="JOB_SA"></span>" --role=roles/secretmanager.secretAccessor</code></pre>
+</div>
+<div class="only-console">
+<p><strong>安全性（Security）→ Secret Manager → 建立密鑰</strong>（複寫政策「自動」），貼上時注意不要多出結尾空白或換行：</p>
+<table>
+<tr><th>密鑰名稱</th><th>密鑰值</th></tr>
+<tr><td><code>keel-database-url</code></td><td><code>postgres://keel_app:第二組密碼@/keel?host=/cloudsql/<span data-v="CONN"></span></code></td></tr>
+<tr><td><code>keel-migrate-database-url</code></td><td><code>postgres://keel_owner:第一組密碼@/keel?host=/cloudsql/<span data-v="CONN"></span></code></td></tr>
+</table>
+<p>再點進各密鑰 → <strong>權限 → 新增主體</strong>，角色 <strong>Secret Manager 密鑰存取者</strong>：<code>keel-database-url</code> 給 <code>keel-api</code>、<code>keel-job</code>；<code>keel-migrate-database-url</code> 只給 <code>keel-api</code>。</p>
+</div>
+<div class="box note">目前 API 啟動時自己跑 migration，所以 <code>keel-api</code> 也拿得到 <code>keel_owner</code> 的連線字串。之後若把 migration 拆成獨立的 Cloud Run 工作，就能把這個權限從 API 拿掉。</div>
+</section>
+
+<section id="s8">
+<h2><span class="n">8</span>附件儲存（Cloud Storage）</h2>
+<p>API 以環境變數 <code>BLOB_BUCKET</code> 指定值區，直接呼叫 Cloud Storage API 讀寫附件（物件名稱為 <code>attachments/&lt;附件 UUID&gt;</code>）。</p>
+<pre class="only-cli"><code>gcloud storage buckets create gs://<span data-v="BUCKET"></span> \
+  --location=<span data-v="REGION"></span> \
+  --uniform-bucket-level-access \
+  --public-access-prevention
+
+gcloud storage buckets add-iam-policy-binding gs://<span data-v="BUCKET"></span> \
+  --member="serviceAccount:<span data-v="API_SA"></span>" --role=roles/storage.objectUser
+
+# 每日排程要列出與刪除孤兒附件
+gcloud storage buckets add-iam-policy-binding gs://<span data-v="BUCKET"></span> \
+  --member="serviceAccount:<span data-v="JOB_SA"></span>" --role=roles/storage.objectUser</code></pre>
+<ol class="only-console">
+<li><strong>Cloud Storage → 值區（Buckets）→ 建立</strong>：名稱 <code><span data-v="BUCKET"></span></code>；位置類型「區域」選 <code><span data-v="REGION"></span></code>；儲存空間級別「標準」；勾選<strong>強制禁止公開存取</strong>；存取控制選<strong>統一</strong>。</li>
+<li>進入值區 → <strong>權限 → 授予存取權</strong>：主體 <code>keel-api</code> 與 <code>keel-job</code>，角色 <strong>Storage 物件使用者（Storage Object User）</strong>。</li>
+</ol>
+<p><strong>一個值區只給一個環境（資料庫）使用。</strong>每日排程會刪除「資料庫裡沒有對應資料列」的檔案；若兩個資料庫共用值區，會把對方的附件當成孤兒刪掉。因此：</p>
+<ul>
+<li>值區根目錄有一個歸屬標記檔 <code>keel-storage-owner</code>，API 啟動時寫入資料庫的識別碼（已存在時驗證）。與目前資料庫不符時，API 拒絕啟動，排程跳過「無資料列檔案」的清理並回報失敗，不會誤刪。</li>
+<li>本機開發預設把附件存在硬碟（<code>backend/var/blobs</code>）。要在本機測 GCS，另建開發用值區，不要指向正式值區。</li>
+<li>從正式資料庫複製或還原出的資料庫，必須改用別的值區。</li>
+</ul>
+</section>
+
+<section id="s9">
+<h2><span class="n">9</span>部署 API 到 Cloud Run</h2>
+<pre class="only-cli"><code>gcloud run deploy keel-api \
+  --image=<span data-v="IMAGE_REF"></span> \
+  --region=<span data-v="REGION"></span> \
+  --service-account=<span data-v="API_SA"></span> \
+  --no-allow-unauthenticated \
+  --execution-environment=gen2 \
+  --cpu=<span data-v="RUN_CPU"></span> --memory=<span data-v="RUN_MEMORY"></span> \
+  --min-instances=<span data-v="RUN_MIN"></span> --max-instances=1 \
+  --timeout=300 \
+  --set-cloudsql-instances=<span data-v="CONN"></span> \
+  --set-env-vars=APP_ENV=dev,GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>,GOOGLE_CLOUD_LOCATION=global,BLOB_BUCKET=<span data-v="BUCKET"></span> \
+  --set-secrets=DATABASE_URL=keel-database-url:1,MIGRATE_DATABASE_URL=keel-migrate-database-url:1</code></pre>
+<div class="only-console">
+<p><strong>Cloud Run → 部署容器（Deploy container）→ 服務（Service）</strong>：</p>
+<table>
+<tr><th>位置</th><th>設定</th></tr>
+<tr><td>容器映像網址</td><td><code><span data-v="IMAGE_REF"></span></code></td></tr>
+<tr><td>服務名稱 / 區域</td><td><code>keel-api</code> / <code><span data-v="REGION"></span></code></td></tr>
+<tr><td>驗證</td><td><strong>需要驗證（Require authentication）</strong></td></tr>
+<tr><td>計費</td><td>以要求計費（Request-based）</td></tr>
+<tr><td>服務調度</td><td>執行個體數下限 <code><span data-v="RUN_MIN"></span></code>、上限 1</td></tr>
+<tr><td>容器 → 設定</td><td>連接埠 8080、記憶體 <code><span data-v="RUN_MEMORY"></span></code>、CPU <code><span data-v="RUN_CPU"></span></code>、要求逾時 300 秒</td></tr>
+<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>APP_ENV=dev</code>、<code>GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span></code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>BLOB_BUCKET=<span data-v="BUCKET"></span></code></td></tr>
+<tr><td>容器 → 變數與密鑰 → 以環境變數形式公開的密鑰</td><td><code>DATABASE_URL</code> ← <code>keel-database-url</code> 版本 1；<code>MIGRATE_DATABASE_URL</code> ← <code>keel-migrate-database-url</code> 版本 1</td></tr>
+<tr><td>Cloud SQL 連線</td><td><code>keel-db</code></td></tr>
+<tr><td>安全性 → 服務帳戶</td><td><code>keel-api</code></td></tr>
+<tr><td>執行環境</td><td>第二代</td></tr>
+</table>
+</div>
+<ul>
+<li>執行個體上限 1：限流是記憶體內、單一執行個體的設計，多個執行個體會讓限制失準。</li>
+<li>逾時 300 秒：單次 AI 回覆最長 3 分鐘，SSE 連線需要比它長。</li>
+<li>密鑰綁定固定版本（<code>1</code>）：輪替時新增版本並重新部署，部署紀錄能清楚對應用的是哪一版。</li>
+</ul>
+<h3>存取<span class="tag only-console">需要指令</span></h3>
+<p>服務需要驗證，用 proxy 在本機轉發（以你的帳號身分呼叫），再用瀏覽器開 <code>http://localhost:8080</code>：</p>
+<pre><code>gcloud run services proxy keel-api --region=<span data-v="REGION"></span> --port=8080</code></pre>
+<pre class="only-cli"><code>curl http://localhost:8080/healthz
+gcloud run services logs read keel-api --region=<span data-v="REGION"></span> --limit=50</code></pre>
+<p class="only-console">日誌在 <strong>Cloud Run → keel-api → 記錄（Logs）</strong>。</p>
+</section>
+
+<section id="s10">
+<h2><span class="n">10</span>排程工作（Cloud Run 工作＋Cloud Scheduler）</h2>
+<p>只有一個工作 <code>keel-job-daily</code>，依序執行：週期性草稿 → 美股與匯率 → 台股 → 月底淨值快照 → 附件清理。每個步驟都可以重複執行；某步驟失敗不會中斷後面的步驟，但整個工作會回報失敗，下一次執行就是自動重試。映像的預設進入點是 API，工作要改用 <code>/app/job</code>。</p>
+<div class="only-cli">
+<pre><code>gcloud run jobs create keel-job-daily \
+  --image=<span data-v="IMAGE_REF"></span> \
+  --region=<span data-v="REGION"></span> \
+  --service-account=<span data-v="JOB_SA"></span> \
+  --command=/app/job \
+  --set-cloudsql-instances=<span data-v="CONN"></span> \
+  --set-env-vars=BLOB_BUCKET=<span data-v="BUCKET"></span> \
+  --set-secrets=DATABASE_URL=keel-database-url:1 \
+  --max-retries=1 --task-timeout=15m
+
+# 先手動跑一次確認
+gcloud run jobs execute keel-job-daily --region=<span data-v="REGION"></span> --wait</code></pre>
+<p>讓 <code>keel-scheduler</code> 可以觸發工作，再建立排程：</p>
+<pre><code>gcloud run jobs add-iam-policy-binding keel-job-daily --region=<span data-v="REGION"></span> \
+  --member="serviceAccount:<span data-v="SCHED_SA"></span>" --role=roles/run.invoker
+
+gcloud scheduler jobs create http keel-daily \
+  --location=<span data-v="REGION"></span> \
+  --schedule="<span data-v="SCHEDULE"></span>" --time-zone="Asia/Taipei" \
+  --http-method=POST \
+  --uri="https://run.googleapis.com/v2/projects/<span data-v="PROJECT_ID"></span>/locations/<span data-v="REGION"></span>/jobs/keel-job-daily:run" \
+  --oauth-service-account-email=<span data-v="SCHED_SA"></span></code></pre>
+<p>呼叫 <code>*.googleapis.com</code> 要用 OAuth token，不是 OIDC。立即觸發測試：</p>
+<pre><code>gcloud scheduler jobs run keel-daily --location=<span data-v="REGION"></span></code></pre>
+</div>
+<div class="only-console">
+<p><strong>Cloud Run → 部署容器 → 工作（Job）</strong>：</p>
+<table>
+<tr><th>位置</th><th>設定</th></tr>
+<tr><td>容器映像網址</td><td><code><span data-v="IMAGE_REF"></span></code></td></tr>
+<tr><td>工作名稱 / 區域</td><td><code>keel-job-daily</code> / <code><span data-v="REGION"></span></code></td></tr>
+<tr><td>容器 → 設定 → 容器指令</td><td><code>/app/job</code></td></tr>
+<tr><td>工作逾時 / 重試次數上限</td><td>15 分鐘 / 1</td></tr>
+<tr><td>環境變數</td><td><code>BLOB_BUCKET=<span data-v="BUCKET"></span></code></td></tr>
+<tr><td>以環境變數形式公開的密鑰</td><td><code>DATABASE_URL</code> ← <code>keel-database-url</code> 版本 1</td></tr>
+<tr><td>Cloud SQL 連線</td><td><code>keel-db</code></td></tr>
+<tr><td>安全性 → 服務帳戶</td><td><code>keel-job</code></td></tr>
+</table>
+<p>建立後按<strong>執行</strong>手動跑一次，到「記錄」確認結果。接著在工作頁 → <strong>觸發條件 → 新增排程器觸發條件</strong>：頻率 <code><span data-v="SCHEDULE"></span></code>、時區 Asia/Taipei、服務帳戶 <code>keel-scheduler</code>。最後在工作頁的<strong>權限</strong>授予 <code>keel-scheduler</code> <strong>Cloud Run 叫用者（Cloud Run Invoker）</strong>。</p>
+</div>
+<div class="box note"><code>BLOB_BUCKET</code> 必須與 API 相同。在 Cloud Run 工作中漏設時，清理步驟會回報失敗，提醒你補上。要補跑任何步驟，直接再執行一次整個工作。</div>
+</section>
+
+<section id="s11">
+<h2><span class="n">11</span>之後更新版本</h2>
+<p>先推送新映像，把印出的標籤填進上方設定的「映像標籤」，再更新服務與工作：</p>
+<pre><code>./scripts/push-image.sh</code></pre>
+<pre class="only-cli"><code>gcloud run deploy keel-api --image=<span data-v="IMAGE_REF"></span> --region=<span data-v="REGION"></span>
+gcloud run jobs update keel-job-daily --image=<span data-v="IMAGE_REF"></span> --region=<span data-v="REGION"></span></code></pre>
+<ol class="only-console">
+<li><strong>Cloud Run → keel-api → 編輯並部署新的修訂版本</strong>，映像換成 <code><span data-v="IMAGE_REF"></span></code>，其他設定沿用。</li>
+<li><code>keel-job-daily</code> <strong>編輯</strong>，換成同一個映像。</li>
+</ol>
+<p>只換映像時，其他設定（含環境變數）沿用上一版。輪替資料庫密碼：在 Cloud SQL 改密碼 → Secret Manager 對應密鑰新增版本 → 部署設定中的版本 <code>1</code> 改成新版本號重新部署 → 停用舊版本。</p>
+</section>
+
+<section id="kms">
+<h2>關於 KMS</h2>
+<p>這套架構<strong>不需要自己建 Cloud KMS 金鑰</strong>：Vertex AI 走 ADC 與 service account；Secret Manager、Cloud SQL、Cloud Storage、Artifact Registry 的資料預設都以 Google 管理的金鑰加密；真正的風險在「誰能讀取」，由上面逐資源授權的 IAM 控制。只有法規或合約要求「金鑰由自己管理、可自行撤銷」時才需要 CMEK，它要額外付費，也增加維運負擔，個人專案不建議。</p>
+</section>
+
+<section id="cleanup">
+<h2>清理與成本</h2>
+<ul>
+<li>主要固定成本是 Cloud SQL（即使沒流量也照時計費）；Cloud Run、Scheduler、Secret Manager 在個人用量下多半落在免費額度內。</li>
+<li class="only-cli">暫時不用可停止執行個體：<code>gcloud sql instances patch keel-db --activation-policy=NEVER</code>（恢復用 <code>ALWAYS</code>），儲存空間仍計費。</li>
+<li class="only-console">暫時不用可在 <strong>keel-db 總覽按「停止」</strong>，儲存空間仍計費。</li>
+<li class="only-cli">整個刪除專案：<code>gcloud projects delete <span data-v="PROJECT_ID"></span></code>（30 天內可復原）。Cloud SQL 有刪除保護，需先 <code>--no-deletion-protection</code>。</li>
+<li class="only-console">整個刪除專案：<strong>IAM 與管理 → 設定 → 關閉（Shut down）</strong>，30 天內可復原。Cloud SQL 有防止刪除，需先在執行個體編輯頁取消。</li>
+</ul>
+</section>
+</main>
+</div>
+
+<script>
+(function () {
+  // 使用者可調整的值與預設值；推導值由 derive 計算。
+  var DEFAULTS = {
+    PROJECT_ID: 'keel-prod-xxxx',
+    BILLING_ACCOUNT: 'XXXXXX-XXXXXX-XXXXXX',
+    TAG: '$(git rev-parse --short HEAD)',
+    REGION: 'asia-east1',
+    BUDGET: '1000TWD',
+    SQL_TIER: 'db-f1-micro',
+    SQL_STORAGE: '10',
+    BACKUP_TIME: '18:00',
+    BACKUP_KEEP: '7',
+    RUN_MEMORY: '512Mi',
+    RUN_CPU: '1',
+    RUN_MIN: '0',
+    SCHEDULE: '30 7,15 * * *'
+  };
+  var STORE = 'keel-gcp-setup';
+
+  function derive(v) {
+    var d = {};
+    d.BUCKET = v.PROJECT_ID + '-blobs';
+    d.CONN = v.PROJECT_ID + ':' + v.REGION + ':keel-db';
+    d.API_SA = 'keel-api@' + v.PROJECT_ID + '.iam.gserviceaccount.com';
+    d.JOB_SA = 'keel-job@' + v.PROJECT_ID + '.iam.gserviceaccount.com';
+    d.SCHED_SA = 'keel-scheduler@' + v.PROJECT_ID + '.iam.gserviceaccount.com';
+    d.IMAGE_REF = v.REGION + '-docker.pkg.dev/' + v.PROJECT_ID + '/keel/keel:' + v.TAG;
+    return d;
+  }
+
+  function load() {
+    try { return JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch (e) { return {}; }
+  }
+  function save(obj) {
+    try { localStorage.setItem(STORE, JSON.stringify(obj)); } catch (e) {}
+  }
+
+  var saved = load();
+  var inputs = document.querySelectorAll('input[data-key]');
+
+  function values() {
+    var v = {};
+    inputs.forEach(function (el) { v[el.dataset.key] = el.value.trim() || DEFAULTS[el.dataset.key]; });
+    return v;
+  }
+
+  function render() {
+    var v = values();
+    var all = Object.assign({}, v, derive(v));
+    document.querySelectorAll('[data-v]').forEach(function (el) {
+      var k = el.dataset.v;
+      el.textContent = all[k] !== undefined ? all[k] : k;
+      el.classList.add('v');
+    });
+  }
+
+  inputs.forEach(function (el) {
+    var k = el.dataset.key;
+    el.placeholder = DEFAULTS[k];
+    el.value = saved.values && saved.values[k] !== undefined ? saved.values[k] : DEFAULTS[k];
+    el.addEventListener('input', function () {
+      var st = load();
+      st.values = st.values || {};
+      st.values[k] = el.value;
+      save(st);
+      render();
+    });
+  });
+
+  document.getElementById('reset').addEventListener('click', function () {
+    inputs.forEach(function (el) { el.value = DEFAULTS[el.dataset.key]; });
+    var st = load(); delete st.values; save(st);
+    render();
+  });
+
+  // 操作方式（CLI／主控台）
+  function setMode(m) {
+    document.body.dataset.mode = m;
+    document.querySelectorAll('.mode button').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.mode === m));
+    });
+    var st = load(); st.mode = m; save(st);
+  }
+  document.querySelectorAll('.mode button').forEach(function (b) {
+    b.addEventListener('click', function () { setMode(b.dataset.mode); });
+  });
+  setMode(saved.mode === 'console' ? 'console' : 'cli');
+
+  // 複製按鈕：複製的是代入後的實際文字
+  document.querySelectorAll('pre').forEach(function (pre) {
+    var b = document.createElement('button');
+    b.className = 'copy'; b.type = 'button'; b.textContent = '複製';
+    b.onclick = function () {
+      var t = pre.querySelector('code').innerText;
+      var done = function () { b.textContent = '已複製'; setTimeout(function () { b.textContent = '複製'; }, 1500); };
+      if (navigator.clipboard) { navigator.clipboard.writeText(t).then(done, function () {}); }
+    };
+    pre.appendChild(b);
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
