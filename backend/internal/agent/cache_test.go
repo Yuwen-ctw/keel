@@ -129,4 +129,11 @@ func TestCachingLLM_FallsBackOnCreateError(t *testing.T) {
 	req := toolReq("提示")
 	f.call(t, req)
 	testdb.Require(t, len(f.inner.reqs) == 1 && f.inner.reqs[0] == req && req.Config.CachedContent == "", "fallback req %+v", f.inner.reqs)
+
+	// 同樣的內容在 TTL 內不再嘗試建立（例如不到 4,096 token 的最低門檻），過了 TTL 才重試。
+	f.call(t, toolReq("提示"))
+	testdb.Require(t, len(f.caches.calls) == 1, "retried within TTL: %d", len(f.caches.calls))
+	f.now = f.now.Add(11 * time.Minute)
+	f.call(t, toolReq("提示"))
+	testdb.Require(t, len(f.caches.calls) == 2, "no retry after TTL: %d", len(f.caches.calls))
 }

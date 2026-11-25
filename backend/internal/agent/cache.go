@@ -68,8 +68,13 @@ func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentCon
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if cc, ok := c.entries[key]; ok && cc.ExpireTime.Sub(now) > cacheMinLeft {
-		return cc.Name
+	if cc, ok := c.entries[key]; ok {
+		if cc.Name == "" && cc.ExpireTime.After(now) {
+			return "" // 先前建立失敗，TTL 內不重試
+		}
+		if cc.Name != "" && cc.ExpireTime.Sub(now) > cacheMinLeft {
+			return cc.Name
+		}
 	}
 	ttl := c.TTL
 	if ttl <= 0 {
@@ -83,23 +88,29 @@ func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentCon
 		ToolConfig:        cfg.ToolConfig,
 	})
 	if err != nil {
+		// 建立失敗（例如不到 4,096 token 的最低門檻）：同樣的內容在 TTL 內不再嘗試，避免每次多打一個失敗的請求。
 		log.Printf("agent cache create code=%s", errCode(err))
+		c.remember(key, &genai.CachedContent{ExpireTime: now.Add(ttl)}, now)
 		return ""
 	}
 	if cc.ExpireTime.IsZero() {
 		cc.ExpireTime = now.Add(ttl)
 	}
+	c.remember(key, cc, now)
+	return cc.Name
+}
+
+// remember 記下 key 對應的快取（Name 為空表示建立失敗），並移除已過期的項目，避免長時間執行時累積。呼叫端須持有 mu。
+func (c *CachingLLM) remember(key string, cc *genai.CachedContent, now time.Time) {
 	if c.entries == nil {
 		c.entries = map[string]*genai.CachedContent{}
 	}
-	// 移除已過期的項目，避免長時間執行時累積。
 	for k, v := range c.entries {
 		if !v.ExpireTime.After(now) {
 			delete(c.entries, k)
 		}
 	}
 	c.entries[key] = cc
-	return cc.Name
 }
 
 func (c *CachingLLM) now() time.Time {
