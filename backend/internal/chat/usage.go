@@ -1,0 +1,67 @@
+package chat
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+// LLMCall 是一次模型呼叫的 token 用量。Kind 為 "reply"、"title" 或 "summary"。
+// PromptTokens 含 CachedTokens（快取命中的部分）。
+type LLMCall struct {
+	Kind             string
+	Model            string
+	PromptTokens     int32
+	CachedTokens     int32
+	OutputTokens     int32
+	ThinkingTokens   int32
+	ToolPromptTokens int32
+}
+
+// MessageUsage 是一則 AI 回覆的用量摘要。CostUSD 為估算的美金金額，任一呼叫的模型沒有價格時為 nil。
+type MessageUsage struct {
+	Calls   int      `json:"calls"`
+	Tokens  int64    `json:"tokens"`
+	CostUSD *float64 `json:"cost_usd"`
+}
+
+// InsertUsage 寫入一組模型呼叫用量；calls 為空時不做事。
+// userMsgID / assistantMsgID 可為 nil（標題、摘要，或回覆失敗而沒有保存 AI 回覆）。
+func InsertUsage(ctx context.Context, tx pgx.Tx, uid, convID uuid.UUID, userMsgID, assistantMsgID *uuid.UUID, calls []LLMCall) error {
+	if len(calls) == 0 {
+		return nil
+	}
+	// 表有 RLS，不能用 COPY；以 batch 送出多筆 INSERT。
+	var b pgx.Batch
+	for _, c := range calls {
+		b.Queue(`INSERT INTO chat.llm_usage (user_id, conversation_id, user_message_id, assistant_message_id, kind, model,
+			prompt_tokens, cached_tokens, output_tokens, thinking_tokens, tool_prompt_tokens)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			uid, convID, userMsgID, assistantMsgID, c.Kind, c.Model,
+			c.PromptTokens, c.CachedTokens, c.OutputTokens, c.ThinkingTokens, c.ToolPromptTokens)
+	}
+	return tx.SendBatch(ctx, &b).Close()
+}
+
+// SummarizeUsage 彙總一則回覆的所有呼叫；calls 為空時回傳 nil。
+func SummarizeUsage(calls []LLMCall) *MessageUsage {
+	if len(calls) == 0 {
+		return nil
+	}
+	u := &MessageUsage{Calls: len(calls)}
+	var cost float64
+	priced := true
+	for _, c := range calls {
+		u.Tokens += int64(c.PromptTokens) + int64(c.OutputTokens) + int64(c.ThinkingTokens) + int64(c.ToolPromptTokens)
+		if v, ok := CostUSD(c); ok {
+			cost += v
+		} else {
+			priced = false
+		}
+	}
+	if priced {
+		u.CostUSD = &cost
+	}
+	return u
+}
