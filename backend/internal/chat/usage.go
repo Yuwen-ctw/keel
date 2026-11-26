@@ -18,15 +18,26 @@ type LLMCall struct {
 	OutputTokens     int32
 	ThinkingTokens   int32
 	ToolPromptTokens int32
-	// At 是呼叫時間，用來選價；寫入時以資料庫的 created_at 為準，不另存欄位。
-	At time.Time
 }
 
-// MessageUsage 是一則 AI 回覆的用量摘要。CostUSD 為估算的美金金額，任一呼叫的模型沒有價格時為 nil。
+// MessageUsage 是一則 AI 回覆的用量摘要。Model 為最後一次呼叫的模型。
 type MessageUsage struct {
-	Calls   int      `json:"calls"`
-	Tokens  int64    `json:"tokens"`
-	CostUSD *float64 `json:"cost_usd"`
+	Calls  int    `json:"calls"`
+	Tokens int64  `json:"tokens"`
+	Model  string `json:"model"`
+}
+
+// ModelUsage 是對話中單一模型的累計用量。
+type ModelUsage struct {
+	Model  string `json:"model"`
+	Calls  int    `json:"calls"`
+	Tokens int64  `json:"tokens"`
+}
+
+// ConversationUsage 是對話的累計 token 與各模型明細；ByModel 依 tokens 由多到少排列。
+type ConversationUsage struct {
+	Tokens  int64        `json:"tokens"`
+	ByModel []ModelUsage `json:"by_model"`
 }
 
 // InsertUsage 寫入一組模型呼叫用量；calls 為空時不做事。
@@ -53,20 +64,35 @@ func SummarizeUsage(calls []LLMCall) *MessageUsage {
 		return nil
 	}
 	u := &MessageUsage{Calls: len(calls)}
-	var cost float64
-	priced := true
 	for _, c := range calls {
 		u.Tokens += int64(c.PromptTokens) + int64(c.OutputTokens) + int64(c.ThinkingTokens) + int64(c.ToolPromptTokens)
-		if v, ok := CostUSD(c); ok {
-			cost += v
-		} else {
-			priced = false
-		}
-	}
-	if priced {
-		u.CostUSD = &cost
+		u.Model = c.Model
 	}
 	return u
+}
+
+// ConversationUsageOf 回傳對話所有模型呼叫（回覆、標題、摘要）的累計 token 與各模型明細，
+// 算法與 MessageUsage.Tokens 相同。沒有紀錄時 ByModel 為空 slice。在呼叫端的 RLS 交易內查詢。
+func ConversationUsageOf(ctx context.Context, tx pgx.Tx, convID uuid.UUID) (ConversationUsage, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT model, count(*)::int,
+			coalesce(sum(prompt_tokens::bigint + output_tokens + thinking_tokens + tool_prompt_tokens), 0)::bigint AS tokens
+		 FROM chat.llm_usage WHERE conversation_id = $1
+		 GROUP BY model ORDER BY tokens DESC, model`, convID)
+	if err != nil {
+		return ConversationUsage{}, err
+	}
+	defer rows.Close()
+	cu := ConversationUsage{ByModel: []ModelUsage{}}
+	for rows.Next() {
+		var m ModelUsage
+		if err := rows.Scan(&m.Model, &m.Calls, &m.Tokens); err != nil {
+			return ConversationUsage{}, err
+		}
+		cu.Tokens += m.Tokens
+		cu.ByModel = append(cu.ByModel, m)
+	}
+	return cu, rows.Err()
 }
 
 // TokensSince 回傳使用者 uid 自 since 起所有模型呼叫（回覆、標題、摘要）的 token 合計，
@@ -87,8 +113,8 @@ func UsageByAssistantMessage(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (m
 		return out, nil
 	}
 	rows, err := tx.Query(ctx,
-		`SELECT assistant_message_id, kind, model, prompt_tokens, cached_tokens, output_tokens, thinking_tokens, tool_prompt_tokens, created_at
-		 FROM chat.llm_usage WHERE assistant_message_id = ANY($1)`, ids)
+		`SELECT assistant_message_id, kind, model, prompt_tokens, cached_tokens, output_tokens, thinking_tokens, tool_prompt_tokens
+		 FROM chat.llm_usage WHERE assistant_message_id = ANY($1) ORDER BY created_at, id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +123,7 @@ func UsageByAssistantMessage(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (m
 	for rows.Next() {
 		var id uuid.UUID
 		var c LLMCall
-		if err := rows.Scan(&id, &c.Kind, &c.Model, &c.PromptTokens, &c.CachedTokens, &c.OutputTokens, &c.ThinkingTokens, &c.ToolPromptTokens, &c.At); err != nil {
+		if err := rows.Scan(&id, &c.Kind, &c.Model, &c.PromptTokens, &c.CachedTokens, &c.OutputTokens, &c.ThinkingTokens, &c.ToolPromptTokens); err != nil {
 			return nil, err
 		}
 		calls[id] = append(calls[id], c)

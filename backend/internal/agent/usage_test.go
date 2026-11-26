@@ -64,7 +64,7 @@ func TestReply_RecordsUsagePerCall(t *testing.T) {
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	u := res.AssistantMessage.Usage
-	testdb.Require(t, u != nil && u.Calls == 2 && u.Tokens == 285 && u.CostUSD == nil, "result usage %+v", u) // scripted 沒有價格
+	testdb.Require(t, u != nil && u.Calls == 2 && u.Tokens == 285, "result usage %+v", u)
 
 	rows := f.usage(f.conv.ID)
 	testdb.Require(t, len(rows) == 2, "rows %+v", rows)

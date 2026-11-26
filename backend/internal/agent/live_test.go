@@ -53,10 +53,10 @@ func TestLive_RecordsLunchAsDraft(t *testing.T) {
 	res, err := svc.Reply(ctx, uid, conv.ID, "今天午餐 120 元", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	t.Logf("assistant: %s", res.AssistantMessage.Content)
-	// 真模型在串流模式下要帶回用量，且模型名稱查得到價格。
+	// 真模型在串流模式下要帶回用量與模型名稱。
 	u := res.AssistantMessage.Usage
-	testdb.Require(t, u != nil && u.Calls >= 1 && u.Tokens > 0 && u.CostUSD != nil, "usage %+v", u)
-	t.Logf("usage: calls=%d tokens=%d cost=US$%.6f", u.Calls, u.Tokens, *u.CostUSD)
+	testdb.Require(t, u != nil && u.Calls >= 1 && u.Tokens > 0, "usage %+v", u)
+	t.Logf("usage: calls=%d tokens=%d model=%s", u.Calls, u.Tokens, u.Model)
 	err = db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT kind, prompt_tokens, cached_tokens, output_tokens, thinking_tokens FROM chat.llm_usage ORDER BY created_at, id`)
 		if err != nil {

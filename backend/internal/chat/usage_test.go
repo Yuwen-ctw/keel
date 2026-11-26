@@ -3,7 +3,7 @@ package chat_test
 import (
 	"context"
 	"errors"
-	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -107,21 +107,49 @@ func TestSummarizeUsage(t *testing.T) {
 	testdb.Require(t, chat.SummarizeUsage(nil) == nil, "nil calls")
 
 	calls := []chat.LLMCall{
-		{Kind: "reply", Model: "gemini-3.5-flash", PromptTokens: 1000, CachedTokens: 400, OutputTokens: 200, ThinkingTokens: 300},
-		{Kind: "reply", Model: "gemini-3.5-flash", PromptTokens: 2000, OutputTokens: 100},
+		{Kind: "reply", Model: "a", PromptTokens: 1000, CachedTokens: 400, OutputTokens: 200, ThinkingTokens: 300},
+		{Kind: "reply", Model: "b", PromptTokens: 2000, OutputTokens: 100},
 	}
 	u := chat.SummarizeUsage(calls)
-	testdb.Require(t, u.Calls == 2 && u.Tokens == 3600, "summary %+v", u)
-	// 輸入 $1.50、快取輸入 $0.15、輸出（含思考）$9.00，每百萬 token。
-	want := ((1000-400)*1.50 + 400*0.15 + (200+300)*9.00 + 2000*1.50 + 100*9.00) / 1e6
-	testdb.Require(t, u.CostUSD != nil && math.Abs(*u.CostUSD-want) < 1e-12, "cost %v want %v", u.CostUSD, want)
+	// Model 取最後一筆呼叫的模型。
+	testdb.Require(t, u.Calls == 2 && u.Tokens == 3600 && u.Model == "b", "summary %+v", u)
+}
 
-	// 模型名稱的 models/ 前綴與版本後綴不影響查價。
-	c, ok := chat.CostUSD(chat.LLMCall{Model: "models/gemini-3.5-flash-001", PromptTokens: 1_000_000})
-	testdb.Require(t, ok && math.Abs(c-1.50) < 1e-12, "prefixed model cost %v %v", c, ok)
+func conversationUsage(t *testing.T, s *chat.Service, uid, cid uuid.UUID) chat.ConversationUsage {
+	t.Helper()
+	var cu chat.ConversationUsage
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) (err error) {
+		cu, err = chat.ConversationUsageOf(context.Background(), tx, cid)
+		return err
+	})
+	testdb.Require(t, err == nil, "conversation usage: %v", err)
+	return cu
+}
 
-	u = chat.SummarizeUsage(append(calls, chat.LLMCall{Kind: "reply", Model: "unknown", PromptTokens: 10}))
-	testdb.Require(t, u.Calls == 3 && u.Tokens == 3610 && u.CostUSD == nil, "unknown model %+v", u)
+// 對話累計依模型分組（含標題呼叫），tokens 多的在前，不含其他對話。
+func TestConversationUsage_GroupsByModel(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid)
+	other, _ := s.CreateConversation(ctx, uid)
+	testdb.Require(t, insertUsage(t, s, uid, c.ID, nil, nil,
+		chat.LLMCall{Kind: "reply", Model: "a", PromptTokens: 100, OutputTokens: 10},
+		chat.LLMCall{Kind: "reply", Model: "b", PromptTokens: 500, OutputTokens: 50},
+		chat.LLMCall{Kind: "title", Model: "a", PromptTokens: 20, OutputTokens: 5},
+	) == nil, "insert")
+	testdb.Require(t, insertUsage(t, s, uid, other.ID, nil, nil,
+		chat.LLMCall{Kind: "reply", Model: "a", PromptTokens: 999},
+	) == nil, "insert other")
+	got := conversationUsage(t, s, uid, c.ID)
+	want := []chat.ModelUsage{{Model: "b", Calls: 1, Tokens: 550}, {Model: "a", Calls: 2, Tokens: 135}}
+	testdb.Require(t, got.Tokens == 685 && reflect.DeepEqual(got.ByModel, want), "usage %+v", got)
+}
+
+func TestConversationUsage_Empty(t *testing.T) {
+	s, uid, _ := setup(t)
+	c, _ := s.CreateConversation(context.Background(), uid)
+	got := conversationUsage(t, s, uid, c.ID)
+	testdb.Require(t, got.Tokens == 0 && got.ByModel != nil && len(got.ByModel) == 0, "usage %+v", got)
 }
 
 func TestListMessages_AttachesUsage(t *testing.T) {
@@ -143,30 +171,8 @@ func TestListMessages_AttachesUsage(t *testing.T) {
 		byID[m.ID] = m
 	}
 	got := byID[a.ID].Usage
-	testdb.Require(t, got != nil && got.Calls == 2 && got.Tokens == 330 && got.CostUSD != nil, "assistant usage %+v", got)
+	testdb.Require(t, got != nil && got.Calls == 2 && got.Tokens == 330 && got.Model == "gemini-3.5-flash", "assistant usage %+v", got)
 	testdb.Require(t, byID[u.ID].Usage == nil && byID[bare.ID].Usage == nil, "unexpected usage")
-}
-
-func TestCostUSD_ByDate(t *testing.T) {
-	before := time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)
-	after := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
-	cost := func(model string, at time.Time, c chat.LLMCall) float64 {
-		t.Helper()
-		c.Model, c.At = model, at
-		v, ok := chat.CostUSD(c)
-		testdb.Require(t, ok, "%s: no price", model)
-		return v
-	}
-	in := chat.LLMCall{PromptTokens: 1_000_000}
-	out := chat.LLMCall{OutputTokens: 1_000_000}
-	cached := chat.LLMCall{PromptTokens: 1_000_000, CachedTokens: 1_000_000}
-	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
-	for _, m := range []string{"gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"} {
-		testdb.Require(t, near(cost(m, before, in), 0.75) && near(cost(m, after, in), 1.50), "%s input", m)
-		testdb.Require(t, near(cost(m, before, out), 3.75) && near(cost(m, after, out), 7.50), "%s output", m)
-		testdb.Require(t, near(cost(m, before, cached), 0.075) && near(cost(m, after, cached), 0.15), "%s cached", m)
-	}
-	testdb.Require(t, near(cost("gemini-3.5-flash", before, in), 1.50) && near(cost("gemini-3.5-flash", after, in), 1.50), "3.5 input")
 }
 
 func tokensSince(t *testing.T, s *chat.Service, uid uuid.UUID, since time.Time) int64 {
