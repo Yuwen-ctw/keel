@@ -1,0 +1,216 @@
+package tools_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/agent/tools"
+	"keel/internal/analytics/nutrition"
+	"keel/internal/core/events"
+	"keel/internal/diet"
+	"keel/internal/finance/categories"
+	"keel/internal/platform/testdb"
+)
+
+func decOf(s string) decimal.Decimal { return decimal.RequireFromString(s) }
+
+func mealEntry(eatenAt, name, energy string) map[string]any {
+	return map[string]any{"eaten_at": eatenAt, "meal_tag": "snack", "name": name, "source": "estimate",
+		"nutrients": map[string]any{"energy": energy}}
+}
+
+// dietOf 解出事件的飲食內容。
+func dietOf(t *testing.T, ev events.Event) diet.Content {
+	t.Helper()
+	var c diet.Content
+	testdb.Require(t, json.Unmarshal(ev.Payload[diet.ModuleName], &c) == nil, "decode diet %s", ev.Payload[diet.ModuleName])
+	return c
+}
+
+// occurred_on 取第一筆 eaten_at 的台北日期，不是最後一筆，也不是 UTC 日期。
+func TestTools_CreateMealDraftOccurredOn(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Note: "宵夜", Entries: []map[string]any{
+		mealEntry("2026-11-26T23:50:00+08:00", "鹹酥雞", "500"),
+		mealEntry("2026-11-27T00:10:00+08:00", "珍奶", "400"),
+	}})
+	testdb.Require(t, err == nil, "create meal draft: %v", err)
+	ev := res.Event
+	testdb.Require(t, ev.Kind == diet.KindMeal && ev.Status == "draft" && ev.OccurredOn == "2026-11-26" && ev.Note == "宵夜", "event %+v", ev)
+	testdb.Require(t, ev.Source == events.Source{Type: "chat", Ref: f.tb.MessageID.String()}, "source %+v", ev.Source)
+	c := dietOf(t, ev)
+	testdb.Require(t, len(c.Entries) == 2 && c.Entries[1].Nutrients.Energy.String() == "400", "entries %s", ev.Payload[diet.ModuleName])
+	testdb.Require(t, len(f.tb.Touched) == 1 && f.tb.Touched[0] == ev.ID, "touched %v", f.tb.Touched)
+
+	// 沒有紀錄或時間格式錯誤：invalid，不建立事件。
+	_, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{})
+	wantCode(t, err, "invalid")
+	_, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{mealEntry("昨天", "x", "1")}})
+	wantCode(t, err, "invalid")
+	testdb.Require(t, f.eventCount() == 1, "events %d", f.eventCount())
+}
+
+// 沒給 eaten_at（使用者說「剛剛」）時由工具填入現在時間。
+func TestTools_CreateMealDraftDefaultsToNow(t *testing.T) {
+	f := setup(t)
+	e := mealEntry("", "拿鐵", "180")
+	delete(e, "eaten_at")
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{e}})
+	testdb.Require(t, err == nil, "create: %v", err)
+	c := dietOf(t, res.Event)
+	testdb.Require(t, len(c.Entries) == 1 && strings.HasSuffix(c.Entries[0].EatenAt, "+08:00"), "entries %+v", c.Entries)
+}
+
+// 本對話中由 AI 建立的飲食草稿可以替換；不能改成記帳或設定變更內容。
+func TestTools_ReplaceMealDraft(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{mealEntry("2026-11-26T12:30:00+08:00", "牛肉麵", "650")}})
+	testdb.Require(t, err == nil, "create: %v", err)
+	id := res.Event.ID
+
+	next := f.toolbox(f.uid, f.conv)
+	rep, err := next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Note: "改",
+		Entries: []map[string]any{mealEntry("2026-11-25T18:30:00+08:00", "肉醬麵", "700")}})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	testdb.Require(t, rep.Event.ID == id && rep.Event.Kind == diet.KindMeal && rep.Event.OccurredOn == "2026-11-25" && rep.Event.Note == "改", "replaced %+v", rep.Event)
+	c := dietOf(t, rep.Event)
+	testdb.Require(t, len(c.Entries) == 1 && c.Entries[0].Name == "肉醬麵", "entries %+v", c.Entries)
+	testdb.Require(t, rep.Event.Source == events.Source{Type: "chat", Ref: next.MessageID.String()}, "source %+v", rep.Event.Source)
+
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	_, err = next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-11-25", Finance: expenseLines(food, "1")})
+	wantCode(t, err, "invalid")
+	_, err = next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Ops: catOps("x")})
+	wantCode(t, err, "invalid")
+
+	// 記帳草稿不能換成飲食內容。
+	fin, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-11-25", Finance: expenseLines(food, "120")})
+	testdb.Require(t, err == nil, "create finance: %v", err)
+	_, err = next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: fin.Event.ID.String(), Kind: "general", OccurredOn: "2026-11-25",
+		Finance: expenseLines(food, "1"), Entries: []map[string]any{mealEntry("2026-11-25T18:30:00+08:00", "x", "1")}})
+	wantCode(t, err, "invalid")
+
+	// 其他對話的飲食草稿不能替換或捨棄。
+	other := f.toolbox(f.uid, f.newConversation(f.uid))
+	_, err = other.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Entries: []map[string]any{mealEntry("2026-11-25T18:30:00+08:00", "x", "1")}})
+	wantCode(t, err, "invalid")
+	_, err = other.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
+	wantCode(t, err, "invalid")
+
+	dis, err := next.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
+	testdb.Require(t, err == nil && dis.Event.Status == "discarded", "discard %+v %v", dis, err)
+}
+
+// confirmedMeal 建立並確認一筆飲食紀錄，回傳紀錄 id。
+func (f *fixture) confirmedMeal(eatenAt, name, energy string) uuid.UUID {
+	f.t.Helper()
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{mealEntry(eatenAt, name, energy)}})
+	testdb.Require(f.t, err == nil, "create meal: %v", err)
+	ev, err := f.ev.Confirm(f.ctx, f.uid, res.Event.ID)
+	testdb.Require(f.t, err == nil, "confirm: %v", err)
+	return dietOf(f.t, ev).Entries[0].ID
+}
+
+// 同一次修改提案不能同時有財務與飲食目標；只有飲食目標時建立 meal_amendment。
+func TestTools_ProposeAmendmentMixedTargetsRejected(t *testing.T) {
+	f := setup(t)
+	_, err := f.tb.ProposeAmendment(f.ctx, tools.ProposeAmendmentArgs{OccurredOn: "2026-11-27", Amendments: []tools.AmendmentArg{
+		{Target: "expense_line", TargetID: uuid.NewString(), Action: "void"},
+		{Target: "meal_entry", TargetID: uuid.NewString(), Action: "void"},
+	}})
+	wantCode(t, err, "invalid")
+	testdb.Require(t, f.eventCount() == 0, "events created")
+
+	entry := f.confirmedMeal("2026-11-26T12:30:00+08:00", "牛肉麵", "650")
+	res, err := f.tb.ProposeAmendment(f.ctx, tools.ProposeAmendmentArgs{OccurredOn: "2026-11-27", Note: "份量記錯", Amendments: []tools.AmendmentArg{
+		{Target: "meal_entry", TargetID: entry.String(), Action: "update", Set: map[string]any{"name": "半碗牛肉麵", "nutrients": map[string]any{"energy": "325"}}},
+	}})
+	testdb.Require(t, err == nil, "propose: %v", err)
+	testdb.Require(t, res.Event.Kind == diet.KindAmendment && res.Event.Status == "draft", "event %+v", res.Event)
+	raw := string(res.Event.Payload[diet.ModuleName])
+	testdb.Require(t, strings.Contains(raw, entry.String()) && strings.Contains(raw, "半碗牛肉麵") && strings.Contains(raw, `"current"`), "payload %s", raw)
+
+	// 修改提案草稿不能替換。
+	_, err = f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: res.Event.ID.String(), Entries: []map[string]any{mealEntry("2026-11-25T18:30:00+08:00", "x", "1")}})
+	wantCode(t, err, "invalid")
+
+	// action 不正確：invalid。
+	_, err = f.tb.ProposeAmendment(f.ctx, tools.ProposeAmendmentArgs{OccurredOn: "2026-11-27", Amendments: []tools.AmendmentArg{
+		{Target: "meal_entry", TargetID: entry.String(), Action: "delete"}}})
+	wantCode(t, err, "invalid")
+}
+
+// nutrition_summary 原樣回傳 nutrition.Service.Summary 的結果；search_meals 只列已入帳的紀錄。
+func TestTools_NutritionSummaryPassThrough(t *testing.T) {
+	f := setup(t)
+	f.confirmedMeal("2026-11-24T12:30:00+08:00", "牛肉麵", "650")
+	f.confirmedMeal("2026-11-26T08:00:00+08:00", "蛋餅", "420")
+	_, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{mealEntry("2026-11-26T15:30:00+08:00", "草稿點心", "200")}})
+	testdb.Require(t, err == nil, "draft: %v", err)
+
+	got, err := f.tb.NutritionSummary(f.ctx, tools.NutritionSummaryArgs{From: "2026-11-23", To: "2026-11-29", Period: "week"})
+	testdb.Require(t, err == nil, "summary: %v", err)
+	want, err := (&nutrition.Service{Pool: f.pool}).Summary(f.ctx, f.uid, nutrition.Query{From: "2026-11-23", To: "2026-11-29", Period: "week"})
+	testdb.Require(t, err == nil, "service: %v", err)
+	testdb.Require(t, jsonOf(t, got) == jsonOf(t, want), "got %s\nwant %s", jsonOf(t, got), jsonOf(t, want))
+
+	_, err = f.tb.NutritionSummary(f.ctx, tools.NutritionSummaryArgs{From: "2026-11-23", To: "2026-11-29", Period: "year"})
+	wantCode(t, err, "invalid")
+
+	meals, err := f.tb.SearchMeals(f.ctx, tools.SearchMealsArgs{From: "2026-11-20", To: "2026-11-30"})
+	testdb.Require(t, err == nil && len(meals.Entries) == 2, "meals %+v %v", meals, err)
+	meals, err = f.tb.SearchMeals(f.ctx, tools.SearchMealsArgs{From: "2026-11-20", To: "2026-11-30", Q: "蛋餅"})
+	testdb.Require(t, err == nil && len(meals.Entries) == 1 && meals.Entries[0].Name == "蛋餅", "meals %+v %v", meals, err)
+}
+
+// search_foods 回傳食物庫中符合的食物。
+func TestTools_SearchFoods(t *testing.T) {
+	f := setup(t)
+	_, err := (&diet.FoodService{Pool: f.pool}).Create(f.ctx, f.uid, diet.FoodInput{Kind: "packaged", Name: "肉燥麵", Brand: "統一",
+		BaseAmount: decOf("100"), BaseUnit: "g", Source: "label", Units: []diet.Unit{{Name: "包", Amount: decOf("85")}}})
+	testdb.Require(t, err == nil, "create food: %v", err)
+	res, err := f.tb.SearchFoods(f.ctx, tools.SearchFoodsArgs{Q: "統一"})
+	testdb.Require(t, err == nil && len(res.Foods) == 1 && res.Foods[0].Name == "肉燥麵" && len(res.Foods[0].Units) == 1, "foods %+v %v", res, err)
+}
+
+type fakeLookup struct {
+	uid, conv uuid.UUID
+	query     string
+}
+
+func (l *fakeLookup) Lookup(_ context.Context, uid, convID uuid.UUID, query string) (tools.LookupResult, error) {
+	l.uid, l.conv, l.query = uid, convID, query
+	return tools.LookupResult{Found: true, Food: &diet.FoodInput{Kind: "packaged", Name: "肉燥麵", Source: "official"}}, nil
+}
+
+// lookup_food_nutrition 以登入者與目前對話呼叫 Lookup；未設定時回錯誤。
+func TestTools_LookupFoodNutrition(t *testing.T) {
+	f := setup(t)
+	_, err := f.tb.LookupFoodNutrition(f.ctx, tools.LookupFoodArgs{Query: "統一肉燥麵"})
+	testdb.Require(t, err != nil, "no lookup configured")
+	l := &fakeLookup{}
+	f.tb.Lookup = l
+	res, err := f.tb.LookupFoodNutrition(f.ctx, tools.LookupFoodArgs{Query: "統一肉燥麵"})
+	testdb.Require(t, err == nil && res.Found && res.Food.Name == "肉燥麵", "res %+v %v", res, err)
+	testdb.Require(t, l.uid == f.uid && l.conv == f.conv && l.query == "統一肉燥麵", "lookup %+v", l)
+}
+
+// 五個飲食工具都在工具箱內，名稱不重複。
+func TestADKTools_IncludesDietTools(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	seen := map[string]bool{}
+	for _, tl := range ts {
+		testdb.Require(t, !seen[tl.Name()], "duplicate tool %s", tl.Name())
+		seen[tl.Name()] = true
+	}
+	for _, n := range []string{"search_foods", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
+		testdb.Require(t, seen[n], "missing tool %s", n)
+	}
+}

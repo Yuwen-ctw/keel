@@ -18,6 +18,7 @@ import (
 	"keel/internal/analytics/networth"
 	"keel/internal/chat"
 	"keel/internal/core/events"
+	"keel/internal/diet"
 	"keel/internal/finance"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
@@ -51,6 +52,8 @@ type ReplaceDraftArgs struct {
 	Note       string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
 	Finance    map[string]any   `json:"finance,omitempty" jsonschema:"記帳草稿必填：完整的新財務明細（物件），會整份取代原本的明細；欄位說明見工具描述"`
 	Ops        []map[string]any `json:"ops,omitempty" jsonschema:"設定變更草稿必填：完整的新設定變更清單，會整份取代原本的清單；格式同 propose_settings_change"`
+	Entries    []map[string]any `json:"entries,omitempty" jsonschema:"飲食草稿必填：完整的新紀錄清單，格式同 create_meal_draft"`
+	NewFoods   []map[string]any `json:"new_foods,omitempty" jsonschema:"飲食草稿：完整的新食物清單，格式同 create_meal_draft"`
 }
 
 type DiscardDraftArgs struct {
@@ -66,7 +69,7 @@ type DraftResult struct {
 
 // AmendmentArg 是修改提案中的一項修改。
 type AmendmentArg struct {
-	Target   string         `json:"target" jsonschema:"目標明細種類：expense_line、income_line、budget_entry、transfer、balance_snapshot、investment_trade"`
+	Target   string         `json:"target" jsonschema:"目標明細種類：expense_line、income_line、budget_entry、transfer、balance_snapshot、investment_trade；飲食紀錄為 meal_entry（id 由 search_meals 取得），不可與財務目標混在同一次提案"`
 	TargetID string         `json:"target_id" jsonschema:"目標明細 ID（UUID），由 get_event 的明細 id 取得"`
 	Action   string         `json:"action" jsonschema:"update（修改欄位）或 void（作廢）"`
 	Set      map[string]any `json:"set,omitempty" jsonschema:"只用於 update：要修改的欄位與新值（物件），例如 {\"amount\":\"380\"}；金額請用十進位字串"`
@@ -286,13 +289,17 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 		return DraftResult{}, err
 	}
 	switch cur.Kind {
-	case "amendment":
+	case "amendment", diet.KindAmendment:
 		return DraftResult{}, apperr.Invalid("id", "修改提案草稿不能替換，請捨棄後以 propose_amendment 重新提案")
 	case networth.KindRevision:
 		return DraftResult{}, apperr.Invalid("id", "快照修正草稿不能替換，請捨棄後以 propose_snapshot_revision 重新提案")
 	}
 	var in events.CreateInput
-	if cur.Kind == settingsdraft.Kind {
+	if cur.Kind == diet.KindMeal {
+		in, err = tb.replaceMealInput(args)
+	} else if args.Entries != nil || args.NewFoods != nil {
+		return DraftResult{}, apperr.Invalid("entries", msgDietKindSwitch)
+	} else if cur.Kind == settingsdraft.Kind {
 		if (args.Kind != "" && args.Kind != settingsdraft.Kind) || args.Finance != nil || args.Ops == nil {
 			return DraftResult{}, apperr.Invalid("ops", msgKindSwitch)
 		}
@@ -343,6 +350,23 @@ func (tb *Toolbox) ProposeAmendment(ctx context.Context, args ProposeAmendmentAr
 	if len(args.Amendments) == 0 {
 		return DraftResult{}, apperr.Invalid("amendments", "至少需要一項修改")
 	}
+	meals := 0
+	for _, a := range args.Amendments {
+		if a.Target == "meal_entry" {
+			meals++
+		}
+	}
+	switch meals {
+	case 0:
+	case len(args.Amendments):
+		raw, err := dietAmendments(args.Amendments)
+		if err != nil {
+			return DraftResult{}, err
+		}
+		return tb.createAmendment(ctx, diet.KindAmendment, diet.ModuleName, args, raw)
+	default:
+		return DraftResult{}, apperr.Invalid("amendments", "同一份修改提案不能混用財務與飲食（meal_entry）目標，請分開提案")
+	}
 	list := make([]map[string]any, 0, len(args.Amendments))
 	for i, a := range args.Amendments {
 		id, err := parseID(fmt.Sprintf("amendments[%d].target_id", i), a.TargetID)
@@ -366,9 +390,14 @@ func (tb *Toolbox) ProposeAmendment(ctx context.Context, args ProposeAmendmentAr
 	if _, err := finance.DecodeLines(raw); err != nil {
 		return DraftResult{}, apperr.Invalid("amendments", "修改提案格式錯誤")
 	}
+	return tb.createAmendment(ctx, "amendment", "finance", args, raw)
+}
+
+// createAmendment 建立修改提案草稿：kind 與 payload 的模組由目標決定（財務 amendment、飲食 meal_amendment）。
+func (tb *Toolbox) createAmendment(ctx context.Context, kind, module string, args ProposeAmendmentArgs, raw json.RawMessage) (DraftResult, error) {
 	ev, err := tb.Events.CreateDraft(ctx, tb.UserID, events.CreateInput{
-		Kind: "amendment", OccurredOn: args.OccurredOn, Note: args.Note, Source: tb.source(),
-		Payload: map[string]json.RawMessage{"finance": raw},
+		Kind: kind, OccurredOn: args.OccurredOn, Note: args.Note, Source: tb.source(),
+		Payload: map[string]json.RawMessage{module: raw},
 	})
 	if err != nil {
 		return DraftResult{}, appErr(err)
@@ -381,7 +410,9 @@ const settingsShape = "ops 為依序套用的變更清單（最多 20 項），�
 	"category_create（新增分類：kind=expense|income|budget|tag、name、選填 ref、parent_id、nature；預算可選填 currency=TWD|USD，預設 TWD，子預算沿用上層、不可另給）、" +
 	"category_rename（id、name）、category_merge（id、into）、category_archive（id）、" +
 	"budget_rule_create（新增預算規則：expense_category_id、budget_id、effective_from=YYYY-MM-DD）、" +
-	"metric_create（definition）、metric_update（id、definition）、metric_archive（id）。" +
+	"metric_create（definition）、metric_update（id、definition）、metric_archive（id）、" +
+	"nutrient_target_set（營養素門檻：nutrient、選填 min、max，字串）、food_create（food、選填 ref）、food_update（id、food、選填 from_lookup）、food_archive（id）；" +
+	"food 格式同 create_meal_draft 的 new_foods[].food，料理 kind=recipe 另給 ingredients=[{food_id, quantity, unit}]，food_id 可寫 ref:<較前面 food_create 的 ref>。" +
 	"分類 ID 欄位（parent_id、分類 op 的 id、into、expense_category_id、budget_id）可寫成 ref:<代稱>，指向同一份清單中較前面 category_create 的 ref；" +
 	"指標的 id 與 definition 內不可用 ref:。" +
 	"同一份清單內，被改名、合併、封存的分類，後面的 op 仍要照該操作後的狀態成立。"

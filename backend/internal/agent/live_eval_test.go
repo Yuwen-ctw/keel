@@ -41,13 +41,13 @@ import (
 	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/core/events"
-	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/investments"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
+	"keel/internal/server"
 )
 
 //go:embed testdata/live_cases.json
@@ -192,15 +192,19 @@ func TestLiveEval(t *testing.T) {
 	models := agent.NewModels(rec)
 
 	pool := testdb.New(t)
-	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
+	// 與正式環境相同的事件模組（含飲食），營養查詢同樣經過 rec 記錄的預設模型。
+	ev := &events.Service{Pool: pool, Modules: server.EventModules(pool)}
 	svc := &agent.Service{
 		Pool: pool, Models: models,
 		Chat:        &chat.Service{Pool: pool},
 		Attachments: &chat.AttachmentService{Pool: pool, Blob: blob.Local{Dir: t.TempDir()}},
-		NewToolbox: func(uid, messageID uuid.UUID) *tools.Toolbox {
-			return tools.New(pool, ev, uid, messageID)
-		},
-		Now: time.Now,
+		Now:         time.Now,
+	}
+	lookup := &agent.SearchLookup{Models: models, Svc: svc}
+	svc.NewToolbox = func(uid, messageID uuid.UUID) *tools.Toolbox {
+		tb := tools.New(pool, ev, uid, messageID)
+		tb.Lookup = lookup
+		return tb
 	}
 
 	results := map[string][]evalRun{}

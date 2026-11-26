@@ -5,15 +5,18 @@ package tools
 import (
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
+	"keel/internal/analytics/nutrition"
 	"keel/internal/analytics/pivot"
 	"keel/internal/chat"
 	"keel/internal/core/events"
+	"keel/internal/diet"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
@@ -43,6 +46,15 @@ type Toolbox struct {
 	NetWorthSvc *networth.Service
 	Attachments *chat.AttachmentService // 需要 blob 儲存，由呼叫端設定；查詢工具不使用
 
+	Foods     *diet.FoodService
+	Meals     *diet.MealService
+	Targets   *diet.TargetService
+	Nutrition *nutrition.Service
+	Lookup    NutritionLookup // 上網查營養；需要模型，由呼叫端設定，nil 時 lookup_food_nutrition 回錯誤
+
+	// Now 是現在時間（飲食紀錄沒給 eaten_at 時使用）；nil 時用 time.Now。
+	Now func() time.Time
+
 	Touched []uuid.UUID // 這次回覆建立或修改的事件（寫入工具記錄）
 	mu      sync.Mutex  // 保護 Touched：同一步的多個工具呼叫會平行執行
 }
@@ -62,6 +74,10 @@ func New(pool *pgxpool.Pool, ev *events.Service, uid, messageID uuid.UUID) *Tool
 		Metrics:     &metrics.Service{Pool: pool},
 		PivotSvc:    &pivot.Service{Pool: pool},
 		NetWorthSvc: &networth.Service{Pool: pool, Valuer: &reports.Service{Pool: pool}},
+		Foods:       &diet.FoodService{Pool: pool},
+		Meals:       &diet.MealService{Pool: pool},
+		Targets:     &diet.TargetService{Pool: pool},
+		Nutrition:   &nutrition.Service{Pool: pool},
 	}
 }
 

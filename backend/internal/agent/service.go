@@ -176,6 +176,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	tb.MessageID = res.UserMessage.ID
 	tb.ConversationID = convID
 	tb.Attachments = s.Attachments
+	tb.Now = s.now
 
 	start := time.Now()
 	// 分類與帳戶帶進系統提示，模型記帳時不必先呼叫查詢工具。

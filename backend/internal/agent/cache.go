@@ -26,7 +26,7 @@ type CacheCreator interface {
 
 // CachingLLM 把帶工具的請求的系統提示、工具定義與工具設定放進顯式快取，命中的部分以快取價計費。
 // global 端點的隱式快取不會命中，所以由這一層自行建立與沿用快取：
-// 以三者的雜湊為鍵，TTL 內重複使用；不帶工具的請求（標題、摘要）與建立失敗時照原請求呼叫。
+// 以三者的雜湊為鍵，TTL 內重複使用；沒有 FunctionDeclarations 的請求（標題、摘要、營養查詢）與建立失敗時照原請求呼叫。
 type CachingLLM struct {
 	Inner  model.LLM
 	Caches CacheCreator
@@ -43,7 +43,7 @@ var _ model.LLM = (*CachingLLM)(nil)
 func (c *CachingLLM) Name() string { return c.Inner.Name() }
 
 func (c *CachingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
-	if req == nil || req.Config == nil || len(req.Config.Tools) == 0 {
+	if req == nil || req.Config == nil || !hasFunctions(req.Config.Tools) {
 		return c.Inner.GenerateContent(ctx, req, stream)
 	}
 	key, name := c.cacheFor(ctx, req.Config)
@@ -76,6 +76,16 @@ func (c *CachingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest,
 			}
 		}
 	}
+}
+
+// hasFunctions 回報工具中是否有 FunctionDeclarations。只有內建工具（例如營養查詢的 Google 搜尋）的請求是一次性的，不建立快取。
+func hasFunctions(tools []*genai.Tool) bool {
+	for _, t := range tools {
+		if t != nil && len(t.FunctionDeclarations) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // invalidate 把仍指向 name 的快取改記成失敗，TTL 內不再使用也不重建。

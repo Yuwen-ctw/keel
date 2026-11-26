@@ -63,6 +63,30 @@ func TestBasePrompt_DraftRules(t *testing.T) {
 	}
 }
 
+// 系統提示依序為共用、財務、飲食三段，之後才是今天與使用者資料。
+func TestPrompt_SectionsInOrder(t *testing.T) {
+	sys := systemPrompt("2026-11-26", nil, "", directory{})
+	heads := []string{"# 共用規則", "# 財務", "# 飲食", "## 今天"}
+	last := -1
+	for _, h := range heads {
+		i := strings.Index(sys, "\n"+h+"\n")
+		if i < 0 || i <= last {
+			t.Fatalf("heading %q missing or out of order (at %d, previous %d):\n%s", h, i, last, sys)
+		}
+		last = i
+	}
+	// 財務段落原樣保留；飲食段落含規格的重點與預設用餐時間。
+	for _, want := range []string{"不需要再呼叫 list_categories", "excluded", "create_meal_draft", "lookup_food_nutrition", "estimate", "nutrition_summary",
+		"08:00", "12:30", "18:30", "15:30", "new_foods", "food_create"} {
+		if !strings.Contains(sys, want) {
+			t.Fatalf("system prompt lacks %q", want)
+		}
+	}
+	if strings.Index(sys, "excluded") > strings.Index(sys, "\n# 飲食\n") {
+		t.Fatal("finance rules moved after the diet section")
+	}
+}
+
 // 系統提示只留權限、資料與指示、計算與跨工具流程；工具專屬說明在工具描述裡。
 func TestBasePrompt_OnlyCrossToolRules(t *testing.T) {
 	for _, bad := range []string{"月底淨值快照修正", "網銀截圖", "asset_class", "possible_duplicates", "propose_metric_definition"} {
