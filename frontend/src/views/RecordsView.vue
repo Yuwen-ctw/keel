@@ -15,7 +15,7 @@ interface Item {
   event_id: string
   date: string
   amount: string
-  currency?: Currency
+  currency: Currency
   category_id: string
   category_name: string
   parent_name: string
@@ -30,7 +30,12 @@ interface Item {
 interface Result {
   items: Item[]
   next: string
-  totals: { count: number; amount: string }
+  // 合計依幣別分列（台幣在前），不跨幣別相加
+  totals: Totals
+}
+interface Totals {
+  count: number
+  by_currency: { currency: Currency; amount: string }[]
 }
 
 const PERIODS = [
@@ -158,7 +163,7 @@ function toggleCat(g: Group, id: string) {
 // 查詢
 const items = ref<Item[]>([])
 const next = ref('')
-const totals = ref<{ count: number; amount: string } | null>(null)
+const totals = ref<Totals | null>(null)
 const loading = ref(false)
 const loaded = ref(false)
 const failed = ref(false)
@@ -256,7 +261,7 @@ const days = computed(() => {
       out.push(g)
     }
     g.rows.push(it)
-    const c = it.currency ?? 'TWD'
+    const c = it.currency
     g.sums.set(c, addMoney(g.sums.get(c) ?? 0n, it.amount))
   }
   // 當日小計依幣別分別加總（台幣在前），不同幣別不相加
@@ -270,8 +275,10 @@ const days = computed(() => {
   }))
 })
 
-// 已載入的明細含外幣時，後端的總金額無法代表單一幣別，所以不顯示合計
-const mixedCurrency = computed(() => items.value.some((it) => it.currency && it.currency !== 'TWD'))
+// 總合計採後端依幣別分列的結果（涵蓋全部符合條件的明細，不只已載入的頁面），以 + 串接
+const totalText = computed(() =>
+  (totals.value?.by_currency ?? []).map((t) => formatMoney(t.amount, { currency: t.currency })).join(' + '),
+)
 
 const catLabel = (it: Item) => (it.parent_name ? `${it.parent_name}／${it.category_name}` : it.category_name)
 // 列表的主標與副標：消費以品項或店家為主；收入以類型為主，副標列帳戶與備註
@@ -365,7 +372,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <p v-if="totals" class="summary" data-testid="summary">共 {{ totals.count }} 筆<template v-if="!mixedCurrency"> · 合計 {{ formatMoney(totals.amount) }}</template></p>
+    <p v-if="totals" class="summary" data-testid="summary">共 {{ totals.count }} 筆<template v-if="totalText"> · 合計 {{ totalText }}</template></p>
 
     <p v-if="failed && items.length === 0" class="empty" role="alert">載入失敗，請稍後再試</p>
 

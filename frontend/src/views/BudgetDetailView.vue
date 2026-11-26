@@ -19,7 +19,7 @@ interface Entry {
   expense: { item: string; merchant: string; category_name: string } | null
 }
 interface Result {
-  budget: { id: string; name: string; currency?: Currency; balance: string }
+  budget: { id: string; name: string; currency: Currency; balance: string }
   opening: string
   items: Entry[]
 }

@@ -68,6 +68,7 @@ type Item struct {
 	EventID           uuid.UUID       `json:"event_id"`
 	Date              string          `json:"date"`
 	Amount            decimal.Decimal `json:"amount"`
+	Currency          string          `json:"currency"`
 	CategoryID        uuid.UUID       `json:"category_id"`
 	CategoryName      string          `json:"category_name"`
 	ParentName        string          `json:"parent_name"`
@@ -77,10 +78,17 @@ type Item struct {
 	SourceType        string          `json:"source_type"`
 }
 
-// Totals 是篩選結果的全部合計，不受 limit 影響。
+// CurrencyAmount 是單一幣別的合計。
+type CurrencyAmount struct {
+	Currency string          `json:"currency"`
+	Amount   decimal.Decimal `json:"amount"`
+}
+
+// Totals 是篩選結果的全部合計，不受 limit 影響；金額依幣別分列、不跨幣別相加，
+// 台幣在前、其餘依代號排序，只列出現的幣別。
 type Totals struct {
-	Count  int             `json:"count"`
-	Amount decimal.Decimal `json:"amount"`
+	Count      int              `json:"count"`
+	ByCurrency []CurrencyAmount `json:"by_currency"`
 }
 
 // Result 是查詢結果；Next 為空代表沒有更多。
@@ -111,7 +119,7 @@ const baseSQL = `
 WITH f AS (
     SELECT finance.resolve_category(x) AS id FROM unnest($3::uuid[]) x
 ), l AS (
-    SELECT il.id, il.event_id, il.amount, il.note, il.occurred_on, il.account_id, il.basket_account_id,
+    SELECT il.id, il.event_id, il.amount, il.currency, il.note, il.occurred_on, il.account_id, il.basket_account_id,
            finance.resolve_category(il.category_id) AS rc
     FROM finance.posted_income_lines il
     WHERE ($1::text = '' OR il.occurred_on >= $1::date)
@@ -126,10 +134,12 @@ WITH f AS (
 )`
 
 const totalsSQL = baseSQL + `
-SELECT count(*), coalesce(sum(amount), 0) FROM m`
+SELECT currency, count(*), sum(amount) FROM m
+GROUP BY currency
+ORDER BY currency <> 'TWD', currency`
 
 const listSQL = baseSQL + `
-SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.rc, m.category_name,
+SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.currency, m.rc, m.category_name,
        coalesce(m.parent_name, ''), coalesce(a.name, ''), coalesce(b.name, ''), m.note, coalesce(e.source_type, '')
 FROM m
 JOIN core.events e ON e.id = m.event_id
@@ -169,9 +179,9 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, err
 	if q.Before != nil {
 		bDate, bID = &q.Before.Date, q.Before.ID
 	}
-	res := Result{Items: []Item{}}
+	res := Result{Items: []Item{}, Totals: Totals{ByCurrency: []CurrencyAmount{}}}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, totalsSQL, q.From, q.To, cats, pattern).Scan(&res.Totals.Count, &res.Totals.Amount); err != nil {
+		if err := scanTotals(ctx, tx, &res.Totals, q.From, q.To, cats, pattern); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, listSQL, q.From, q.To, cats, pattern, bDate, bID, q.Limit+1)
@@ -181,7 +191,7 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, err
 		defer rows.Close()
 		for rows.Next() {
 			var it Item
-			if err := rows.Scan(&it.LineID, &it.EventID, &it.Date, &it.Amount, &it.CategoryID, &it.CategoryName,
+			if err := rows.Scan(&it.LineID, &it.EventID, &it.Date, &it.Amount, &it.Currency, &it.CategoryID, &it.CategoryName,
 				&it.ParentName, &it.AccountName, &it.BasketAccountName, &it.Note, &it.SourceType); err != nil {
 				return err
 			}
@@ -199,4 +209,23 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, err
 		res.Next = Cursor{Date: d, ID: last.LineID}.String()
 	}
 	return res, nil
+}
+
+// scanTotals 讀取依幣別分列的合計，筆數為各幣別筆數之和。
+func scanTotals(ctx context.Context, tx pgx.Tx, t *Totals, args ...any) error {
+	rows, err := tx.Query(ctx, totalsSQL, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ca CurrencyAmount
+		var n int
+		if err := rows.Scan(&ca.Currency, &n, &ca.Amount); err != nil {
+			return err
+		}
+		t.Count += n
+		t.ByCurrency = append(t.ByCurrency, ca)
+	}
+	return rows.Err()
 }

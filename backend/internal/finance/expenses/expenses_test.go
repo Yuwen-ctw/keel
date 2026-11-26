@@ -116,10 +116,47 @@ func eqStrings(a, b []string) bool {
 	return true
 }
 
-func wantTotals(t *testing.T, res expenses.Result, count int, amount string) {
+// wantTotals 斷言筆數與依幣別分列的合計；amounts 依序為 "幣別:金額"（台幣在前）。
+func wantTotals(t *testing.T, res expenses.Result, count int, amounts ...string) {
 	t.Helper()
-	testdb.Require(t, res.Totals.Count == count && res.Totals.Amount.Equal(decimal.RequireFromString(amount)),
-		"totals want %d/%s, got %+v", count, amount, res.Totals)
+	ok := res.Totals.Count == count && len(res.Totals.ByCurrency) == len(amounts)
+	for i, want := range amounts {
+		if !ok {
+			break
+		}
+		cur, amt, _ := strings.Cut(want, ":")
+		got := res.Totals.ByCurrency[i]
+		ok = got.Currency == cur && got.Amount.Equal(decimal.RequireFromString(amt))
+	}
+	testdb.Require(t, ok, "totals want %d/%v, got %+v", count, amounts, res.Totals)
+}
+
+func TestList_CurrencyAndTotalsByCurrency(t *testing.T) {
+	f := setup(t)
+	usd := "USD"
+	b, err := f.cat.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindBudget, Name: "美元旅費", Currency: &usd})
+	testdb.Require(t, err == nil, "usd budget: %v", err)
+	f.spend("2026-03-01", f.food, "300")
+	lines := fmt.Sprintf(`{"expenses":[{"amount":"12.5","currency":"USD","category_id":%q,"budget_override_id":%q}]}`, f.trav, b.ID)
+	ev, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{
+		Kind: "general", OccurredOn: "2026-03-02",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)},
+	})
+	testdb.Require(t, err == nil, "usd draft: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	f.spend("2026-03-03", f.med, "200")
+
+	res := f.list(expenses.Query{})
+	cur := []string{}
+	for _, it := range res.Items {
+		cur = append(cur, it.Currency+":"+it.Amount.String())
+	}
+	testdb.Require(t, eqStrings(cur, []string{"TWD:200", "USD:12.5", "TWD:300"}), "items = %v", cur)
+	// 不跨幣別相加：台幣在前
+	wantTotals(t, res, 3, "TWD:500", "USD:12.5")
+	// 只列出現的幣別
+	wantTotals(t, f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.trav}}), 1, "USD:12.5")
 }
 
 func TestList_FiltersAndTotals(t *testing.T) {
@@ -139,7 +176,7 @@ func TestList_FiltersAndTotals(t *testing.T) {
 
 	all := f.list(expenses.Query{})
 	testdb.Require(t, eqStrings(amounts(all), []string{"800", "400", "200", "100"}), "all = %v", amounts(all))
-	wantTotals(t, all, 4, "1500")
+	wantTotals(t, all, 4, "TWD:1500")
 	for _, it := range all.Items {
 		testdb.Require(t, it.SourceType != "" && it.EventID != uuid.Nil && it.LineID != uuid.Nil, "item %+v", it)
 	}
@@ -147,24 +184,24 @@ func TestList_FiltersAndTotals(t *testing.T) {
 	// 期間：含頭尾
 	feb := f.list(expenses.Query{From: "2026-02-10", To: "2026-02-20"})
 	testdb.Require(t, eqStrings(amounts(feb), []string{"400", "200"}), "feb = %v", amounts(feb))
-	wantTotals(t, feb, 2, "600")
+	wantTotals(t, feb, 2, "TWD:600")
 
 	// 大類包含子類
 	life := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}})
 	testdb.Require(t, eqStrings(amounts(life), []string{"800", "200", "100"}), "life = %v", amounts(life))
-	wantTotals(t, life, 3, "1100")
+	wantTotals(t, life, 3, "TWD:1100")
 	testdb.Require(t, life.Items[0].CategoryName == "伙食" && life.Items[0].ParentName == "生活", "item %+v", life.Items[0])
 
 	// 多個分類 + 期間
 	multi := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.med, f.trav}, From: "2026-02-01", To: "2026-02-28"})
-	wantTotals(t, multi, 2, "600")
+	wantTotals(t, multi, 2, "TWD:600")
 	trav := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.trav}})
 	testdb.Require(t, trav.Items[0].ParentName == "", "no parent should be empty: %+v", trav.Items[0])
 
 	// totals 不受 limit 影響
 	lim := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}, Limit: 1})
 	testdb.Require(t, len(lim.Items) == 1 && lim.Next != "", "lim = %+v", lim)
-	wantTotals(t, lim, 3, "1100")
+	wantTotals(t, lim, 3, "TWD:1100")
 }
 
 func TestList_Pagination(t *testing.T) {
@@ -194,7 +231,7 @@ func TestList_Pagination(t *testing.T) {
 		for _, it := range res.Items {
 			got = append(got, it.LineID.String())
 		}
-		wantTotals(t, res, 7, "28")
+		wantTotals(t, res, 7, "TWD:28")
 		if res.Next == "" {
 			break
 		}
@@ -213,7 +250,7 @@ func TestList_SearchQ(t *testing.T) {
 	f.spend("2026-03-04", f.food, "8", spec{item: "便當", merchant: "50%off_店"})
 	got := f.list(expenses.Query{Q: "LaTTe"})
 	testdb.Require(t, eqStrings(amounts(got), []string{"4", "1"}), "latte = %v", amounts(got))
-	wantTotals(t, got, 2, "5")
+	wantTotals(t, got, 2, "TWD:5")
 	got = f.list(expenses.Query{Q: "starbucks"})
 	testdb.Require(t, eqStrings(amounts(got), []string{"2"}), "starbucks = %v", amounts(got))
 	got = f.list(expenses.Query{Q: "朋友"})
@@ -236,13 +273,13 @@ func TestList_MergedCategory(t *testing.T) {
 
 	res := f.list(expenses.Query{CategoryIDs: []uuid.UUID{a}})
 	testdb.Require(t, eqStrings(amounts(res), []string{"50", "100"}), "got %v", amounts(res))
-	wantTotals(t, res, 2, "150")
+	wantTotals(t, res, 2, "TWD:150")
 	for _, it := range res.Items {
 		testdb.Require(t, it.CategoryName == "餐飲" && it.CategoryID == a, "item %+v", it)
 	}
 	// 以被合併的 B 篩選，同樣解析到 A
 	resB := f.list(expenses.Query{CategoryIDs: []uuid.UUID{b}})
-	wantTotals(t, resB, 2, "150")
+	wantTotals(t, resB, 2, "TWD:150")
 }
 
 func TestList_RLS(t *testing.T) {
@@ -250,7 +287,7 @@ func TestList_RLS(t *testing.T) {
 	f.spend("2026-03-01", f.food, "100")
 	other := testdb.NewUser(t, f.svc.Pool)
 	res, err := f.svc.List(f.ctx, other, expenses.Query{})
-	testdb.Require(t, err == nil && len(res.Items) == 0 && res.Totals.Count == 0 && res.Totals.Amount.IsZero(), "other sees %+v %v", res, err)
+	testdb.Require(t, err == nil && len(res.Items) == 0 && res.Totals.Count == 0 && len(res.Totals.ByCurrency) == 0, "other sees %+v %v", res, err)
 	res, err = f.svc.List(f.ctx, other, expenses.Query{CategoryIDs: []uuid.UUID{f.food}})
 	testdb.Require(t, err == nil && len(res.Items) == 0 && res.Totals.Count == 0, "other sees by cat %+v %v", res, err)
 }

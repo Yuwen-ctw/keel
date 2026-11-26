@@ -177,6 +177,59 @@ func TestMessagesList_EmptyHasNoNext(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"items":[]`) && !strings.Contains(rec.Body.String(), `"next"`), "empty = %d %s", rec.Code, rec.Body)
 }
 
+// 紀錄頁與預算詳細頁的 API 必須帶出幣別，合計依幣別分列（台幣在前）。
+func TestRecordsAndBudgetEntries_Currency(t *testing.T) {
+	a := newAPI(t)
+	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"旅遊"}`)
+	inc := a.create("alice", "/v1/categories", `{"kind":"income","name":"薪資"}`)
+	bud := a.create("alice", "/v1/categories", `{"kind":"budget","name":"美元旅費","currency":"USD"}`)
+	acct := a.create("alice", "/v1/accounts", `{"name":"美元帳戶","type":"cash","currency":"USD"}`)
+	confirm := func(payload string) {
+		id := a.create("alice", "/v1/events", `{"kind":"general","occurred_on":"2026-11-10","payload":{"finance":`+payload+`}}`)
+		rec := a.do("alice", "POST", "/v1/events/"+id+"/confirm", "")
+		testdb.Require(t, rec.Code == http.StatusOK, "confirm = %d %s", rec.Code, rec.Body)
+	}
+	confirm(fmt.Sprintf(`{"expenses":[{"amount":"12.5","currency":"USD","category_id":"%s","budget_override_id":"%s"},{"amount":"300","category_id":"%s"}]}`, exp, bud, exp))
+	confirm(fmt.Sprintf(`{"incomes":[{"amount":"100","category_id":"%s","account_id":"%s"},{"amount":"40000","category_id":"%s"}]}`, inc, acct, inc))
+
+	type money struct {
+		Currency string `json:"currency"`
+		Amount   string `json:"amount"`
+	}
+	type records struct {
+		Items  []money `json:"items"`
+		Totals struct {
+			Count      int     `json:"count"`
+			ByCurrency []money `json:"by_currency"`
+		} `json:"totals"`
+	}
+	for _, c := range []struct{ path, usd, twd string }{{"/v1/expenses", "12.5", "300"}, {"/v1/incomes", "100", "40000"}} {
+		rec := a.do("alice", "GET", c.path, "")
+		var got records
+		testdb.Require(t, rec.Code == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &got) == nil, "%s = %d %s", c.path, rec.Code, rec.Body)
+		cur := map[string]string{}
+		for _, it := range got.Items {
+			cur[it.Amount] = it.Currency
+		}
+		testdb.Require(t, len(got.Items) == 2 && cur[c.usd] == "USD" && cur[c.twd] == "TWD", "%s items = %s", c.path, rec.Body)
+		testdb.Require(t, got.Totals.Count == 2 && len(got.Totals.ByCurrency) == 2 &&
+			got.Totals.ByCurrency[0] == money{"TWD", c.twd} && got.Totals.ByCurrency[1] == money{"USD", c.usd}, "%s totals = %s", c.path, rec.Body)
+	}
+
+	rec := a.do("alice", "GET", "/v1/budgets/"+bud+"/entries", "")
+	var be struct {
+		Budget struct {
+			Currency string `json:"currency"`
+			Balance  string `json:"balance"`
+		} `json:"budget"`
+		Items []struct {
+			Amount string `json:"amount"`
+		} `json:"items"`
+	}
+	testdb.Require(t, rec.Code == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &be) == nil &&
+		be.Budget.Currency == "USD" && be.Budget.Balance == "-12.5" && len(be.Items) == 1, "entries = %d %s", rec.Code, rec.Body)
+}
+
 func TestEventsSummary_DraftExpenseTotal(t *testing.T) {
 	a := newAPI(t)
 	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)

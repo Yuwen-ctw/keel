@@ -16,7 +16,7 @@ vi.mock('../lib/dates', async (orig) => ({
 import BudgetDetailView from './BudgetDetailView.vue'
 
 const result = {
-  budget: { id: 'b1', name: '生活伙食', balance: '27365' },
+  budget: { id: 'b1', name: '生活伙食', currency: 'TWD', balance: '27365' },
   opening: '30000',
   items: [
     { entry_id: 'e2', event_id: 'v2', date: '2026-11-18', kind: 'withdrawal', amount: '-120', balance_after: '27365', note: '', source_type: '',

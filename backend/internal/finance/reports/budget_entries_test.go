@@ -2,6 +2,7 @@ package reports_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -119,6 +120,17 @@ func TestBudgetEntries_ExpenseLink(t *testing.T) {
 	testdb.Require(t, ded.Kind == "auto_deduction" && ded.Amount.String() == "-120" && ded.BalanceAfter.String() == "880", "ded %+v", ded)
 	testdb.Require(t, ded.Expense != nil && ded.Expense.Item == "午餐" && ded.Expense.Merchant == "全聯" && ded.Expense.CategoryName == "伙食", "expense %+v", ded.Expense)
 	testdb.Require(t, res.Items[1].Expense == nil, "allocation has no expense")
+}
+
+func TestBudgetEntries_Currency(t *testing.T) {
+	f := setup(t)
+	usd := f.usdBudget("美元旅費")
+	f.confirmLines("general", "2026-11-02", fmt.Sprintf(`{"expenses":[{"amount":"12.5","currency":"USD","category_id":"%s","budget_override_id":"%s"}]}`, f.food, usd))
+	res, err := f.rep.BudgetEntries(f.ctx, f.uid, usd, "", "")
+	testdb.Require(t, err == nil && len(res.Items) == 1, "res %+v %v", res, err)
+	testdb.Require(t, res.Budget.Currency == "USD" && res.Budget.Balance.String() == "-12.5", "budget %+v", res.Budget)
+	twd, err := f.rep.BudgetEntries(f.ctx, f.uid, f.bdgt, "", "")
+	testdb.Require(t, err == nil && twd.Budget.Currency == "TWD", "twd budget %+v %v", twd.Budget, err)
 }
 
 func TestBudgetEntries_NotFoundAndRLS(t *testing.T) {

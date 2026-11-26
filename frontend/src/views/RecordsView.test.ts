@@ -30,6 +30,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   merchant: '好吃店',
   note: '加辣',
   source_type: 'chat',
+  currency: 'TWD',
   ...over,
 })
 
@@ -42,7 +43,7 @@ const incomeCats = [
 ]
 const incomeRow = (over: Record<string, unknown> = {}) => ({
   line_id: 'i1', event_id: 'e9', date: '2026-11-05', amount: '72000', category_id: 'salary', category_name: '薪資',
-  parent_name: '', account_name: '國泰銀行', basket_account_name: '', note: '十一月', source_type: 'import', ...over,
+  parent_name: '', account_name: '國泰銀行', basket_account_name: '', note: '十一月', source_type: 'import', currency: 'TWD', ...over,
 })
 const expensePaths = () => apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/expenses'))
 const lastExpense = () => expensePaths().at(-1)!
@@ -61,8 +62,8 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-11-22T04:00:00Z'))
   resetCatalog()
   apiMock.mockReset()
-  expenses = () => ({ items: [], next: '', totals: { count: 0, amount: '0' } })
-  incomes = () => ({ items: [], next: '', totals: { count: 0, amount: '0' } })
+  expenses = () => ({ items: [], next: '', totals: { count: 0, by_currency: [] } })
+  incomes = () => ({ items: [], next: '', totals: { count: 0, by_currency: [] } })
   apiMock.mockImplementation(async (_m: string, path: string) => {
     if (path.startsWith('/v1/categories?kind=income')) return { items: incomeCats }
     if (path.startsWith('/v1/categories')) return { items: cats }
@@ -133,7 +134,7 @@ describe('RecordsView', () => {
     expenses = () => ({
       items: [row({ line_id: 'a' }), row({ line_id: 'b', date: '2025-12-30' })],
       next: '',
-      totals: { count: 2, amount: '240' },
+      totals: { count: 2, by_currency: [{ currency: 'TWD', amount: '240' }] },
     })
     const { w } = await mountView()
     const heads = w.findAll('[data-testid="day-head"]').map((h) => h.text())
@@ -142,18 +143,28 @@ describe('RecordsView', () => {
     expect(heads[1]).toContain('2025/12/30（二）')
   })
 
-  it('美元支出以 US$ 顯示，當日小計依幣別分列，混幣別時不顯示無法相加的總合計', async () => {
+  it('美元支出以 US$ 顯示，當日小計與總合計都依幣別分列，不跨幣別相加', async () => {
     expenses = () => ({
       items: [row({ line_id: 'a', amount: '12.5', currency: 'USD' }), row({ line_id: 'b', amount: '120', currency: 'TWD' })],
       next: '',
-      totals: { count: 2, amount: '132.5' },
+      totals: { count: 2, by_currency: [{ currency: 'TWD', amount: '120' }, { currency: 'USD', amount: '12.5' }] },
     })
     const { w } = await mountView()
     const nums = w.findAll('[data-testid="record"] .num').map((x) => x.text())
     expect(nums).toEqual(['US$12.50', '120'])
     expect(w.get('[data-testid="day-head"]').text()).toContain('US$12.50')
     expect(w.get('[data-testid="day-head"]').text()).toContain('120')
-    expect(w.get('[data-testid="summary"]').text()).toBe('共 2 筆')
+    expect(w.get('[data-testid="summary"]').text()).toBe('共 2 筆 · 合計 120 + US$12.50')
+  })
+
+  it('總合計以後端的依幣別合計為準：已載入的頁面只有台幣時也會列出美元', async () => {
+    expenses = () => ({
+      items: [row()],
+      next: 'CUR1',
+      totals: { count: 2, by_currency: [{ currency: 'TWD', amount: '120' }, { currency: 'USD', amount: '30' }] },
+    })
+    const { w } = await mountView()
+    expect(w.get('[data-testid="summary"]').text()).toBe('共 2 筆 · 合計 120 + US$30')
   })
 
   it('空結果提供「上月」「近三個月」捷徑', async () => {
@@ -169,7 +180,7 @@ describe('RecordsView', () => {
   })
 
   it('篩選後請求失敗時清空舊資料並顯示錯誤', async () => {
-    expenses = () => ({ items: [row()], next: '', totals: { count: 1, amount: '120' } })
+    expenses = () => ({ items: [row()], next: '', totals: { count: 1, by_currency: [{ currency: 'TWD', amount: '120' }] } })
     const { w } = await mountView()
     expect(w.findAll('[data-testid="record"]').length).toBe(1)
     expenses = () => {
@@ -189,7 +200,7 @@ describe('RecordsView', () => {
         row({ line_id: 'c', date: '2026-11-21', amount: '30', item: '', merchant: '' }),
       ],
       next: '',
-      totals: { count: 3, amount: '230.5' },
+      totals: { count: 3, by_currency: [{ currency: 'TWD', amount: '230.5' }] },
     })
     const { w } = await mountView()
     expect(w.get('[data-testid="summary"]').text()).toBe('共 3 筆 · 合計 231')
@@ -208,8 +219,8 @@ describe('RecordsView', () => {
   it('「載入更多」會帶 before', async () => {
     expenses = (path) =>
       path.includes('before=')
-        ? { items: [row({ line_id: 'b', date: '2026-11-20' })], next: '', totals: { count: 2, amount: '240' } }
-        : { items: [row()], next: 'CUR1', totals: { count: 2, amount: '240' } }
+        ? { items: [row({ line_id: 'b', date: '2026-11-20' })], next: '', totals: { count: 2, by_currency: [{ currency: 'TWD', amount: '240' }] } }
+        : { items: [row()], next: 'CUR1', totals: { count: 2, by_currency: [{ currency: 'TWD', amount: '240' }] } }
     const { w } = await mountView()
     await w.findAll('button').find((b) => b.text() === '載入更多')!.trigger('click')
     await flushPromises()
@@ -219,7 +230,7 @@ describe('RecordsView', () => {
   })
 
   it('點一列會打開明細', async () => {
-    expenses = () => ({ items: [row()], next: '', totals: { count: 1, amount: '120' } })
+    expenses = () => ({ items: [row()], next: '', totals: { count: 1, by_currency: [{ currency: 'TWD', amount: '120' }] } })
     const { w } = await mountView()
     await w.get('[data-testid="record"]').trigger('click')
     const dlg = document.body.querySelector('[role="dialog"]')!
@@ -274,7 +285,7 @@ describe('RecordsView 收入', () => {
   it('收入列表顯示類型與帳戶，點開明細列出入帳帳戶與配息來源', async () => {
     incomes = () => ({
       items: [incomeRow(), incomeRow({ line_id: 'i2', date: '2026-11-04', amount: '3200', category_id: 'div', category_name: '股利', account_name: '', basket_account_name: '台股證券', note: '' })],
-      next: '', totals: { count: 2, amount: '75200' },
+      next: '', totals: { count: 2, by_currency: [{ currency: 'TWD', amount: '75200' }] },
     })
     const { w } = await mountView('/records?k=income')
     expect(w.get('[data-testid="summary"]').text()).toContain('75,200')

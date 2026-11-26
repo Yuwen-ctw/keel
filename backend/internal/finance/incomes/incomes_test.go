@@ -113,7 +113,8 @@ func TestList_PostedOnlyNewestFirstWithTotals(t *testing.T) {
 	}) == nil, "void")
 	res := f.list(incomes.Query{})
 	testdb.Require(t, slices.Equal(amounts(res), []string{"72000", "70000"}), "amounts %v", amounts(res))
-	testdb.Require(t, res.Totals.Count == 2 && res.Totals.Amount.String() == "142000", "totals %+v", res.Totals)
+	testdb.Require(t, res.Totals.Count == 2 && len(res.Totals.ByCurrency) == 1 && res.Totals.ByCurrency[0].Currency == "TWD" &&
+		res.Totals.ByCurrency[0].Amount.String() == "142000", "totals %+v", res.Totals)
 	it := res.Items[0]
 	testdb.Require(t, it.Date == "2026-11-05" && it.CategoryName == "薪資" && it.Note == "十一月" && it.SourceType != "", "item %+v", it)
 }
@@ -147,6 +148,26 @@ func TestList_ShowsAccounts(t *testing.T) {
 	testdb.Require(t, byAmt["100"].AccountName == "國泰銀行" && byAmt["100"].BasketAccountName == "", "salary %+v", byAmt["100"])
 	testdb.Require(t, byAmt["50"].BasketAccountName == "台股證券" && byAmt["50"].AccountName == "", "dividend %+v", byAmt["50"])
 	testdb.Require(t, byAmt["10"].AccountName == "" && byAmt["10"].BasketAccountName == "", "bonus %+v", byAmt["10"])
+}
+
+func TestList_CurrencyAndTotalsByCurrency(t *testing.T) {
+	f := setup(t)
+	usd, err := (&accounts.Service{Pool: f.svc.Pool}).Create(f.ctx, f.uid, accounts.Account{Name: "美元帳戶", Type: accounts.TypeCash, Currency: "USD"})
+	testdb.Require(t, err == nil, "usd account: %v", err)
+	f.earn("2026-10-05", f.salary, "70000", "", true)
+	f.earn("2026-10-06", f.bonus, "100.5", fmt.Sprintf(`,"account_id":%q`, usd.ID), true) // 幣別沿用帳戶
+	f.earn("2026-10-07", f.bonus, "20", fmt.Sprintf(`,"account_id":%q`, usd.ID), true)
+	res := f.list(incomes.Query{})
+	cur := []string{}
+	for _, it := range res.Items {
+		cur = append(cur, it.Currency+":"+it.Amount.String())
+	}
+	testdb.Require(t, slices.Equal(cur, []string{"USD:20", "USD:100.5", "TWD:70000"}), "items %v", cur)
+	bc := res.Totals.ByCurrency
+	testdb.Require(t, res.Totals.Count == 3 && len(bc) == 2 && bc[0].Currency == "TWD" && bc[0].Amount.String() == "70000" &&
+		bc[1].Currency == "USD" && bc[1].Amount.String() == "120.5", "totals %+v", res.Totals)
+	only := f.list(incomes.Query{CategoryIDs: []uuid.UUID{f.bonus}})
+	testdb.Require(t, len(only.Totals.ByCurrency) == 1 && only.Totals.ByCurrency[0].Currency == "USD", "only usd %+v", only.Totals)
 }
 
 func TestList_FollowsMergedCategory(t *testing.T) {

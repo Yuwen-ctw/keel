@@ -13,11 +13,13 @@ import (
 	"keel/internal/platform/db"
 )
 
-// BudgetRef 是信封明細的預算摘要；Balance 為截至今日的累計餘額，不受 from/to 影響。
+// BudgetRef 是信封明細的預算摘要；Currency 為預算幣別（異動金額皆以此幣別計），
+// Balance 為截至今日的累計餘額，不受 from/to 影響。
 type BudgetRef struct {
-	ID      uuid.UUID       `json:"id"`
-	Name    string          `json:"name"`
-	Balance decimal.Decimal `json:"balance"`
+	ID       uuid.UUID       `json:"id"`
+	Name     string          `json:"name"`
+	Currency string          `json:"currency"`
+	Balance  decimal.Decimal `json:"balance"`
 }
 
 // BudgetEntryExpense 是自動扣款所對應支出的摘要。
@@ -69,8 +71,8 @@ func (s *Service) BudgetEntries(ctx context.Context, uid, budgetID uuid.UUID, fr
 	out := BudgetEntriesResult{Items: []BudgetEntryItem{}}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
-SELECT c.id, c.name FROM finance.categories c
-WHERE c.id = finance.resolve_category($1) AND c.kind = 'budget'`, budgetID).Scan(&out.Budget.ID, &out.Budget.Name)
+SELECT c.id, c.name, coalesce(c.currency, 'TWD') FROM finance.categories c
+WHERE c.id = finance.resolve_category($1) AND c.kind = 'budget'`, budgetID).Scan(&out.Budget.ID, &out.Budget.Name, &out.Budget.Currency)
 		if err == pgx.ErrNoRows {
 			return apperr.NotFound("找不到此預算")
 		}
