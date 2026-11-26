@@ -340,3 +340,19 @@ func TestHandler_ConversationUsage(t *testing.T) {
 	rec = doReq(h, "GET", path, "alice", "")
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"by_model"`), "own: %d %s", rec.Code, rec.Body)
 }
+
+// 模型清單未設定或為空時，Register 在啟動就 panic，而不是等到請求才出錯。
+func TestHandler_RegisterRejectsEmptyModels(t *testing.T) {
+	noop := func(string, http.Handler) {}
+	for name, fn := range map[string]func() []string{
+		"nil": nil,
+		"空清單": func() []string { return nil },
+	} {
+		func() {
+			defer func() {
+				testdb.Require(t, recover() != nil, "%s: 應 panic", name)
+			}()
+			(&chat.Handler{ModelNames: fn}).Register(noop)
+		}()
+	}
+}

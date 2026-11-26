@@ -25,8 +25,8 @@ const fmt = (n: number) => n.toLocaleString('en-US')
 <style scoped>
 .conv-usage {
   padding: 0 16px;
-  background: var(--warn-bg);
-  color: var(--warn-text);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }

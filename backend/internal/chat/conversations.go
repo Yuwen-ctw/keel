@@ -142,7 +142,7 @@ func (s *Service) SetSummary(ctx context.Context, uid, id uuid.UUID, summary str
 	})
 }
 
-// SetConversationModel 在呼叫端的 RLS 交易內寫入對話目前使用的模型（代理程式回覆成功時回寫）。
+// SetConversationModel 在呼叫端的 RLS 交易內寫入對話目前使用的模型（與儲存使用者訊息同一個交易，在呼叫模型之前寫入）。
 func SetConversationModel(ctx context.Context, tx pgx.Tx, convID uuid.UUID, model string) error {
 	tag, err := tx.Exec(ctx, `UPDATE chat.conversations SET model = $2 WHERE id = $1`, convID, model)
 	if err != nil {

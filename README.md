@@ -270,7 +270,7 @@ cd backend
 GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```
 
-未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。測試會印出這次回覆的呼叫次數、總 token、估算金額，以及每次呼叫的輸入、快取命中、輸出、思考 token。
+未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。測試會印出這次回覆的呼叫次數、總 token，以及每次呼叫的輸入、快取命中、輸出、思考 token。
 
 ## 前端（`frontend/`）
 

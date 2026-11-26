@@ -480,6 +480,49 @@ describe('ChatView', () => {
       expect(w.text()).toContain('累計 1,200 tokens')
     })
 
+    it('標題背景更新後（約 2 秒）再讀一次累計用量', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        let emit!: (e: ChatEvent) => void
+        sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+          emit = on
+          return Promise.resolve()
+        })
+        const w = await mountView()
+        await send(w, 'hi')
+        emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+        await flushPromises()
+        const before = usageCalls
+        usageBody = { tokens: 2000, by_model: [{ model: 'a', calls: 4, tokens: 2000 }] }
+        await vi.advanceTimersByTimeAsync(2100)
+        await flushPromises()
+        expect(usageCalls).toBe(before + 1)
+        expect(w.text()).toContain('累計 2,000 tokens')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('回覆出錯時也清除停用提示並重新讀取累計用量', async () => {
+      conv.model = 'gone'
+      let emit!: (e: ChatEvent) => void
+      sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+        emit = on
+        return Promise.resolve()
+      })
+      const w = await mountView()
+      expect(w.text()).toContain('已停用')
+      await send(w, 'hi')
+      const before = usageCalls
+      conv.model = 'a' // 後端呼叫模型前已寫回
+      usageBody = { tokens: 900, by_model: [{ model: 'a', calls: 1, tokens: 900 }] }
+      emit({ type: 'error', error: { code: 'internal', message: '暫時無法回應' }, event_ids: [] })
+      await flushPromises()
+      expect(w.text()).not.toContain('已停用')
+      expect(usageCalls).toBe(before + 1)
+      expect(w.text()).toContain('累計 900 tokens')
+    })
+
     it('沒有用量時不顯示累計', async () => {
       usageBody = { tokens: 0, by_model: [] }
       const w = await mountView()

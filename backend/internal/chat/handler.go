@@ -67,7 +67,7 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	c, err := h.Svc.CreateConversation(r.Context(), u, h.ModelNames()[0])
+	c, err := h.Svc.CreateConversation(r.Context(), u, h.defaultModel())
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -244,8 +244,7 @@ func (h *Handler) PatchInstruction(w http.ResponseWriter, r *http.Request) {
 
 // ListModels 回傳可選模型與預設模型。
 func (h *Handler) ListModels(w http.ResponseWriter, _ *http.Request) {
-	names := h.ModelNames()
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": names, "default": names[0]})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": h.ModelNames(), "default": h.defaultModel()})
 }
 
 // ConversationUsage 回傳對話的累計用量。
@@ -268,8 +267,14 @@ func (h *Handler) ConversationUsage(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
-// Register 掛上所有對話與指示路由。
+// defaultModel 回傳新對話的預設模型（清單第一個）；Register 已確保清單不為空。
+func (h *Handler) defaultModel() string { return h.ModelNames()[0] }
+
+// Register 掛上所有對話與指示路由；模型清單未設定或為空時直接 panic，讓設定錯誤在啟動時就發現。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
+	if h.ModelNames == nil || len(h.ModelNames()) == 0 {
+		panic("chat: Handler.ModelNames 必須回傳至少一個模型")
+	}
 	authed("GET /v1/models", http.HandlerFunc(h.ListModels))
 	authed("GET /v1/conversations", http.HandlerFunc(h.ListConversations))
 	authed("POST /v1/conversations", http.HandlerFunc(h.CreateConversation))

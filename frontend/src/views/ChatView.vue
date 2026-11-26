@@ -236,7 +236,11 @@ function refreshTitleLater(id: string) {
   titleTimer = setTimeout(async () => {
     try {
       const conv = await api<Conversation>('GET', convPath(id))
-      if (id === convId.value && conv.title) title.value = conv.title
+      if (id === convId.value) {
+        if (conv.title) title.value = conv.title
+        // 標題在回覆後的背景呼叫模型，它的 token 要等這時才讀得到
+        void loadUsage(id)
+      }
     } catch {
       // 標題更新失敗不打擾使用者
     }
@@ -346,6 +350,8 @@ function onEvent(e: ChatEvent) {
       else errorEventIds.value = e.event_ids
       bumpEvents([...e.event_ids, ...(e.message?.event_ids ?? [])])
       void refreshDraftSummary()
+      // 後端呼叫模型前已寫回對話模型，失敗前的呼叫也已計入用量
+      if (convId.value) void refreshAfterReply(convId.value)
       break
   }
   scrollToBottom()
