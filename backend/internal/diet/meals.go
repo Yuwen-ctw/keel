@@ -49,7 +49,7 @@ type MealService struct{ Pool *pgxpool.Pool }
 
 // likeEscape 跳脫 LIKE 的萬用字元。
 func likeEscape(s string) string {
-	return strings.NewReplacer(`\`, `\`, `%`, `\%`, `_`, `\_`).Replace(s)
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 func checkDate(field, v string) error {

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/nutrition"
@@ -21,17 +23,18 @@ import (
 func dec(s string) decimal.Decimal { return decimal.RequireFromString(s) }
 
 type env struct {
-	t   *testing.T
-	ctx context.Context
-	uid uuid.UUID
-	ev  *events.Service
-	ts  *diet.TargetService
-	svc *nutrition.Service
+	t    *testing.T
+	pool *pgxpool.Pool
+	ctx  context.Context
+	uid  uuid.UUID
+	ev   *events.Service
+	ts   *diet.TargetService
+	svc  *nutrition.Service
 }
 
 func newEnv(t *testing.T) *env {
 	pool := testdb.New(t)
-	return &env{t: t, ctx: context.Background(), uid: testdb.NewUser(t, pool),
+	return &env{t: t, pool: pool, ctx: context.Background(), uid: testdb.NewUser(t, pool),
 		ev:  &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}, diet.Module{}}},
 		ts:  &diet.TargetService{Pool: pool},
 		svc: &nutrition.Service{Pool: pool}}
@@ -155,4 +158,53 @@ func TestSummary_Validation(t *testing.T) {
 			t.Fatalf("%+v: want invalid(%s), got %v", c.q, c.field, err)
 		}
 	}
+}
+
+func TestSummary_VoidedExcluded(t *testing.T) {
+	e := newEnv(t)
+	e.meal("2026-11-25T12:00:00+08:00", "500", "0", true)
+	e.meal("2026-11-25T18:00:00+08:00", "300", "0", true)
+	list, err := (&diet.MealService{Pool: e.pool}).List(e.ctx, e.uid, diet.MealQuery{})
+	testdb.Require(t, err == nil && len(list) == 2, "list %+v %v", list, err)
+	amend := fmt.Sprintf(`{"amendments":[{"target_id":%q,"void":true}]}`, list[0].ID)
+	ev, err := e.ev.CreateDraft(e.ctx, e.uid, events.CreateInput{Kind: "meal_amendment", OccurredOn: "2026-11-25",
+		Payload: map[string]json.RawMessage{"diet": json.RawMessage(amend)}})
+	testdb.Require(t, err == nil, "amend draft: %v", err)
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "amend confirm: %v", err)
+	r := e.summary("2026-11-25", "2026-11-25", "day")
+	testdb.Require(t, r.Groups[0].Values.Energy.Equal(dec("300")), "%+v", r.Groups[0])
+}
+
+func TestSummary_MinAndMaxBothCount(t *testing.T) {
+	e := newEnv(t)
+	e.target("energy", "1000", "2000")
+	e.meal("2026-11-23T12:00:00+08:00", "500", "0", true)  // 低於下限
+	e.meal("2026-11-24T12:00:00+08:00", "1500", "0", true) // 範圍內
+	e.meal("2026-11-25T12:00:00+08:00", "2500", "0", true) // 高於上限
+	r := e.summary("2026-11-23", "2026-11-25", "week")
+	b := r.Groups[0].Breaches["energy"]
+	testdb.Require(t, b.Over == 1 && b.Under == 1, "%+v", b)
+}
+
+func TestSummary_JSONValuesAreClean(t *testing.T) {
+	e := newEnv(t)
+	e.meal("2026-11-25T12:00:00+08:00", "1420", "0", true)
+	b, err := json.Marshal(e.summary("2026-11-25", "2026-11-25", "day"))
+	testdb.Require(t, err == nil && strings.Contains(string(b), `"energy":"1420"`), "day json %s", b)
+
+	e2 := newEnv(t)
+	e2.meal("2026-11-25T12:00:00+08:00", "863.625", "0", true)
+	b, _ = json.Marshal(e2.summary("2026-11-23", "2026-11-29", "week"))
+	testdb.Require(t, strings.Contains(string(b), `"energy":"123.375"`), "week json %s", b)
+
+	e3 := newEnv(t)
+	e3.meal("2026-11-25T12:00:00+08:00", "1400", "0", true)
+	b, _ = json.Marshal(e3.summary("2026-11-23", "2026-11-29", "week"))
+	testdb.Require(t, strings.Contains(string(b), `"energy":"200"`), "week 200 json %s", b)
+
+	e4 := newEnv(t)
+	e4.meal("2026-11-25T12:00:00+08:00", "100", "0", true)
+	b, _ = json.Marshal(e4.summary("2026-11-23", "2026-11-29", "week"))
+	testdb.Require(t, strings.Contains(string(b), `"energy":"14.2857"`), "rounded json %s", b)
 }

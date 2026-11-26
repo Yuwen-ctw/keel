@@ -71,3 +71,35 @@ func TestMeals_DraftSummary(t *testing.T) {
 	s, err := ms.DraftSummary(e.ctx, e.uid)
 	testdb.Require(t, err == nil && s.Count == 2 && s.Energy.Equal(dec("830")), "summary %+v %v", s, err)
 }
+
+func TestMeals_ListBackslashIsLiteral(t *testing.T) {
+	e := newMealEnv(t)
+	e.confirmedMeal(mealAt("2026-11-26T12:00:00+08:00", `a\b`, "100"))
+	e.confirmedMeal(mealAt("2026-11-26T13:00:00+08:00", `plain`, "100"))
+	ms := &diet.MealService{Pool: e.pool}
+	got, err := ms.List(e.ctx, e.uid, diet.MealQuery{Q: `\`})
+	testdb.Require(t, err == nil && len(got) == 1 && got[0].Name == `a\b`, "q-backslash: %+v %v", got, err)
+	got, err = ms.List(e.ctx, e.uid, diet.MealQuery{Q: `a\`})
+	testdb.Require(t, err == nil && len(got) == 1 && got[0].Name == `a\b`, "q-a-backslash: %+v %v", got, err)
+	got, err = ms.List(e.ctx, e.uid, diet.MealQuery{Q: `p\`})
+	testdb.Require(t, err == nil && len(got) == 0, "q-p-backslash: %+v %v", got, err)
+}
+
+func TestMeals_ListExcludesVoided(t *testing.T) {
+	e := newMealEnv(t)
+	en := e.confirmedMeal(mealAt("2026-11-26T12:00:00+08:00", "要作廢", "100"))[0]
+	e.confirmedMeal(mealAt("2026-11-26T13:00:00+08:00", "保留", "100"))
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"void":true}]`, en.ID))
+	ms := &diet.MealService{Pool: e.pool}
+	got, err := ms.List(e.ctx, e.uid, diet.MealQuery{IncludeDrafts: true})
+	testdb.Require(t, err == nil && len(got) == 1 && got[0].Name == "保留", "%+v %v", got, err)
+}
+
+func TestMeals_DraftSummaryCountsEventsNotEntries(t *testing.T) {
+	e := newMealEnv(t)
+	e.draft("meal", `{"entries":[`+
+		`{"eaten_at":"2026-11-26T12:00:00+08:00","source":"estimate","name":"A","nutrients":{"energy":"300"}},`+
+		`{"eaten_at":"2026-11-26T12:05:00+08:00","source":"estimate","name":"B","nutrients":{"energy":"200"}}]}`)
+	s, err := (&diet.MealService{Pool: e.pool}).DraftSummary(e.ctx, e.uid)
+	testdb.Require(t, err == nil && s.Count == 1 && s.Energy.Equal(dec("500")), "%+v %v", s, err)
+}

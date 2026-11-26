@@ -204,12 +204,16 @@ func (s *Service) Summary(ctx context.Context, uid uuid.UUID, q Query) (Result, 
 }
 
 // divide 逐項除以天數，保留十進位除法的完整精度（不先算倒數，避免 1400÷7 變成 199.999…）。
+// Days 為 1 時原值回傳；否則四捨五入到小數 4 位並去掉尾零。
 func divide(n diet.Nutrients, days int) diet.Nutrients {
+	if days == 1 {
+		return n
+	}
 	var out diet.Nutrients
 	d := decimal.NewFromInt(int64(days))
 	src, dst := nutrientPtrs(&n), nutrientPtrs(&out)
 	for i := range src {
-		*dst[i].(*decimal.Decimal) = src[i].(*decimal.Decimal).Div(d)
+		*dst[i].(*decimal.Decimal) = src[i].(*decimal.Decimal).DivRound(d, 4)
 	}
 	return out
 }
