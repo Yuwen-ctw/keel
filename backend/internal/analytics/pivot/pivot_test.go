@@ -3,7 +3,9 @@ package pivot_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -296,4 +298,45 @@ func TestPivot_ChildOfMergedParent(t *testing.T) {
 func (f *fixture) inTx(fn func(tx pgx.Tx) error) {
 	f.t.Helper()
 	testdb.Require(f.t, db.WithUserTx(f.ctx, f.pool, f.uid, fn) == nil, "tx failed")
+}
+
+func (f *fixture) spendItem(on string, cat uuid.UUID, amount, merchant, item, note string, confirm bool) {
+	f.t.Helper()
+	lines, _ := json.Marshal(map[string]any{"expenses": []map[string]any{{
+		"amount": amount, "category_id": cat, "merchant": merchant, "item": item, "note": note, "tag_ids": []string{},
+	}}})
+	ev, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{
+		Kind: "general", OccurredOn: on,
+		Payload: map[string]json.RawMessage{"finance": lines},
+	})
+	testdb.Require(f.t, err == nil, "create draft: %v", err)
+	if confirm {
+		_, err = f.ev.Confirm(f.ctx, f.uid, ev.ID)
+		testdb.Require(f.t, err == nil, "confirm: %v", err)
+	}
+}
+
+// 關鍵字比對店家、品項、備註（部分符合、不分大小寫，萬用字元視為一般字元），草稿的 Excluded 也套用同一條件。
+func TestPivot_KeywordFiltersMerchantItemNote(t *testing.T) {
+	f := setup(t)
+	f.spendItem("2026-03-01", f.food, "41", "", "點心", "", true)
+	f.spendItem("2026-03-15", f.food, "60", "點心坊", "", "", true)
+	f.spendItem("2026-04-02", f.med, "30", "", "", "買點心", true)
+	f.spendItem("2026-04-03", f.food, "120", "", "午餐", "", true)
+	f.spendItem("2026-04-04", f.food, "25", "", "點心", "", false)
+	f.spendItem("2026-04-05", f.food, "99", "", "100%果汁", "", true)
+
+	res, err := f.rep.Pivot(f.ctx, f.uid, pivot.PivotQuery{From: "2026-01-01", To: "2026-12-31",
+		Rows: []pivot.Dim{pivot.DimMonth}, Keyword: " 點心 "})
+	testdb.Require(t, err == nil, "pivot: %v", err)
+	testdb.Require(t, res.Total.String() == "131" && res.Basis.LineCount == 3, "total %+v", res)
+	testdb.Require(t, res.RowTotals["2026-03"].String() == "101" && res.RowTotals["2026-04"].String() == "30", "rows %+v", res.RowTotals)
+	testdb.Require(t, res.Excluded.DraftCount == 1 && res.Excluded.DraftAmount.String() == "25", "excluded %+v", res.Excluded)
+
+	res, err = f.rep.Pivot(f.ctx, f.uid, pivot.PivotQuery{From: "2026-01-01", To: "2026-12-31", Keyword: "%", Measure: "count"})
+	testdb.Require(t, err == nil && res.Total.String() == "1", "wildcard %+v %v", res, err)
+
+	_, err = f.rep.Pivot(f.ctx, f.uid, pivot.PivotQuery{From: "2026-01-01", To: "2026-12-31", Keyword: strings.Repeat("字", 51)})
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Field == "keyword", "long keyword %v", err)
 }

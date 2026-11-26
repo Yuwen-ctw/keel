@@ -151,6 +151,9 @@ type SearchRecordsArgs struct {
 
 type SearchRecordsResult struct {
 	Hits []reports.SearchHit `json:"hits"`
+	// Totals 是所有符合條件明細的合計（不受 limit 影響）；Truncated 表示 Hits 沒有列出全部。
+	Totals    []reports.SearchTotal `json:"totals"`
+	Truncated bool                  `json:"truncated"`
 }
 
 func parseAmount(field, v string) (*decimal.Decimal, error) {
@@ -174,11 +177,23 @@ func (tb *Toolbox) SearchRecords(ctx context.Context, args SearchRecordsArgs) (S
 	if err != nil {
 		return SearchRecordsResult{}, err
 	}
-	hits, err := tb.Reports.Search(ctx, tb.UserID, reports.SearchQuery{
+	q := reports.SearchQuery{
 		From: args.From, To: args.To, MinAmount: minA, MaxAmount: maxA, Keyword: args.Keyword,
 		Types: args.Types, IncludeDrafts: args.IncludeDrafts, Limit: args.Limit,
-	})
-	return SearchRecordsResult{Hits: hits}, appErr(err)
+	}
+	hits, err := tb.Reports.Search(ctx, tb.UserID, q)
+	if err != nil {
+		return SearchRecordsResult{}, appErr(err)
+	}
+	totals, err := tb.Reports.SearchTotals(ctx, tb.UserID, q)
+	if err != nil {
+		return SearchRecordsResult{}, appErr(err)
+	}
+	n := 0
+	for _, t := range totals {
+		n += t.Count
+	}
+	return SearchRecordsResult{Hits: hits, Totals: totals, Truncated: n > len(hits)}, nil
 }
 
 type PivotArgs struct {
@@ -189,6 +204,7 @@ type PivotArgs struct {
 	CategoryIDs []string `json:"category_ids,omitempty" jsonschema:"只計入這些支出分類（含子分類）的 ID"`
 	TagIDs      []string `json:"tag_ids,omitempty" jsonschema:"只計入帶有這些標籤的支出的標籤 ID"`
 	BudgetIDs   []string `json:"budget_ids,omitempty" jsonschema:"只計入對應到這些預算的支出的預算 ID"`
+	Keyword     string   `json:"keyword,omitempty" jsonschema:"只計入店家、品項或備註含此關鍵字的支出（部分符合、不分大小寫，最多 50 字）"`
 	Measure     string   `json:"measure,omitempty" jsonschema:"sum（金額合計，預設）或 count（筆數）"`
 }
 
@@ -202,7 +218,7 @@ func dims(vs []string) []pivot.Dim {
 
 // Pivot 依維度彙總已入帳支出；草稿另列於 excluded。
 func (tb *Toolbox) Pivot(ctx context.Context, args PivotArgs) (pivot.PivotResult, error) {
-	q := pivot.PivotQuery{From: args.From, To: args.To, Rows: dims(args.Rows), Cols: dims(args.Cols), Measure: args.Measure}
+	q := pivot.PivotQuery{From: args.From, To: args.To, Rows: dims(args.Rows), Cols: dims(args.Cols), Keyword: args.Keyword, Measure: args.Measure}
 	var err error
 	if q.CategoryIDs, err = parseIDs("category_ids", args.CategoryIDs); err != nil {
 		return pivot.PivotResult{}, err

@@ -312,3 +312,32 @@ func TestFxRate_NoRate(t *testing.T) {
 	_, err = f.tb.FxRate(f.ctx, tools.FxRateArgs{Currency: "TWD", AsOf: "2026-11-10"})
 	wantCode(t, err, "invalid")
 }
+
+// search_records 附上所有符合明細的合計（不受 limit 影響）並標示明細是否被截斷；pivot 可用關鍵字篩選。
+func TestTools_SearchTotalsAndPivotKeyword(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	for i, amt := range []string{"41", "55", "38"} {
+		f.record(f.uid, fmt.Sprintf("2026-05-0%d", i+1), fmt.Sprintf(`{"expenses":[{"amount":"%s","item":"點心","category_id":"%s","tag_ids":[]}]}`, amt, food), true)
+	}
+	f.record(f.uid, "2026-05-09", fmt.Sprintf(`{"expenses":[{"amount":"120","item":"午餐","category_id":"%s","tag_ids":[]}]}`, food), true)
+
+	res, err := f.tb.SearchRecords(f.ctx, tools.SearchRecordsArgs{From: "2026-01-01", To: "2026-12-31", Keyword: "點心", Limit: 2})
+	testdb.Require(t, err == nil, "search: %v", err)
+	testdb.Require(t, len(res.Hits) == 2 && res.Truncated, "hits %d truncated %v", len(res.Hits), res.Truncated)
+	testdb.Require(t, len(res.Totals) == 1 && res.Totals[0].Count == 3 && res.Totals[0].Amount.String() == "134", "totals %+v", res.Totals)
+
+	res, err = f.tb.SearchRecords(f.ctx, tools.SearchRecordsArgs{From: "2026-01-01", To: "2026-12-31", Keyword: "點心"})
+	testdb.Require(t, err == nil && len(res.Hits) == 3 && !res.Truncated, "untruncated %+v %v", res, err)
+
+	pv, err := f.tb.Pivot(f.ctx, tools.PivotArgs{From: "2026-01-01", To: "2026-12-31", Keyword: "點心"})
+	testdb.Require(t, err == nil && pv.Total.String() == "134" && pv.Basis.LineCount == 3, "pivot %+v %v", pv, err)
+
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	for _, tl := range ts {
+		if tl.Name() == "search_records" {
+			testdb.Require(t, strings.Contains(tl.Description(), "totals") && strings.Contains(tl.Description(), "truncated"), "search_records 描述：%s", tl.Description())
+		}
+	}
+}

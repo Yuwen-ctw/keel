@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -35,6 +36,7 @@ const (
 	unspecifiedSub    = "(未細分)"
 	unspecifiedBudget = "(未對應預算)"
 	keySep            = "\x1f"
+	maxKeyword        = 50
 )
 
 // 維度對應的 SQL 運算式；c 為 resolve 後的分類、p 為其上層（也經 resolve）、b 為 resolve 後的預算。
@@ -57,7 +59,9 @@ type PivotQuery struct {
 	CategoryIDs []uuid.UUID `json:"category_ids"`
 	TagIDs      []uuid.UUID `json:"tag_ids"`
 	BudgetIDs   []uuid.UUID `json:"budget_ids"`
-	Measure     string      `json:"measure"`
+	// Keyword 比對店家、品項、備註（部分符合、不分大小寫，最多 50 字）；空字串為不篩選。
+	Keyword string `json:"keyword"`
+	Measure string `json:"measure"`
 }
 
 type Cell struct {
@@ -123,6 +127,10 @@ func validate(q PivotQuery) (PivotQuery, error) {
 	if len(q.Rows)+len(q.Cols) > 3 {
 		return q, apperr.Invalid("rows", "列與欄的維度合計最多 3 個")
 	}
+	q.Keyword = strings.TrimSpace(q.Keyword)
+	if utf8.RuneCountInString(q.Keyword) > maxKeyword {
+		return q, apperr.Invalid("keyword", fmt.Sprintf("關鍵字最多 %d 字", maxKeyword))
+	}
 	switch q.Measure {
 	case "":
 		q.Measure = "sum"
@@ -180,6 +188,7 @@ WITH f AS (
              WHERE be.expense_line_id = el.id AND be.kind = 'auto_deduction') AS rb
     FROM ` + lineSrc + ` el
     WHERE el.occurred_on BETWEEN $1::date AND $2::date
+      AND ($6::text = '' OR el.merchant ILIKE $6 ESCAPE '\' OR el.item ILIKE $6 ESCAPE '\' OR el.note ILIKE $6 ESCAPE '\')
       AND (cardinality($4::uuid[]) = 0 OR EXISTS (
             SELECT 1 FROM ` + tagSrc + ` t
             WHERE t.expense_line_id = el.id
@@ -195,7 +204,7 @@ WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SEL
   AND (cardinality($5::uuid[]) = 0 OR l.rb IN (SELECT id FROM fb))` +
 		groupBy + ` HAVING count(*) > 0` + orderBy
 	rows, err := tx.Query(ctx, sql, q.From, q.To,
-		idsOrEmpty(q.CategoryIDs), idsOrEmpty(q.TagIDs), idsOrEmpty(q.BudgetIDs))
+		idsOrEmpty(q.CategoryIDs), idsOrEmpty(q.TagIDs), idsOrEmpty(q.BudgetIDs), db.LikeContains(q.Keyword))
 	if err != nil {
 		return nil, err
 	}

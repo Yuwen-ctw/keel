@@ -135,3 +135,32 @@ func TestSearch_ReturnsCurrency(t *testing.T) {
 	hits = f.search(reports.SearchQuery{From: "2026-06-01", To: "2026-06-30", MaxAmount: &max, Types: []string{"expense"}})
 	testdb.Require(t, len(hits) == 1 && hits[0].Merchant == "Amazon", "max amount hits %+v", hits)
 }
+
+// 合計涵蓋所有符合條件的明細，不受 Limit 影響；依類型、狀態、幣別分組，草稿只在要求時列入。
+func TestSearchTotals_CoverAllMatchesBeyondLimit(t *testing.T) {
+	f := setup(t)
+	f.confirmLines("general", "2026-07-01", expenseLine(f, "", "點心", "41"))
+	f.confirmLines("general", "2026-07-02", expenseLine(f, "", "點心", "55.5"))
+	f.confirmLines("general", "2026-07-03", expenseLine(f, "", "點心", "-6"))
+	f.confirmLines("general", "2026-07-04", fmt.Sprintf(`{"expenses":[{"amount":"3","item":"點心","category_id":"%s","currency":"USD"}]}`, f.food))
+	f.confirmLines("general", "2026-07-05", expenseLine(f, "", "午餐", "120"))
+	f.draftLines("2026-07-06", expenseLine(f, "", "點心", "30"))
+
+	q := reports.SearchQuery{From: "2026-07-01", To: "2026-07-31", Keyword: "點心", Limit: 1}
+	totals, err := f.rep.SearchTotals(f.ctx, f.uid, q)
+	testdb.Require(t, err == nil, "totals: %v", err)
+	testdb.Require(t, len(totals) == 2, "totals %+v", totals)
+	twd, usd := totals[0], totals[1]
+	testdb.Require(t, twd.Type == "expense" && twd.Status == "confirmed" && twd.Currency == "TWD" &&
+		twd.Count == 3 && twd.Amount.Equal(decimal.RequireFromString("90.5")), "twd %+v", twd)
+	testdb.Require(t, usd.Currency == "USD" && usd.Count == 1 && usd.Amount.Equal(decimal.RequireFromString("3")), "usd %+v", usd)
+
+	q.IncludeDrafts = true
+	totals, err = f.rep.SearchTotals(f.ctx, f.uid, q)
+	testdb.Require(t, err == nil && len(totals) == 3, "with drafts %+v %v", totals, err)
+	d := totals[2]
+	testdb.Require(t, d.Status == "draft" && d.Count == 1 && d.Amount.Equal(decimal.RequireFromString("30")), "draft %+v", d)
+
+	_, err = f.rep.SearchTotals(f.ctx, f.uid, reports.SearchQuery{From: "2026-07-31", To: "2026-07-01"})
+	wantInvalid(t, err, "from")
+}

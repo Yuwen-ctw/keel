@@ -91,16 +91,10 @@ func validateSearch(q SearchQuery) (SearchQuery, error) {
 	return q, nil
 }
 
-// likePattern 把關鍵字轉成 ILIKE 的部分比對樣式，% _ \ 視為一般字元。
-func likePattern(kw string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return "%" + r.Replace(kw) + "%"
-}
-
 // 已入帳明細走 finance.posted_* view；$3 為 true 時另併入草稿事件中未作廢的明細。
 // 支出與收入帶各自的幣別；金額範圍以原幣比對，不換算。
-// 分類名稱取合併後的分類。
-const searchSQL = `
+// 分類名稱取合併後的分類。matched 為符合所有條件的明細，明細清單與合計共用。
+const searchMatchedSQL = `
 WITH ex AS (
     SELECT x.id, x.event_id, x.amount, x.currency, x.merchant, x.item, x.note, x.category_id, x.occurred_on, x.created_at, 'confirmed' AS status
     FROM finance.posted_expense_lines x
@@ -142,15 +136,25 @@ WITH ex AS (
     JOIN finance.accounts fa ON fa.id = l.from_account_id
     JOIN finance.accounts ta ON ta.id = l.to_account_id
     WHERE 'transfer' = ANY($4::text[]) AND l.occurred_on BETWEEN $1::date AND $2::date
-)
+), matched AS (
+    SELECT * FROM hits
+    WHERE ($5::numeric IS NULL OR amount >= $5::numeric)
+      AND ($6::numeric IS NULL OR amount <= $6::numeric)
+      AND ($7::text = '' OR merchant ILIKE $7 ESCAPE '\' OR item ILIKE $7 ESCAPE '\' OR note ILIKE $7 ESCAPE '\')
+)`
+
+const searchSQL = searchMatchedSQL + `
 SELECT event_id, line_id, type, status, to_char(occurred_on, 'YYYY-MM-DD'), amount, currency,
        merchant, item, note, category_name, account_name
-FROM hits
-WHERE ($5::numeric IS NULL OR amount >= $5::numeric)
-  AND ($6::numeric IS NULL OR amount <= $6::numeric)
-  AND ($7::text = '' OR merchant ILIKE $7 ESCAPE '\' OR item ILIKE $7 ESCAPE '\' OR note ILIKE $7 ESCAPE '\')
+FROM matched
 ORDER BY occurred_on DESC, created_at DESC, line_id DESC
 LIMIT $8`
+
+const searchTotalsSQL = searchMatchedSQL + `
+SELECT type, status, currency, count(*), sum(amount)
+FROM matched
+GROUP BY type, status, currency
+ORDER BY type, status, currency`
 
 // Search 依日期區間、金額、關鍵字與類型搜尋支出、收入與轉帳明細，依日期由新到舊排列。
 func (s *Service) Search(ctx context.Context, uid uuid.UUID, q SearchQuery) ([]SearchHit, error) {
@@ -158,14 +162,10 @@ func (s *Service) Search(ctx context.Context, uid uuid.UUID, q SearchQuery) ([]S
 	if err != nil {
 		return nil, err
 	}
-	pattern := ""
-	if q.Keyword != "" {
-		pattern = likePattern(q.Keyword)
-	}
 	out := []SearchHit{}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, searchSQL, q.From, q.To, q.IncludeDrafts, q.Types,
-			q.MinAmount, q.MaxAmount, pattern, q.Limit)
+			q.MinAmount, q.MaxAmount, db.LikeContains(q.Keyword), q.Limit)
 		if err != nil {
 			return err
 		}
@@ -177,6 +177,41 @@ func (s *Service) Search(ctx context.Context, uid uuid.UUID, q SearchQuery) ([]S
 				return err
 			}
 			out = append(out, h)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// SearchTotal 是符合搜尋條件的明細依類型、狀態、幣別分組的筆數與原幣金額合計。
+type SearchTotal struct {
+	Type     string          `json:"type"`
+	Status   string          `json:"status"`
+	Currency string          `json:"currency"`
+	Count    int             `json:"count"`
+	Amount   decimal.Decimal `json:"amount"`
+}
+
+// SearchTotals 以與 Search 相同的條件彙總所有符合的明細（不受 Limit 限制），依類型、狀態、幣別排序。
+func (s *Service) SearchTotals(ctx context.Context, uid uuid.UUID, q SearchQuery) ([]SearchTotal, error) {
+	q, err := validateSearch(q)
+	if err != nil {
+		return nil, err
+	}
+	out := []SearchTotal{}
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, searchTotalsSQL, q.From, q.To, q.IncludeDrafts, q.Types,
+			q.MinAmount, q.MaxAmount, db.LikeContains(q.Keyword))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t SearchTotal
+			if err := rows.Scan(&t.Type, &t.Status, &t.Currency, &t.Count, &t.Amount); err != nil {
+				return err
+			}
+			out = append(out, t)
 		}
 		return rows.Err()
 	})
