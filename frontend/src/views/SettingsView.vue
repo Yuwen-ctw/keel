@@ -28,7 +28,7 @@ const items = [
   { to: '/settings/accounts', label: '帳戶', hint: '現金、證券、貸款、信用卡' },
   { to: '/settings/categories', label: '分類', hint: '消費類型、預算、收入類型、標籤' },
   { to: '/settings/budget-rules', label: '預算規則', hint: '消費類型歸入哪個預算' },
-  { to: '/settings/prices', label: '手動價格', hint: '自行輸入的標的價格與美元匯率' },
+  { to: '/settings/prices', label: '價格與匯率', hint: '持有標的價格與美元匯率' },
   { to: '/settings/recurring', label: '週期性範本', hint: '房租、訂閱、薪資' },
   { to: '/settings/instructions', label: '分析指示', hint: 'AI 分析時遵守的規則' },
 ]

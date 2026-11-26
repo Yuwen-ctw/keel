@@ -9,30 +9,25 @@ vi.mock('../../lib/api', async (orig) => ({
 
 import PricesSettings from './PricesSettings.vue'
 import { ApiError } from '../../lib/api'
-import { btn, field, setVal } from './testHelpers'
+import { btn, field, fieldError, hasBtn, setVal } from './testHelpers'
 
 let w: VueWrapper
 const writes = () => apiMock.mock.calls.filter((c) => c[0] !== 'GET')
+const gets = () => apiMock.mock.calls.filter((c) => c[0] === 'GET' && c[1] === '/v1/quotes')
 
-const instruments = [{ id: 'i1', symbol: '2330', market: 'TW', currency: 'TWD', asset_class: 'equity', name: '台積電' }]
-const existing = { id: 'p1', kind: 'price', market: 'TW', symbol: '2330', date: '2026-11-17', value: '950', note: '盤後', created_at: '' }
+const tsmc = { kind: 'price', market: 'TW', symbol: '2330', name: '台積電', value: '950', date: '2026-11-18', source: 'twse' }
+const fx = { kind: 'fx', market: null, symbol: 'USDTWD', name: '', value: '31.5', date: '2026-11-18', source: 'yahoo' }
 
-function setup(list: unknown[], post?: () => unknown) {
-  let items = list
-  apiMock.mockImplementation(async (m: string, path: string, body?: Record<string, string>) => {
-    if (m === 'GET' && path === '/v1/manual-prices') return { items }
-    if (m === 'GET' && path === '/v1/instruments') return { items: instruments }
-    if (m === 'POST') {
-      if (post) return post()
-      items = [{ ...existing, id: 'p2', ...body }, ...items]
-      return {}
-    }
-    if (m === 'DELETE') {
-      items = []
-      return undefined
-    }
+function setup(prices: unknown[], fxRow: unknown = fx, put?: () => unknown) {
+  apiMock.mockImplementation(async (m: string, path: string) => {
+    if (m === 'GET' && path === '/v1/quotes') return { prices, fx: [fxRow] }
+    if (m === 'PUT' && put) return put()
     return {}
   })
+}
+async function mountPage() {
+  w = mount(PricesSettings, { attachTo: document.body })
+  await flushPromises()
 }
 
 beforeEach(() => apiMock.mockReset())
@@ -42,78 +37,94 @@ afterEach(() => {
 })
 
 describe('PricesSettings', () => {
-  it('列出標的、日期、價格、備註', async () => {
-    setup([existing])
-    w = mount(PricesSettings, { attachTo: document.body })
-    await flushPromises()
-    const t = w.find('[data-testid="price-row"]').text()
-    expect(t).toContain('2330')
-    expect(t).toContain('台積電')
-    expect(t).toContain('2026-11-17')
-    expect(t).toContain('950')
-    expect(t).toContain('盤後')
+  it('預設顯示投資標的分頁：代號、名稱、值、日期、來源標籤', async () => {
+    setup([tsmc])
+    await mountPage()
+    const t = w.find('[data-testid="quote-row"]').text()
+    for (const s of ['2330', '台積電', '950', '2026-11-18', '證交所']) expect(t).toContain(s)
   })
 
-  it('新增標的價格後列表出現該筆，價格以字串送出', async () => {
+  it('來源標籤', async () => {
+    setup([
+      { ...tsmc, symbol: 'A', source: 'tpex' },
+      { ...tsmc, symbol: 'B', source: 'yahoo' },
+      { ...tsmc, symbol: 'C', source: 'manual' },
+    ])
+    await mountPage()
+    const rows = w.findAll('[data-testid="quote-row"]').map((r) => r.text())
+    expect(rows[0]).toContain('櫃買')
+    expect(rows[1]).toContain('Yahoo')
+    expect(rows[2]).toContain('手動')
+  })
+
+  it('無價格顯示「尚無價格」', async () => {
+    setup([{ ...tsmc, value: null, date: '', source: '' }])
+    await mountPage()
+    expect(w.find('[data-testid="quote-row"]').text()).toContain('尚無價格')
+  })
+
+  it('沒有持有標的時顯示空狀態', async () => {
     setup([])
-    w = mount(PricesSettings, { attachTo: document.body })
-    await flushPromises()
-    expect(w.text()).toContain('還沒有手動價格')
-    await w.find('[data-testid="add-price"]').trigger('click')
-    await setVal(field('標的'), 'i1')
-    await setVal(field('日期'), '2026-11-18')
+    await mountPage()
+    expect(w.text()).toContain('目前沒有持有的標的')
+  })
+
+  it('切到匯率分頁顯示美元匯率（USD/TWD）', async () => {
+    setup([tsmc])
+    await mountPage()
+    const tabs = w.findAll('[role="tab"]')
+    expect(tabs[0].attributes('aria-selected')).toBe('true')
+    await tabs.find((t) => t.text() === '匯率')!.trigger('click')
+    expect(w.findAll('[role="tab"]').find((t) => t.text() === '匯率')!.attributes('aria-selected')).toBe('true')
+    expect(w.text()).toContain('美元匯率（USD/TWD）')
+    expect(w.text()).toContain('31.5')
+    expect(w.text()).not.toContain('台積電')
+  })
+
+  it('點列開啟編輯、預填目前值，送出 PUT 後重新載入', async () => {
+    setup([tsmc])
+    await mountPage()
+    expect(gets()).toHaveLength(1)
+    await w.find('[data-testid="quote-row"]').trigger('click')
+    expect(document.body.textContent).toContain('修改 2330')
+    expect(field('價格').value).toBe('950')
     await setVal(field('價格'), '960.5')
-    btn('建立').click()
+    btn('儲存').click()
     await flushPromises()
-    expect(writes()[0]).toEqual(['POST', '/v1/manual-prices', { kind: 'price', market: 'TW', symbol: '2330', date: '2026-11-18', value: '960.5' }])
-    expect(w.findAll('[data-testid="price-row"]')).toHaveLength(1)
-    expect(w.text()).toContain('960.5')
+    expect(writes()[0]).toEqual(['PUT', '/v1/quotes', { kind: 'price', market: 'TW', symbol: '2330', value: '960.5' }])
+    expect(gets()).toHaveLength(2)
+    expect(document.body.querySelector('form')).toBeNull()
   })
 
-  it('新增美元匯率：symbol 固定 USDTWD，不送 market', async () => {
-    setup([])
-    w = mount(PricesSettings, { attachTo: document.body })
-    await flushPromises()
-    await w.find('[data-testid="add-price"]').trigger('click')
-    await setVal(field('類型'), 'fx')
-    await setVal(field('日期'), '2026-11-18')
+  it('匯率送出不帶 market', async () => {
+    setup([tsmc])
+    await mountPage()
+    await w.findAll('[role="tab"]').find((t) => t.text() === '匯率')!.trigger('click')
+    await w.find('[data-testid="quote-row"]').trigger('click')
     await setVal(field('價格'), '32')
-    await setVal(field('備註'), '銀行牌告')
-    btn('建立').click()
+    btn('儲存').click()
     await flushPromises()
-    expect(writes()[0]).toEqual(['POST', '/v1/manual-prices', { kind: 'fx', symbol: 'USDTWD', date: '2026-11-18', value: '32', note: '銀行牌告' }])
+    expect(writes()[0]).toEqual(['PUT', '/v1/quotes', { kind: 'fx', symbol: 'USDTWD', value: '32' }])
   })
 
-  it('後端回 conflict 時錯誤顯示在表單上，表單保持開啟', async () => {
-    setup([existing], () => {
-      throw new ApiError(409, 'conflict', '同一標的在同一天已有手動價格')
+  it('後端回 invalid/value 時錯誤顯示在價格欄位，Sheet 保持開啟', async () => {
+    setup([tsmc], fx, () => {
+      throw new ApiError(400, 'invalid', '價格格式不正確', 'value')
     })
-    w = mount(PricesSettings, { attachTo: document.body })
+    await mountPage()
+    await w.find('[data-testid="quote-row"]').trigger('click')
+    await setVal(field('價格'), 'abc')
+    btn('儲存').click()
     await flushPromises()
-    await w.find('[data-testid="add-price"]').trigger('click')
-    await setVal(field('標的'), 'i1')
-    await setVal(field('價格'), '951')
-    btn('建立').click()
-    await flushPromises()
-    expect(document.body.querySelector('form [role="alert"]')?.textContent).toContain('同一標的在同一天已有手動價格')
+    expect(fieldError('價格')).toContain('價格格式不正確')
     expect(document.body.querySelector('form')).not.toBeNull()
   })
 
-  it('刪除前要先確認；取消不送請求，確認才送 DELETE', async () => {
-    setup([existing])
-    w = mount(PricesSettings, { attachTo: document.body })
-    await flushPromises()
-    await w.find('[data-testid="delete-price"]').trigger('click')
-    await flushPromises()
-    expect(writes()).toHaveLength(0)
-    btn('取消').click()
-    await flushPromises()
-    expect(writes()).toHaveLength(0)
-    await w.find('[data-testid="delete-price"]').trigger('click')
-    await flushPromises()
-    ;(document.body.querySelector('[data-testid="confirm-delete"]') as HTMLButtonElement).click()
-    await flushPromises()
-    expect(writes()).toEqual([['DELETE', '/v1/manual-prices/p1']])
-    expect(w.findAll('[data-testid="price-row"]')).toHaveLength(0)
+  it('不再出現「新增手動價格」與刪除按鈕', async () => {
+    setup([tsmc])
+    await mountPage()
+    expect(w.text()).not.toContain('新增手動價格')
+    expect(hasBtn('刪除')).toBe(false)
+    expect(w.find('[data-testid="add-price"]').exists()).toBe(false)
   })
 })
