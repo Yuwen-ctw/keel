@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
-import { categoryLabel, useCatalog } from '../lib/catalog'
+import { categoryLabel, reloadCatalog, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
 import { formatMoney, formatPrice } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
+import { describeDefinition, describeOp, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
 import Button from './Button.vue'
 import Card from './Card.vue'
 import Sheet from './Sheet.vue'
@@ -55,7 +56,7 @@ interface EventDoc {
   occurred_on: string
   note: string
   source?: unknown
-  payload?: Record<string, unknown> & { finance?: Finance; analytics?: Revision }
+  payload?: Record<string, unknown> & { finance?: Finance; analytics?: Revision; settings?: SettingsPayload }
 }
 
 const catalog = useCatalog()
@@ -92,9 +93,22 @@ const revision = computed<Revision | null>(() =>
   ev.value?.kind === 'snapshot_revision' ? (ev.value.payload?.analytics ?? null) : null,
 )
 const isRevision = computed(() => ev.value?.kind === 'snapshot_revision')
+const isSettings = computed(() => ev.value?.kind === 'settings_change')
+const settings = computed<SettingsPayload>(() => ev.value?.payload?.settings ?? { ops: [] })
+interface SettingsRow { key: string; text: string; detail: string[] }
+const settingsRows = computed<SettingsRow[]>(() =>
+  settings.value.ops.map((op: SettingsOp, i) => ({
+    key: String(i),
+    text: describeOp(op, settings.value),
+    detail:
+      (op.op === 'metric_create' || op.op === 'metric_update') && op.definition
+        ? describeDefinition(op.definition, settings.value, accountName)
+        : [],
+  })),
+)
 const statusText = computed<Record<string, string>>(() => ({
   draft: '待確認',
-  confirmed: isRevision.value ? '已更新' : '已入帳',
+  confirmed: isRevision.value ? '已更新' : isSettings.value ? '已套用' : '已入帳',
   discarded: '已捨棄',
 }))
 // 標題依明細種類：只有支出為支出草稿、只有收入為收入草稿，其他或混合為草稿
@@ -108,6 +122,7 @@ function lineTitle(f: Finance): string {
 }
 const headTitle = computed(() => {
   const k = ev.value?.kind
+  if (k === 'settings_change') return `設定變更 · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
   if (k === 'snapshot_revision') return `快照修正 · ${revision.value ? formatDate(revision.value.date) : ''}`
   const base = k === 'amendment' ? '修改提案' : k === 'salary' ? '薪資草稿' : lineTitle(finance.value)
   return `${base} · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
@@ -233,6 +248,7 @@ async function act(path: 'confirm' | 'discard'): Promise<void> {
   actionError.value = ''
   try {
     await api('POST', `/v1/events/${props.eventId}/${path}`)
+    if (path === 'confirm' && isSettings.value) reloadCatalog()
     await sync(path === 'confirm' ? 'confirmed' : 'discarded')
   } catch (e) {
     if (e instanceof ApiError && e.code === 'conflict') {
@@ -264,7 +280,7 @@ const editIndex = ref(0)
 const saving = ref(false)
 const fieldErrors = ref<Record<string, string>>({})
 const expenses = computed(() => finance.value.expenses ?? [])
-const canEdit = computed(() => !isAmendment.value && !isRevision.value && expenses.value.length > 0)
+const canEdit = computed(() => !isAmendment.value && !isRevision.value && !isSettings.value && expenses.value.length > 0)
 
 function openEdit() {
   fieldErrors.value = {}
@@ -335,6 +351,19 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
       </template>
 
+      <template v-else-if="isSettings">
+        <ul class="rows">
+          <li v-for="r in settingsRows" :key="r.key" class="row">
+            <span class="change">{{ r.text }}</span>
+            <details v-if="r.detail.length" class="def">
+              <summary>查看定義</summary>
+              <p v-for="(l, j) in r.detail" :key="j" class="line">{{ l }}</p>
+            </details>
+          </li>
+        </ul>
+        <p v-if="ev.note" class="note">{{ ev.note }}</p>
+      </template>
+
       <template v-else-if="isAmendment">
         <ul class="rows">
           <li v-for="r in amendRows" :key="r.key" class="row">
@@ -368,8 +397,8 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
 
       <p v-if="actionError" class="err" role="alert">{{ actionError }}</p>
       <div v-if="ev.status === 'draft'" class="actions">
-        <Button :disabled="busy" @click="act('confirm')">{{ isRevision ? '確認更新' : '確認入帳' }}</Button>
-        <Button v-if="!isRevision" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
+        <Button :disabled="busy" @click="act('confirm')">{{ isRevision ? '確認更新' : isSettings ? '確認套用' : '確認入帳' }}</Button>
+        <Button v-if="!isRevision && !isSettings" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
         <Button variant="danger" :disabled="busy" @click="confirmDiscard = true">捨棄</Button>
       </div>
     </template>
@@ -503,6 +532,11 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
+}
+.def summary {
+  font-size: 13px;
+  color: var(--text-muted);
+  cursor: pointer;
 }
 .strike {
   color: var(--text-muted);

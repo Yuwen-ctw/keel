@@ -432,3 +432,92 @@ describe('DraftCard 快照修正', () => {
     expect(w.find('[role="alert"]').text()).toContain('請重新產生快照修正')
   })
 })
+
+const settingsEvent = (status = 'draft') => ({
+  id: 'e4',
+  kind: 'settings_change',
+  status,
+  occurred_on: '2026-11-27',
+  note: '',
+  source: { type: 'chat', ref: 'c1' },
+  payload: {
+    finance: { expenses: [], incomes: [], budget_entries: [], transfers: [], balances: [], trades: [], amendments: [] },
+    settings: {
+      ops: [
+        { op: 'category_create', ref: 'n1', kind: 'expense', name: '外食', parent_id: 'cat1' },
+        { op: 'budget_rule_create', effective_from: '2026-12-01', expense_category_id: 'ref:n1', budget_id: 'bud1' },
+        {
+          op: 'metric_create',
+          definition: {
+            kind: 'ratio',
+            name: '儲蓄率',
+            numerator: [{ sign: 1, source: 'expense', filter: { category_ids: ['cat1'] } }],
+            denominator: [{ sign: 1, source: 'income', filter: {} }],
+          },
+        },
+      ],
+      names: { cat1: '餐飲', bud1: '生活費' },
+      refs: {},
+      metrics: {},
+      applied: false,
+    },
+  },
+})
+
+describe('DraftCard 設定變更', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+
+  it('顯示標題、白話描述與指標定義，按鈕為確認套用且沒有修改', async () => {
+    route({ '/v1/events/e4': () => settingsEvent() })
+    const w = await mountCard('e4')
+    expect(w.text()).toContain('設定變更')
+    expect(w.text()).toContain('新增支出分類「外食」（上層：餐飲）')
+    expect(w.text()).toContain('自 2026-12-01 起「外食」從「生活費」預算扣款')
+    expect(w.text()).toContain('新增指標「儲蓄率」')
+    expect(w.text()).toContain('分子：＋支出（分類：餐飲）')
+    const labels = w.findAll('button').map((b) => b.text())
+    expect(labels).toContain('確認套用')
+    expect(labels).not.toContain('修改')
+    expect(labels).not.toContain('確認入帳')
+    expect(w.text()).not.toContain('支出草稿')
+  })
+
+  it('確認成功後顯示已套用並重新載入分類清單', async () => {
+    let confirmed = false
+    let catCalls = 0
+    route({
+      '/v1/events/e4/confirm': () => {
+        confirmed = true
+        return settingsEvent('confirmed')
+      },
+      '/v1/events/e4': () => settingsEvent(confirmed ? 'confirmed' : 'draft'),
+      '/v1/categories?kind=expense': () => {
+        catCalls++
+        return { items: [] }
+      },
+    })
+    const w = await mountCard('e4')
+    const before = catCalls
+    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('已套用')
+    expect(catCalls).toBe(before + 1)
+  })
+
+  it('確認失敗顯示後端訊息', async () => {
+    route({
+      '/v1/events/e4/confirm': () => {
+        throw new ApiError(409, 'conflict', '分類「餐飲」已被封存')
+      },
+      '/v1/events/e4': () => settingsEvent(),
+    })
+    const w = await mountCard('e4')
+    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('分類「餐飲」已被封存')
+  })
+})
