@@ -5,60 +5,64 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/market"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
 )
 
-const (
-	fxSymbol = "USDTWD"
-	maxNote  = 100
-)
+const fxSymbol = "USDTWD"
 
 // 與 instruments 及 migration 0013 的規則相同。
 var symbolRe = regexp.MustCompile(`^[A-Z0-9.-]{1,12}$`)
 
-type Item struct {
-	ID        uuid.UUID       `json:"id"`
-	Kind      string          `json:"kind"`
-	Market    *string         `json:"market"`
-	Symbol    string          `json:"symbol"`
-	Date      string          `json:"date"` // 2006-01-02
-	Value     decimal.Decimal `json:"value"`
-	Note      *string         `json:"note"`
-	CreatedAt time.Time       `json:"created_at"`
+type Service struct {
+	Pool *pgxpool.Pool
+	// Now 回傳目前時間，決定「今天」（Asia/Taipei）；nil 時使用 time.Now。
+	Now func() time.Time
 }
 
-type CreateInput struct {
+// Quote 是一個持有標的或匯率在今天的最新值（自動與手動合併後）。
+type Quote struct {
+	Kind   string           `json:"kind"`   // price 或 fx
+	Market *string          `json:"market"` // fx 為 null
+	Symbol string           `json:"symbol"`
+	Name   string           `json:"name"`   // fx 為空字串
+	Value  *decimal.Decimal `json:"value"`  // 無資料時為 null
+	Date   string           `json:"date"`   // 無資料時為空字串
+	Source string           `json:"source"` // 無資料時為空字串
+}
+
+type QuotesResult struct {
+	Prices []Quote `json:"prices"` // 依市場、代號排序
+	Fx     []Quote `json:"fx"`     // 固定一列 USDTWD
+}
+
+// SetInput 是手動修改的輸入；日期一律是今天，不由呼叫端指定。
+type SetInput struct {
 	Kind   string  `json:"kind"`
 	Market *string `json:"market"`
 	Symbol string  `json:"symbol"`
-	Date   string  `json:"date"`
 	Value  string  `json:"value"`
-	Note   *string `json:"note"`
 }
 
-type Service struct{ Pool *pgxpool.Pool }
-
-const cols = `id, kind, market, symbol, to_char(date, 'YYYY-MM-DD'), value, note, created_at`
-
-func scan(row pgx.Row) (Item, error) {
-	var i Item
-	err := row.Scan(&i.ID, &i.Kind, &i.Market, &i.Symbol, &i.Date, &i.Value, &i.Note, &i.CreatedAt)
-	return i, err
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
-func validate(in CreateInput) (decimal.Decimal, error) {
+func validate(in SetInput) (decimal.Decimal, error) {
 	var v decimal.Decimal
 	switch in.Kind {
 	case "price":
@@ -81,12 +85,6 @@ func validate(in CreateInput) (decimal.Decimal, error) {
 	default:
 		return v, apperr.Invalid("kind", "類型必須是 price 或 fx")
 	}
-	if in.Note != nil && utf8.RuneCountInString(*in.Note) > maxNote {
-		return v, apperr.Invalid("note", "備註最多 100 字")
-	}
-	if _, err := time.Parse(time.DateOnly, in.Date); err != nil {
-		return v, apperr.Invalid("date", "日期格式須為 YYYY-MM-DD")
-	}
 	v, err := decimal.NewFromString(in.Value)
 	if err != nil || !v.IsPositive() {
 		return v, apperr.Invalid("value", "價格必須是大於 0 的數字")
@@ -98,73 +96,118 @@ func validate(in CreateInput) (decimal.Decimal, error) {
 	return v, nil
 }
 
-// Create 新增手動價格；同一鍵（類型、市場、標的、日期）已有一筆時回 conflict。
-func (s *Service) Create(ctx context.Context, uid uuid.UUID, in CreateInput) (Item, error) {
-	var out Item
+// heldSQL 列出使用者目前持有（已入帳交易數量合計不為 0）的標的，同一標的跨帳戶只列一次。
+const heldSQL = `SELECT i.market, i.symbol, min(i.name)
+FROM finance.posted_investment_trades t
+JOIN finance.instruments i ON i.id = t.instrument_id
+GROUP BY i.market, i.symbol
+HAVING sum(t.quantity) <> 0
+ORDER BY i.market, i.symbol`
+
+type held struct{ market, symbol, name string }
+
+func heldInstruments(ctx context.Context, tx pgx.Tx) ([]held, error) {
+	rows, err := tx.Query(ctx, heldSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []held
+	for rows.Next() {
+		var h held
+		if err := rows.Scan(&h.market, &h.symbol, &h.name); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// toQuote 把合併結果轉成回應；無資料時值為 null、日期與來源為空字串。
+func toQuote(kind string, mkt *string, symbol, name string, q market.Quote, ok bool) Quote {
+	out := Quote{Kind: kind, Market: mkt, Symbol: symbol, Name: name}
+	if ok {
+		v := q.Value
+		out.Value, out.Date, out.Source = &v, q.Date, q.Source
+	}
+	return out
+}
+
+func fxQuote(ctx context.Context, tx pgx.Tx, today string) (Quote, error) {
+	q, ok, err := RateAsOf(ctx, tx, fxSymbol, today)
+	return toQuote("fx", nil, fxSymbol, "", q, ok), err
+}
+
+// List 列出持有標的與 USDTWD 匯率在今天的最新值（自動與手動合併）。
+func (s *Service) List(ctx context.Context, uid uuid.UUID) (QuotesResult, error) {
+	out := QuotesResult{Prices: []Quote{}, Fx: []Quote{}}
+	today := clock.TodayTaipei(s.now())
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		hs, err := heldInstruments(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, h := range hs {
+			q, ok, err := PriceAsOf(ctx, tx, h.market, h.symbol, today)
+			if err != nil {
+				return err
+			}
+			mkt := h.market
+			out.Prices = append(out.Prices, toQuote("price", &mkt, h.symbol, h.name, q, ok))
+		}
+		x, err := fxQuote(ctx, tx, today)
+		if err != nil {
+			return err
+		}
+		out.Fx = append(out.Fx, x)
+		return nil
+	})
+	return out, err
+}
+
+// Set 把手動值寫在今天；同一天已有一筆時覆寫，並更新寫入時間。價格只接受目前持有的標的。
+// 回傳寫入後合併的最新值（同日若自動資料寫入時間較晚，仍以自動資料為準）。
+func (s *Service) Set(ctx context.Context, uid uuid.UUID, in SetInput) (Quote, error) {
+	var out Quote
 	in.Symbol = strings.TrimSpace(in.Symbol)
 	if in.Kind == "price" {
 		in.Symbol = strings.ToUpper(in.Symbol)
-	}
-	if in.Note != nil {
-		n := strings.TrimSpace(*in.Note)
-		if n == "" {
-			in.Note = nil
-		} else {
-			in.Note = &n
-		}
 	}
 	v, err := validate(in)
 	if err != nil {
 		return out, err
 	}
+	today := clock.TodayTaipei(s.now())
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		i, err := scan(tx.QueryRow(ctx,
-			`INSERT INTO finance.manual_prices (user_id, kind, market, symbol, date, value, note)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING `+cols,
-			uid, in.Kind, in.Market, in.Symbol, in.Date, v, in.Note))
-		var pe *pgconn.PgError
-		if errors.As(err, &pe) && pe.Code == "23505" {
-			return apperr.Conflict("同一標的在同一天已有手動價格")
-		}
-		out = i
-		return err
-	})
-	return out, err
-}
-
-// List 依日期由新到舊列出使用者的手動價格。
-func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Item, error) {
-	out := []Item{}
-	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM finance.manual_prices ORDER BY date DESC, kind, symbol, id`)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			i, err := scan(rows)
+		name := ""
+		if in.Kind == "price" {
+			hs, err := heldInstruments(ctx, tx)
 			if err != nil {
 				return err
 			}
-			out = append(out, i)
+			i := slices.IndexFunc(hs, func(h held) bool { return h.market == *in.Market && h.symbol == in.Symbol })
+			if i < 0 {
+				return apperr.Invalid("symbol", "只能修改目前持有標的的價格")
+			}
+			name = hs[i].name
 		}
-		return rows.Err()
-	})
-	return out, err
-}
-
-// Delete 直接刪除手動價格（參考值，不是帳務紀錄）；不存在或屬於其他使用者回 not_found。
-func (s *Service) Delete(ctx context.Context, uid, id uuid.UUID) error {
-	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM finance.manual_prices WHERE id = $1`, id)
-		if err != nil {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO finance.manual_prices (user_id, kind, market, symbol, date, value)
+			 VALUES ($1,$2,$3,$4,$5,$6)
+			 ON CONFLICT ON CONSTRAINT manual_prices_unique
+			 DO UPDATE SET value = EXCLUDED.value, created_at = now()`,
+			uid, in.Kind, in.Market, in.Symbol, today, v); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return apperr.NotFound("找不到此手動價格")
+		if in.Kind == "fx" {
+			out, err = fxQuote(ctx, tx, today)
+			return err
 		}
-		return nil
+		q, ok, err := PriceAsOf(ctx, tx, *in.Market, in.Symbol, today)
+		out = toQuote("price", in.Market, in.Symbol, name, q, ok)
+		return err
 	})
+	return out, err
 }
 
 // merge 取資料日期較晚者；日期相同時取寫入時間較晚者，完全相同時取手動。

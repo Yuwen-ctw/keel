@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -343,9 +344,11 @@ func TestSummary_HoldingsSellIsOutflow(t *testing.T) {
 	eqp(t, "ReturnRate", b.ReturnRate, "0.1674")
 }
 
-func (f *sfx) manual(in prices.CreateInput) {
+// manual 以 2026-11-18 為「今天」寫入手動價格。
+func (f *sfx) manual(in prices.SetInput) {
 	f.t.Helper()
-	_, err := (&prices.Service{Pool: f.inv.Pool}).Create(context.Background(), f.uid, in)
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.FixedZone("Asia/Taipei", 8*3600))
+	_, err := (&prices.Service{Pool: f.inv.Pool, Now: func() time.Time { return now }}).Set(context.Background(), f.uid, in)
 	testdb.Require(f.t, err == nil, "manual price: %v", err)
 }
 
@@ -353,7 +356,7 @@ func TestSummary_UsesManualPrice(t *testing.T) {
 	f := newSfx(t)
 	broker := f.scenarioA()
 	tw := "TW"
-	f.manual(prices.CreateInput{Kind: "price", Market: &tw, Symbol: "006208", Date: "2026-11-18", Value: "130"})
+	f.manual(prices.SetInput{Kind: "price", Market: &tw, Symbol: "006208", Value: "130"})
 	b := findBasket(t, f.summary("2026-11-18"), broker)
 	eqp(t, "TotalValue", b.TotalValue, "26000")
 	testdb.Require(t, b.Holdings[0].PriceSource == "manual", "source %q", b.Holdings[0].PriceSource)
@@ -374,7 +377,7 @@ func TestSummary_UsesManualPrice(t *testing.T) {
 func TestSummary_UsesManualFx(t *testing.T) {
 	f := newSfx(t)
 	f.scenarioB()
-	f.manual(prices.CreateInput{Kind: "fx", Symbol: "USDTWD", Date: "2026-11-18", Value: "32"})
+	f.manual(prices.SetInput{Kind: "fx", Symbol: "USDTWD", Value: "32"})
 	s := f.summary("2026-11-18")
 	testdb.Require(t, s.Fx != nil && s.Fx.Source == "manual" && s.Fx.Value.Equal(decimal.NewFromInt(32)), "fx %+v", s.Fx)
 	eqp(t, "TotalValueTWD", s.TotalValueTWD, "166400")

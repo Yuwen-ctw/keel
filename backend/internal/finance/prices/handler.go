@@ -10,7 +10,7 @@ import (
 	"keel/internal/platform/httpx"
 )
 
-// Handler 提供手動價格的 HTTP 端點。
+// Handler 提供持有標的價格與匯率的 HTTP 端點。
 type Handler struct{ Svc *Service }
 
 func uid(r *http.Request) (uuid.UUID, error) {
@@ -27,54 +27,36 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	list, err := h.Svc.List(r.Context(), u)
+	res, err := h.Svc.List(r.Context(), u)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteList(w, list, "")
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
-func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+// Set 以今天的日期寫入手動值；本文不接受 date 等未知欄位。
+func (h *Handler) Set(w http.ResponseWriter, r *http.Request) {
 	u, err := uid(r)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	var in CreateInput
+	var in SetInput
 	if err := httpx.DecodeJSON(r, &in); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	it, err := h.Svc.Create(r.Context(), u, in)
+	q, err := h.Svc.Set(r.Context(), u, in)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusCreated, it)
+	httpx.WriteJSON(w, http.StatusOK, q)
 }
 
-func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
-	u, err := uid(r)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		httpx.WriteError(w, apperr.Invalid("id", "ID 格式不正確"))
-		return
-	}
-	if err := h.Svc.Delete(r.Context(), u, id); err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// Register 掛上手動價格路由。
+// Register 掛上報價路由。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
-	authed("GET /v1/manual-prices", http.HandlerFunc(h.List))
-	authed("POST /v1/manual-prices", http.HandlerFunc(h.Create))
-	authed("DELETE /v1/manual-prices/{id}", http.HandlerFunc(h.Delete))
+	authed("GET /v1/quotes", http.HandlerFunc(h.List))
+	authed("PUT /v1/quotes", http.HandlerFunc(h.Set))
 }
