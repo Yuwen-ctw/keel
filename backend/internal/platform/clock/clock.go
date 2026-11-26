@@ -20,3 +20,6 @@ func mustLoad(name string) *time.Location {
 func TodayTaipei(now time.Time) string {
 	return now.In(taipei).Format("2006-01-02")
 }
+
+// Taipei 回傳 Asia/Taipei 時區。
+func Taipei() *time.Location { return taipei }

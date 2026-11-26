@@ -1,0 +1,250 @@
+package diet_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/core/events"
+	"keel/internal/diet"
+	"keel/internal/finance"
+	"keel/internal/finance/categories"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+)
+
+type mealEnv struct {
+	t    *testing.T
+	ctx  context.Context
+	pool *pgxpool.Pool
+	uid  uuid.UUID
+	ev   *events.Service
+	fs   *diet.FoodService
+}
+
+func newMealEnv(t *testing.T) *mealEnv {
+	t.Helper()
+	fs, uid, ctx, pool := newFoodEnv(t)
+	return &mealEnv{t: t, ctx: ctx, pool: pool, uid: uid, fs: fs,
+		ev: &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}, diet.Module{}}}}
+}
+
+func (e *mealEnv) input(kind, dietPayload string) events.CreateInput {
+	in := events.CreateInput{Kind: kind, OccurredOn: "2026-11-26", Payload: map[string]json.RawMessage{}}
+	if dietPayload != "" {
+		in.Payload["diet"] = json.RawMessage(dietPayload)
+	}
+	return in
+}
+
+func (e *mealEnv) draft(kind, dietPayload string) events.Event {
+	e.t.Helper()
+	ev, err := e.ev.CreateDraft(e.ctx, e.uid, e.input(kind, dietPayload))
+	testdb.Require(e.t, err == nil, "create draft: %v", err)
+	return ev
+}
+
+func (e *mealEnv) foodCount() int {
+	e.t.Helper()
+	var n int
+	err := db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT count(*) FROM diet.foods`).Scan(&n)
+	})
+	testdb.Require(e.t, err == nil, "count foods: %v", err)
+	return n
+}
+
+type entryOut struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	FoodID    *string           `json:"food_id"`
+	FoodRef   *string           `json:"food_ref"`
+	Quantity  *string           `json:"quantity"`
+	Unit      *string           `json:"unit"`
+	Nutrients map[string]string `json:"nutrients"`
+	Source    string            `json:"source"`
+}
+
+type mealOut struct {
+	Entries  []entryOut `json:"entries"`
+	NewFoods []struct {
+		Ref  string         `json:"ref"`
+		Save bool           `json:"save"`
+		Food map[string]any `json:"food"`
+	} `json:"new_foods"`
+}
+
+func readMeal(t *testing.T, ev events.Event) mealOut {
+	t.Helper()
+	var out mealOut
+	raw, ok := ev.Payload["diet"]
+	testdb.Require(t, ok, "no diet payload in %+v", ev.Payload)
+	testdb.Require(t, json.Unmarshal(raw, &out) == nil, "decode %s", raw)
+	return out
+}
+
+func entry(extra string) string {
+	return `{"eaten_at":"2026-11-26T12:30:00+08:00","meal_tag":"lunch","source":"estimate",` + extra + `}`
+}
+
+func TestWriteDraft_FoodNutrientsComputed(t *testing.T) {
+	e := newMealEnv(t)
+	_, _, r := mustSpaghetti(t, e.fs, e.ctx, e.uid, "1")
+	ev := e.draft("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"肉醬麵","food_id":%q,"quantity":"1.5","unit":"碗","nutrients":{"energy":"999"}`, r.ID))))
+	m := readMeal(t, ev)
+	testdb.Require(t, len(m.Entries) == 1, "entries %+v", m.Entries)
+	if got := m.Entries[0].Nutrients["energy"]; !dec(got).Equal(dec("740.25")) {
+		t.Fatalf("energy %s", got)
+	}
+	got, err := e.ev.Get(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	if g := readMeal(t, got).Entries[0]; !dec(g.Nutrients["energy"]).Equal(dec("740.25")) || *g.FoodID != r.ID.String() {
+		t.Fatalf("got %+v", g)
+	}
+}
+
+func TestWriteDraft_FreeEntryKeepsNutrients(t *testing.T) {
+	e := newMealEnv(t)
+	ev := e.draft("meal", `{"entries":[`+entry(`"name":"便當（照片估算）","nutrients":{"energy":"820","protein":"32.5","sodium":"1500"}`)+`]}`)
+	got, err := e.ev.Get(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	g := readMeal(t, got).Entries[0]
+	if !dec(g.Nutrients["energy"]).Equal(dec("820")) || !dec(g.Nutrients["protein"]).Equal(dec("32.5")) ||
+		!dec(g.Nutrients["sodium"]).Equal(dec("1500")) || !dec(g.Nutrients["fat"]).IsZero() {
+		t.Fatalf("nutrients %+v", g.Nutrients)
+	}
+	if g.FoodID != nil || g.FoodRef != nil || g.Quantity != nil || g.Unit != nil || g.Source != "estimate" {
+		t.Fatalf("got %+v", g)
+	}
+}
+
+func TestWriteDraft_UnknownUnit(t *testing.T) {
+	e := newMealEnv(t)
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"肉醬","food_id":%q,"quantity":"1","unit":"盒"`, can.ID)))))
+	invalidField(t, err, "entries[0].unit")
+}
+
+func TestWriteDraft_BadFoodRef(t *testing.T) {
+	e := newMealEnv(t)
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", `{"entries":[`+
+		entry(`"name":"不明","food_ref":"ref:nope","quantity":"1","unit":"碗"`)+`]}`))
+	invalidField(t, err, "entries[0].food_ref")
+}
+
+func TestWriteDraft_OtherUsersFoodRejected(t *testing.T) {
+	e := newMealEnv(t)
+	other := testdb.NewUser(t, e.pool)
+	can := mustCreate(t, e.fs, e.ctx, other, canned())
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"肉醬","food_id":%q,"quantity":"1","unit":"罐"`, can.ID)))))
+	invalidField(t, err, "entries[0].food_id")
+}
+
+func TestWriteDraft_ArchivedFoodRejected(t *testing.T) {
+	e := newMealEnv(t)
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	testdb.Require(t, e.fs.Archive(e.ctx, e.uid, can.ID) == nil, "archive")
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"肉醬","food_id":%q,"quantity":"1","unit":"罐"`, can.ID)))))
+	invalidField(t, err, "entries[0].food_id")
+}
+
+func TestWriteDraft_NewFoodKindAndValidation(t *testing.T) {
+	e := newMealEnv(t)
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", `{"entries":[`+entry(`"name":"湯","food_ref":"ref:x","quantity":"1","unit":"碗"`)+`],
+		"new_foods":[{"ref":"x","save":true,"food":{"kind":"recipe","name":"湯","base_amount":"1","base_unit":"碗","source":"user"}}]}`))
+	invalidField(t, err, "new_foods[0].food.kind")
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", `{"entries":[`+entry(`"name":"湯","food_ref":"ref:x","quantity":"1","unit":"碗"`)+`],
+		"new_foods":[{"ref":"x","save":true,"food":{"kind":"dish","name":"湯","base_amount":"0","base_unit":"碗","source":"estimate"}}]}`))
+	invalidField(t, err, "new_foods[0].food.base_amount")
+}
+
+func TestWriteDraft_DietPayloadInOtherKind(t *testing.T) {
+	e := newMealEnv(t)
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("general", `{"entries":[`+entry(`"name":"便當","nutrients":{"energy":"800"}`)+`]}`))
+	invalidField(t, err, "entries")
+}
+
+func TestWriteDraft_AmendmentsRejectedInMeal(t *testing.T) {
+	e := newMealEnv(t)
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", `{"entries":[`+entry(`"name":"便當"`)+`],"amendments":[{}]}`))
+	invalidField(t, err, "amendments")
+}
+
+func TestConfirm_RequiresEntry(t *testing.T) {
+	e := newMealEnv(t)
+	ev := e.draft("meal", `{"entries":[]}`)
+	_, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	invalidField(t, err, "entries")
+}
+
+const twoNewFoods = `{"entries":[
+	{"eaten_at":"2026-11-26T15:00:00+08:00","meal_tag":"snack","name":"能量棒","food_ref":"ref:bar","quantity":"2","unit":"條","nutrients":{"energy":"1"}},
+	{"eaten_at":"2026-11-26T19:00:00+08:00","meal_tag":"dinner","name":"滷肉飯","food_ref":"ref:rice","quantity":"1","unit":"碗"}],
+	"new_foods":[
+	{"ref":"bar","save":true,"food":{"kind":"packaged","name":"能量棒","brand":"好食","base_amount":"1","base_unit":"條","nutrients":{"energy":"200","protein":"10"},"source":"label","units":[{"name":"盒","amount":"6"}]}},
+	{"ref":"rice","save":false,"food":{"kind":"dish","name":"滷肉飯","base_amount":"1","base_unit":"碗","nutrients":{"energy":"600"},"source":"estimate"}}]}`
+
+func TestConfirm_SavesCheckedFoodsOnly(t *testing.T) {
+	e := newMealEnv(t)
+	before := e.foodCount()
+	ev := e.draft("meal", twoNewFoods)
+	m := readMeal(t, ev)
+	testdb.Require(t, len(m.NewFoods) == 2 && m.NewFoods[0].Ref == "bar" && m.NewFoods[0].Save, "new_foods %+v", m.NewFoods)
+	testdb.Require(t, *m.Entries[0].FoodRef == "ref:bar" && dec(m.Entries[0].Nutrients["energy"]).Equal(dec("400")),
+		"entry0 %+v", m.Entries[0])
+	testdb.Require(t, e.foodCount() == before, "draft must not create foods")
+
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	testdb.Require(t, e.foodCount() == before+1, "want one new food, got %d", e.foodCount()-before)
+	m = readMeal(t, got)
+	first, second := m.Entries[0], m.Entries[1]
+	testdb.Require(t, first.FoodID != nil, "first entry food_id nil")
+	f, err := e.fs.Get(e.ctx, e.uid, uuid.MustParse(*first.FoodID))
+	testdb.Require(t, err == nil && f.Name == "能量棒" && f.Brand == "好食" && len(f.Units) == 1 && f.Status == "active",
+		"food %+v %v", f, err)
+	testdb.Require(t, dec(first.Nutrients["energy"]).Equal(dec("400")), "first %+v", first)
+	testdb.Require(t, second.FoodID == nil && second.Quantity != nil && dec(*second.Quantity).Equal(dec("1")) &&
+		*second.Unit == "碗" && dec(second.Nutrients["energy"]).Equal(dec("600")), "second %+v", second)
+}
+
+func TestDiscard_AddsNoFoods(t *testing.T) {
+	e := newMealEnv(t)
+	before := e.foodCount()
+	ev := e.draft("meal", twoNewFoods)
+	testdb.Require(t, e.ev.Discard(e.ctx, e.uid, ev.ID) == nil, "discard")
+	testdb.Require(t, e.foodCount() == before, "foods changed")
+}
+
+func TestFinanceRejectsLinesInMeal(t *testing.T) {
+	e := newMealEnv(t)
+	cat, err := (&categories.Service{Pool: e.pool}).Create(e.ctx, e.uid, categories.CreateInput{Kind: categories.KindExpense, Name: "餐飲"})
+	testdb.Require(t, err == nil, "category: %v", err)
+	in := e.input("meal", `{"entries":[`+entry(`"name":"便當"`)+`]}`)
+	in.Payload["finance"] = json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":%q}]}`, cat.ID))
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, in)
+	invalidField(t, err, "expenses")
+}
+
+func TestDraftSummary_ExcludesMeal(t *testing.T) {
+	e := newMealEnv(t)
+	cat, err := (&categories.Service{Pool: e.pool}).Create(e.ctx, e.uid, categories.CreateInput{Kind: categories.KindExpense, Name: "餐飲"})
+	testdb.Require(t, err == nil, "category: %v", err)
+	in := e.input("general", "")
+	in.Payload["finance"] = json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":%q}]}`, cat.ID))
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, in)
+	testdb.Require(t, err == nil, "expense draft: %v", err)
+	e.draft("meal", `{"entries":[`+entry(`"name":"便當","nutrients":{"energy":"800"}`)+`]}`)
+	s, err := e.ev.DraftSummary(e.ctx, e.uid)
+	testdb.Require(t, err == nil, "summary: %v", err)
+	testdb.Require(t, s.Count == 1, "count %d", s.Count)
+}

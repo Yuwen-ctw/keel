@@ -18,6 +18,7 @@ import (
 	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
+	"keel/internal/diet"
 	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
@@ -259,11 +260,12 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 // Flush 讓 SSE 串流經過本包裝層後仍能送出（內層的日誌包裝以 http.Flusher 斷言找 Flush）。
 func (g *authFailGuard) Flush() { _ = http.NewResponseController(g.ResponseWriter).Flush() }
 
-// EventModules 是掛進事件生命週期的業務模組：財務明細、分析層的快照修正與設定變更。
+// EventModules 是掛進事件生命週期的業務模組：財務明細、分析層的快照修正、設定變更與飲食紀錄。
 func EventModules(pool *pgxpool.Pool) []events.Module {
 	return []events.Module{
 		finance.Module{},
 		networth.RevisionModule{Valuer: &reports.Service{Pool: pool}},
 		settingsdraft.Module{Categories: &categories.Service{Pool: pool}, BudgetRules: &budgetrules.Service{Pool: pool}},
+		diet.Module{},
 	}
 }
