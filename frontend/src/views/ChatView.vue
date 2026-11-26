@@ -35,12 +35,16 @@ const messages = ref<Message[]>([]) // 由舊到新
 const next = ref('')
 const loadingOlder = ref(false)
 const input = ref('')
-// 有未送出的文字時，新版不在回到分頁時接管（見 lib/appUpdate）。
-watch(input, (v) => setComposerDirty(v.trim() !== ''))
-onBeforeUnmount(() => setComposerDirty(false))
 const sending = ref(false)
 const uploading = ref(false)
 const streamingText = ref('')
+// 有未送出的文字、正在送出或等待回覆、正在上傳時，新版不在回到分頁時接管（重載會中斷回覆與上傳，見 lib/appUpdate）。
+watch(
+  [input, sending, uploading],
+  ([v, s, u]) => setComposerDirty(v.trim() !== '' || s || u),
+  { immediate: true },
+)
+onBeforeUnmount(() => setComposerDirty(false))
 const errorText = ref('')
 const errorEventIds = ref<string[]>([])
 const attachments = ref<{ id: string }[]>([])

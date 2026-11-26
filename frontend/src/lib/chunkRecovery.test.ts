@@ -116,6 +116,24 @@ describe('chunkRecovery', () => {
   })
 })
 
+describe('sessionStorage 無法使用', () => {
+  it('無 sessionStorage 時不自動重載，直接顯示修復畫面', () => {
+    const f = fakeWin()
+    Object.defineProperty(f.win, 'sessionStorage', { get: () => { throw new DOMException('blocked', 'SecurityError') } })
+    m.handleChunkError(JS_ERR, 'https://app.test/settings', { win: f.win })
+    expect(f.assign).not.toHaveBeenCalled()
+    expect(m.recoveryState.value?.stage).toBe('repair')
+  })
+
+  it('寫入 sessionStorage 失敗時不自動重載', () => {
+    const f = fakeWin()
+    ;(f.win.sessionStorage as unknown as { setItem: () => void }).setItem = () => { throw new DOMException('full', 'QuotaExceededError') }
+    m.handleChunkError(JS_ERR, 'https://app.test/settings', { win: f.win })
+    expect(f.assign).not.toHaveBeenCalled()
+    expect(m.recoveryState.value?.stage).toBe('repair')
+  })
+})
+
 describe('installChunkRecovery', () => {
   async function makeRouter(f: ReturnType<typeof fakeWin>) {
     const { createMemoryHistory, createRouter } = await import('vue-router')

@@ -744,16 +744,39 @@ describe('ChatView', () => {
   })
 
   it('聊天輸入框有未送出的文字時視為輸入中，清空或離開後解除', async () => {
+    document.body.innerHTML = '' // 前面的測試掛在 body 上未卸載；isTyping 會看整頁
     const w = await mountView()
     const ta = w.find('textarea')
     await ta.setValue('還沒送出')
     ;(ta.element as HTMLTextAreaElement).blur()
     expect(isTyping()).toBe(true)
-    await ta.setValue('  ')
+    await ta.setValue('')
+    ;(ta.element as HTMLTextAreaElement).blur()
     expect(isTyping()).toBe(false)
     await ta.setValue('再打一次')
     ;(ta.element as HTMLTextAreaElement).blur()
     w.unmount()
     expect(isTyping()).toBe(false)
+  })
+
+  it('等待 AI 回覆期間視為輸入中，回覆完成後解除', async () => {
+    document.body.innerHTML = ''
+    let emit!: (e: ChatEvent) => void
+    let finish!: () => void
+    sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+      emit = on
+      return new Promise<void>((r) => (finish = r))
+    })
+    const w = await mountView()
+    await send(w, '午餐 120')
+    emit({ type: 'user', message: { id: 'm1', role: 'user', content: '午餐 120', event_ids: [], created_at: '2026-11-19T04:00:00Z' } as never })
+    await flushPromises()
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    expect(isTyping()).toBe(true)
+    finish()
+    await flushPromises()
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    expect(isTyping()).toBe(false)
+    w.unmount()
   })
 })

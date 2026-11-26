@@ -42,17 +42,26 @@ function storage(win: Window): Storage | null {
   }
 }
 
+function trySet(s: Storage, key: string, value: string): boolean {
+  try {
+    s.setItem(key, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function handleChunkError(err: unknown, targetUrl: string, deps: Deps = {}): void {
   if (!isChunkLoadError(err)) return
   const win = deps.win ?? window
   const s = storage(win)
-  if (!s?.getItem(KEY_RELOADED)) {
-    s?.setItem(KEY_RELOADED, targetUrl)
+  // 記號寫不進去時（封鎖網站資料、空間不足）不自動重載，否則每次失敗都會再重載而停不下來。
+  if (s && !s.getItem(KEY_RELOADED) && trySet(s, KEY_RELOADED, targetUrl)) {
     win.location.assign(targetUrl)
     return
   }
   recoveryState.value = {
-    stage: s.getItem(KEY_REPAIRED) ? 'error' : 'repair',
+    stage: s?.getItem(KEY_REPAIRED) ? 'error' : 'repair',
     url: targetUrl,
     file: failedFile(err),
     at: new Date().toISOString(),
@@ -76,8 +85,8 @@ export async function repairAndReload(deps: Deps = {}): Promise<void> {
     // 無法刪除快取時照樣重新載入
   }
   const s = storage(win)
-  s?.setItem(KEY_REPAIRED, '1')
-  s?.setItem(KEY_RELOADED, url)
+  if (s) trySet(s, KEY_REPAIRED, '1')
+  if (s) trySet(s, KEY_RELOADED, url)
   win.location.assign(url)
 }
 
