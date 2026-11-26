@@ -10,12 +10,20 @@ vi.mock('./lib/auth', async () => {
   }
 })
 
+const u = vi.hoisted(() => ({ pending: false, apply: vi.fn(async (_url: string) => {}) }))
+vi.mock('./lib/appUpdate', () => ({
+  hasPendingUpdate: () => u.pending,
+  applyUpdate: (url: string) => u.apply(url),
+}))
+
 import router from './router'
 
 describe('router 守衛', () => {
   beforeEach(async () => {
     h.user.value = null
     h.ready = () => Promise.resolve()
+    u.pending = false
+    u.apply.mockClear()
     await router.replace('/login').catch(() => {})
   })
 
@@ -79,5 +87,31 @@ describe('router 守衛', () => {
     h.ready = () => Promise.reject(new Error('x'))
     await router.push('/chat')
     expect(router.currentRoute.value.path).toBe('/login')
+  })
+
+  it('有新版待套用時換頁以整頁載入前往目標', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    await router.push('/overview')
+    u.pending = true
+    await router.push('/settings/accounts')
+    expect(router.currentRoute.value.path).toBe('/overview')
+    expect(u.apply).toHaveBeenCalledWith(new URL('/settings/accounts', location.origin).href)
+  })
+
+  it('沒有新版時換頁照常', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    await router.push('/overview')
+    await router.push('/records')
+    expect(router.currentRoute.value.path).toBe('/records')
+    expect(u.apply).not.toHaveBeenCalled()
+  })
+
+  it('套用新版時以最終解析的網址載入', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    await router.push('/overview')
+    h.user.value = null
+    u.pending = true
+    await router.push('/settings')
+    expect(u.apply).toHaveBeenCalledWith(new URL('/login', location.origin).href)
   })
 })

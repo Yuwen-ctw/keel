@@ -6,7 +6,9 @@ export default defineConfig({
   plugins: [
     vue(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // 新版先等待，由 lib/appUpdate 在換頁或回到分頁時接管；註冊也由 main.ts 自行處理。
+      registerType: 'prompt',
+      injectRegister: false,
       includeAssets: ['favicon.svg', 'icons/*.png'],
       manifest: {
         name: 'Keel',

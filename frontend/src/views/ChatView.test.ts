@@ -27,6 +27,7 @@ import ChatView from './ChatView.vue'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { ApiError, upload } from '../lib/api'
 import { notice } from '../lib/notice'
+import { isTyping } from '../lib/appUpdate'
 
 let testRouter: ReturnType<typeof createRouter>
 
@@ -740,5 +741,19 @@ describe('ChatView', () => {
         expect(del('第二個').disabled).toBe(false)
       })
     })
+  })
+
+  it('聊天輸入框有未送出的文字時視為輸入中，清空或離開後解除', async () => {
+    const w = await mountView()
+    const ta = w.find('textarea')
+    await ta.setValue('還沒送出')
+    ;(ta.element as HTMLTextAreaElement).blur()
+    expect(isTyping()).toBe(true)
+    await ta.setValue('  ')
+    expect(isTyping()).toBe(false)
+    await ta.setValue('再打一次')
+    ;(ta.element as HTMLTextAreaElement).blur()
+    w.unmount()
+    expect(isTyping()).toBe(false)
   })
 })

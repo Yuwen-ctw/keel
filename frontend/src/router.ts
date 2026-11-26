@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { applyUpdate, hasPendingUpdate } from './lib/appUpdate'
 import { authReady, currentUser } from './lib/auth'
 
 const router = createRouter({
@@ -44,6 +45,13 @@ router.beforeEach(async (to) => {
   }
   if (!to.meta.public && !currentUser.value) return '/login'
   if (to.path === '/login' && currentUser.value) return '/overview'
+})
+
+// 有新版待套用時，換頁改為整頁載入最終目標（此時授權守衛已處理過導向），載入的就是新版。
+router.beforeResolve((to) => {
+  if (!hasPendingUpdate()) return
+  void applyUpdate(new URL(router.resolve(to).href, window.location.origin).href)
+  return false
 })
 
 export default router

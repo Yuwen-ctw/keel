@@ -1,0 +1,116 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RegisterSWOptions } from 'vite-plugin-pwa/types'
+
+type Mod = typeof import('./appUpdate')
+
+function fakeWin() {
+  const assign = vi.fn()
+  return {
+    assign,
+    win: {
+      location: { href: 'https://app.test/overview', origin: 'https://app.test', assign },
+      setInterval: globalThis.setInterval.bind(globalThis),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+    } as unknown as Window,
+  }
+}
+
+async function setup() {
+  vi.resetModules()
+  const m: Mod = await import('./appUpdate')
+  let opts!: RegisterSWOptions
+  const updateSW = vi.fn(async () => {
+    opts.onNeedReload?.()
+  })
+  const register = vi.fn((o: RegisterSWOptions) => {
+    opts = o
+    return updateSW
+  })
+  const { win, assign } = fakeWin()
+  const registration = { update: vi.fn(async () => {}) } as unknown as ServiceWorkerRegistration
+  m.initAppUpdate({ register, win, intervalMs: 1000 })
+  opts.onRegisteredSW?.('/sw.js', registration)
+  return { m, opts, updateSW, assign, registration }
+}
+
+function setVisible() {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+describe('appUpdate', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    document.body.innerHTML = ''
+  })
+
+  it('沒有新版時不待套用', async () => {
+    const { m } = await setup()
+    expect(m.hasPendingUpdate()).toBe(false)
+  })
+
+  it('有新版時套用後整頁載入目標網址', async () => {
+    const { m, opts, updateSW, assign } = await setup()
+    opts.onNeedRefresh?.()
+    expect(m.hasPendingUpdate()).toBe(true)
+    await m.applyUpdate('https://app.test/settings')
+    expect(updateSW).toHaveBeenCalled()
+    expect(assign).toHaveBeenCalledWith('https://app.test/settings')
+  })
+
+  it('新 SW 遲遲未接管時仍在逾時後載入目標', async () => {
+    const { m, opts, updateSW, assign } = await setup()
+    updateSW.mockImplementation(async () => {})
+    opts.onNeedRefresh?.()
+    void m.applyUpdate('https://app.test/records')
+    expect(assign).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(assign).toHaveBeenCalledWith('https://app.test/records')
+    expect(assign).toHaveBeenCalledTimes(1)
+  })
+
+  it('回到可見且未輸入中套用新版', async () => {
+    const { opts, assign } = await setup()
+    opts.onNeedRefresh?.()
+    setVisible()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(assign).toHaveBeenCalledWith('https://app.test/overview')
+  })
+
+  it('輸入中回到可見不套用：焦點在輸入框', async () => {
+    const { opts, assign } = await setup()
+    opts.onNeedRefresh?.()
+    const ta = document.createElement('textarea')
+    document.body.appendChild(ta)
+    ta.focus()
+    setVisible()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('輸入中回到可見不套用：聊天有未送出的文字', async () => {
+    const { m, opts, assign } = await setup()
+    opts.onNeedRefresh?.()
+    m.setComposerDirty(true)
+    expect(m.isTyping()).toBe(true)
+    setVisible()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('回到可見時檢查新版', async () => {
+    const { registration } = await setup()
+    setVisible()
+    expect(registration.update).toHaveBeenCalled()
+  })
+
+  it('定期檢查新版', async () => {
+    const { registration } = await setup()
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(registration.update).toHaveBeenCalledTimes(2)
+  })
+})

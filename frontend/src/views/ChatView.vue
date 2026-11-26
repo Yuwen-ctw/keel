@@ -10,6 +10,7 @@ import ComposerMenu from '../components/ComposerMenu.vue'
 import ModelPicker from '../components/ModelPicker.vue'
 import UsagePopover from '../components/UsagePopover.vue'
 import { ApiError, api, upload } from '../lib/api'
+import { setComposerDirty } from '../lib/appUpdate'
 import { discardAttachment } from '../lib/attachments'
 import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
 import { compressImage } from '../lib/compressImage'
@@ -34,6 +35,9 @@ const messages = ref<Message[]>([]) // 由舊到新
 const next = ref('')
 const loadingOlder = ref(false)
 const input = ref('')
+// 有未送出的文字時，新版不在回到分頁時接管（見 lib/appUpdate）。
+watch(input, (v) => setComposerDirty(v.trim() !== ''))
+onBeforeUnmount(() => setComposerDirty(false))
 const sending = ref(false)
 const uploading = ref(false)
 const streamingText = ref('')
