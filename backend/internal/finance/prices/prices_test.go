@@ -89,13 +89,31 @@ func TestMerge_AutoNewerWins(t *testing.T) {
 	testdb.Require(t, ok && q.Value.Equal(decimal.NewFromInt(900)) && q.Source == "twse" && q.Date == "2026-11-18", "%+v", q)
 }
 
-func TestMerge_SameDayManualWins(t *testing.T) {
+func TestMerge_SameDayManualWrittenLaterWins(t *testing.T) {
 	f, s, uid := setup(t)
 	f.auto("TW", "2330", "2026-11-18", "900")
 	_, err := s.Create(context.Background(), uid, mp("price", "TW", "2330", "2026-11-18", "905.5"))
 	testdb.Require(t, err == nil, "%v", err)
 	q, ok := priceAt(t, s, uid, "TW", "2330", "2026-11-18")
 	testdb.Require(t, ok && q.Value.Equal(decimal.RequireFromString("905.5")) && q.Source == "manual", "%+v", q)
+}
+
+func TestMerge_SameDayAutoFetchedLaterWins(t *testing.T) {
+	f, s, uid := setup(t)
+	_, err := s.Create(context.Background(), uid, mp("price", "TW", "2330", "2026-11-18", "905.5"))
+	testdb.Require(t, err == nil, "%v", err)
+	f.auto("TW", "2330", "2026-11-18", "900")
+	q, ok := priceAt(t, s, uid, "TW", "2330", "2026-11-18")
+	testdb.Require(t, ok && q.Value.Equal(decimal.NewFromInt(900)) && q.Source == "twse", "%+v", q)
+}
+
+func TestMerge_OlderDateRefetchDoesNotOverrideManual(t *testing.T) {
+	f, s, uid := setup(t)
+	_, err := s.Create(context.Background(), uid, mp("price", "TW", "2330", "2026-11-18", "950"))
+	testdb.Require(t, err == nil, "%v", err)
+	f.auto("TW", "2330", "2026-11-17", "900")
+	q, ok := priceAt(t, s, uid, "TW", "2330", "2026-11-18")
+	testdb.Require(t, ok && q.Value.Equal(decimal.NewFromInt(950)) && q.Source == "manual", "%+v", q)
 }
 
 func TestMerge_ManualNewerWinsAndManualOnly(t *testing.T) {
@@ -119,11 +137,11 @@ func TestMerge_ManualNewerWinsAndManualOnly(t *testing.T) {
 
 func TestMerge_Fx(t *testing.T) {
 	f, s, uid := setup(t)
-	f.autoRate("2026-11-18", "31.5")
 	_, err := s.Create(context.Background(), uid, mp("fx", "", "USDTWD", "2026-11-18", "32"))
 	testdb.Require(t, err == nil, "%v", err)
+	f.autoRate("2026-11-18", "31.5")
 	q, ok := rateAt(t, s, uid, "2026-11-18")
-	testdb.Require(t, ok && q.Value.Equal(decimal.NewFromInt(32)) && q.Source == "manual", "%+v", q)
+	testdb.Require(t, ok && q.Value.Equal(decimal.RequireFromString("31.5")) && q.Source == "yahoo", "%+v", q)
 }
 
 func TestRLS_OtherUserCannotSee(t *testing.T) {

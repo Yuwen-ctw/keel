@@ -167,12 +167,14 @@ func (s *Service) Delete(ctx context.Context, uid, id uuid.UUID) error {
 	})
 }
 
-// merge 取較新者；同日手動優先。
+// merge 取資料日期較晚者；日期相同時取寫入時間較晚者，完全相同時取手動。
 func merge(auto market.Quote, autoOK bool, man market.Quote, manOK bool) (market.Quote, bool) {
 	switch {
 	case !manOK:
 		return auto, autoOK
-	case !autoOK || man.Date >= auto.Date:
+	case !autoOK || man.Date > auto.Date:
+		return man, true
+	case man.Date == auto.Date && !man.WrittenAt.Before(auto.WrittenAt):
 		return man, true
 	}
 	return auto, true
@@ -181,24 +183,25 @@ func merge(auto market.Quote, autoOK bool, man market.Quote, manOK bool) (market
 func manualAsOf(ctx context.Context, tx pgx.Tx, sql string, args ...any) (market.Quote, bool, error) {
 	var v decimal.Decimal
 	var d time.Time
-	err := tx.QueryRow(ctx, sql, args...).Scan(&v, &d)
+	var w time.Time
+	err := tx.QueryRow(ctx, sql, args...).Scan(&v, &d, &w)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return market.Quote{}, false, nil
 	}
 	if err != nil {
 		return market.Quote{}, false, err
 	}
-	return market.Quote{Value: v, Date: d.Format(time.DateOnly), Source: "manual"}, true, nil
+	return market.Quote{Value: v, Date: d.Format(time.DateOnly), Source: "manual", WrittenAt: w}, true, nil
 }
 
-// PriceAsOf 合併自動收盤價與使用者的手動價格：各取 date 當天或之前最近一筆，較晚者勝出，同日手動優先。
+// PriceAsOf 合併自動收盤價與使用者的手動價格：各取 date 當天或之前最近一筆，資料日期較晚者勝出；同日則寫入時間較晚者勝出，完全相同取手動。
 // tx 必須已設定 app.user_id（手動價格由 RLS 限定使用者）。
 func PriceAsOf(ctx context.Context, tx pgx.Tx, mkt, symbol, date string) (market.Quote, bool, error) {
 	auto, autoOK, err := market.PriceAsOf(ctx, tx, mkt, symbol, date)
 	if err != nil {
 		return market.Quote{}, false, err
 	}
-	man, manOK, err := manualAsOf(ctx, tx, `SELECT value, date FROM finance.manual_prices
+	man, manOK, err := manualAsOf(ctx, tx, `SELECT value, date, created_at FROM finance.manual_prices
 WHERE kind = 'price' AND market = $1 AND symbol = $2 AND date <= $3 ORDER BY date DESC LIMIT 1`, mkt, symbol, date)
 	if err != nil {
 		return market.Quote{}, false, err
@@ -213,7 +216,7 @@ func RateAsOf(ctx context.Context, tx pgx.Tx, pair, date string) (market.Quote, 
 	if err != nil {
 		return market.Quote{}, false, err
 	}
-	man, manOK, err := manualAsOf(ctx, tx, `SELECT value, date FROM finance.manual_prices
+	man, manOK, err := manualAsOf(ctx, tx, `SELECT value, date, created_at FROM finance.manual_prices
 WHERE kind = 'fx' AND symbol = $1 AND date <= $2 ORDER BY date DESC LIMIT 1`, pair, date)
 	if err != nil {
 		return market.Quote{}, false, err
