@@ -78,7 +78,7 @@ func (g gatedLLM) GenerateContent(ctx context.Context, _ *model.LLMRequest, _ bo
 func TestSSE_StreamsIncrementallyThroughFullChain(t *testing.T) {
 	f := setup(t)
 	g := gatedLLM{release: make(chan struct{})}
-	f.svc.Model = g
+	f.svc.Models = agent.NewModels(g)
 	api := server.New(f.pool, authtest.Verifier{}, server.WithAgent(f.svc))
 	srv := httptest.NewServer(server.Site(api, ""))
 	defer srv.Close()

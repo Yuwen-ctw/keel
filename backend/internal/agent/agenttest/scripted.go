@@ -31,13 +31,20 @@ type Step struct {
 type Scripted struct {
 	Steps    []Step
 	Requests []*model.LLMRequest
+	// ModelName 是 Name() 回傳的模型名稱；空白時為 "scripted"。
+	ModelName string
 
 	mu sync.Mutex
 }
 
 var _ model.LLM = (*Scripted)(nil)
 
-func (s *Scripted) Name() string { return "scripted" }
+func (s *Scripted) Name() string {
+	if s.ModelName == "" {
+		return "scripted"
+	}
+	return s.ModelName
+}
 
 func (s *Scripted) take(req *model.LLMRequest) (Step, bool) {
 	s.mu.Lock()

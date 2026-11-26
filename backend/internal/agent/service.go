@@ -49,7 +49,11 @@ type Delta struct{ Text string }
 // ReplyResult 是一次回覆保存的使用者訊息與 assistant 訊息。
 // 回覆失敗（err 不為 nil）但已建立或修改草稿時，AssistantMessage 是保存的「回覆中斷」訊息，
 // 帶有這些草稿的 ID；沒有保存時 AssistantMessage.ID 為 uuid.Nil。
-type ReplyResult struct{ UserMessage, AssistantMessage chat.Message }
+// Model 是這次回覆實際使用的模型，一取得就設定，回覆失敗時也有值。
+type ReplyResult struct {
+	UserMessage, AssistantMessage chat.Message
+	Model                         string
+}
 
 // interruptedText 是回覆中途失敗、但已有草稿時保存的 assistant 訊息內容。
 const interruptedText = "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。"
@@ -66,7 +70,7 @@ const turnSeparator = "\n\n"
 // Service 產生 AI 回覆。使用者身分只來自 Reply 的 uid（登入身分），工具一律綁定該使用者。
 type Service struct {
 	Pool        *pgxpool.Pool
-	Model       model.LLM
+	Models      *Models // 回覆用對話保存的模型（不在清單時用預設），標題與摘要固定用預設模型
 	Chat        *chat.Service
 	Attachments *chat.AttachmentService
 	NewToolbox  func(uid, messageID uuid.UUID) *tools.Toolbox
@@ -133,11 +137,23 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		}
 	}
 
+	// 對話的模型已移出清單時改用預設模型，並在保存使用者訊息的同一交易內更新對話。
+	res.Model = s.Models.Resolve(conv.Model)
+	llm, ok := s.Models.Get(res.Model)
+	if !ok {
+		return res, ErrModelNotConfigured
+	}
+
 	// 使用者訊息在自己的交易中提交後才呼叫模型，模型失敗時訊息仍保存。
 	var history []chat.Message
 	var insts []chat.Instruction
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
+		if res.Model != conv.Model {
+			if err = chat.SetConversationModel(ctx, tx, convID, res.Model); err != nil {
+				return err
+			}
+		}
 		if history, err = chat.RecentMessages(ctx, tx, convID, historySize); err != nil {
 			return err
 		}
@@ -177,7 +193,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		timeout = replyTimeout
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
-	final, calls, err := s.run(rctx, uid, tb, prompt, history, userContent(text, atts), emit)
+	final, calls, err := s.run(rctx, uid, llm, tb, prompt, history, userContent(text, atts), emit)
 	cancel()
 	keep := context.WithoutCancel(ctx)
 	if err != nil {
@@ -299,7 +315,7 @@ func (s *Service) now() time.Time {
 // 每次回覆建立新的記憶體 session，依序放入最近的歷史訊息（只帶文字），
 // 再以 runner.Run 送出本次訊息。串流模式下 ADK 先送出 Partial 文字片段，
 // 每次模型呼叫結束後再送出一個非 Partial 的完整回應；只有後者計入回覆文字，避免重複。
-func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, prompt string, history []chat.Message, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
+func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *tools.Toolbox, prompt string, history []chat.Message, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
 	var calls []chat.LLMCall // 每次模型呼叫的用量；失敗時也回傳已發生的呼叫
 	tls, err := tb.ADKTools()
 	if err != nil {
@@ -308,7 +324,7 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 	ag, err := llmagent.New(llmagent.Config{
 		Name:        agentName,
 		Description: "Keel 記帳與財務分析助理",
-		Model:       s.Model,
+		Model:       llm,
 		// 使用 InstructionProvider：固定字串的 Instruction 會把 {…} 當成 session state 範本代換，
 		// 使用者自訂指示或摘要中的大括號會出錯。
 		InstructionProvider: func(agent.ReadonlyContext) (string, error) { return prompt, nil },
@@ -360,7 +376,7 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, tb *tools.Toolbox, pro
 		}
 		// 每次模型呼叫只有最後的非 Partial 回應算一次用量；模型中止的回應也照算。
 		if !ev.Partial && ev.UsageMetadata != nil {
-			calls = append(calls, llmCall("reply", s.Model.Name(), ev.UsageMetadata))
+			calls = append(calls, llmCall("reply", llm.Name(), ev.UsageMetadata))
 		}
 		if !ev.Partial && ev.ErrorCode != "" {
 			return "", calls, fmt.Errorf("agent: 模型回應中止 (%s)", ev.ErrorCode)
@@ -491,9 +507,13 @@ func (s *Service) storeSideUsage(ctx context.Context, uid, convID uuid.UUID, kin
 	}
 }
 
-// generate 呼叫一次模型（不帶工具、不串流），回傳文字與用量（沒有用量時為 nil，失敗時也回傳）。
+// generate 以預設模型呼叫一次（不帶工具、不串流），回傳文字與用量（沒有用量時為 nil，失敗時也回傳）。
 func (s *Service) generate(ctx context.Context, system string, contents []*genai.Content) (string, *chat.LLMCall, error) {
 	var call *chat.LLMCall // 最後一個帶用量的回應
+	llm, ok := s.Models.Get(s.Models.Default())
+	if !ok {
+		return "", nil, ErrModelNotConfigured
+	}
 	ctx, cancel := context.WithTimeout(ctx, sideCallTime)
 	defer cancel()
 	req := &model.LLMRequest{
@@ -501,7 +521,7 @@ func (s *Service) generate(ctx context.Context, system string, contents []*genai
 		Config:   &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText(system, genai.RoleUser)},
 	}
 	var sb strings.Builder
-	for resp, err := range s.Model.GenerateContent(ctx, req, false) {
+	for resp, err := range llm.GenerateContent(ctx, req, false) {
 		if err != nil {
 			return "", call, err
 		}
@@ -509,7 +529,7 @@ func (s *Service) generate(ctx context.Context, system string, contents []*genai
 			continue
 		}
 		if !resp.Partial && resp.UsageMetadata != nil {
-			c := llmCall("", s.Model.Name(), resp.UsageMetadata)
+			c := llmCall("", llm.Name(), resp.UsageMetadata)
 			call = &c
 		}
 		if resp.ErrorCode != "" {

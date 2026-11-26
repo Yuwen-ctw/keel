@@ -24,6 +24,9 @@ const streamErrorMessage = "AI 服務暫時無法回應，請稍後再試"
 // modelRejectedMessage 是模型拒絕這次請求（4xx，例如圖片太大或格式不支援）時的訊息。
 const modelRejectedMessage = "AI 無法處理這則訊息（可能是圖片太大或格式不支援）"
 
+// modelUnavailableFormat 是模型回 404（名稱錯誤或該區域沒有此模型）時的訊息，%s 為模型名稱。
+const modelUnavailableFormat = "模型 %s 目前無法使用，請改選其他模型"
+
 // Handler 以 Server-Sent Events 提供對話回覆。Svc 為 nil 或沒有設定模型時，端點回 internal「AI 服務未設定」。
 // HeartbeatInterval 為 0 時用 15 秒；串流開始後以此間隔送出 SSE 註解行，避免閒置連線被中間層切斷。
 type Handler struct {
@@ -50,7 +53,7 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, apperr.Unauthorized())
 		return
 	}
-	if h.Svc == nil || h.Svc.Model == nil {
+	if h.Svc == nil || len(h.Svc.Models.Names()) == 0 {
 		httpx.WriteError(w, &apperr.Error{Code: "internal", Message: "AI 服務未設定"})
 		return
 	}
@@ -135,7 +138,7 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		// 中途失敗時仍附上已建立或修改的草稿 ID；有保存「回覆中斷」訊息時一併送出。
 		data := map[string]any{
-			"error":     map[string]string{"code": "internal", "message": streamErrorText(err)},
+			"error":     map[string]string{"code": "internal", "message": streamErrorText(err, res.Model)},
 			"event_ids": eventIDs(res.AssistantMessage),
 		}
 		if res.AssistantMessage.ID != uuid.Nil {
@@ -154,11 +157,17 @@ func eventIDs(m chat.Message) []uuid.UUID {
 	return m.EventIDs
 }
 
-// streamErrorText 依錯誤類型選固定訊息，不含錯誤內容：模型拒絕請求（4xx）時提示可能是圖片問題，其他一律為暫時無法回應。
-func streamErrorText(err error) string {
+// streamErrorText 依錯誤類型選固定訊息，不含錯誤內容：模型不存在（404）時提示改選其他模型，
+// 模型拒絕請求（其他 4xx）時提示可能是圖片問題，其他一律為暫時無法回應。model 是這次回覆使用的模型。
+func streamErrorText(err error, model string) string {
 	var api genai.APIError
-	if errors.As(err, &api) && api.Code >= 400 && api.Code < 500 && api.Code != http.StatusTooManyRequests {
-		return modelRejectedMessage
+	if errors.As(err, &api) {
+		switch {
+		case api.Code == http.StatusNotFound:
+			return fmt.Sprintf(modelUnavailableFormat, model)
+		case api.Code >= 400 && api.Code < 500 && api.Code != http.StatusTooManyRequests:
+			return modelRejectedMessage
+		}
 	}
 	return streamErrorMessage
 }

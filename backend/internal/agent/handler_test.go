@@ -137,7 +137,7 @@ func TestSSE_ValidationErrorIsPlainJSON(t *testing.T) {
 
 func TestSSE_ModelNotConfigured(t *testing.T) {
 	f, _ := devFixture(t)
-	f.svc.Model = nil
+	f.svc.Models = nil
 	h := f.handler()
 	conv := createConv(t, h)
 	rec := post(h, conv, "test:alice", `{"text":"hi"}`)
@@ -208,6 +208,22 @@ func TestSSE_ModelRejectsRequest(t *testing.T) {
 	testdb.Require(t, ok && len(ids) == 0, "event_ids %v", last.Data)
 	_, has := last.Data["message"]
 	testdb.Require(t, !has && !strings.Contains(rec.Body.String(), "secret"), "body %s", rec.Body)
+}
+
+// 模型回 404（名稱錯誤或該區域沒有此模型）：error 事件提示改選其他模型，帶實際使用的模型名稱。
+func TestSSE_ModelNotFound(t *testing.T) {
+	f, h := devFixture(t)
+	_, b := f.twoModels()
+	b.Steps = []agenttest.Step{{Err: genai.APIError{Code: 404, Message: "secret detail"}}}
+	conv, err := f.svc.Chat.CreateConversation(f.ctx, userID(t, f, h), "b")
+	testdb.Require(t, err == nil, "create conversation: %v", err)
+	rec := post(h, conv.ID, "test:alice", `{"text":"午餐"}`)
+	evs := parseSSE(t, rec.Body.String())
+	last := evs[len(evs)-1]
+	testdb.Require(t, last.Name == "error", "last %v", last)
+	e := last.Data["error"].(map[string]any)
+	testdb.Require(t, e["code"] == "internal" && e["message"] == "模型 b 目前無法使用，請改選其他模型", "error %v", e)
+	testdb.Require(t, !strings.Contains(rec.Body.String(), "secret"), "body %s", rec.Body)
 }
 
 // 每日用量已達上限：一般 JSON 429 rate_limited，Retry-After 為到台北隔日 00:00 的秒數，不開始串流。

@@ -52,7 +52,7 @@ func setup(t *testing.T, steps ...agenttest.Step) *fixture {
 	m := &agenttest.Scripted{Steps: steps}
 	svc := &agent.Service{
 		Pool:        pool,
-		Model:       m,
+		Models:      agent.NewModels(m),
 		Chat:        &chat.Service{Pool: pool},
 		Attachments: &chat.AttachmentService{Pool: pool, Blob: blob.Local{Dir: t.TempDir()}},
 		NewToolbox: func(uid, messageID uuid.UUID) *tools.Toolbox {
@@ -490,7 +490,7 @@ func TestReply_AssistantStoredWhenClientDisconnects(t *testing.T) {
 	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}}
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	f.svc.Model = &cancelAfter{Scripted: f.model, n: 2, cancel: cancel}
+	f.svc.Models = agent.NewModels(&cancelAfter{Scripted: f.model, n: 2, cancel: cancel})
 
 	res, err := f.svc.Reply(ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(agent.Delta) {})
 	testdb.Require(t, ctx.Err() != nil, "context not cancelled")
@@ -498,12 +498,6 @@ func TestReply_AssistantStoredWhenClientDisconnects(t *testing.T) {
 	ms := f.messages(f.conv.ID)
 	testdb.Require(t, len(ms) == 2 && ms[0].Role == "assistant" && ms[0].Content == "已建立草稿" && ms[0].ID == res.AssistantMessage.ID, "messages %+v", ms)
 	testdb.Require(t, len(ms[0].EventIDs) == 1, "event ids %v", ms[0].EventIDs)
-}
-
-func TestNewModelFromEnv_RequiresProject(t *testing.T) {
-	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
-	_, err := agent.NewModelFromEnv(context.Background())
-	testdb.Require(t, errors.Is(err, agent.ErrModelNotConfigured), "got %v", err)
 }
 
 // 關機開始（Wait）後的回覆不再啟動背景的標題與摘要工作，也不會 panic。
@@ -597,7 +591,7 @@ func (o *onCall) GenerateContent(ctx context.Context, req *model.LLMRequest, str
 // 背景產生標題時，使用者已自行設定標題：不覆寫。
 func TestReply_TitleDoesNotOverwriteUserTitle(t *testing.T) {
 	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Text: "自動標題"})
-	f.svc.Model = &onCall{Scripted: f.model, n: 2, hook: func() { f.setTitle(f.conv.ID, "我的標題") }}
+	f.svc.Models = agent.NewModels(&onCall{Scripted: f.model, n: 2, hook: func() { f.setTitle(f.conv.ID, "我的標題") }})
 	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(agent.Delta) {})
 	f.svc.WaitIdle()
 	testdb.Require(t, err == nil, "reply: %v", err)
@@ -654,4 +648,77 @@ func TestReply_EmptyFinalText(t *testing.T) {
 	f.model.Steps = []agenttest.Step{{}}
 	res, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "好", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil && res.AssistantMessage.Content == "已完成。", "reply 2: %v %+v", err, res.AssistantMessage)
+}
+
+// twoModels 把服務的模型換成 a（預設）與 b，回傳兩者供斷言。
+func (f *fixture) twoModels() (a, b *agenttest.Scripted) {
+	a = &agenttest.Scripted{ModelName: "a"}
+	b = &agenttest.Scripted{ModelName: "b"}
+	f.svc.Models = agent.NewModels(a, b)
+	return a, b
+}
+
+// 回覆使用對話保存的模型，用量也記在該模型名下。
+func TestReply_UsesConversationModel(t *testing.T) {
+	f := setup(t)
+	a, b := f.twoModels()
+	b.Steps = []agenttest.Step{{Text: "好的", Usage: um(100, 0, 10, 0)}}
+	conv, err := f.svc.Chat.CreateConversation(f.ctx, f.uid, "b")
+	testdb.Require(t, err == nil, "create conversation: %v", err)
+	f.setTitle(conv.ID, "已有標題")
+
+	res, err := f.svc.Reply(f.ctx, f.uid, conv.ID, "你好", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(a.Requests) == 0 && len(b.Requests) == 1, "requests a=%d b=%d", len(a.Requests), len(b.Requests))
+	testdb.Require(t, res.Model == "b", "result model %q", res.Model)
+	u := res.AssistantMessage.Usage
+	testdb.Require(t, u != nil && u.Model == "b", "usage %+v", u)
+	rows := f.usage(conv.ID)
+	testdb.Require(t, len(rows) == 1 && rows[0].model == "b", "rows %+v", rows)
+}
+
+// 對話的模型已移出清單：改用預設模型回覆並更新對話；先前的用量仍保留在原模型名下。
+func TestReply_FallsBackWhenModelRemoved(t *testing.T) {
+	f := setup(t)
+	a, _ := f.twoModels()
+	a.Steps = []agenttest.Step{{Text: "好的", Usage: um(100, 0, 10, 0)}}
+	conv, err := f.svc.Chat.CreateConversation(f.ctx, f.uid, "gone")
+	testdb.Require(t, err == nil, "create conversation: %v", err)
+	f.setTitle(conv.ID, "已有標題")
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		return chat.InsertUsage(f.ctx, tx, f.uid, conv.ID, nil, nil, []chat.LLMCall{{Kind: "reply", Model: "gone", PromptTokens: 40, OutputTokens: 2}})
+	})
+	testdb.Require(t, err == nil, "seed usage: %v", err)
+
+	res, err := f.svc.Reply(f.ctx, f.uid, conv.ID, "你好", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(a.Requests) == 1 && res.Model == "a", "requests %d model %q", len(a.Requests), res.Model)
+	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, conv.ID)
+	testdb.Require(t, err == nil && c.Model == "a", "conversation model %q %v", c.Model, err)
+	cu, err := f.svc.Chat.ConversationUsage(f.ctx, f.uid, conv.ID)
+	testdb.Require(t, err == nil, "conversation usage: %v", err)
+	byModel := map[string]int64{}
+	for _, m := range cu.ByModel {
+		byModel[m.Model] = m.Tokens
+	}
+	testdb.Require(t, len(byModel) == 2 && byModel["gone"] == 42 && byModel["a"] == 110, "by model %+v", cu.ByModel)
+}
+
+// 標題與摘要固定用預設模型，不論對話選了哪個模型。
+func TestReply_TitleAndSummaryUseDefault(t *testing.T) {
+	f := setup(t)
+	a, b := f.twoModels()
+	b.Steps = []agenttest.Step{{Text: "好的"}}
+	a.Steps = []agenttest.Step{{Text: "午餐記帳", Usage: um(30, 0, 4, 0)}}
+	conv, err := f.svc.Chat.CreateConversation(f.ctx, f.uid, "b")
+	testdb.Require(t, err == nil, "create conversation: %v", err)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, conv.ID, "今天午餐 120", nil, func(agent.Delta) {})
+	f.svc.WaitIdle()
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(a.Requests) == 1 && len(b.Requests) == 1, "requests a=%d b=%d", len(a.Requests), len(b.Requests))
+	rows := f.usage(conv.ID)
+	testdb.Require(t, len(rows) == 1 && rows[0].kind == "title" && rows[0].model == "a", "rows %+v", rows)
+	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, conv.ID)
+	testdb.Require(t, err == nil && c.Title == "午餐記帳" && c.Model == "b", "conversation %+v %v", c, err)
 }

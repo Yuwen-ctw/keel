@@ -30,7 +30,7 @@ func TestLive_RecordsLunchAsDraft(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	m, err := agent.NewModelFromEnv(ctx)
+	m, err := agent.NewModelsFromEnv(ctx, agent.ModelNamesFromEnv(os.Getenv))
 	testdb.Require(t, err == nil, "model: %v", err)
 
 	pool := testdb.New(t)
@@ -39,7 +39,7 @@ func TestLive_RecordsLunchAsDraft(t *testing.T) {
 	_, err = (&categories.Service{Pool: pool}).Create(ctx, uid, categories.CreateInput{Kind: categories.KindExpense, Name: "伙食"})
 	testdb.Require(t, err == nil, "category: %v", err)
 	svc := &agent.Service{
-		Pool: pool, Model: m,
+		Pool: pool, Models: m,
 		Chat:        &chat.Service{Pool: pool},
 		Attachments: &chat.AttachmentService{Pool: pool, Blob: blob.Local{Dir: t.TempDir()}},
 		NewToolbox: func(uid, messageID uuid.UUID) *tools.Toolbox {
@@ -47,7 +47,7 @@ func TestLive_RecordsLunchAsDraft(t *testing.T) {
 		},
 		Now: time.Now,
 	}
-	conv, err := svc.Chat.CreateConversation(ctx, uid, "scripted")
+	conv, err := svc.Chat.CreateConversation(ctx, uid, m.Default())
 	testdb.Require(t, err == nil, "conversation: %v", err)
 
 	res, err := svc.Reply(ctx, uid, conv.ID, "今天午餐 120 元", nil, func(agent.Delta) {})

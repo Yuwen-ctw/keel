@@ -192,6 +192,9 @@ func WithBlob(b blob.Store) Option { return func(o *options) { o.blob = b } }
 // WithAgent 指定 AI 代理服務；未指定或沒有模型時，對話端點回「AI 服務未設定」。
 func WithAgent(a *agent.Service) Option { return func(o *options) { o.agent = a } }
 
+// WithModelNames 指定可選的模型名稱（第一個為預設）；未指定時用 agent.ModelNamesFromEnv 的預設值。
+func WithModelNames(names []string) Option { return func(o *options) { o.modelNames = names } }
+
 // WithAuthConfig 指定前端用的公開驗證設定；有設定時掛上免驗證的 GET /v1/auth/config。
 func WithAuthConfig(c auth.Config) Option { return func(o *options) { o.authConfig = &c } }
 
@@ -216,7 +219,7 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&accounts.Handler{Svc: &accounts.Service{Pool: pool}}).Register(r.Authed)
 	modelNames := o.modelNames
 	if len(modelNames) == 0 {
-		modelNames = []string{"gemini-3.5-flash-lite"}
+		modelNames = agent.ModelNamesFromEnv(func(string) string { return "" })
 	}
 	(&chat.Handler{Svc: &chat.Service{Pool: pool}, ModelNames: func() []string { return modelNames }}).Register(r.Authed)
 	(&agent.Handler{Svc: o.agent}).Register(r.Authed)
