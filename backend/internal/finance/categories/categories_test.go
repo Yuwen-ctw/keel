@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -344,4 +345,52 @@ func TestCategoriesTx_RollsBackWithCaller(t *testing.T) {
 	testdb.Require(t, err == nil && got.Status == "active", "archive should roll back: %v %+v", err, got)
 	got, err = s.Get(ctx, uid, c.ID)
 	testdb.Require(t, err == nil && got.MergedInto == nil, "merge should roll back: %v %+v", err, got)
+}
+
+func mkBudget(t *testing.T, s *categories.Service, uid uuid.UUID, name string, parent *uuid.UUID, cur *string) (categories.Category, error) {
+	t.Helper()
+	return s.Create(context.Background(), uid, categories.CreateInput{Kind: categories.KindBudget, Name: name, ParentID: parent, Currency: cur})
+}
+
+func strp(s string) *string { return &s }
+
+func TestCreate_BudgetDefaultsTWD(t *testing.T) {
+	s, uid := setup(t)
+	c, err := mkBudget(t, s, uid, "生活", nil, nil)
+	testdb.Require(t, err == nil, "create: %v", err)
+	testdb.Require(t, c.Currency != nil && *c.Currency == "TWD", "currency: %v", c.Currency)
+}
+
+func TestCreate_ChildBudgetInheritsCurrency(t *testing.T) {
+	s, uid := setup(t)
+	p, err := mkBudget(t, s, uid, "旅遊", nil, strp("USD"))
+	testdb.Require(t, err == nil, "create parent: %v", err)
+	c, err := mkBudget(t, s, uid, "機票", &p.ID, nil)
+	testdb.Require(t, err == nil, "create child: %v", err)
+	testdb.Require(t, c.Currency != nil && *c.Currency == "USD", "currency: %v", c.Currency)
+	_, err = mkBudget(t, s, uid, "住宿", &p.ID, strp("TWD"))
+	wantApp(t, err, "invalid", "currency")
+}
+
+func TestCreate_NonBudgetWithCurrency(t *testing.T) {
+	s, uid := setup(t)
+	_, err := s.Create(context.Background(), uid, categories.CreateInput{Kind: categories.KindExpense, Name: "餐飲", Currency: strp("TWD")})
+	wantApp(t, err, "invalid", "currency")
+}
+
+func TestCreate_InvalidCurrency(t *testing.T) {
+	s, uid := setup(t)
+	_, err := mkBudget(t, s, uid, "生活", nil, strp("JPY"))
+	wantApp(t, err, "invalid", "currency")
+}
+
+func TestMerge_BudgetCurrencyMismatch(t *testing.T) {
+	s, uid := setup(t)
+	a, _ := mkBudget(t, s, uid, "美金", nil, strp("USD"))
+	b, _ := mkBudget(t, s, uid, "台幣", nil, strp("TWD"))
+	_, err := s.Merge(context.Background(), uid, a.ID, b.ID)
+	wantApp(t, err, "invalid", "into")
+	var ae *apperr.Error
+	errors.As(err, &ae)
+	testdb.Require(t, strings.Contains(ae.Message, "幣別不同"), "message: %s", ae.Message)
 }

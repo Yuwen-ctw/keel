@@ -442,3 +442,11 @@ func TestRLS(t *testing.T) {
 	_, err = f.createAs(other, settingsdraft.Kind, fmt.Sprintf(`{"ops":[{"op":"category_rename","id":%q,"name":"偷改"}]}`, a.ID))
 	wantApp(t, err, "invalid", "ops[0].id")
 }
+
+func TestSettingsDraft_CreateUSDBudget(t *testing.T) {
+	f := setup(t)
+	ev := f.mustPropose(`[{"op":"category_create","kind":"budget","name":"旅遊","currency":"USD"}]`)
+	f.mustConfirm(ev.ID)
+	list, _ := f.cat.List(f.ctx, f.uid, categories.KindBudget)
+	testdb.Require(t, len(list) == 1 && list[0].Currency != nil && *list[0].Currency == "USD", "after confirm: %+v", list)
+}

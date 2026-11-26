@@ -192,6 +192,7 @@ func (a *applier) op(i int, o Op) error {
 			n := categories.Nature(*o.Nature)
 			in.Nature = &n
 		}
+		in.Currency = o.Currency
 		c, err := a.m.Categories.CreateTx(ctx, tx, uid, in)
 		if err != nil {
 			return opErr(i, "", err)

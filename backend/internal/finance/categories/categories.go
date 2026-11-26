@@ -43,6 +43,8 @@ const (
 
 func (n Nature) valid() bool { return n == NatureConsumption || n == NatureBusinessCost }
 
+func validCurrency(c string) bool { return c == "TWD" || c == "USD" }
+
 type Category struct {
 	ID         uuid.UUID  `json:"id"`
 	Kind       Kind       `json:"kind"`
@@ -51,6 +53,7 @@ type Category struct {
 	Status     string     `json:"status"` // active|archived
 	MergedInto *uuid.UUID `json:"merged_into"`
 	Nature     *Nature    `json:"nature"`
+	Currency   *string    `json:"currency"` // 只有預算有值：TWD|USD
 }
 
 type CreateInput struct {
@@ -58,6 +61,7 @@ type CreateInput struct {
 	Name     string
 	ParentID *uuid.UUID
 	Nature   *Nature
+	Currency *string // 只有預算可給；未給時沿用上層，無上層則為 TWD
 }
 
 type Service struct{ Pool *pgxpool.Pool }
@@ -65,11 +69,11 @@ type Service struct{ Pool *pgxpool.Pool }
 // maxMergeChain 需與 finance.resolve_category 的深度上限一致。
 const maxMergeChain = 10
 
-const cols = `id, kind, name, parent_id, status, merged_into, nature`
+const cols = `id, kind, name, parent_id, status, merged_into, nature, currency`
 
 func scan(row pgx.Row) (Category, error) {
 	var c Category
-	err := row.Scan(&c.ID, &c.Kind, &c.Name, &c.ParentID, &c.Status, &c.MergedInto, &c.Nature)
+	err := row.Scan(&c.ID, &c.Kind, &c.Name, &c.ParentID, &c.Status, &c.MergedInto, &c.Nature, &c.Currency)
 	return c, err
 }
 
@@ -151,6 +155,15 @@ func (s *Service) CreateTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in Cre
 	if in.Kind == KindTag && in.ParentID != nil {
 		return out, apperr.Invalid("parent_id", "標籤不可設定上層")
 	}
+	if in.Currency != nil {
+		if in.Kind != KindBudget {
+			return out, apperr.Invalid("currency", "只有預算可以設定幣別")
+		}
+		if !validCurrency(*in.Currency) {
+			return out, apperr.Invalid("currency", "幣別必須是 TWD 或 USD")
+		}
+	}
+	currency := in.Currency
 	nature := in.Nature
 	if in.ParentID != nil {
 		p, err := load(ctx, tx, *in.ParentID, false)
@@ -166,13 +179,19 @@ func (s *Service) CreateTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in Cre
 		if p.ParentID != nil {
 			return out, apperr.Invalid("parent_id", "分類最多兩層")
 		}
+		if in.Kind == KindBudget {
+			if currency == nil {
+				currency = p.Currency
+			} else if p.Currency == nil || *p.Currency != *currency {
+				return out, apperr.Invalid("currency", "子預算的幣別必須與上層預算相同")
+			}
+		}
 	} else if in.Kind == KindExpense && nature == nil {
 		n := NatureConsumption
 		nature = &n
 	}
-	// 預算必須有幣別，目前一律為新台幣；其他類型沒有幣別。
-	var currency *string
-	if in.Kind == KindBudget {
+	// 預算必須有幣別，未給且無上層時預設新台幣；其他類型沒有幣別。
+	if in.Kind == KindBudget && currency == nil {
 		c := "TWD"
 		currency = &c
 	}
@@ -327,6 +346,9 @@ func (s *Service) MergeTx(ctx context.Context, tx pgx.Tx, uid, id, into uuid.UUI
 		}
 		if target.Kind != cur.Kind {
 			return cur, apperr.Invalid("into", "合併目標必須是同一類型")
+		}
+		if cur.Kind == KindBudget && (cur.Currency == nil || target.Currency == nil || *cur.Currency != *target.Currency) {
+			return cur, apperr.Invalid("into", "合併目標的幣別不同")
 		}
 		if target.Status == "archived" {
 			return cur, apperr.Invalid("into", "合併目標不能是已封存的分類")

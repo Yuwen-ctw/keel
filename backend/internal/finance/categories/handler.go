@@ -79,12 +79,13 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		Name     string     `json:"name"`
 		ParentID *uuid.UUID `json:"parent_id"`
 		Nature   *Nature    `json:"nature"`
+		Currency *string    `json:"currency"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	c, err := h.Svc.Create(r.Context(), u, CreateInput{Kind: body.Kind, Name: body.Name, ParentID: body.ParentID, Nature: body.Nature})
+	c, err := h.Svc.Create(r.Context(), u, CreateInput{Kind: body.Kind, Name: body.Name, ParentID: body.ParentID, Nature: body.Nature, Currency: body.Currency})
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

@@ -43,6 +43,7 @@ type Op struct {
 	Name              string          `json:"name,omitempty"`
 	ParentID          string          `json:"parent_id,omitempty"`
 	Nature            *string         `json:"nature,omitempty"`
+	Currency          *string         `json:"currency,omitempty"`
 	ID                string          `json:"id,omitempty"`
 	Into              string          `json:"into,omitempty"`
 	ExpenseCategoryID string          `json:"expense_category_id,omitempty"`
@@ -78,7 +79,7 @@ func (Module) Name() string { return ModuleName }
 type opSpec struct{ required, optional []string }
 
 var opSpecs = map[string]opSpec{
-	"category_create":    {required: []string{"kind", "name"}, optional: []string{"ref", "parent_id", "nature"}},
+	"category_create":    {required: []string{"kind", "name"}, optional: []string{"ref", "parent_id", "nature", "currency"}},
 	"category_rename":    {required: []string{"id", "name"}},
 	"category_merge":     {required: []string{"id", "into"}},
 	"category_archive":   {required: []string{"id"}},
@@ -96,7 +97,7 @@ func (o Op) fields() []string {
 		set  bool
 	}{
 		{"ref", o.Ref != ""}, {"kind", o.Kind != ""}, {"name", o.Name != ""}, {"parent_id", o.ParentID != ""},
-		{"nature", o.Nature != nil}, {"id", o.ID != ""}, {"into", o.Into != ""},
+		{"nature", o.Nature != nil}, {"currency", o.Currency != nil}, {"id", o.ID != ""}, {"into", o.Into != ""},
 		{"expense_category_id", o.ExpenseCategoryID != ""}, {"budget_id", o.BudgetID != ""},
 		{"effective_from", o.EffectiveFrom != ""}, {"definition", !emptyJSON(o.Definition)},
 	} {
