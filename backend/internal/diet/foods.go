@@ -251,7 +251,7 @@ func LoadFoodTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Food, error) {
 }
 
 // checkIngredients 在使用者的交易內逐一確認食材：必須是自己的、使用中，且單位有效。
-func checkIngredients(ctx context.Context, tx pgx.Tx, selfID uuid.UUID, in FoodInput) error {
+func checkIngredients(ctx context.Context, tx pgx.Tx, selfID uuid.UUID, in FoodInput, existing map[uuid.UUID]bool) error {
 	for i, g := range in.Ingredients {
 		field := "ingredients[" + itoa(i) + "]"
 		food, err := LoadFoodTx(ctx, tx, g.FoodID)
@@ -259,10 +259,13 @@ func checkIngredients(ctx context.Context, tx pgx.Tx, selfID uuid.UUID, in FoodI
 		if errors.As(err, &ae) && ae.Code == "not_found" {
 			return apperr.Invalid(field+".food_id", "找不到這個食材")
 		}
+		if errors.Is(err, ErrUnknownUnit) {
+			return apperr.Invalid(field+".unit", "這個食材沒有這個單位")
+		}
 		if err != nil {
 			return err
 		}
-		if food.Status != "active" {
+		if food.Status != "active" && !existing[g.FoodID] {
 			return apperr.Invalid(field+".food_id", "已封存的食物不能當食材")
 		}
 		if _, err := ToBase(food, g.Quantity, g.Unit); err != nil {
@@ -356,7 +359,7 @@ func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (
 	if err := validateFoodInput(in); err != nil {
 		return uuid.Nil, err
 	}
-	if err := checkIngredients(ctx, tx, uuid.Nil, in); err != nil {
+	if err := checkIngredients(ctx, tx, uuid.Nil, in, nil); err != nil {
 		return uuid.Nil, err
 	}
 	n := foodNutrients(in)
@@ -394,14 +397,22 @@ func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInpu
 	if err := validateFoodInput(in); err != nil {
 		return Food{}, err
 	}
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diet.foods WHERE id = $1)`, id).Scan(&exists); err != nil {
-		return Food{}, err
-	}
-	if !exists {
+	var oldBase string
+	err := tx.QueryRow(ctx, `SELECT base_unit FROM diet.foods WHERE id = $1`, id).Scan(&oldBase)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Food{}, apperr.NotFound("找不到這個食物")
 	}
-	if err := checkIngredients(ctx, tx, id, in); err != nil {
+	if err != nil {
+		return Food{}, err
+	}
+	if err := checkUnitsStillUsable(ctx, tx, id, oldBase, in); err != nil {
+		return Food{}, err
+	}
+	existing, err := existingIngredientIDs(ctx, tx, id)
+	if err != nil {
+		return Food{}, err
+	}
+	if err := checkIngredients(ctx, tx, id, in, existing); err != nil {
 		return Food{}, err
 	}
 	// 先清掉換算單位，避免新的基準單位與舊單位同名時觸發檢查。
@@ -524,4 +535,50 @@ func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit
 		return nil
 	})
 	return out, err
+}
+
+// existingIngredientIDs 回傳料理目前已有的食材 id；已封存的舊食材修改料理時不必重新檢查。
+func existingIngredientIDs(ctx context.Context, tx pgx.Tx, recipeID uuid.UUID) (map[uuid.UUID]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT ingredient_id FROM diet.recipe_ingredients WHERE recipe_id = $1`, recipeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// checkUnitsStillUsable 確認料理正在使用的單位，在新的基準單位與換算單位中仍然存在。
+func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase string, in FoodInput) error {
+	valid := map[string]bool{strings.TrimSpace(in.BaseUnit): true}
+	for _, u := range in.Units {
+		valid[strings.TrimSpace(u.Name)] = true
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT ri.unit, r.name FROM diet.recipe_ingredients ri
+		JOIN diet.foods r ON r.id = ri.recipe_id WHERE ri.ingredient_id = $1 ORDER BY r.name`, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var unit, recipe string
+		if err := rows.Scan(&unit, &recipe); err != nil {
+			return err
+		}
+		if !valid[unit] {
+			field := "units"
+			if unit == oldBase {
+				field = "base_unit"
+			}
+			return apperr.Invalid(field, "此單位「"+unit+"」已被料理「"+recipe+"」使用")
+		}
+	}
+	return rows.Err()
 }

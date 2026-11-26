@@ -156,7 +156,8 @@ func TestRecipe_Nutrients(t *testing.T) {
 func TestRecipe_YieldDividesTotal(t *testing.T) {
 	s, uid, ctx, _ := newFoodEnv(t)
 	_, _, r := mustSpaghetti(t, s, ctx, uid, "4")
-	got, _ := s.Get(ctx, uid, r.ID)
+	got, err := s.Get(ctx, uid, r.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
 	if !got.Nutrients.Energy.Equal(dec("493.5")) {
 		t.Fatalf("total %s", got.Nutrients.Energy)
 	}
@@ -176,7 +177,8 @@ func TestRecipe_NestedNutrients(t *testing.T) {
 	main := mustCreate(t, s, ctx, uid, recipeIn("肉醬麵", "1",
 		diet.Ingredient{FoodID: sauce.ID, Quantity: dec("1"), Unit: "碗"},
 		diet.Ingredient{FoodID: nd.ID, Quantity: dec("1"), Unit: "把"}))
-	got, _ := s.Get(ctx, uid, main.ID)
+	got, err := s.Get(ctx, uid, main.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
 	if !got.Nutrients.Energy.Equal(dec("493.5")) { // 178.5 + 315
 		t.Fatalf("energy %s", got.Nutrients.Energy)
 	}
@@ -202,7 +204,8 @@ func TestRecipe_IngredientChangeReflects(t *testing.T) {
 	in.Nutrients.Energy = dec("400")
 	_, err := s.Update(ctx, uid, nd.ID, in)
 	testdb.Require(t, err == nil, "update: %v", err)
-	got, _ := s.Get(ctx, uid, r.ID)
+	got, err := s.Get(ctx, uid, r.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
 	if !got.Nutrients.Energy.Equal(dec("538.5")) { // 178.5 + 360
 		t.Fatalf("energy %s", got.Nutrients.Energy)
 	}
@@ -316,4 +319,51 @@ func TestFood_TxVersions(t *testing.T) {
 		return nil
 	})
 	testdb.Require(t, err == nil, "tx: %v", err)
+}
+
+func TestFood_UpdateRejectsUnitInUseByRecipe(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	_, nd, _ := mustSpaghetti(t, s, ctx, uid, "1") // 麵線用「把」
+	in := noodle()
+	in.Units = nil
+	_, err := s.Update(ctx, uid, nd.ID, in)
+	invalidField(t, err, "units")
+	// 改基準單位，且舊基準單位被使用
+	can, _ := s.Search(ctx, uid, "肉醬罐頭", 1)
+	in2 := canned()
+	in2.BaseUnit = "ml" // 罐頭被用的是「罐」，仍在 units，可以改
+	_, err = s.Update(ctx, uid, can[0].ID, in2)
+	testdb.Require(t, err == nil, "base change with unit kept: %v", err)
+	in3 := noodle()
+	in3.BaseUnit = "kg"
+	_, err = s.Update(ctx, uid, nd.ID, in3) // 把 仍在，沒被用的 g 不影響
+	testdb.Require(t, err == nil, "update: %v", err)
+}
+
+func TestFood_UpdateRejectsBaseUnitInUse(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	nd := mustCreate(t, s, ctx, uid, noodle())
+	mustCreate(t, s, ctx, uid, recipeIn("麵碗", "1", diet.Ingredient{FoodID: nd.ID, Quantity: dec("100"), Unit: "g"}))
+	in := noodle()
+	in.BaseUnit = "kg"
+	_, err := s.Update(ctx, uid, nd.ID, in)
+	invalidField(t, err, "base_unit")
+}
+
+func TestRecipe_EditableWithArchivedIngredient(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	can, nd, r := mustSpaghetti(t, s, ctx, uid, "1")
+	testdb.Require(t, s.Archive(ctx, uid, nd.ID) == nil, "archive")
+	ings := []diet.Ingredient{
+		{FoodID: can.ID, Quantity: dec("0.5"), Unit: "罐"},
+		{FoodID: nd.ID, Quantity: dec("1"), Unit: "把"},
+	}
+	got, err := s.Update(ctx, uid, r.ID, recipeIn("肉醬麵改", "1", ings...))
+	testdb.Require(t, err == nil, "rename: %v", err)
+	if got.Name != "肉醬麵改" || !got.Nutrients.Energy.Equal(dec("493.5")) {
+		t.Fatalf("got %+v", got)
+	}
+	// 另一道原本沒有的料理仍不能新增已封存食材
+	_, err = s.Create(ctx, uid, recipeIn("新料理", "1", diet.Ingredient{FoodID: nd.ID, Quantity: dec("1"), Unit: "把"}))
+	invalidField(t, err, "ingredients[0].food_id")
 }
