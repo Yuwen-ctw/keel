@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { applyUpdate, hasPendingUpdate } from './lib/appUpdate'
 import { authReady, currentUser } from './lib/auth'
+import { installChunkRecovery } from './lib/chunkRecovery'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -53,5 +54,8 @@ router.beforeResolve((to) => {
   void applyUpdate(new URL(router.resolve(to).href, window.location.origin).href)
   return false
 })
+
+// 頁面檔案載入失敗時：自動重載一次，仍失敗顯示修復畫面（見 lib/chunkRecovery）。
+installChunkRecovery(router)
 
 export default router

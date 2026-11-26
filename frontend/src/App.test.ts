@@ -3,6 +3,7 @@ import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import App from './App.vue'
+import { recoveryState } from './lib/chunkRecovery'
 
 const AppShellStub = defineComponent({
   name: 'AppShell',
@@ -42,5 +43,18 @@ describe('App', () => {
     await flushPromises()
     expect(w.find('.shell').exists()).toBe(false)
     expect(w.find('.login').exists()).toBe(true)
+  })
+
+  it('recoveryState 非 null 時只顯示修復畫面', async () => {
+    const router = makeRouter()
+    await router.push('/chat')
+    const w = mount(App, { global: { plugins: [router], stubs: { AppShell: AppShellStub } } })
+    await flushPromises()
+    expect(w.find('.chat').exists()).toBe(true)
+    recoveryState.value = { stage: 'repair', url: 'u', file: '', at: 't' }
+    await flushPromises()
+    expect(w.text()).toContain('網頁版本更新失敗')
+    expect(w.find('.chat').exists()).toBe(false)
+    recoveryState.value = null
   })
 })
