@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
+	"keel/internal/analytics"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 )
@@ -44,6 +45,9 @@ var dimSQL = map[Dim]string{
 	DimSubcategory: `CASE WHEN p.id IS NULL THEN '` + unspecifiedSub + `' ELSE c.name END`,
 	DimBudget:      `coalesce(b.name, '` + unspecifiedBudget + `')`,
 }
+
+// l 為支出明細的別名：fxJoin 查當天或之前最近的匯率、twdAmount 為換算成台幣的金額。
+var fxJoin, twdAmount = analytics.TWDAmountSQL("l")
 
 type PivotQuery struct {
 	From        string      `json:"from"`
@@ -80,6 +84,9 @@ type PivotResult struct {
 	Total     decimal.Decimal            `json:"total"`
 	Excluded  Excluded                   `json:"excluded"`
 	Basis     Basis                      `json:"basis"`
+	// Incomplete 表示有外幣明細因缺匯率而未計入；Missing 列出缺少的匯率代號（例如 USDTWD）。
+	Incomplete bool     `json:"incomplete"`
+	Missing    []string `json:"missing"`
 }
 
 func validate(q PivotQuery) (PivotQuery, error) {
@@ -134,9 +141,10 @@ func idsOrEmpty(ids []uuid.UUID) []uuid.UUID {
 }
 
 type group struct {
-	vals   []string
-	amount decimal.Decimal
-	count  int
+	vals    []string
+	amount  decimal.Decimal
+	count   int
+	missing []string // 缺匯率的代號
 }
 
 // aggregate 依指定維度對支出明細分組：posted 為已入帳（finance.posted_* view），否則為草稿事件的支出。
@@ -146,7 +154,7 @@ func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims [
 		sel = append(sel, fmt.Sprintf("%s AS d%d", dimSQL[d], i+1))
 		grp = append(grp, fmt.Sprintf("%d", i+1))
 	}
-	selSQL := strings.Join(append(sel, "coalesce(sum(l.amount), 0)", "count(*)"), ", ")
+	selSQL := strings.Join(append(sel, "coalesce(sum("+twdAmount+"), 0)", "count(*)", analytics.MissingPairsSQL("l")), ", ")
 	groupBy, orderBy := "", ""
 	if len(grp) > 0 {
 		groupBy = " GROUP BY " + strings.Join(grp, ", ")
@@ -166,7 +174,7 @@ WITH f AS (
 ), ft AS (
     SELECT finance.resolve_category(x) AS id FROM unnest($4::uuid[]) x
 ), l AS (
-    SELECT el.id, el.amount, el.occurred_on,
+    SELECT el.id, el.amount, el.currency, el.occurred_on,
            finance.resolve_category(el.category_id) AS rc,
            (SELECT finance.resolve_category(be.budget_id) FROM finance.posted_budget_entries be
              WHERE be.expense_line_id = el.id AND be.kind = 'auto_deduction') AS rb
@@ -182,6 +190,7 @@ FROM l
 JOIN finance.categories c ON c.id = l.rc
 LEFT JOIN finance.categories p ON p.id = finance.resolve_category(c.parent_id)
 LEFT JOIN finance.categories b ON b.id = l.rb
+` + fxJoin + `
 WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SELECT id FROM f))
   AND (cardinality($5::uuid[]) = 0 OR l.rb IN (SELECT id FROM fb))` +
 		groupBy + ` HAVING count(*) > 0` + orderBy
@@ -194,11 +203,11 @@ WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SEL
 	var out []group
 	for rows.Next() {
 		g := group{vals: make([]string, len(dims))}
-		dest := make([]any, 0, len(dims)+2)
+		dest := make([]any, 0, len(dims)+3)
 		for i := range g.vals {
 			dest = append(dest, &g.vals[i])
 		}
-		dest = append(dest, &g.amount, &g.count)
+		dest = append(dest, &g.amount, &g.count, &g.missing)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
@@ -208,6 +217,7 @@ WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SEL
 }
 
 // Pivot 依列、欄維度彙總已確認且未作廢的支出明細（退款以負數相加）；
+// 金額一律以每筆明細當天（或之前最近一天）的匯率換算成台幣，缺匯率的明細不計入並標記 Incomplete；
 // 同期間草稿事件中的支出另列於 Excluded，不計入數字。
 func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (PivotResult, error) {
 	q, err := validate(q)
@@ -221,6 +231,7 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 		Basis:     Basis{From: q.From, To: q.To},
 	}
 	dims := append(append([]Dim{}, q.Rows...), q.Cols...)
+	miss := analytics.Missing{}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		groups, err := aggregate(ctx, tx, q, true, dims)
 		if err != nil {
@@ -238,6 +249,9 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 			res.ColTotals[ck] = res.ColTotals[ck].Add(v)
 			res.Total = res.Total.Add(v)
 			res.Basis.LineCount += g.count
+			if q.Measure == "sum" {
+				miss.Add(g.missing...)
+			}
 		}
 		drafts, err := aggregate(ctx, tx, q, false, nil)
 		if err != nil {
@@ -246,8 +260,11 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 		for _, g := range drafts {
 			res.Excluded.DraftCount += g.count
 			res.Excluded.DraftAmount = res.Excluded.DraftAmount.Add(g.amount)
+			miss.Add(g.missing...)
 		}
 		return nil
 	})
+	res.Missing = miss.List()
+	res.Incomplete = len(res.Missing) > 0
 	return res, err
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
+	"keel/internal/analytics"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 )
@@ -51,6 +52,9 @@ type EvalResult struct {
 		DraftExpenseAmount decimal.Decimal `json:"draft_expense_amount"`
 		DraftIncomeAmount  decimal.Decimal `json:"draft_income_amount"`
 	} `json:"excluded"`
+	// Incomplete 表示有外幣明細因缺匯率而未計入；Missing 列出缺少的匯率代號（例如 USDTWD）。
+	Incomplete bool     `json:"incomplete"`
+	Missing    []string `json:"missing"`
 }
 
 const (
@@ -69,24 +73,33 @@ var periodSQL = map[string]string{
 // confirmedSQL 限定期間（x 為 finance.posted_* view，已確認、未作廢由 view 保證；$1/$2 為期間）。
 const confirmedSQL = `x.occurred_on BETWEEN $1::date AND $2::date`
 
+// 明細別名 x 換算台幣的片段：fxJoin 查當天或之前最近的匯率、twdAmount 為換算後金額、missingPairs 彙總缺匯率代號。
+var (
+	fxJoin, twdAmount = analytics.TWDAmountSQL("x")
+	missingPairs      = analytics.MissingPairsSQL("x")
+)
+
 // 各資料來源的加總 SQL；%[1]s 為分組運算式、%[2]s 為 confirmedSQL。
+// 每列回傳期間、換算成台幣的加總（缺匯率的外幣明細不計入）與缺匯率代號。
 // 分類篩選：明細分類、其上層與篩選的分類都先 resolve，明細分類本身或其上層屬於篩選即計入。
-const incomeSQL = `
+var incomeSQL = `
 WITH f AS (SELECT finance.resolve_category(id) AS id FROM unnest($3::uuid[]) id)
-SELECT %[1]s, sum(x.amount)
+SELECT %[1]s, sum(` + twdAmount + `), ` + missingPairs + `
 FROM finance.posted_income_lines x
 JOIN finance.categories c ON c.id = finance.resolve_category(x.category_id)
+` + fxJoin + `
 WHERE %[2]s
   AND (cardinality($3::uuid[]) = 0 OR EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = finance.resolve_category(c.parent_id)))
   AND (cardinality($4::uuid[]) = 0 OR x.account_id = ANY($4::uuid[]))
 GROUP BY 1`
 
-const expenseSQL = `
+var expenseSQL = `
 WITH f AS (SELECT finance.resolve_category(id) AS id FROM unnest($3::uuid[]) id),
 ft AS (SELECT finance.resolve_category(id) AS id FROM unnest($4::uuid[]) id)
-SELECT %[1]s, sum(x.amount)
+SELECT %[1]s, sum(` + twdAmount + `), ` + missingPairs + `
 FROM finance.posted_expense_lines x
 JOIN finance.categories c ON c.id = finance.resolve_category(x.category_id)
+` + fxJoin + `
 WHERE %[2]s
   AND (cardinality($3::uuid[]) = 0 OR EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = finance.resolve_category(c.parent_id)))
   AND (cardinality($4::uuid[]) = 0 OR EXISTS (
@@ -96,39 +109,58 @@ WHERE %[2]s
   AND (cardinality($5::text[]) = 0 OR finance.effective_nature(x.category_id) = ANY($5::text[]))
 GROUP BY 1`
 
-// 轉入：取台幣那一邊的金額；兩邊都不是台幣則不計入。
-const transferInSQL = `
-SELECT %[1]s, sum(CASE WHEN ta.currency = 'TWD' THEN x.amount_to ELSE x.amount_from END)
-FROM finance.posted_transfers x
-JOIN finance.accounts ta ON ta.id = x.to_account_id
-JOIN finance.accounts fa ON fa.id = x.from_account_id
+// 轉入：有一邊是台幣時取台幣那一邊的金額；兩邊都不是台幣時取 amount_to，依轉入帳戶幣別換算。
+var transferInSQL = `
+SELECT %[1]s, sum(` + twdAmount + `), ` + missingPairs + `
+FROM (
+    SELECT t.occurred_on,
+           CASE WHEN ta.currency = 'TWD' THEN t.amount_to
+                WHEN fa.currency = 'TWD' THEN t.amount_from
+                ELSE t.amount_to END AS amount,
+           CASE WHEN ta.currency = 'TWD' OR fa.currency = 'TWD' THEN 'TWD' ELSE ta.currency END AS currency
+    FROM finance.posted_transfers t
+    JOIN finance.accounts ta ON ta.id = t.to_account_id
+    JOIN finance.accounts fa ON fa.id = t.from_account_id
+    WHERE t.to_account_id = ANY($3::uuid[])
+) x
+` + fxJoin + `
 WHERE %[2]s
-  AND x.to_account_id = ANY($3::uuid[])
-  AND (ta.currency = 'TWD' OR fa.currency = 'TWD')
 GROUP BY 1`
 
-const excludedSQL = `
-SELECT
-  (SELECT count(*) FROM finance.draft_income_lines x WHERE x.occurred_on BETWEEN $1::date AND $2::date)
-  + (SELECT count(*) FROM finance.draft_expense_lines x WHERE x.occurred_on BETWEEN $1::date AND $2::date),
-  (SELECT coalesce(sum(x.amount), 0) FROM finance.draft_expense_lines x WHERE x.occurred_on BETWEEN $1::date AND $2::date),
-  (SELECT coalesce(sum(x.amount), 0) FROM finance.draft_income_lines x WHERE x.occurred_on BETWEEN $1::date AND $2::date)`
+// excludedSQL 統計期間內草稿的筆數與換算成台幣的支出、收入金額，並回傳缺匯率代號。
+var excludedSQL = `
+WITH x0 AS (
+    SELECT 'expense' AS kind, x.amount, x.currency, x.occurred_on
+    FROM finance.draft_expense_lines x WHERE ` + confirmedSQL + `
+    UNION ALL
+    SELECT 'income', x.amount, x.currency, x.occurred_on
+    FROM finance.draft_income_lines x WHERE ` + confirmedSQL + `
+)
+SELECT count(*),
+       coalesce(sum(` + twdAmount + `) FILTER (WHERE x.kind = 'expense'), 0),
+       coalesce(sum(` + twdAmount + `) FILTER (WHERE x.kind = 'income'), 0),
+       ` + missingPairs + `
+FROM x0 x
+` + fxJoin
 
-// unmappedSQL 找出期間內有已確認明細、但本身與上層（皆 resolve 後）都不在 $3（resolve 後）的收入／支出分類。
-var unmappedSQL = fmt.Sprintf(`
+// unmappedSQL 找出期間內有已確認明細、但本身與上層（皆 resolve 後）都不在 $3（resolve 後）的收入／支出分類；
+// 金額換算成台幣，並回傳該分類的缺匯率代號。
+var unmappedSQL = `
 WITH f AS (SELECT finance.resolve_category(id) AS id FROM unnest($3::uuid[]) id),
 l AS (
-    SELECT finance.resolve_category(x.category_id) AS rc, x.amount
-    FROM finance.posted_income_lines x WHERE %[1]s
+    SELECT finance.resolve_category(x.category_id) AS rc, x.amount, x.currency, x.occurred_on
+    FROM finance.posted_income_lines x WHERE ` + confirmedSQL + `
     UNION ALL
-    SELECT finance.resolve_category(x.category_id) AS rc, x.amount
-    FROM finance.posted_expense_lines x WHERE %[1]s
+    SELECT finance.resolve_category(x.category_id) AS rc, x.amount, x.currency, x.occurred_on
+    FROM finance.posted_expense_lines x WHERE ` + confirmedSQL + `
 )
-SELECT c.id, c.kind, c.name, sum(l.amount)
-FROM l JOIN finance.categories c ON c.id = l.rc
+SELECT c.id, c.kind, c.name, coalesce(sum(` + twdAmount + `), 0), ` + missingPairs + `
+FROM l x
+JOIN finance.categories c ON c.id = x.rc
+` + fxJoin + `
 WHERE NOT EXISTS (SELECT 1 FROM f WHERE f.id = c.id OR f.id = finance.resolve_category(c.parent_id))
 GROUP BY c.id, c.kind, c.name
-ORDER BY c.kind, c.name, c.id`, confirmedSQL)
+ORDER BY c.kind, c.name, c.id`
 
 // resolveRange 回傳實際使用的期間與分組方式。
 func resolveRange(d Definition, q EvalQuery) (from, to, period string, err error) {
@@ -162,8 +194,8 @@ func resolveRange(d Definition, q EvalQuery) (from, to, period string, err error
 	return q.From, q.To, period, nil
 }
 
-// sumTerm 執行一項的加總，回傳各期間的金額（已乘上 Sign）。
-func sumTerm(ctx context.Context, tx pgx.Tx, t Term, from, to, period string) (map[string]decimal.Decimal, error) {
+// sumTerm 執行一項的加總，回傳各期間換算成台幣的金額（已乘上 Sign）；缺匯率的代號加入 miss。
+func sumTerm(ctx context.Context, tx pgx.Tx, t Term, from, to, period string, miss analytics.Missing) (map[string]decimal.Decimal, error) {
 	f := normFilter(t.Filter)
 	var sql string
 	args := []any{from, to}
@@ -190,9 +222,11 @@ func sumTerm(ctx context.Context, tx pgx.Tx, t Term, from, to, period string) (m
 	for rows.Next() {
 		var p string
 		var amt decimal.NullDecimal
-		if err := rows.Scan(&p, &amt); err != nil {
+		var pairs []string
+		if err := rows.Scan(&p, &amt, &pairs); err != nil {
 			return nil, err
 		}
+		miss.Add(pairs...)
 		if amt.Valid {
 			out[p] = amt.Decimal.Mul(sign)
 		}
@@ -201,10 +235,10 @@ func sumTerm(ctx context.Context, tx pgx.Tx, t Term, from, to, period string) (m
 }
 
 // sumTerms 把多項依期間合併。
-func sumTerms(ctx context.Context, tx pgx.Tx, ts []Term, from, to, period string) (map[string]decimal.Decimal, error) {
+func sumTerms(ctx context.Context, tx pgx.Tx, ts []Term, from, to, period string, miss analytics.Missing) (map[string]decimal.Decimal, error) {
 	out := map[string]decimal.Decimal{}
 	for _, t := range ts {
-		m, err := sumTerm(ctx, tx, t, from, to, period)
+		m, err := sumTerm(ctx, tx, t, from, to, period, miss)
 		if err != nil {
 			return nil, err
 		}
@@ -235,9 +269,11 @@ func periods(period string, ms ...map[string]decimal.Decimal) []string {
 }
 
 // Evaluate 依定義即時從明細計算數值；只計入已確認、未作廢的明細，同期間草稿另列於 Excluded。
+// 金額一律以每筆明細當天（或之前最近一天）的匯率換算成台幣；缺匯率的明細不計入並標記 Incomplete。
 // 已封存的定義仍可計算。
 func (s *Service) Evaluate(ctx context.Context, uid, id uuid.UUID, q EvalQuery) (EvalResult, error) {
 	var res EvalResult
+	miss := analytics.Missing{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		d, err := load(ctx, tx, id, false)
 		if err != nil {
@@ -250,11 +286,11 @@ func (s *Service) Evaluate(ctx context.Context, uid, id uuid.UUID, q EvalQuery) 
 		}
 		switch d.Kind {
 		case KindRatio:
-			num, err := sumTerms(ctx, tx, d.Numerator, from, to, period)
+			num, err := sumTerms(ctx, tx, d.Numerator, from, to, period, miss)
 			if err != nil {
 				return err
 			}
-			den, err := sumTerms(ctx, tx, d.Denominator, from, to, period)
+			den, err := sumTerms(ctx, tx, d.Denominator, from, to, period, miss)
 			if err != nil {
 				return err
 			}
@@ -271,7 +307,7 @@ func (s *Service) Evaluate(ctx context.Context, uid, id uuid.UUID, q EvalQuery) 
 			sums := make([]map[string]decimal.Decimal, len(d.Items))
 			var catIDs []uuid.UUID
 			for i, it := range d.Items {
-				if sums[i], err = sumTerms(ctx, tx, it.Terms, from, to, period); err != nil {
+				if sums[i], err = sumTerms(ctx, tx, it.Terms, from, to, period, miss); err != nil {
 					return err
 				}
 				for _, t := range it.Terms {
@@ -286,17 +322,24 @@ func (s *Service) Evaluate(ctx context.Context, uid, id uuid.UUID, q EvalQuery) 
 					res.Items = append(res.Items, ItemPoint{Period: p, Item: it.Name, Amount: sums[i][p]})
 				}
 			}
-			if res.Unmapped, err = unmapped(ctx, tx, catIDs, from, to); err != nil {
+			if res.Unmapped, err = unmapped(ctx, tx, catIDs, from, to, miss); err != nil {
 				return err
 			}
 		}
-		return tx.QueryRow(ctx, excludedSQL, from, to).Scan(
-			&res.Excluded.DraftCount, &res.Excluded.DraftExpenseAmount, &res.Excluded.DraftIncomeAmount)
+		var pairs []string
+		if err := tx.QueryRow(ctx, excludedSQL, from, to).Scan(
+			&res.Excluded.DraftCount, &res.Excluded.DraftExpenseAmount, &res.Excluded.DraftIncomeAmount, &pairs); err != nil {
+			return err
+		}
+		miss.Add(pairs...)
+		return nil
 	})
+	res.Missing = miss.List()
+	res.Incomplete = len(res.Missing) > 0
 	return res, err
 }
 
-func unmapped(ctx context.Context, tx pgx.Tx, catIDs []uuid.UUID, from, to string) ([]UnmappedCategory, error) {
+func unmapped(ctx context.Context, tx pgx.Tx, catIDs []uuid.UUID, from, to string, miss analytics.Missing) ([]UnmappedCategory, error) {
 	rows, err := tx.Query(ctx, unmappedSQL, from, to, nonNil(catIDs))
 	if err != nil {
 		return nil, err
@@ -305,9 +348,11 @@ func unmapped(ctx context.Context, tx pgx.Tx, catIDs []uuid.UUID, from, to strin
 	out := []UnmappedCategory{}
 	for rows.Next() {
 		var u UnmappedCategory
-		if err := rows.Scan(&u.CategoryID, &u.Kind, &u.Name, &u.Amount); err != nil {
+		var pairs []string
+		if err := rows.Scan(&u.CategoryID, &u.Kind, &u.Name, &u.Amount, &pairs); err != nil {
 			return nil, err
 		}
+		miss.Add(pairs...)
 		out = append(out, u)
 	}
 	return out, rows.Err()

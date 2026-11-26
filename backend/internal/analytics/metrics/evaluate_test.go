@@ -183,7 +183,8 @@ func TestEvaluate_TransferInUsesTWDSide(t *testing.T) {
 	usd2 := f.account("美元帳戶", "USD")
 	f.confirmEvent("2026-10-01", fmt.Sprintf(
 		`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"158395","amount_to":"5000","fx_rate":"31.679"}]}`, twd, ft))
-	// 兩邊都不是 TWD：不計入。
+	// 兩邊都不是 TWD：以 amount_to 依轉入帳戶幣別當天匯率換算（100 × 31.6）。
+	f.rate("2026-10-01", "31.6")
 	f.confirmEvent("2026-10-02", fmt.Sprintf(
 		`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"100","amount_to":"100","fx_rate":"1"}]}`, usd2, ft))
 	// 轉入帳戶是 TWD：取 amount_to。
@@ -196,7 +197,7 @@ func TestEvaluate_TransferInUsesTWDSide(t *testing.T) {
 	}})
 	testdb.Require(t, err == nil, "create: %v", err)
 	res := f.eval(d.ID, october())
-	testdb.Require(t, len(res.Items) == 2 && res.Items[0].Item == "投入券商" && res.Items[0].Amount.Equal(dec("158395")) &&
+	testdb.Require(t, len(res.Items) == 2 && res.Items[0].Item == "投入券商" && res.Items[0].Amount.Equal(dec("161555")) &&
 		res.Items[1].Amount.Equal(dec("316")), "items %+v", res.Items)
 
 	// transfer_in 不可帶分類篩選。
