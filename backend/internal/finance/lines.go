@@ -445,6 +445,10 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 				return apperr.Invalid(p+"basket_account_id", "配息來源必須是以持有標的為籃子（holdings）的台幣證券帳戶")
 			}
 		}
+		// 配息是台幣證券帳戶的流出，金額必須是台幣。
+		if (has("currency") || has("basket_account_id")) && in.BasketAccountID != nil && in.Currency != "TWD" {
+			return apperr.Invalid(p+"currency", "配息收入必須以台幣記錄")
+		}
 		if err := checkText(has, p, "note", in.Note, maxNoteText); err != nil {
 			return err
 		}

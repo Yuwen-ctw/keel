@@ -670,3 +670,20 @@ func TestAmend_ExpenseCurrency(t *testing.T) {
 	_, err = f.ev.Confirm(ctx, f.uid, am2.ID)
 	testdb.Require(t, err == nil, "confirm: %v", err)
 }
+
+// 配息收入是台幣證券帳戶的流出，必須以台幣記錄。
+func TestWriteDraft_DividendMustBeTWD(t *testing.T) {
+	f := setup(t)
+	broker := f.account("券商", "TWD", accounts.TypeBrokerage)
+	_, err := f.draft(fmt.Sprintf(`{"incomes":[{"amount":"100","category_id":"%s","currency":"USD","basket_account_id":"%s"}]}`, f.pay, broker))
+	wantApp(t, err, "invalid", "incomes[0].currency")
+}
+
+func TestAmend_DividendCurrencyMustBeTWD(t *testing.T) {
+	f := setup(t)
+	broker := f.account("券商", "TWD", accounts.TypeBrokerage)
+	inc := f.confirmed("2026-09-01", fmt.Sprintf(`{"incomes":[{"amount":"600","category_id":"%s","basket_account_id":"%s"}]}`, f.pay, broker))
+	line := f.lineID("income_lines", inc.ID, "")
+	_, err := f.amendDraft("2026-11-15", one("income_line", line, "update", `{"currency":"USD"}`))
+	wantApp(t, err, "invalid", "amendments[0].set.currency")
+}
