@@ -63,6 +63,15 @@ func Site(api http.Handler, staticDir string, extraConnectSrc ...string) http.Ha
 	})
 }
 
+// assetNotFound 是前端資源檔不存在時的 404：回純文字，避免瀏覽器把 JSON 當成 CSS／JS 載入而顯示誤導的 MIME 錯誤。
+func assetNotFound(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, "找不到此檔案\n")
+}
+
 func notFound(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteError(w, apperr.NotFound("找不到此路徑"))
@@ -100,6 +109,10 @@ func serveStatic(w http.ResponseWriter, r *http.Request, staticDir string) {
 	}
 	// 缺少的資源檔（有副檔名）回 404；其餘（含目錄）視為前端路由，回 index.html。
 	if err != nil && path.Ext(name) != "" {
+		if strings.HasPrefix(name, "assets/") {
+			assetNotFound(w)
+			return
+		}
 		notFound(w)
 		return
 	}

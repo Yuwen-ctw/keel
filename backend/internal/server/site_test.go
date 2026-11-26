@@ -314,3 +314,31 @@ func TestSite_CSPAddsExtraConnectSrc(t *testing.T) {
 		t.Errorf("other directives changed: %q", got)
 	}
 }
+
+func TestSite_MissingAssetPlainText(t *testing.T) {
+	_, static := siteFixture(t)
+	h := newSite(t, static)
+
+	rec := do(h, "GET", "/assets/missing.css", "")
+	if rec.Code != 404 {
+		t.Fatalf("missing asset = %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Errorf("missing asset content-type = %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("missing asset cache-control = %q", cc)
+	}
+	if strings.HasPrefix(strings.TrimSpace(rec.Body.String()), "{") {
+		t.Errorf("missing asset body is JSON: %q", rec.Body)
+	}
+
+	rec = do(h, "GET", "/api/v1/nope", "")
+	if rec.Code != 404 || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+		t.Errorf("api 404 = %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	rec = do(h, "GET", "/.env", "")
+	if rec.Code != 404 || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+		t.Errorf("/.env 404 = %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
