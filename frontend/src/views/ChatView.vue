@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AttachmentImg from '../components/AttachmentImg.vue'
+import ConversationUsageBar from '../components/ConversationUsage.vue'
 import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
 import UsagePopover from '../components/UsagePopover.vue'
@@ -10,7 +11,7 @@ import { discardAttachment } from '../lib/attachments'
 import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
 import { compressImage } from '../lib/compressImage'
 import { todayTaipei } from '../lib/dates'
-import type { Conversation, Message } from '../lib/chatTypes'
+import type { Conversation, ConversationUsage, Message, ModelList } from '../lib/chatTypes'
 import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
 import { bumpEvents } from '../lib/eventRevision'
 import { formatMoney, isZeroMoney } from '../lib/money'
@@ -39,6 +40,9 @@ const attachments = ref<{ id: string }[]>([])
 const listOpen = ref(false)
 const scroller = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
+const models = ref<ModelList>({ items: [], default: '' })
+const convModel = ref('') // 後端保存的對話模型；可能已不在清單內
+const convUsage = ref<ConversationUsage | null>(null)
 
 let abort: AbortController | null = null
 let titleTimer: ReturnType<typeof setTimeout> | null = null
@@ -47,6 +51,15 @@ let pinned = true // 使用者是否貼近底部；是才自動捲到底
 const canSend = computed(
   () => !sending.value && !uploading.value && (input.value.trim() !== '' || attachments.value.length > 0),
 )
+// 對話模型已移出清單：選單顯示預設模型，並提示下次回覆會改用它
+const modelRemoved = computed(
+  () => models.value.items.length > 0 && convModel.value !== '' && !models.value.items.includes(convModel.value),
+)
+const selectedModel = computed(() => (modelRemoved.value ? models.value.default : convModel.value))
+const modelNotice = computed(() =>
+  modelRemoved.value ? `原模型 ${convModel.value} 已停用，接下來會使用 ${models.value.default}` : '',
+)
+const showUsage = computed(() => !!convUsage.value && convUsage.value.tokens > 0)
 const noticeText = computed(() => {
   const s = draftSummary.value
   if (!s || s.count <= 0) return ''
@@ -133,6 +146,52 @@ async function ensureConversation() {
   }
 }
 
+// 模型清單只在進入對話頁時取一次；失敗時選單維持空白，不影響聊天
+async function loadModels() {
+  try {
+    const res = await api<ModelList>('GET', '/v1/models')
+    models.value = { items: res.items ?? [], default: res.default ?? '' }
+  } catch {
+    // 取不到清單時不顯示選單
+  }
+}
+void loadModels()
+
+async function loadUsage(id: string) {
+  try {
+    const u = await api<ConversationUsage>('GET', `${convPath(id)}/usage`)
+    if (id === convId.value) convUsage.value = u
+  } catch {
+    // 累計用量讀取失敗不打擾使用者
+  }
+}
+
+// 回覆完成後立即重讀對話（後端可能已把停用的模型寫回）與累計用量
+async function refreshAfterReply(id: string) {
+  void loadUsage(id)
+  try {
+    const conv = await api<Conversation>('GET', convPath(id))
+    if (id === convId.value) convModel.value = conv.model ?? convModel.value
+  } catch {
+    // 讀取失敗時維持原狀
+  }
+}
+
+async function changeModel(ev: Event) {
+  const id = convId.value
+  const el = ev.target as HTMLSelectElement
+  const model = el.value
+  const prev = convModel.value
+  convModel.value = model
+  try {
+    await api<Conversation>('PATCH', convPath(id), { model })
+  } catch (e) {
+    if (id === convId.value) convModel.value = prev
+    el.value = selectedModel.value
+    showError(e)
+  }
+}
+
 async function loadConversation(id: string) {
   abort?.abort()
   if (titleTimer) clearTimeout(titleTimer)
@@ -146,13 +205,17 @@ async function loadConversation(id: string) {
   input.value = ''
   sending.value = false
   title.value = '新對話'
+  convModel.value = ''
+  convUsage.value = null
   try {
+    void loadUsage(id)
     const [conv, page] = await Promise.all([
       api<Conversation>('GET', convPath(id)),
       api<{ items: Message[]; next?: string }>('GET', `${convPath(id)}/messages?limit=${PAGE_SIZE}`),
     ])
     if (id !== convId.value) return
     title.value = conv.title || '新對話'
+    convModel.value = conv.model ?? ''
     messages.value = [...page.items].reverse()
     next.value = page.next ?? ''
     scrollToBottom(true)
@@ -271,7 +334,10 @@ function onEvent(e: ChatEvent) {
       // 同一事件可能也出現在較早的訊息（AI 取代或捨棄草稿）：讓所有卡片重新讀取
       bumpEvents([...e.event_ids, ...(e.message.event_ids ?? [])])
       void refreshDraftSummary()
-      if (convId.value) refreshTitleLater(convId.value)
+      if (convId.value) {
+        refreshTitleLater(convId.value)
+        void refreshAfterReply(convId.value)
+      }
       break
     case 'error':
       streamingText.value = ''
@@ -334,6 +400,8 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
+    <ConversationUsageBar v-if="showUsage && convUsage" :usage="convUsage" />
+
     <div v-if="noticeText" class="draft-notice">
       <span>{{ noticeText }}</span>
       <button type="button" class="link" @click="router.push('/review')">查看</button>
@@ -391,6 +459,9 @@ onBeforeUnmount(() => {
     </div>
 
     <form class="composer" @submit.prevent="submit">
+      <div v-if="modelNotice" class="draft-notice model-notice">
+        <span>{{ modelNotice }}</span>
+      </div>
       <div v-if="attachments.length || uploading" class="previews">
         <div v-for="a in attachments" :key="a.id" class="preview">
           <AttachmentImg :id="a.id" :size="56" />
@@ -421,6 +492,16 @@ onBeforeUnmount(() => {
           tabindex="-1"
           @change="onFiles"
         />
+        <select
+          v-if="models.items.length"
+          class="model"
+          aria-label="模型"
+          :value="selectedModel"
+          :disabled="sending"
+          @change="changeModel"
+        >
+          <option v-for="name in models.items" :key="name" :value="name">{{ name }}</option>
+        </select>
         <textarea
           v-model="input"
           class="input"
@@ -489,6 +570,25 @@ onBeforeUnmount(() => {
   background: var(--warn-bg);
   color: var(--warn-text);
   font-size: 14px;
+}
+.model-notice {
+  margin: 0 calc(var(--gutter) * -1) 8px;
+  padding: 0 var(--gutter);
+}
+.model {
+  flex: none;
+  max-width: 120px;
+  min-height: var(--tap);
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-input);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.model:disabled {
+  background: var(--bg-subtle);
 }
 .link {
   min-height: var(--tap);

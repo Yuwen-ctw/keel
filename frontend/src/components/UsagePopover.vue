@@ -1,20 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import type { MessageUsage } from '../lib/chatTypes'
 
-const props = defineProps<{ usage: MessageUsage }>()
-
-const cost = computed(() => {
-  const c = props.usage.cost_usd
-  if (c === null) return ''
-  return `約 US$${c < 0.01 ? c.toFixed(4) : c.toFixed(2)}`
-})
+defineProps<{ usage: MessageUsage }>()
 </script>
 
 <template>
   <div class="usage-pop" role="tooltip">
+    <div>{{ usage.model }}</div>
     <div>{{ usage.calls }} 次呼叫 · {{ usage.tokens.toLocaleString('en-US') }} tokens</div>
-    <div v-if="cost">{{ cost }}</div>
   </div>
 </template>
 

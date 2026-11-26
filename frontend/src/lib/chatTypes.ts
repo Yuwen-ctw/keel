@@ -10,11 +10,23 @@ export interface Message {
   usage?: MessageUsage // 只有 AI 回覆才有
 }
 
-// 一則 AI 回覆的模型用量；cost_usd 為估算的美金金額，模型沒有價格時為 null
+// 一則 AI 回覆的模型用量；系統只記錄 token，不換算金額
 export interface MessageUsage {
   calls: number
   tokens: number
-  cost_usd: number | null
+  model: string
+}
+
+// GET /v1/models：可選的模型與預設模型
+export interface ModelList {
+  items: string[]
+  default: string
+}
+
+// GET /v1/conversations/{id}/usage：對話累計 token 與依模型的明細
+export interface ConversationUsage {
+  tokens: number
+  by_model: { model: string; calls: number; tokens: number }[]
 }
 
 export interface Conversation {
@@ -22,6 +34,7 @@ export interface Conversation {
   title: string
   summary?: string
   archived: boolean
+  model: string
   created_at: string
   last_active_at: string
 }

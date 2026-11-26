@@ -313,7 +313,7 @@ describe('ChatView', () => {
   })
 
   describe('用量浮出框', () => {
-    const usage = { calls: 3, tokens: 12340, cost_usd: 0.0041 }
+    const usage = { calls: 3, tokens: 12340, model: 'gemini-3.8-flash' }
     function withMessages(items: unknown[]) {
       apiMock.mockImplementation(async (_method: string, path: string) => {
         if (path.startsWith('/v1/conversations/c1/messages')) return { items: [...items].reverse(), next: '' }
@@ -323,7 +323,7 @@ describe('ChatView', () => {
       })
     }
 
-    it('平常不顯示；點擊 AI 回覆後顯示呼叫次數、token 與金額，點其他地方關閉', async () => {
+    it('平常不顯示；點擊 AI 回覆後顯示模型、呼叫次數與 token，點其他地方關閉', async () => {
       withMessages([m('m1', 'user', '午餐 120'), { ...m('m2', 'assistant', '好的'), usage }])
       const w = await mountView()
       expect(w.find('.usage-pop').exists()).toBe(false)
@@ -331,7 +331,8 @@ describe('ChatView', () => {
       const pop = w.find('.usage-pop')
       expect(pop.text()).toContain('3 次呼叫')
       expect(pop.text()).toContain('12,340 tokens')
-      expect(pop.text()).toContain('約 US$0.0041')
+      expect(pop.text()).toContain('gemini-3.8-flash')
+      expect(pop.text()).not.toContain('US$')
       document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
       await flushPromises()
       expect(w.find('.usage-pop').exists()).toBe(false)
@@ -349,12 +350,12 @@ describe('ChatView', () => {
       expect(w.find('.usage-pop').exists()).toBe(false)
     })
 
-    it('沒有價格時只顯示 token；沒有用量的回覆點了沒有反應', async () => {
-      withMessages([{ ...m('a1', 'assistant', '一'), usage: { ...usage, cost_usd: null } }, m('a2', 'assistant', '二')])
+    it('用量浮出框不含金額；沒有用量的回覆點了沒有反應', async () => {
+      withMessages([{ ...m('a1', 'assistant', '一'), usage: { ...usage, model: 'gemini-3.5-flash-lite' } }, m('a2', 'assistant', '二')])
       const w = await mountView()
       const bubbles = w.findAll('.bubble.ai')
       await bubbles[0].trigger('click')
-      expect(w.find('.usage-pop').text()).toContain('12,340 tokens')
+      expect(w.find('.usage-pop').text()).toContain('gemini-3.5-flash-lite')
       expect(w.find('.usage-pop').text()).not.toContain('US$')
       await bubbles[1].trigger('click')
       expect(w.find('.usage-pop').exists()).toBe(false)
@@ -375,6 +376,114 @@ describe('ChatView', () => {
       await send(w, '午餐 120')
       await w.find('.bubble.ai').trigger('click')
       expect(w.find('.usage-pop').text()).toContain('3 次呼叫')
+    })
+  })
+
+  describe('模型選單與累計 token', () => {
+    let conv = { id: 'c1', title: 't', archived: false, model: 'b' }
+    let usageBody: unknown = { tokens: 0, by_model: [] }
+    let usageCalls = 0
+    beforeEach(() => {
+      conv = { id: 'c1', title: 't', archived: false, model: 'b' }
+      usageBody = { tokens: 685, by_model: [{ model: 'b', calls: 1, tokens: 550 }, { model: 'a', calls: 2, tokens: 135 }] }
+      usageCalls = 0
+      apiMock.mockImplementation(async (_method: string, path: string) => {
+        if (path === '/v1/models') return { items: ['a', 'b'], default: 'a' }
+        if (path === '/v1/conversations/c1/usage') {
+          usageCalls++
+          return usageBody
+        }
+        if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
+        if (path === '/v1/conversations/c1') return { ...conv }
+        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+        return {}
+      })
+    })
+    const select = (w: Awaited<ReturnType<typeof mountView>>) => w.find('select[aria-label="模型"]')
+
+    it('model select shows conversation model', async () => {
+      const w = await mountView()
+      expect((select(w).element as HTMLSelectElement).value).toBe('b')
+      expect(select(w).findAll('option').map((o) => o.text())).toEqual(['a', 'b'])
+      expect(w.text()).not.toContain('已停用')
+    })
+
+    it('changing model patches conversation', async () => {
+      const w = await mountView()
+      await select(w).setValue('a')
+      await flushPromises()
+      expect(apiMock).toHaveBeenCalledWith('PATCH', '/v1/conversations/c1', { model: 'a' })
+      expect((select(w).element as HTMLSelectElement).value).toBe('a')
+    })
+
+    it('changing model reverts and keeps value when patch fails', async () => {
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation(async (method: string, path: string, body?: unknown) => {
+        if (method === 'PATCH') throw new ApiError(400, 'invalid', '不支援的模型', 'model')
+        return base(method, path, body)
+      })
+      const w = await mountView()
+      await select(w).setValue('a')
+      await flushPromises()
+      expect((select(w).element as HTMLSelectElement).value).toBe('b')
+    })
+
+    it('model select is disabled while sending', async () => {
+      let finish!: () => void
+      sendMock.mockImplementation(() => new Promise<void>((r) => (finish = r)))
+      const w = await mountView()
+      expect(select(w).attributes('disabled')).toBeUndefined()
+      await send(w, 'hi')
+      expect(select(w).attributes('disabled')).toBeDefined()
+      finish()
+      await flushPromises()
+      expect(select(w).attributes('disabled')).toBeUndefined()
+    })
+
+    it('shows notice when model removed', async () => {
+      conv.model = 'gone'
+      let emit!: (e: ChatEvent) => void
+      sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+        emit = on
+        return Promise.resolve()
+      })
+      const w = await mountView()
+      expect(w.text()).toContain('原模型 gone 已停用，接下來會使用 a')
+      expect((select(w).element as HTMLSelectElement).value).toBe('a')
+      await send(w, 'hi')
+      conv.model = 'a' // 後端回覆後把對話模型寫回
+      emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+      await flushPromises()
+      expect(w.text()).not.toContain('已停用')
+      expect((select(w).element as HTMLSelectElement).value).toBe('a')
+    })
+
+    it('shows conversation token total', async () => {
+      let emit!: (e: ChatEvent) => void
+      sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+        emit = on
+        return Promise.resolve()
+      })
+      const w = await mountView()
+      expect(w.text()).toContain('累計 685 tokens')
+      expect(w.find('.by-model').exists()).toBe(false)
+      await w.find('.conv-usage .total').trigger('click')
+      expect(w.find('.by-model').text()).toContain('b')
+      expect(w.find('.by-model').text()).toContain('1 次呼叫 · 550 tokens')
+      expect(w.find('.by-model').text()).toContain('2 次呼叫 · 135 tokens')
+      await send(w, 'hi')
+      const before = usageCalls
+      usageBody = { tokens: 1200, by_model: [{ model: 'a', calls: 3, tokens: 1200 }] }
+      emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+      await flushPromises()
+      expect(usageCalls).toBe(before + 1)
+      expect(w.text()).toContain('累計 1,200 tokens')
+    })
+
+    it('沒有用量時不顯示累計', async () => {
+      usageBody = { tokens: 0, by_model: [] }
+      const w = await mountView()
+      expect(w.text()).not.toContain('累計')
     })
   })
 })
