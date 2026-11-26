@@ -78,7 +78,14 @@ func TestNutrients_AddAndGet(t *testing.T) {
 	if len(diet.NutrientKeys) != 9 {
 		t.Fatal("keys")
 	}
+	var sum decimal.Decimal
 	for _, k := range diet.NutrientKeys {
-		got.Get(k)
+		sum = sum.Add(got.Get(k))
+	}
+	if !sum.Equal(decimal.NewFromInt(152)) {
+		t.Fatalf("九項合計應為 152，得到 %s", sum)
+	}
+	if !got.Get("unknown").IsZero() {
+		t.Fatal("不認得的鍵應回傳 0")
 	}
 }
