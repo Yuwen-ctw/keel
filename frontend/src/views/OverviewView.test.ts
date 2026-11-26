@@ -154,7 +154,7 @@ describe('OverviewView', () => {
     expect(rows).toEqual(['35,000', 'US$500'])
     expect(w.get('[data-testid="un-total"]').text()).toContain('51,000')
     expect(w.get('[data-testid="un-total"]').text()).toContain('2026-11-27')
-    await w.findAll('button').find((b) => b.text() === '怎麼算')!.trigger('click')
+    await w.findAll('button').find((b) => b.text() === '計算方式')!.trigger('click')
     expect(w.get('[data-testid="un-how"]').text()).toContain('US$600')
   })
 
@@ -174,8 +174,8 @@ describe('OverviewView', () => {
     const w = mountView()
     await flushPromises()
     const t = w.text()
-    expect(t).toContain('剩 US$500')
-    expect(t).toContain('花費 US$12.50')
+    expect(t).toContain('餘額 US$500')
+    expect(t).toContain('本月支出 US$12.50')
   })
 
   it('incomplete：顯示缺漏提示，籃子缺價格', async () => {
@@ -225,19 +225,13 @@ describe('OverviewView', () => {
 
   const pt = (date: string, net_worth: string, source: string, incomplete = false) => ({ date, net_worth, incomplete, source })
 
-  it('有 Excel 匯入的點：顯示虛線說明', async () => {
+  it('有 Excel 匯入的點：畫虛線，但不顯示虛線說明文字', async () => {
     setup({ series: { points: [pt('2026-01-01', '100000', 'import'), pt('2026-06-01', '150000', 'import'), pt('2026-11-19', '192800', 'live')] } })
     const w = mountView()
     await flushPromises()
-    expect(w.get('[data-testid="nw-import-note"]').text()).toContain('虛線為 Excel 匯入的月底數字')
     expect(w.find('[data-testid="line-import"]').exists()).toBe(true)
-  })
-
-  it('沒有 Excel 匯入的點：不顯示虛線說明', async () => {
-    setup()
-    const w = mountView()
-    await flushPromises()
     expect(w.find('[data-testid="nw-import-note"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('虛線為')
   })
 
   it('快照點仍畫進走勢線，incomplete 的點照舊過濾', async () => {
@@ -330,8 +324,8 @@ describe('OverviewView', () => {
     const w = mountView()
     await flushPromises()
     const t = w.text()
-    expect(t).toContain('剩 27,365')
-    expect(t).toContain('本月 撥入 5,000 · 花費 3,200')
+    expect(t).toContain('餘額 27,365')
+    expect(t).toContain('本月撥入 5,000 · 本月支出 3,200')
     expect(t).toContain('超支 1,200')
     expect(t).not.toContain('−1,200')
     await router.push('/overview')
@@ -341,15 +335,81 @@ describe('OverviewView', () => {
     expect(apiMock).toHaveBeenCalledWith('GET', expect.stringMatching(/^\/v1\/reports\/budgets\?as_of=.*&month=\d{4}-\d{2}$/))
   })
 
-  it('「怎麼算」展開後顯示公式', async () => {
+  const howTable = (w: ReturnType<typeof mountView>) => {
+    const table = w.get('[data-testid="un-how"] table')
+    return {
+      head: table.findAll('thead th').map((x) => x.text()),
+      rows: table.findAll('tbody tr').map((r) => r.findAll('th, td').map((x) => x.text())),
+    }
+  }
+
+  it('「計算方式」展開後以表格列出各項，減項為負數，不再有說明句', async () => {
     setup()
     const w = mountView()
     await flushPromises()
     expect(w.find('[data-testid="un-how"]').exists()).toBe(false)
-    await w.findAll('button').find((b) => b.text() === '怎麼算')!.trigger('click')
-    const how = w.get('[data-testid="un-how"]').text().replace(/\s+/g, ' ')
-    expect(how).toContain('現金帳戶合計 10,000 − 信用卡未繳 1,200 − 預算餘額合計 0 = 未分配 8,800')
-    expect(how).toContain('還沒被分到任何預算的錢')
+    await w.findAll('button').find((b) => b.text() === '計算方式')!.trigger('click')
+    const { head, rows } = howTable(w)
+    expect(head).toEqual(['項目', '台幣'])
+    expect(rows).toEqual([
+      ['現金帳戶餘額', '10,000'],
+      ['減：信用卡應付帳款', '−1,200'],
+      ['減：預算餘額合計', '0'],
+      ['未分配資金', '8,800'],
+    ])
+    const how = w.get('[data-testid="un-how"]').text()
+    expect(how).not.toContain('未分配代表')
+    expect(how).not.toContain('尚未分配')
+  })
+
+  it('計算方式：台幣與美元各一欄', async () => {
+    setup({
+      unalloc: {
+        by_currency: [
+          { currency: 'TWD', cash: '40000', credit_card: '5000', budget_total: '0', amount: '35000' },
+          { currency: 'USD', cash: '600', credit_card: '0', budget_total: '100', amount: '500' },
+        ],
+        total_twd: '51000',
+        fx: { rate: '32', date: '2026-11-27', source: 'manual' },
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === '計算方式')!.trigger('click')
+    const { head, rows } = howTable(w)
+    expect(head).toEqual(['項目', '台幣', '美元'])
+    expect(rows[0]).toEqual(['現金帳戶餘額', '40,000', 'US$600'])
+    expect(rows[2]).toEqual(['減：預算餘額合計', '0', '−US$100'])
+    expect(rows[3]).toEqual(['未分配資金', '35,000', 'US$500'])
+  })
+
+  it('計算方式：只有美元時只有美元一欄', async () => {
+    setup({
+      unalloc: {
+        by_currency: [{ currency: 'USD', cash: '600', credit_card: '0', budget_total: '100', amount: '500' }],
+        total_twd: '16000',
+        fx: { rate: '32', date: '2026-11-27', source: 'manual' },
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === '計算方式')!.trigger('click')
+    expect(howTable(w).head).toEqual(['項目', '美元'])
+  })
+
+  it('卡片標題與按鈕使用財務用語', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    const t = w.text()
+    expect(t).toContain('未分配資金')
+    expect(t).toContain('預算餘額')
+    expect(t).not.toContain('未分配的錢')
+    expect(t).not.toContain('預算剩餘')
+    const toggle = w.get('[data-testid="nw-parts-toggle"]')
+    expect(toggle.text()).toBe('資產負債明細')
+    await toggle.trigger('click')
+    expect(toggle.text()).toBe('收合明細')
   })
   const seriesCalls = () => apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/reports/net-worth/series'))
   const chip = (w: ReturnType<typeof mountView>, label: string) => w.findAll('button').find((b) => b.text() === label)!
