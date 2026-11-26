@@ -10,15 +10,10 @@ vi.mock('./lib/auth', async () => {
   }
 })
 
-const u = vi.hoisted(() => ({ pending: false, pop: false, apply: vi.fn(async (_url: string, _opts?: { replace?: boolean }) => {}) }))
+const u = vi.hoisted(() => ({ pending: false, apply: vi.fn(async (_url: string, _opts?: { replace?: boolean }) => {}) }))
 vi.mock('./lib/appUpdate', () => ({
   hasPendingUpdate: () => u.pending,
   applyUpdate: (url: string, opts?: { replace?: boolean }) => (opts ? u.apply(url, opts) : u.apply(url)),
-  takePopNavigation: () => {
-    const p = u.pop
-    u.pop = false
-    return p
-  },
 }))
 
 import router from './router'
@@ -28,7 +23,6 @@ describe('router 守衛', () => {
     h.user.value = null
     h.ready = () => Promise.resolve()
     u.pending = false
-    u.pop = false
     u.apply.mockClear()
     await router.replace('/login').catch(() => {})
   })
@@ -121,24 +115,39 @@ describe('router 守衛', () => {
     expect(u.apply).toHaveBeenCalledWith(new URL('/login', location.origin).href)
   })
 
-  it('上一頁／下一頁時讓換頁完成，再原地以新版取代不新增紀錄', async () => {
+  it('上一頁時照常在畫面內換頁，不套用新版', async () => {
     h.user.value = { uid: 'u1', email: 'a@b.c' }
     await router.push('/overview')
-    u.pending = true
-    u.pop = true
     await router.push('/records')
-    expect(router.currentRoute.value.path).toBe('/records')
-    expect(u.apply).toHaveBeenCalledWith(new URL('/records', location.origin).href, { replace: true })
+    u.pending = true
+    const done = new Promise<void>((r) => {
+      const off = router.afterEach(() => {
+        off()
+        r()
+      })
+    })
+    router.back()
+    await done
+    await new Promise((r) => setTimeout(r, 0))
+    expect(router.currentRoute.value.path).toBe('/overview')
+    expect(u.apply).not.toHaveBeenCalled()
   })
 
-  it('沒有新版時上一頁的記號不影響之後的換頁', async () => {
+  it('上一頁之後的一般換頁仍以整頁載入前往目標', async () => {
     h.user.value = { uid: 'u1', email: 'a@b.c' }
     await router.push('/overview')
-    u.pop = true
     await router.push('/records')
+    const done = new Promise<void>((r) => {
+      const off = router.afterEach(() => {
+        off()
+        r()
+      })
+    })
+    router.back()
+    await done
     u.pending = true
     await router.push('/reports')
-    expect(router.currentRoute.value.path).toBe('/records')
+    expect(router.currentRoute.value.path).toBe('/overview')
     expect(u.apply).toHaveBeenCalledWith(new URL('/reports', location.origin).href)
   })
 })

@@ -16,8 +16,6 @@ let registration: ServiceWorkerRegistration | undefined
 let applying = false
 let targetUrl = ''
 let replaceEntry = false
-// popNav：最近一次換頁由上一頁／下一頁（popstate）觸發。
-let popNav = false
 let navigated = false
 let win: Window = window
 
@@ -52,29 +50,17 @@ export function initAppUpdate(deps: { register: Register; win?: Window; interval
       if (!disposed) interval = win.setInterval(check, intervalMs)
     },
   })
-  const onPop = () => {
-    popNav = true
-  }
   const onVisible = () => {
     if (document.visibilityState !== 'visible') return
     check()
     if (pending && !isTyping()) void applyUpdate(win.location.href, { replace: true })
   }
-  win.addEventListener('popstate', onPop)
   document.addEventListener('visibilitychange', onVisible)
   return () => {
     disposed = true
     if (interval !== undefined) win.clearInterval(interval)
-    win.removeEventListener('popstate', onPop)
     document.removeEventListener('visibilitychange', onVisible)
   }
-}
-
-// takePopNavigation 回傳最近一次換頁是否由上一頁／下一頁觸發，並清除記號（每次換頁取用一次）。
-export function takePopNavigation(): boolean {
-  const p = popNav
-  popNav = false
-  return p
 }
 
 export function hasPendingUpdate(): boolean {

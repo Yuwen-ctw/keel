@@ -6,14 +6,10 @@ type Mod = typeof import('./appUpdate')
 function fakeWin() {
   const assign = vi.fn()
   const replace = vi.fn()
-  const listeners: Record<string, () => void> = {}
   return {
     assign,
     replace,
-    fire: (type: string) => listeners[type]?.(),
     win: {
-      addEventListener: (type: string, fn: () => void) => void (listeners[type] = fn),
-      removeEventListener: (type: string) => void delete listeners[type],
       clearInterval: globalThis.clearInterval.bind(globalThis),
       location: { href: 'https://app.test/overview', origin: 'https://app.test', assign, replace },
       setInterval: globalThis.setInterval.bind(globalThis),
@@ -35,11 +31,11 @@ async function setup() {
     opts = o
     return updateSW
   })
-  const { win, assign, replace, fire } = fakeWin()
+  const { win, assign, replace } = fakeWin()
   const registration = { update: vi.fn(async () => {}), waiting: {} } as unknown as ServiceWorkerRegistration
   dispose = m.initAppUpdate({ register, win, intervalMs: 1000 })
   opts.onRegisteredSW?.('/sw.js', registration)
-  return { m, opts, updateSW, assign, replace, fire, registration }
+  return { m, opts, updateSW, assign, replace, registration }
 }
 
 function setVisible() {
@@ -174,14 +170,6 @@ describe('appUpdate', () => {
     expect(m.isTyping()).toBe(false)
   })
 
-  it('上一頁／下一頁觸發的換頁會被記下一次', async () => {
-    const { m, fire } = await setup()
-    expect(m.takePopNavigation()).toBe(false)
-    fire('popstate')
-    expect(m.takePopNavigation()).toBe(true)
-    expect(m.takePopNavigation()).toBe(false)
-  })
-
   it('以 replace 套用新版時不新增瀏覽紀錄', async () => {
     const { m, opts, assign, replace } = await setup()
     opts.onNeedRefresh?.()
@@ -198,4 +186,5 @@ describe('appUpdate', () => {
     await vi.advanceTimersByTimeAsync(2500)
     expect(registration.update).not.toHaveBeenCalled()
   })
+
 })

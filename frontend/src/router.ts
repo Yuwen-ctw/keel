@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { applyUpdate, hasPendingUpdate, takePopNavigation } from './lib/appUpdate'
+import { applyUpdate, hasPendingUpdate } from './lib/appUpdate'
 import { authReady, currentUser } from './lib/auth'
 import { installChunkRecovery } from './lib/chunkRecovery'
 
@@ -49,23 +49,20 @@ router.beforeEach(async (to) => {
 })
 
 // 有新版待套用時，換頁改為整頁載入最終目標（此時授權守衛已處理過導向），載入的就是新版。
-// 上一頁／下一頁觸發的換頁不擋下（擋下會讓瀏覽紀錄錯亂）：照常在畫面內完成（舊版檔案仍在快取），
-// 完成後再以 location.replace 原地換成新版，不新增瀏覽紀錄。
-let replaceAfterNavigation = false
+// 上一頁／下一頁觸發的換頁不套用：擋下會弄亂瀏覽紀錄；而剛按上一頁時要求新 SW 接管，Chrome 實測會卡住數秒
+// （接管逾時後載入的仍是舊版）。所以照常在畫面內完成（舊版檔案仍在快取），留到下次一般換頁或回到分頁時再套用。
+// 是否為上一頁／下一頁，透過路由歷史的 listen 得知（info.type === 'pop'）。這個監聽在路由自己開始監聽之前註冊，
+// 所以會在路由開始換頁前執行；另外監聽 window 的 popstate 則無法保證先於換頁守衛（實測守衛會先跑完）。
+let popNavigation = false
+router.options.history.listen((_to, _from, info) => {
+  popNavigation = info.type === 'pop'
+})
 router.beforeResolve((to) => {
-  const pop = takePopNavigation()
-  if (!hasPendingUpdate()) return
-  if (pop) {
-    replaceAfterNavigation = true
-    return
-  }
+  const pop = popNavigation
+  popNavigation = false
+  if (!hasPendingUpdate() || pop) return
   void applyUpdate(new URL(router.resolve(to).href, window.location.origin).href)
   return false
-})
-router.afterEach((to, _from, failure) => {
-  if (!replaceAfterNavigation) return
-  replaceAfterNavigation = false
-  if (!failure) void applyUpdate(new URL(to.fullPath, window.location.origin).href, { replace: true })
 })
 
 // 頁面檔案載入失敗時：自動重載一次，仍失敗顯示修復畫面（見 lib/chunkRecovery）。
