@@ -39,7 +39,7 @@ async function enter() {
     throw e
   }
   resetSession() // 換人登入：不沿用上一位使用者的快取
-  await router.replace('/chat')
+  await router.replace('/overview')
 }
 
 function messageOf(e: unknown): string {

@@ -47,11 +47,20 @@ describe('router 守衛', () => {
     expect(router.currentRoute.value.path).toBe('/login')
   })
 
-  it('已登入時開 /login 轉到 /chat', async () => {
+  it('已登入時開 /login 轉到 /overview', async () => {
     h.user.value = { uid: 'u1', email: 'a@b.c' }
     await router.push('/review')
     await router.push('/login')
-    expect(router.currentRoute.value.path).toBe('/chat')
+    expect(router.currentRoute.value.path).toBe('/overview')
+  })
+
+  it('首頁與未知路徑導向 /overview', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    await router.push('/')
+    expect(router.currentRoute.value.path).toBe('/overview')
+    await router.push('/review')
+    await router.push('/no-such-page')
+    expect(router.currentRoute.value.path).toBe('/overview')
   })
 
   it('對話路由只接受 UUID 格式的 ID，其他導回 /chat', async () => {

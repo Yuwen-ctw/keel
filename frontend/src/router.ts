@@ -4,14 +4,15 @@ import { authReady, currentUser } from './lib/auth'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', redirect: '/chat' },
+    { path: '/', redirect: '/overview' },
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/chat', component: () => import('./views/ChatView.vue') },
-    // 對話 ID 只接受 UUID 格式；其他值由最後的萬用路由導回 /chat
+    // 對話 ID 只接受 UUID 格式；其他值由下一條路由導回 /chat
     {
       path: '/chat/:id([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})',
       component: () => import('./views/ChatView.vue'),
     },
+    { path: '/chat/:rest(.*)', redirect: '/chat' },
     { path: '/review', component: () => import('./views/ReviewView.vue') },
     { path: '/overview', component: () => import('./views/OverviewView.vue') },
     { path: '/budgets/:id', component: () => import('./views/BudgetDetailView.vue') },
@@ -32,7 +33,7 @@ const router = createRouter({
         { path: 'instructions', component: () => import('./views/settings/InstructionsSettings.vue') },
       ],
     },
-    { path: '/:pathMatch(.*)*', redirect: '/chat' },
+    { path: '/:pathMatch(.*)*', redirect: '/overview' },
   ],
 })
 
@@ -43,7 +44,7 @@ router.beforeEach(async (to) => {
     // 初始化失敗視為未登入，由登入頁顯示錯誤
   }
   if (!to.meta.public && !currentUser.value) return '/login'
-  if (to.path === '/login' && currentUser.value) return '/chat'
+  if (to.path === '/login' && currentUser.value) return '/overview'
 })
 
 export default router

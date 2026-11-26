@@ -87,17 +87,17 @@ describe('LoginView', () => {
     await w.find('form').trigger('submit')
     await flushPromises()
     expect(auth.emulatorLogin).toHaveBeenCalledWith('me@example.com')
-    expect(replace).toHaveBeenCalledWith('/chat')
+    expect(replace).toHaveBeenCalledWith('/overview')
   })
 
-  it('completeGoogleLogin 回 true 後呼叫 /v1/ping，成功則 resetSession 並導向 /chat', async () => {
+  it('completeGoogleLogin 回 true 後呼叫 /v1/ping，成功則 resetSession 並導向 /overview', async () => {
     auth.completeGoogleLogin.mockResolvedValue(true)
     apiMock.mockResolvedValue({})
     mount(LoginView)
     await flushPromises()
     expect(apiMock).toHaveBeenCalledWith('GET', '/v1/ping')
     expect(resetSession).toHaveBeenCalled()
-    expect(replace).toHaveBeenCalledWith('/chat')
+    expect(replace).toHaveBeenCalledWith('/overview')
   })
 
   it('/v1/ping 回 403 forbidden 時顯示「此 Google 帳號沒有使用權限」並呼叫 signOutAll', async () => {
