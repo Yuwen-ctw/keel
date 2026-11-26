@@ -202,6 +202,21 @@ describe('DraftCard', () => {
     expect(w.text().match(/新標的/g)).toHaveLength(1)
   })
 
+  it('新標的顯示代號與名稱，名稱為空時維持原樣', async () => {
+    route({
+      '/v1/events/e5': () =>
+        generic('e5', {
+          trades: [
+            { account_id: 'acc-usd', symbol: 'VT', name: 'Vanguard Total World', asset_class: 'equity', new_instrument: true, quantity: '10', price: '120.5' },
+            { account_id: 'acc-usd', symbol: 'BWX', name: '', asset_class: 'bond', new_instrument: true, quantity: '5', price: '22' },
+          ],
+        }),
+    })
+    const w = await mountCard('e5')
+    expect(w.text()).toContain('VT Vanguard Total World（新標的・股票）')
+    expect(w.text()).toContain('BWX（新標的・債券）')
+  })
+
   it('只有收入的草稿標題為「收入草稿」，混合明細為「草稿」', async () => {
     route({
       '/v1/events/e6': () => generic('e6', { incomes: [{ amount: '50000', note: '' }] }),

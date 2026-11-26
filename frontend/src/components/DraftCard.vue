@@ -29,7 +29,7 @@ interface Finance {
   transfers?: { from_account_id: string; to_account_id: string; amount_from: string }[]
   balances?: { account_id: string; amount: string }[]
   trades?: {
-    account_id: string; symbol?: string; asset_class?: string; new_instrument?: boolean
+    account_id: string; symbol?: string; name?: string; asset_class?: string; new_instrument?: boolean
     quantity: string; price: string; fee?: string; tax?: string; note?: string
   }[]
   amendments?: Amendment[]
@@ -201,10 +201,10 @@ const amendRows = computed<AmendRow[]>(() =>
   }),
 )
 
-// 投資交易的標的：代號（新標的・股票）；沒有代號時省略
-function tradeSymbol(x: { symbol?: string; asset_class?: string; new_instrument?: boolean }): string {
+// 投資交易的標的：代號 名稱（新標的・股票）；沒有代號時省略，沒有名稱時只顯示代號
+function tradeSymbol(x: { symbol?: string; name?: string; asset_class?: string; new_instrument?: boolean }): string {
   if (!x.symbol) return ''
-  return `${x.symbol}（${x.new_instrument ? '新標的・' : ''}${x.asset_class === 'bond' ? '債券' : '股票'}）`
+  return `${x.symbol}${x.name ? ` ${x.name}` : ''}（${x.new_instrument ? '新標的・' : ''}${x.asset_class === 'bond' ? '債券' : '股票'}）`
 }
 
 const otherLines = computed<string[]>(() => {
