@@ -15,21 +15,28 @@ let registration: ServiceWorkerRegistration | undefined
 // applying 只在本分頁呼叫 applyUpdate 後為 true；其他分頁啟用新版造成的接管不導向本分頁。
 let applying = false
 let targetUrl = ''
+let replaceEntry = false
+// popNav：最近一次換頁由上一頁／下一頁（popstate）觸發。
+let popNav = false
 let navigated = false
 let win: Window = window
 
 function go() {
   if (navigated) return
   navigated = true
-  win.location.assign(targetUrl)
+  if (replaceEntry) win.location.replace(targetUrl)
+  else win.location.assign(targetUrl)
 }
 
-export function initAppUpdate(deps: { register: Register; win?: Window; intervalMs?: number }): void {
+// initAppUpdate 註冊 service worker 並開始監聽；回傳的函式解除所有監聽與定期檢查。
+export function initAppUpdate(deps: { register: Register; win?: Window; intervalMs?: number }): () => void {
   win = deps.win ?? window
   const intervalMs = deps.intervalMs ?? CHECK_INTERVAL_MS
   const check = () => {
     void registration?.update().catch(() => {})
   }
+  let interval: ReturnType<typeof setInterval> | undefined
+  let disposed = false
   updateSW = deps.register({
     onNeedRefresh() {
       pending = true
@@ -42,14 +49,32 @@ export function initAppUpdate(deps: { register: Register; win?: Window; interval
     },
     onRegisteredSW(_url, reg) {
       registration = reg
-      win.setInterval(check, intervalMs)
+      if (!disposed) interval = win.setInterval(check, intervalMs)
     },
   })
-  document.addEventListener('visibilitychange', () => {
+  const onPop = () => {
+    popNav = true
+  }
+  const onVisible = () => {
     if (document.visibilityState !== 'visible') return
     check()
-    if (pending && !isTyping()) void applyUpdate(win.location.href)
-  })
+    if (pending && !isTyping()) void applyUpdate(win.location.href, { replace: true })
+  }
+  win.addEventListener('popstate', onPop)
+  document.addEventListener('visibilitychange', onVisible)
+  return () => {
+    disposed = true
+    if (interval !== undefined) win.clearInterval(interval)
+    win.removeEventListener('popstate', onPop)
+    document.removeEventListener('visibilitychange', onVisible)
+  }
+}
+
+// takePopNavigation 回傳最近一次換頁是否由上一頁／下一頁觸發，並清除記號（每次換頁取用一次）。
+export function takePopNavigation(): boolean {
+  const p = popNav
+  popNav = false
+  return p
 }
 
 export function hasPendingUpdate(): boolean {
@@ -58,8 +83,10 @@ export function hasPendingUpdate(): boolean {
 
 // applyUpdate 讓等待中的新 SW 接管，接管後整頁載入 url。
 // 沒有等待中的 SW（已被其他分頁啟用，或本頁不受 SW 控制）時直接載入，伺服器上就是新版。
-export async function applyUpdate(url: string): Promise<void> {
+// replace 為 true 時取代目前的瀏覽紀錄（用於上一頁／下一頁換頁完成後原地換版）。
+export async function applyUpdate(url: string, opts: { replace?: boolean } = {}): Promise<void> {
   targetUrl = url
+  replaceEntry = opts.replace === true
   navigated = false
   applying = true
   if (!registration?.waiting) {

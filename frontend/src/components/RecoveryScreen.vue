@@ -11,6 +11,11 @@ import { recoveryState, repairAndReload, retry } from '../lib/chunkRecovery'
       <p>網頁剛更新到新版本，但這個頁面沒有載入成功。按下按鈕會清除這個網站的舊快取並重新載入。</p>
       <Button block @click="repairAndReload()">修復並重新載入</Button>
     </template>
+    <template v-else-if="recoveryState.stage === 'offline'">
+      <h1>目前離線</h1>
+      <p>這個頁面還沒有下載到這台裝置，需要連上網路才能開啟。連上網路後按「再試一次」。</p>
+      <Button block @click="retry()">再試一次</Button>
+    </template>
     <template v-else>
       <h1>網頁無法載入</h1>
       <p>清除快取後仍然無法載入，這是程式的問題。請把以下資訊回報給開發者。</p>

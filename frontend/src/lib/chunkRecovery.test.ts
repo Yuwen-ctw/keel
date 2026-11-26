@@ -7,7 +7,7 @@ const JS_ERR = new TypeError(
   'Failed to fetch dynamically imported module: https://app.test/assets/SettingsView-abc.js',
 )
 
-function fakeWin(opts: { sw?: boolean; caches?: boolean } = {}) {
+function fakeWin(opts: { sw?: boolean; caches?: boolean; offline?: boolean } = {}) {
   const store = new Map<string, string>()
   const assign = vi.fn()
   const unregister = vi.fn(async () => true)
@@ -19,7 +19,10 @@ function fakeWin(opts: { sw?: boolean; caches?: boolean } = {}) {
       setItem: (k: string, v: string) => void store.set(k, v),
       removeItem: (k: string) => void store.delete(k),
     },
-    navigator: opts.sw === false ? {} : { serviceWorker: { getRegistrations: async () => [{ unregister }, { unregister }] } },
+    navigator: {
+      onLine: !opts.offline,
+      ...(opts.sw === false ? {} : { serviceWorker: { getRegistrations: async () => [{ unregister }, { unregister }] } }),
+    },
     caches: opts.caches === false ? undefined : { keys: async () => ['a', 'b'], delete: del },
   } as unknown as Window
   return { win, store, assign, unregister, del }
@@ -98,14 +101,27 @@ describe('chunkRecovery', () => {
     expect(f.store.size).toBe(0)
   })
 
-  it('再試一次清除記號後重新載入', () => {
+  it('再試一次仍失敗時直接顯示錯誤畫面', () => {
     const f = fakeWin()
     f.store.set('keel.chunkReloaded', 'https://app.test/settings')
     f.store.set('keel.chunkRepaired', '1')
     m.handleChunkError(CSS_ERR, 'https://app.test/settings', { win: f.win })
     m.retry({ win: f.win })
-    expect(f.store.size).toBe(0)
+    expect(f.assign).toHaveBeenCalledTimes(1)
     expect(f.assign).toHaveBeenCalledWith('https://app.test/settings')
+    m.recoveryState.value = null
+    m.handleChunkError(CSS_ERR, 'https://app.test/settings', { win: f.win })
+    expect(f.assign).toHaveBeenCalledTimes(1)
+    expect(m.recoveryState.value as { stage: string } | null).toMatchObject({ stage: 'error' })
+  })
+
+  it('離線時不自動重載也不修復，顯示離線畫面', () => {
+    const f = fakeWin({ offline: true })
+    m.handleChunkError(JS_ERR, 'https://app.test/settings', { win: f.win })
+    expect(f.assign).not.toHaveBeenCalled()
+    expect(f.store.size).toBe(0)
+    expect(m.recoveryState.value?.stage).toBe('offline')
+    expect(m.recoveryState.value?.url).toBe('https://app.test/settings')
   })
 
   it('非 chunk 錯誤不處理', () => {

@@ -7,6 +7,8 @@ export default defineConfig({
     vue(),
     VitePWA({
       // 新版先等待，由 lib/appUpdate 在換頁或回到分頁時接管；註冊也由 main.ts 自行處理。
+      // virtual:pwa-register 需要 devDependency workbox-window，版本須與本套件使用的 workbox-build 相同（目前 7.4.1），
+      // 升級 vite-plugin-pwa 時一併調整（查 node_modules/.pnpm 下的 workbox-build 版本）。
       registerType: 'prompt',
       injectRegister: false,
       includeAssets: ['favicon.svg', 'icons/*.png'],

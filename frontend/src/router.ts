@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { applyUpdate, hasPendingUpdate } from './lib/appUpdate'
+import { applyUpdate, hasPendingUpdate, takePopNavigation } from './lib/appUpdate'
 import { authReady, currentUser } from './lib/auth'
 import { installChunkRecovery } from './lib/chunkRecovery'
 
@@ -49,10 +49,23 @@ router.beforeEach(async (to) => {
 })
 
 // 有新版待套用時，換頁改為整頁載入最終目標（此時授權守衛已處理過導向），載入的就是新版。
+// 上一頁／下一頁觸發的換頁不擋下（擋下會讓瀏覽紀錄錯亂）：照常在畫面內完成（舊版檔案仍在快取），
+// 完成後再以 location.replace 原地換成新版，不新增瀏覽紀錄。
+let replaceAfterNavigation = false
 router.beforeResolve((to) => {
+  const pop = takePopNavigation()
   if (!hasPendingUpdate()) return
+  if (pop) {
+    replaceAfterNavigation = true
+    return
+  }
   void applyUpdate(new URL(router.resolve(to).href, window.location.origin).href)
   return false
+})
+router.afterEach((to, _from, failure) => {
+  if (!replaceAfterNavigation) return
+  replaceAfterNavigation = false
+  if (!failure) void applyUpdate(new URL(to.fullPath, window.location.origin).href, { replace: true })
 })
 
 // 頁面檔案載入失敗時：自動重載一次，仍失敗顯示修復畫面（見 lib/chunkRecovery）。

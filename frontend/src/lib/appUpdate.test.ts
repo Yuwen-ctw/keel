@@ -5,15 +5,24 @@ type Mod = typeof import('./appUpdate')
 
 function fakeWin() {
   const assign = vi.fn()
+  const replace = vi.fn()
+  const listeners: Record<string, () => void> = {}
   return {
     assign,
+    replace,
+    fire: (type: string) => listeners[type]?.(),
     win: {
-      location: { href: 'https://app.test/overview', origin: 'https://app.test', assign },
+      addEventListener: (type: string, fn: () => void) => void (listeners[type] = fn),
+      removeEventListener: (type: string) => void delete listeners[type],
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      location: { href: 'https://app.test/overview', origin: 'https://app.test', assign, replace },
       setInterval: globalThis.setInterval.bind(globalThis),
       setTimeout: globalThis.setTimeout.bind(globalThis),
     } as unknown as Window,
   }
 }
+
+let dispose: (() => void) | undefined
 
 async function setup() {
   vi.resetModules()
@@ -26,11 +35,11 @@ async function setup() {
     opts = o
     return updateSW
   })
-  const { win, assign } = fakeWin()
+  const { win, assign, replace, fire } = fakeWin()
   const registration = { update: vi.fn(async () => {}), waiting: {} } as unknown as ServiceWorkerRegistration
-  m.initAppUpdate({ register, win, intervalMs: 1000 })
+  dispose = m.initAppUpdate({ register, win, intervalMs: 1000 })
   opts.onRegisteredSW?.('/sw.js', registration)
-  return { m, opts, updateSW, assign, registration }
+  return { m, opts, updateSW, assign, replace, fire, registration }
 }
 
 function setVisible() {
@@ -43,6 +52,8 @@ describe('appUpdate', () => {
     vi.useFakeTimers()
   })
   afterEach(() => {
+    dispose?.()
+    dispose = undefined
     vi.useRealTimers()
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     document.body.innerHTML = ''
@@ -73,12 +84,13 @@ describe('appUpdate', () => {
     expect(assign).toHaveBeenCalledTimes(1)
   })
 
-  it('回到可見且未輸入中套用新版', async () => {
-    const { opts, assign } = await setup()
+  it('回到可見且未輸入中原地套用新版，不新增瀏覽紀錄', async () => {
+    const { opts, assign, replace } = await setup()
     opts.onNeedRefresh?.()
     setVisible()
     await vi.advanceTimersByTimeAsync(10)
-    expect(assign).toHaveBeenCalledWith('https://app.test/overview')
+    expect(replace).toHaveBeenCalledWith('https://app.test/overview')
+    expect(assign).not.toHaveBeenCalled()
   })
 
   it('輸入中回到可見不套用：焦點在輸入框', async () => {
@@ -160,5 +172,30 @@ describe('appUpdate', () => {
     i.defaultValue = '預設'
     document.body.appendChild(i)
     expect(m.isTyping()).toBe(false)
+  })
+
+  it('上一頁／下一頁觸發的換頁會被記下一次', async () => {
+    const { m, fire } = await setup()
+    expect(m.takePopNavigation()).toBe(false)
+    fire('popstate')
+    expect(m.takePopNavigation()).toBe(true)
+    expect(m.takePopNavigation()).toBe(false)
+  })
+
+  it('以 replace 套用新版時不新增瀏覽紀錄', async () => {
+    const { m, opts, assign, replace } = await setup()
+    opts.onNeedRefresh?.()
+    await m.applyUpdate('https://app.test/records', { replace: true })
+    expect(replace).toHaveBeenCalledWith('https://app.test/records')
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('解除後不再監聽分頁可見與定期檢查', async () => {
+    const { registration } = await setup()
+    dispose?.()
+    dispose = undefined
+    setVisible()
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(registration.update).not.toHaveBeenCalled()
   })
 })

@@ -40,4 +40,15 @@ describe('RecoveryScreen', () => {
     await btn.trigger('click')
     expect(r.retry).toHaveBeenCalled()
   })
+
+  it('離線階段顯示目前離線與再試一次，不提供修復', async () => {
+    recoveryState.value = { stage: 'offline', url: 'https://app.test/settings', file: '', at: '2026-11-28T03:00:00.000Z' }
+    const w = mount(RecoveryScreen)
+    expect(w.text()).toContain('目前離線')
+    expect(w.text()).not.toContain('修復並重新載入')
+    const btn = w.find('button')
+    expect(btn.text()).toBe('再試一次')
+    await btn.trigger('click')
+    expect(r.retry).toHaveBeenCalled()
+  })
 })

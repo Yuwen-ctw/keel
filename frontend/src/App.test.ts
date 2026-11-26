@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -21,6 +21,10 @@ function makeRouter() {
 }
 
 describe('App', () => {
+  afterEach(() => {
+    recoveryState.value = null
+  })
+
   it('初始導覽完成前不掛 AppShell', async () => {
     const router = makeRouter()
     let release!: () => void
@@ -55,6 +59,5 @@ describe('App', () => {
     await flushPromises()
     expect(w.text()).toContain('網頁版本更新失敗')
     expect(w.find('.chat').exists()).toBe(false)
-    recoveryState.value = null
   })
 })
