@@ -94,7 +94,8 @@ func TestAmend_NoFoodScalesProportionally(t *testing.T) {
 	e := newMealEnv(t)
 	es := e.confirmedMeal(`{"entries":[` + entry(`"name":"麵","quantity":"1","unit":"碗","nutrients":{"energy":"650"}`) + `]}`)
 	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"2"}}]`, es[0].ID))
-	r, _ := e.posted(es[0].ID)
+	r, ok := e.posted(es[0].ID)
+	testdb.Require(t, ok, "not posted")
 	if !dec(r.energy).Equal(dec("1300")) {
 		t.Fatalf("energy %s", r.energy)
 	}
@@ -223,7 +224,7 @@ func TestReapply_UsesCurrentFood(t *testing.T) {
 	var ci events.CreateInput
 	err = db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
 		var err error
-		ci, err = diet.ReapplyInput(e.ctx, tx, e.uid, nd.ID, time.Date(2026, 11, 26, 20, 0, 0, 0, time.UTC))
+		ci, err = diet.ReapplyInput(e.ctx, tx, nd.ID, time.Date(2026, 11, 26, 20, 0, 0, 0, time.UTC))
 		return err
 	})
 	testdb.Require(t, err == nil, "reapply input: %v", err)
@@ -252,8 +253,134 @@ func TestReapply_NoEntries(t *testing.T) {
 	e := newMealEnv(t)
 	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
 	err := db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
-		_, err := diet.ReapplyInput(e.ctx, tx, e.uid, nd.ID, time.Now())
+		_, err := diet.ReapplyInput(e.ctx, tx, nd.ID, time.Now())
 		return err
 	})
 	invalidField(t, err, "food_id")
+}
+
+// freeMeal 建立一筆沒有食物的紀錄：1 碗 650 kcal。
+func freeMeal(e *mealEnv) entryOut {
+	return e.confirmedMeal(`{"entries":[` + entry(`"name":"麵","quantity":"1","unit":"碗","nutrients":{"energy":"650"}`) + `]}`)[0]
+}
+
+func TestAmend_QuantityAndNutrientsTogether(t *testing.T) {
+	e := newMealEnv(t)
+	_, en := spaghettiMeal(t, e)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"3","nutrients":{"energy":"500"}}}]`, en.ID))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok, "not posted")
+	if r.foodID != nil || r.source != "user" || !dec(r.energy).Equal(dec("500")) || r.quantity == nil || !dec(*r.quantity).Equal(dec("3")) {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+func TestAmend_NoFoodUnitOnlyDoesNotScale(t *testing.T) {
+	e := newMealEnv(t)
+	en := freeMeal(e)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"unit":"盤"}}]`, en.ID))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok, "not posted")
+	if !dec(r.energy).Equal(dec("650")) {
+		t.Fatalf("energy %s", r.energy)
+	}
+}
+
+func TestAmend_NoFoodQuantityAndOtherUnitDoesNotScale(t *testing.T) {
+	e := newMealEnv(t)
+	en := freeMeal(e)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"2","unit":"盤"}}]`, en.ID))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok, "not posted")
+	if !dec(r.energy).Equal(dec("650")) || r.quantity == nil || !dec(*r.quantity).Equal(dec("2")) {
+		t.Fatalf("got %+v", r)
+	}
+}
+
+type amendView struct {
+	Amendments []struct {
+		TargetID string         `json:"target_id"`
+		Current  map[string]any `json:"current"`
+		Preview  map[string]any `json:"preview"`
+		Before   map[string]any `json:"before"`
+	} `json:"amendments"`
+}
+
+func energyOf(m map[string]any) string {
+	n, _ := m["nutrients"].(map[string]any)
+	s, _ := n["energy"].(string)
+	return s
+}
+
+func TestAmend_DraftPreviewAndConfirmedAfter(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	es := e.confirmedMeal(fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"麵線","food_id":%q,"quantity":"1","unit":"把"`, nd.ID))))
+	in := noodle()
+	in.Nutrients = diet.Nutrients{Energy: dec("400")}
+	_, err := e.fs.Update(e.ctx, e.uid, nd.ID, in)
+	testdb.Require(t, err == nil, "update food: %v", err)
+	var ci events.CreateInput
+	err = db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		var err error
+		ci, err = diet.ReapplyInput(e.ctx, tx, nd.ID, time.Now())
+		return err
+	})
+	testdb.Require(t, err == nil, "reapply: %v", err)
+	ev, err := e.ev.CreateDraft(e.ctx, e.uid, ci)
+	testdb.Require(t, err == nil, "create: %v", err)
+
+	read := func(ev events.Event) amendView {
+		var v amendView
+		testdb.Require(t, json.Unmarshal(ev.Payload["diet"], &v) == nil && len(v.Amendments) == 1, "payload %s", ev.Payload["diet"])
+		return v
+	}
+	v := read(ev)
+	if a := v.Amendments[0]; a.TargetID != es[0].ID || !dec(energyOf(a.Current)).Equal(dec("315")) ||
+		!dec(energyOf(a.Preview)).Equal(dec("360")) || a.Before != nil {
+		t.Fatalf("draft view %+v", a)
+	}
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	if a := read(got).Amendments[0]; a.Current != nil || !dec(energyOf(a.Before)).Equal(dec("315")) ||
+		!dec(energyOf(a.Preview)).Equal(dec("360")) {
+		t.Fatalf("confirmed view %+v", a)
+	}
+}
+
+func TestReapply_MoreThan500Entries(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	e.confirmedMeal(fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"麵線","food_id":%q,"quantity":"1","unit":"把"`, nd.ID))))
+	// 以大量 INSERT 複製出 749 筆，共 750 筆引用此食物的已入帳紀錄。
+	err := db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(e.ctx, `INSERT INTO diet.meal_entries (user_id, event_id, position, eaten_at, name, food_id, quantity, unit,
+				energy, source)
+			SELECT m.user_id, m.event_id, g, m.eaten_at - g * interval '1 hour', m.name, m.food_id, m.quantity, m.unit, m.energy, m.source
+			FROM diet.meal_entries m, generate_series(1, 749) g WHERE m.food_id = $1`, nd.ID)
+		return err
+	})
+	testdb.Require(t, err == nil, "seed: %v", err)
+	in := noodle()
+	in.Nutrients = diet.Nutrients{Energy: dec("400")}
+	_, err = e.fs.Update(e.ctx, e.uid, nd.ID, in)
+	testdb.Require(t, err == nil, "update food: %v", err)
+	var ci events.CreateInput
+	err = db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		var err error
+		ci, err = diet.ReapplyInput(e.ctx, tx, nd.ID, time.Now())
+		return err
+	})
+	testdb.Require(t, err == nil, "reapply: %v", err)
+	ev, err := e.ev.CreateDraft(e.ctx, e.uid, ci)
+	testdb.Require(t, err == nil, "create draft with many amendments: %v", err)
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	var n int
+	err = db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT count(*) FROM diet.posted_meal_entries WHERE food_id = $1 AND energy = 360`, nd.ID).Scan(&n)
+	})
+	testdb.Require(t, err == nil && n == 750, "updated %d %v", n, err)
 }

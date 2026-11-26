@@ -28,8 +28,8 @@ const (
 
 	refPrefix  = "ref:"
 	maxEntries = 50
-	// maxAmendments 較高，因為「重新套用」會為每筆引用食物的紀錄各產生一項。
-	maxAmendments = 500
+	// maxAmendments 較高，因為「重新套用」會為每筆引用食物的紀錄各產生一項（天天吃的食物一年多就超過 500 筆）。
+	maxAmendments = 5000
 	maxNewFoods   = 20
 	maxRefLen     = 50
 	maxNoteLen    = 500

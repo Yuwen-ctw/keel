@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,7 +22,7 @@ import (
 
 // 修改提案：已確認入帳的飲食紀錄不直接修改，而是以 kind=meal_amendment 的事件提出修改項目，
 // 確認時才套用，並把每一筆修改的前後內容寫入 core.record_changes。
-// 提案列（diet.meal_amendments）的 before 在確認時才寫入，草稿期間為空。
+// 提案列（diet.meal_amendments）的 before 欄位在確認時才寫入，內容為 {"before": 修改前, "after": 修改後} 的快照，草稿期間為空。
 
 // AmendmentInput 是 payload.diet.amendments 的一項：修改或作廢一筆已入帳的飲食紀錄。
 type AmendmentInput struct {
@@ -188,6 +189,20 @@ func (r mealRow) snapshot() map[string]any {
 	}
 }
 
+// foodCache 在同一個交易內快取載入的食物（重新套用時數千項修改常引用同一個食物）。
+type foodCache map[uuid.UUID]Food
+
+func (c foodCache) load(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Food, error) {
+	if f, ok := c[id]; ok {
+		return f, nil
+	}
+	f, err := LoadFoodTx(ctx, tx, id)
+	if err == nil {
+		c[id] = f
+	}
+	return f, err
+}
+
 // checkTarget 檢查目標可被修改：必須存在、屬於已確認的飲食事件，且未作廢。
 func checkTarget(r mealRow, found bool, field string) error {
 	if !found || r.eventKind != KindMeal || r.eventStatus != "confirmed" {
@@ -203,7 +218,7 @@ func checkTarget(r mealRow, found bool, field string) error {
 //  1. set 含 nutrients：直接採用，food_id 設為空、source 設為 user。
 //  2. 否則 quantity 或 unit 有指定且目標有 food_id：以目前食物庫重算營養。
 //  3. 否則 quantity 有指定、目標沒有 food_id、新舊 quantity 都不為空且 unit 未變：營養依新舊份量等比例換算。
-func applyPatch(ctx context.Context, tx pgx.Tx, r mealRow, p patch, field string) (mealRow, error) {
+func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p patch, field string) (mealRow, error) {
 	out := r
 	if p.eatenAt != nil {
 		out.eatenAt = *p.eatenAt
@@ -234,7 +249,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, r mealRow, p patch, field string
 		if out.quantity == nil || out.unit == nil {
 			return out, apperr.Invalid(field+".quantity", "引用食物的紀錄必須有份量與單位")
 		}
-		f, err := LoadFoodTx(ctx, tx, *r.foodID)
+		f, err := foods.load(ctx, tx, *r.foodID)
 		if err != nil {
 			return out, err
 		}
@@ -292,12 +307,13 @@ func parseAmendments(in []json.RawMessage) ([]AmendmentInput, []patch, error) {
 // 修改單位時也確認食物有這個單位（確認時會在鎖定目標後再檢查一次）。
 func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, raws []json.RawMessage) error {
 	if len(raws) > maxAmendments {
-		return apperr.Invalid("amendments", "單一提案的修改項目最多 500 項")
+		return apperr.Invalid("amendments", "單一提案的修改項目最多 5000 項")
 	}
 	list, patches, err := parseAmendments(raws)
 	if err != nil {
 		return err
 	}
+	foods := foodCache{}
 	for i, a := range list {
 		field := "amendments[" + itoa(i) + "]"
 		r, found, err := loadMealRow(ctx, tx, a.TargetID, false)
@@ -307,13 +323,15 @@ func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 		if err := checkTarget(r, found, field); err != nil {
 			return err
 		}
-		if _, err := applyPatch(ctx, tx, r, patches[i], field+".set"); err != nil {
+		if _, err := applyPatch(ctx, tx, foods, r, patches[i], field+".set"); err != nil {
 			return err
 		}
 	}
 	if err := deleteDraft(ctx, tx, eventID); err != nil {
 		return err
 	}
+	// 一次送出所有 INSERT，重新套用可能多達數千項。
+	batch := &pgx.Batch{}
 	for i, a := range list {
 		set := a.Set
 		if set == nil {
@@ -323,23 +341,43 @@ func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO diet.meal_amendments (user_id, event_id, position, target_id, set, void)
-			VALUES ($1, $2, $3, $4, $5, $6)`, uid, eventID, i, a.TargetID, b, a.Void); err != nil {
+		batch.Queue(`INSERT INTO diet.meal_amendments (user_id, event_id, position, target_id, set, void)
+			VALUES ($1, $2, $3, $4, $5, $6)`, uid, eventID, i, a.TargetID, b, a.Void)
+	}
+	br := tx.SendBatch(ctx, batch)
+	for range list {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
 			return err
 		}
 	}
-	return nil
+	return br.Close()
 }
 
-// amendmentOut 是 ReadDraft 回傳的一項修改；before 在確認後才有。
+// amendmentOut 是 ReadDraft 回傳的一項修改。
+//   - current：目標目前的內容，只在提案仍是草稿時附上（找不到或已作廢的目標不附）。
+//   - preview：套用這項修改後的內容；草稿時以目前的食物庫即時計算，確認後為實際套用的結果。
+//   - before：確認後才有，修改前的內容。
 type amendmentOut struct {
 	TargetID uuid.UUID                  `json:"target_id"`
 	Set      map[string]json.RawMessage `json:"set"`
 	Void     bool                       `json:"void"`
+	Current  map[string]any             `json:"current,omitempty"`
+	Preview  map[string]any             `json:"preview,omitempty"`
 	Before   json.RawMessage            `json:"before,omitempty"`
 }
 
+// appliedSnapshot 是 diet.meal_amendments.before 欄位在確認後的內容：修改前與修改後的快照。
+type appliedSnapshot struct {
+	Before json.RawMessage `json:"before"`
+	After  json.RawMessage `json:"after"`
+}
+
 func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendmentOut, error) {
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM core.events WHERE id = $1`, eventID).Scan(&status); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `SELECT target_id, set, void, before FROM diet.meal_amendments
 		WHERE event_id = $1 ORDER BY position, id`, eventID)
 	if err != nil {
@@ -349,17 +387,68 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 	out := []amendmentOut{}
 	for rows.Next() {
 		var a amendmentOut
-		var set, before []byte
-		if err := rows.Scan(&a.TargetID, &set, &a.Void, &before); err != nil {
+		var set, applied []byte
+		if err := rows.Scan(&a.TargetID, &set, &a.Void, &applied); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(set, &a.Set); err != nil {
 			return nil, err
 		}
-		a.Before = before
+		if len(applied) > 0 {
+			var s appliedSnapshot
+			if err := json.Unmarshal(applied, &s); err != nil {
+				return nil, err
+			}
+			a.Before = s.Before
+			if len(s.After) > 0 {
+				if err := json.Unmarshal(s.After, &a.Preview); err != nil {
+					return nil, err
+				}
+			}
+		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if status != "draft" {
+		return out, nil
+	}
+	foods := foodCache{}
+	for i := range out {
+		a := &out[i]
+		r, found, err := loadMealRow(ctx, tx, a.TargetID, false)
+		if err != nil {
+			return nil, err
+		}
+		if checkTarget(r, found, "") != nil {
+			continue
+		}
+		a.Current = r.snapshot()
+		if a.Void {
+			now := time.Now()
+			after := r
+			after.voidedAt = &now
+			a.Preview = after.snapshot()
+			continue
+		}
+		p, err := parsePatch(a.Set, "set")
+		if err != nil {
+			return nil, err
+		}
+		after, err := applyPatch(ctx, tx, foods, r, p, "set")
+		if err != nil {
+			// 食物庫在草稿之後改了（例如單位被移除）：不附預覽，確認時才會回報錯誤。
+			var ae *apperr.Error
+			if errors.As(err, &ae) {
+				continue
+			}
+			return nil, err
+		}
+		a.Preview = after.snapshot()
+	}
+	return out, nil
 }
 
 // validateAmendmentEvent 在確認前檢查：提案至少要有一項修改。
@@ -378,8 +467,8 @@ const entryUpdateSQL = `UPDATE diet.meal_entries SET eaten_at=$2, meal_tag=$3, n
 	energy=$8, protein=$9, fat=$10, saturated_fat=$11, trans_fat=$12, carbohydrate=$13, sugar=$14, sodium=$15, fiber=$16,
 	source=$17, note=$18 WHERE id=$1`
 
-// applyAmendments 依序套用修改：鎖定目標列並重新驗證 → 更新或作廢 → 寫入 core.record_changes 與提案列的 before。
-// 同一提案中先作廢、再修改同一筆時，後者回 conflict。
+// applyAmendments 依序套用修改：先依 id 排序鎖住所有目標列，再逐項重新驗證 → 更新或作廢 →
+// 寫入 core.record_changes 與提案列（前後快照）。同一提案中先作廢、再修改同一筆時，後者回 conflict。
 func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) error {
 	rows, err := tx.Query(ctx, `SELECT id, target_id, set, void FROM diet.meal_amendments WHERE event_id = $1 ORDER BY position, id`, eventID)
 	if err != nil {
@@ -403,6 +492,16 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// 固定的鎖定順序，避免兩個提案以相反順序鎖同一批紀錄而死結。
+	ids := make([]uuid.UUID, len(list))
+	for i, s := range list {
+		ids[i] = s.target
+	}
+	slices.SortFunc(ids, func(x, y uuid.UUID) int { return bytes.Compare(x[:], y[:]) })
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM (SELECT id FROM diet.meal_entries WHERE id = ANY($1) ORDER BY id FOR UPDATE) l`, ids); err != nil {
+		return err
+	}
+	foods := foodCache{}
 	for i, s := range list {
 		field := "amendments[" + itoa(i) + "]"
 		r, found, err := loadMealRow(ctx, tx, s.target, true)
@@ -414,9 +513,8 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 		}
 		after := r
 		if s.void {
-			now := time.Now()
-			after.voidedAt = &now
-			if _, err := tx.Exec(ctx, `UPDATE diet.meal_entries SET voided_at = now() WHERE id = $1`, s.target); err != nil {
+			if err := tx.QueryRow(ctx, `UPDATE diet.meal_entries SET voided_at = now() WHERE id = $1 RETURNING voided_at`,
+				s.target).Scan(&after.voidedAt); err != nil {
 				return err
 			}
 		} else {
@@ -428,7 +526,7 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 			if err != nil {
 				return err
 			}
-			after, err = applyPatch(ctx, tx, r, p, field+".set")
+			after, err = applyPatch(ctx, tx, foods, r, p, field+".set")
 			if err != nil {
 				return err
 			}
@@ -443,7 +541,11 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 			VALUES ($1, $2, 'diet.meal_entries', $3, $4, $5)`, uid, eventID, s.target, r.snapshot(), after.snapshot()); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE diet.meal_amendments SET before = $2 WHERE id = $1`, s.id, r.snapshot()); err != nil {
+		applied, err := json.Marshal(map[string]any{"before": r.snapshot(), "after": after.snapshot()})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE diet.meal_amendments SET before = $2 WHERE id = $1`, s.id, applied); err != nil {
 			return err
 		}
 	}
@@ -461,8 +563,8 @@ func (s *FoodService) EntriesUsing(ctx context.Context, uid, foodID uuid.UUID) (
 
 // ReapplyInput 產生 kind=meal_amendment 的建立輸入：引用此食物、已入帳且未作廢的每一筆紀錄一項
 // set:{quantity: 原值}，確認時會以目前的食物庫重算營養。已脫鉤（food_id 為空）的紀錄不在其中。
-// occurred_on 為 now 在 Asia/Taipei 的日期；沒有紀錄時回 invalid。
-func ReapplyInput(ctx context.Context, tx pgx.Tx, uid, foodID uuid.UUID, now time.Time) (events.CreateInput, error) {
+// 資料表由 RLS 限定為目前使用者，所以不需要 uid。occurred_on 為 now 在 Asia/Taipei 的日期；沒有紀錄時回 invalid。
+func ReapplyInput(ctx context.Context, tx pgx.Tx, foodID uuid.UUID, now time.Time) (events.CreateInput, error) {
 	rows, err := tx.Query(ctx, `SELECT id, quantity FROM diet.posted_meal_entries
 		WHERE food_id = $1 AND quantity IS NOT NULL ORDER BY eaten_at, id`, foodID)
 	if err != nil {
