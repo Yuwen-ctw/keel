@@ -21,11 +21,13 @@ import (
 	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/finance"
+	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
+	"keel/internal/settingsdraft"
 )
 
 type fixture struct {
@@ -41,7 +43,8 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	pool := testdb.New(t)
-	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}, networth.RevisionModule{Valuer: &reports.Service{Pool: pool}}}}
+	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}, networth.RevisionModule{Valuer: &reports.Service{Pool: pool}},
+		settingsdraft.Module{Categories: &categories.Service{Pool: pool}, BudgetRules: &budgetrules.Service{Pool: pool}}}}
 	uid := testdb.NewUser(t, pool)
 	f := &fixture{t: t, ctx: context.Background(), pool: pool, ev: ev, uid: uid}
 	conv, err := (&chat.Service{Pool: pool}).CreateConversation(f.ctx, uid, "scripted")
@@ -199,7 +202,7 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	want := []string{"list_categories", "list_accounts", "list_instruments", "list_budget_rules", "list_events",
 		"get_event", "search_records", "pivot", "budget_balances", "account_balances", "investments_summary",
 		"net_worth", "net_worth_change", "unallocated", "list_metrics", "evaluate_metric",
-		"create_draft", "replace_draft", "discard_draft", "propose_amendment", "propose_metric_definition", "propose_snapshot_revision"}
+		"create_draft", "replace_draft", "discard_draft", "propose_amendment", "propose_settings_change", "propose_snapshot_revision"}
 	byName := map[string]bool{}
 	for _, tl := range ts {
 		testdb.Require(t, !byName[tl.Name()], "duplicate tool %s", tl.Name())

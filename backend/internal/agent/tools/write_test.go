@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/agent/tools"
-	"keel/internal/analytics/metrics"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/accounts"
@@ -18,6 +17,7 @@ import (
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
+	"keel/internal/settingsdraft"
 )
 
 func linesOf(t *testing.T, ev events.Event) finance.Lines {
@@ -227,50 +227,6 @@ func TestProposeAmendment_CreatesDraftWithCurrent(t *testing.T) {
 	testdb.Require(t, len(f.tb.Touched) == 1, "touched %v", f.tb.Touched)
 }
 
-// 回傳正規化定義；不儲存。
-func TestProposeMetricDefinition_DoesNotSave(t *testing.T) {
-	f := setup(t)
-	before, err := f.tb.Metrics.List(f.ctx, f.uid)
-	testdb.Require(t, err == nil && len(before) > 0, "list: %v", err)
-
-	def := map[string]any{"kind": "ratio", "name": "  我的儲蓄率 ",
-		"numerator":   []any{map[string]any{"sign": 1, "source": "income"}},
-		"denominator": []any{map[string]any{"sign": 1, "source": "income"}}}
-	res, err := f.tb.ProposeMetricDefinition(f.ctx, tools.ProposeMetricArgs{Definition: def})
-	testdb.Require(t, err == nil, "propose new: %v", err)
-	testdb.Require(t, res.Definition.Name == "我的儲蓄率" && res.Definition.ID == uuid.Nil && res.Current == nil, "result %+v", res)
-	testdb.Require(t, res.Definition.Numerator[0].Filter.CategoryIDs != nil, "not normalized %+v", res.Definition)
-
-	// 修改既有定義：回傳新內容與目前定義，資料庫不變。
-	cur := before[0]
-	upd := map[string]any{"name": "改名", "numerator": []any{map[string]any{"sign": 1, "source": "income"}},
-		"denominator": []any{map[string]any{"sign": 1, "source": "income"}}}
-	res, err = f.tb.ProposeMetricDefinition(f.ctx, tools.ProposeMetricArgs{ID: cur.ID.String(), Definition: upd})
-	testdb.Require(t, err == nil, "propose update: %v", err)
-	testdb.Require(t, res.Definition.ID == cur.ID && res.Definition.Name == "改名" && res.Current != nil && res.Current.Name == cur.Name, "result %+v", res)
-	got, err := f.tb.Metrics.Get(f.ctx, f.uid, cur.ID)
-	testdb.Require(t, err == nil && got.Name == cur.Name, "saved: %+v %v", got, err)
-
-	after, err := f.tb.Metrics.List(f.ctx, f.uid)
-	testdb.Require(t, err == nil && len(after) == len(before), "list %d → %d (%v)", len(before), len(after), err)
-
-	// 格式錯誤、未知欄位、他人的分類、他人的定義。
-	_, err = f.tb.ProposeMetricDefinition(f.ctx, tools.ProposeMetricArgs{Definition: map[string]any{"kind": "ratio", "name": "x"}})
-	wantCode(t, err, "invalid")
-	_, err = f.tb.ProposeMetricDefinition(f.ctx, tools.ProposeMetricArgs{Definition: map[string]any{"kind": "ratio", "name": "x", "save": true}})
-	wantCode(t, err, "invalid")
-	theirs := f.category(testdb.NewUser(t, f.pool), categories.KindIncome, "薪資")
-	foreign := map[string]any{"kind": "ratio", "name": "x",
-		"numerator":   []any{map[string]any{"sign": 1, "source": "income", "filter": map[string]any{"category_ids": []any{theirs.String()}}}},
-		"denominator": []any{map[string]any{"sign": 1, "source": "income"}}}
-	_, err = f.tb.ProposeMetricDefinition(f.ctx, tools.ProposeMetricArgs{Definition: foreign})
-	wantCode(t, err, "invalid")
-	otherDefs, err := (&metrics.Service{Pool: f.pool}).List(f.ctx, testdb.NewUser(t, f.pool))
-	testdb.Require(t, err == nil, "other list: %v", err)
-	_, err = f.tb.ProposeMetricDefinition(f.ctx, tools.ProposeMetricArgs{ID: otherDefs[0].ID.String(), Definition: upd})
-	wantCode(t, err, "not_found")
-}
-
 // 沒有任何工具能確認事件；夾帶 status: confirmed 時資料仍只有草稿。
 func TestTools_NoWayToConfirm(t *testing.T) {
 	f := setup(t)
@@ -444,4 +400,92 @@ func TestCreateDraft_TradeBySymbol(t *testing.T) {
 	testdb.Require(t, err == nil, "create draft: %v", err)
 	l := linesOf(t, res.Event)
 	testdb.Require(t, len(l.Trades) == 1 && l.Trades[0].Symbol == "VT" && l.Trades[0].NewInstrument, "lines %s", res.Event.Payload["finance"])
+}
+
+func catOps(names ...string) []map[string]any {
+	out := make([]map[string]any, 0, len(names))
+	for _, n := range names {
+		out = append(out, map[string]any{"op": "category_create", "kind": "expense", "name": n})
+	}
+	return out
+}
+
+func settingsOpsOf(t *testing.T, ev events.Event) []map[string]any {
+	t.Helper()
+	var c struct {
+		Ops []map[string]any `json:"ops"`
+	}
+	testdb.Require(t, json.Unmarshal(ev.Payload[settingsdraft.ModuleName], &c) == nil, "decode settings %s", ev.Payload[settingsdraft.ModuleName])
+	return c.Ops
+}
+
+func TestProposeSettingsChange_CreatesDraft(t *testing.T) {
+	f := setup(t)
+	ops := catOps("交通", "娛樂")
+	res, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02", Note: "新增分類", Ops: ops})
+	testdb.Require(t, err == nil, "propose: %v", err)
+	ev := res.Event
+	testdb.Require(t, ev.Kind == settingsdraft.Kind && ev.Status == "draft" && ev.Source.Ref == f.tb.MessageID.String(), "event %+v", ev)
+	testdb.Require(t, reflect.DeepEqual(settingsOpsOf(t, ev), ops), "ops %s", ev.Payload[settingsdraft.ModuleName])
+	testdb.Require(t, len(f.tb.Touched) == 1 && f.tb.Touched[0] == ev.ID, "touched %v", f.tb.Touched)
+
+	// occurred_on 省略：用今天（台北）。
+	res, err = f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{Ops: catOps("餐飲")})
+	testdb.Require(t, err == nil && res.Event.OccurredOn != "", "default date: %+v %v", res.Event, err)
+
+	// 指標 definition 的 sign 數字（float64）要原樣通過。
+	def := map[string]any{"kind": "ratio", "name": "儲蓄率",
+		"numerator":   []any{map[string]any{"sign": float64(1), "source": "income"}},
+		"denominator": []any{map[string]any{"sign": float64(1), "source": "income"}}}
+	_, err = f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{Ops: []map[string]any{{"op": "metric_create", "definition": def}}})
+	testdb.Require(t, err == nil, "metric op: %v", err)
+}
+
+func TestProposeSettingsChange_ErrorHasOpIndex(t *testing.T) {
+	f := setup(t)
+	ops := catOps("交通", "")
+	_, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02", Ops: ops})
+	wantCode(t, err, "invalid")
+	testdb.Require(t, err.(*apperr.Error).Field == "ops[1].name", "field %v", err)
+	f.tool("propose_settings_change")
+	testdb.Require(t, f.eventCount() == 0 && len(f.tb.Touched) == 0, "created on invalid")
+}
+
+func TestReplaceDraft_SettingsWithOps(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02", Ops: catOps("交通")})
+	testdb.Require(t, err == nil, "propose: %v", err)
+	next := f.toolbox(f.uid, f.conv)
+	ops := catOps("交通", "娛樂")
+	rep, err := next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: res.Event.ID.String(), OccurredOn: "2026-03-03", Ops: ops})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	testdb.Require(t, rep.Event.Kind == settingsdraft.Kind && rep.Event.OccurredOn == "2026-03-03" && reflect.DeepEqual(settingsOpsOf(t, rep.Event), ops), "replaced %+v", rep.Event)
+	testdb.Require(t, len(next.Touched) == 1, "touched %v", next.Touched)
+}
+
+func TestReplaceDraft_KindSwitchRejected(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	gen, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "350")})
+	testdb.Require(t, err == nil, "create: %v", err)
+	set, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02", Ops: catOps("交通")})
+	testdb.Require(t, err == nil, "propose: %v", err)
+
+	_, err = f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: gen.Event.ID.String(), Kind: "general", OccurredOn: "2026-03-02", Ops: catOps("x")})
+	wantCode(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "種類不能互換，請捨棄後重建"), "msg %v", err)
+	_, err = f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: set.Event.ID.String(), OccurredOn: "2026-03-02", Finance: expenseLines(food, "1")})
+	wantCode(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "種類不能互換，請捨棄後重建"), "msg %v", err)
+}
+
+func TestDiscardDraft_Settings(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02", Ops: catOps("交通")})
+	testdb.Require(t, err == nil, "propose: %v", err)
+	other := f.toolbox(f.uid, f.newConversation(f.uid))
+	_, err = other.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: res.Event.ID.String()})
+	wantCode(t, err, "invalid")
+	dis, err := f.toolbox(f.uid, f.conv).DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: res.Event.ID.String()})
+	testdb.Require(t, err == nil && dis.Event.Status == "discarded", "discard %+v %v", dis.Event, err)
 }

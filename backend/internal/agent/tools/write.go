@@ -15,18 +15,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
-	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
 	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
+	"keel/internal/settingsdraft"
 )
 
-// 寫入工具只能建立、替換、捨棄草稿，以及建立修改提案草稿與驗證指標定義；
-// Toolbox 沒有任何會確認事件、直接修改已入帳明細或儲存指標定義的方法。
+// 寫入工具只能建立、替換、捨棄草稿，以及建立修改提案、快照修正與設定變更草稿；
+// Toolbox 沒有任何會確認事件、直接修改已入帳明細或直接變更設定的方法。
 
 const financeShape = "財務明細（物件），只能包含這些陣列欄位：expenses（支出：amount、merchant、item、note、category_id、tag_ids、budget_override_id）、" +
 	"incomes（收入：amount、category_id、account_id、note、basket_account_id）、budget_entries（預算異動：budget_id、amount、kind=allocation|withdrawal|move、note）、" +
@@ -42,12 +43,14 @@ type DraftArgs struct {
 }
 
 // ReplaceDraftArgs 是 replace_draft 的參數：以新內容整份替換草稿。
+// 記帳草稿用 kind 與 finance；設定變更草稿用 ops（種類不能互換）。
 type ReplaceDraftArgs struct {
-	ID         string         `json:"id" jsonschema:"要替換的草稿事件 ID（UUID）"`
-	Kind       string         `json:"kind" jsonschema:"事件類型：general（一般）或 salary（薪資分配）"`
-	OccurredOn string         `json:"occurred_on" jsonschema:"發生日期，格式 YYYY-MM-DD"`
-	Note       string         `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
-	Finance    map[string]any `json:"finance" jsonschema:"完整的新財務明細（物件），會整份取代原本的明細；欄位說明見工具描述"`
+	ID         string           `json:"id" jsonschema:"要替換的草稿事件 ID（UUID）"`
+	Kind       string           `json:"kind,omitempty" jsonschema:"記帳草稿必填：事件類型 general（一般）或 salary（薪資分配）；設定變更草稿不用"`
+	OccurredOn string           `json:"occurred_on" jsonschema:"發生日期，格式 YYYY-MM-DD"`
+	Note       string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
+	Finance    map[string]any   `json:"finance,omitempty" jsonschema:"記帳草稿必填：完整的新財務明細（物件），會整份取代原本的明細；欄位說明見工具描述"`
+	Ops        []map[string]any `json:"ops,omitempty" jsonschema:"設定變更草稿必填：完整的新設定變更清單，會整份取代原本的清單；格式同 propose_settings_change"`
 }
 
 type DiscardDraftArgs struct {
@@ -73,17 +76,6 @@ type ProposeAmendmentArgs struct {
 	OccurredOn string         `json:"occurred_on" jsonschema:"提案日期，格式 YYYY-MM-DD"`
 	Note       string         `json:"note,omitempty" jsonschema:"修改原因，最多 500 字"`
 	Amendments []AmendmentArg `json:"amendments" jsonschema:"要修改的已入帳明細，至少一項"`
-}
-
-type ProposeMetricArgs struct {
-	ID         string         `json:"id,omitempty" jsonschema:"要修改的既有指標定義 ID（UUID）；省略表示新建"`
-	Definition map[string]any `json:"definition" jsonschema:"指標定義（物件），欄位說明見工具描述"`
-}
-
-// ProposeMetricResult 是驗證後、尚未儲存的定義；Current 為修改前的定義（新建時為 null）。
-type ProposeMetricResult struct {
-	Definition metrics.Definition  `json:"definition"`
-	Current    *metrics.Definition `json:"current"`
 }
 
 // touch 記錄這次回覆建立或影響的事件（不重複）。ADK 會以多個 goroutine 平行執行同一步的工具呼叫，因此加鎖。
@@ -145,6 +137,44 @@ func draftInput(kind, on, note string, fin map[string]any, src events.Source) (e
 		return events.CreateInput{}, err
 	}
 	return events.CreateInput{Kind: kind, OccurredOn: on, Note: note, Source: src, Payload: payload}, nil
+}
+
+// msgKindSwitch 是替換草稿時種類不符的訊息：記帳草稿與設定變更草稿不能互換。
+const msgKindSwitch = "記帳草稿與設定變更草稿的種類不能互換，請捨棄後重建（記帳草稿用 kind 與 finance，設定變更草稿只用 ops）"
+
+// settingsInput 組出設定變更草稿；ops 內容由設定變更模組驗證。
+// 不經過 decimalStrings：ops 沒有金額，指標定義的 sign 必須維持數字 1 或 -1。
+func settingsInput(on, note string, ops []map[string]any, src events.Source) (events.CreateInput, error) {
+	if on == "" {
+		on = clock.TodayTaipei(time.Now())
+	}
+	raw, err := json.Marshal(map[string]any{"ops": ops})
+	if err != nil {
+		return events.CreateInput{}, apperr.Invalid("ops", "設定變更格式錯誤")
+	}
+	return events.CreateInput{Kind: settingsdraft.Kind, OccurredOn: on, Note: note, Source: src,
+		Payload: map[string]json.RawMessage{settingsdraft.ModuleName: raw}}, nil
+}
+
+// ProposeSettingsArgs 是 propose_settings_change 的參數。
+type ProposeSettingsArgs struct {
+	OccurredOn string           `json:"occurred_on,omitempty" jsonschema:"提案日期，格式 YYYY-MM-DD；省略時為今天（台北）"`
+	Note       string           `json:"note,omitempty" jsonschema:"變更原因，最多 500 字"`
+	Ops        []map[string]any `json:"ops" jsonschema:"設定變更清單，格式見工具描述"`
+}
+
+// ProposeSettingsChange 建立 kind=settings_change 的設定變更草稿；使用者在介面確認後才依序套用。
+func (tb *Toolbox) ProposeSettingsChange(ctx context.Context, args ProposeSettingsArgs) (DraftResult, error) {
+	in, err := settingsInput(args.OccurredOn, args.Note, args.Ops, tb.source())
+	if err != nil {
+		return DraftResult{}, err
+	}
+	ev, err := tb.Events.CreateDraft(ctx, tb.UserID, in)
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	tb.touch(ev.ID)
+	return DraftResult{Event: ev}, nil
 }
 
 // CreateDraft 建立草稿，來源為觸發這次回覆的訊息。
@@ -261,7 +291,18 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 	case networth.KindRevision:
 		return DraftResult{}, apperr.Invalid("id", "快照修正草稿不能替換，請捨棄後以 propose_snapshot_revision 重新提案")
 	}
-	in, err := draftInput(args.Kind, args.OccurredOn, args.Note, args.Finance, tb.source())
+	var in events.CreateInput
+	if cur.Kind == settingsdraft.Kind {
+		if args.Kind != "" || args.Finance != nil || args.Ops == nil {
+			return DraftResult{}, apperr.Invalid("ops", msgKindSwitch)
+		}
+		in, err = settingsInput(args.OccurredOn, args.Note, args.Ops, tb.source())
+	} else {
+		if args.Ops != nil {
+			return DraftResult{}, apperr.Invalid("ops", msgKindSwitch)
+		}
+		in, err = draftInput(args.Kind, args.OccurredOn, args.Note, args.Finance, tb.source())
+	}
 	if err != nil {
 		return DraftResult{}, err
 	}
@@ -332,31 +373,14 @@ func (tb *Toolbox) ProposeAmendment(ctx context.Context, args ProposeAmendmentAr
 	return DraftResult{Event: ev}, nil
 }
 
-// ProposeMetricDefinition 驗證指標定義但不儲存；使用者確認後由介面以既有 API 儲存。
-func (tb *Toolbox) ProposeMetricDefinition(ctx context.Context, args ProposeMetricArgs) (ProposeMetricResult, error) {
-	var d metrics.Definition
-	if err := decodeStrict("definition", "指標定義格式錯誤：只能包含 kind、name、year、numerator、denominator、items", args.Definition, &d); err != nil {
-		return ProposeMetricResult{}, err
-	}
-	d.ID, d.Status = uuid.Nil, ""
-	var cur *metrics.Definition
-	if args.ID != "" {
-		id, err := parseID("id", args.ID)
-		if err != nil {
-			return ProposeMetricResult{}, err
-		}
-		c, err := tb.Metrics.Get(ctx, tb.UserID, id)
-		if err != nil {
-			return ProposeMetricResult{}, appErr(err)
-		}
-		d.ID, cur = id, &c
-	}
-	out, err := tb.Metrics.Validate(ctx, tb.UserID, d)
-	if err != nil {
-		return ProposeMetricResult{}, appErr(err)
-	}
-	return ProposeMetricResult{Definition: out, Current: cur}, nil
-}
+const settingsShape = "ops 為依序套用的變更清單（最多 20 項），每項為物件，op 為種類，只能含該種類列出的欄位：" +
+	"category_create（新增分類：kind=expense|income|budget|tag、name、選填 ref、parent_id、nature）、" +
+	"category_rename（id、name）、category_merge（id、into）、category_archive（id）、" +
+	"budget_rule_create（新增預算規則：expense_category_id、budget_id、effective_from=YYYY-MM-DD）、" +
+	"metric_create（definition）、metric_update（id、definition）、metric_archive（id）。" +
+	"分類 ID 欄位（parent_id、分類 op 的 id、into、expense_category_id、budget_id）可寫成 ref:<代稱>，指向同一份清單中較前面 category_create 的 ref；" +
+	"指標的 id 與 definition 內不可用 ref:。" +
+	"同一份清單內，被改名、合併、封存的分類，後面的 op 仍要照該操作後的狀態成立。"
 
 const metricShape = "definition 欄位：kind 為 ratio（比率）或 report（報表）、name、year（只限 report）、numerator 與 denominator（ratio 用）、" +
 	"items（report 用，每項含 name 與 terms）。每個 term 為 {sign: 1 或 -1, source: income、expense 或 transfer_in, filter: {category_ids, tag_ids, natures, account_ids}}，ID 為 UUID 字串。"
