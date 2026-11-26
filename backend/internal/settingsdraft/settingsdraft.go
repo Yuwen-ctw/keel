@@ -9,14 +9,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/metrics"
 	"keel/internal/core/events"
+	"keel/internal/diet"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
@@ -36,6 +39,7 @@ const (
 // Op 是一項設定變更；依 op 種類只能出現特定欄位（見 opSpecs）。
 // 分類 ID 欄位（parent_id、分類 op 的 id、into、expense_category_id、budget_id）可寫成 ref:<代稱>，
 // 指向同一草稿中較前面的 category_create。
+// food_create 的 ref 另成一組代稱：之後 food 內食材的 food_id 可寫成 ref:<代稱>，指向較前面的 food_create。
 type Op struct {
 	Op                string          `json:"op"`
 	Ref               string          `json:"ref,omitempty"`
@@ -50,6 +54,11 @@ type Op struct {
 	BudgetID          string          `json:"budget_id,omitempty"`
 	EffectiveFrom     string          `json:"effective_from,omitempty"`
 	Definition        json.RawMessage `json:"definition,omitempty"`
+	Nutrient          string          `json:"nutrient,omitempty"`
+	Min               *string         `json:"min,omitempty"`
+	Max               *string         `json:"max,omitempty"`
+	Food              json.RawMessage `json:"food,omitempty"`
+	FromLookup        bool            `json:"from_lookup,omitempty"`
 }
 
 // Content 是 ReadDraft 回傳的內容；草稿時 Names/Metrics 依目前資料計算，已確認時為確認當下寫入的紀錄。
@@ -87,6 +96,11 @@ var opSpecs = map[string]opSpec{
 	"metric_create":      {required: []string{"definition"}},
 	"metric_update":      {required: []string{"id", "definition"}},
 	"metric_archive":     {required: []string{"id"}},
+
+	"nutrient_target_set": {required: []string{"nutrient"}, optional: []string{"min", "max"}},
+	"food_create":         {required: []string{"food"}, optional: []string{"ref"}},
+	"food_update":         {required: []string{"id", "food"}, optional: []string{"from_lookup"}},
+	"food_archive":        {required: []string{"id"}},
 }
 
 // fields 回傳 op 中有值的欄位（op 本身除外），依固定順序。
@@ -100,6 +114,8 @@ func (o Op) fields() []string {
 		{"nature", o.Nature != nil}, {"currency", o.Currency != nil}, {"id", o.ID != ""}, {"into", o.Into != ""},
 		{"expense_category_id", o.ExpenseCategoryID != ""}, {"budget_id", o.BudgetID != ""},
 		{"effective_from", o.EffectiveFrom != ""}, {"definition", !emptyJSON(o.Definition)},
+		{"nutrient", o.Nutrient != ""}, {"min", o.Min != nil}, {"max", o.Max != nil},
+		{"food", !emptyJSON(o.Food)}, {"from_lookup", o.FromLookup},
 	} {
 		if x.set {
 			out = append(out, x.name)
@@ -132,6 +148,59 @@ func (o Op) categoryRefs() []struct{ field, value string } {
 }
 
 func isMetricOp(op string) bool { return strings.HasPrefix(op, "metric_") }
+func isFoodOp(op string) bool   { return strings.HasPrefix(op, "food_") }
+
+// substituteFoodRefs 把 food JSON 內食材 food_id 的 ref:<代稱> 換成 lookup 回傳的 ID 字串；
+// 找不到代稱時回 ops[i].food.ingredients[j].food_id 的 invalid。其餘結構問題原樣留給 DecodeFoodInput 回報。
+func substituteFoodRefs(i int, raw json.RawMessage, lookup func(name string) (string, bool)) (json.RawMessage, error) {
+	var m map[string]json.RawMessage
+	var ings []map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || json.Unmarshal(m["ingredients"], &ings) != nil {
+		return raw, nil
+	}
+	changed := false
+	for j, ing := range ings {
+		var s string
+		if json.Unmarshal(ing["food_id"], &s) != nil {
+			continue
+		}
+		name, ok := strings.CutPrefix(s, refPrefix)
+		if !ok {
+			continue
+		}
+		id, ok := lookup(name)
+		if !ok {
+			return nil, apperr.Invalid(opField(i, fmt.Sprintf("food.ingredients[%d].food_id", j)),
+				"代稱 "+name+" 必須是前面 food_create 定義的代稱")
+		}
+		ing["food_id"], _ = json.Marshal(id)
+		changed = true
+	}
+	if !changed {
+		return raw, nil
+	}
+	m["ingredients"], _ = json.Marshal(ings)
+	return json.Marshal(m)
+}
+
+// ingredientIDs 盡力讀出 food JSON 內食材的實際 ID（ref 與壞格式略過），顯示名稱用。
+func ingredientIDs(raw json.RawMessage) []uuid.UUID {
+	var in struct {
+		Ingredients []struct {
+			FoodID string `json:"food_id"`
+		} `json:"ingredients"`
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return nil
+	}
+	var out []uuid.UUID
+	for _, g := range in.Ingredients {
+		if id, err := uuid.Parse(g.FoodID); err == nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
 
 func emptyJSON(p json.RawMessage) bool {
 	t := bytes.TrimSpace(p)
@@ -189,6 +258,7 @@ func parse(payload json.RawMessage) ([]Op, error) {
 	}
 	ops := make([]Op, len(in.Ops))
 	refs := map[string]bool{}
+	foodRefs := map[string]bool{}
 	for i, raw := range in.Ops {
 		var o Op
 		d := json.NewDecoder(bytes.NewReader(raw))
@@ -230,14 +300,51 @@ func parse(payload json.RawMessage) ([]Op, error) {
 				return nil, apperr.Invalid(opField(i, "id"), "指標 ID 格式不正確（指標不支援代稱）")
 			}
 		}
+		if isFoodOp(o.Op) && o.ID != "" {
+			if _, err := uuid.Parse(o.ID); err != nil {
+				return nil, apperr.Invalid(opField(i, "id"), "食物 ID 格式不正確")
+			}
+		}
+		if o.Op == "nutrient_target_set" {
+			if !slices.Contains(diet.NutrientKeys, o.Nutrient) {
+				return nil, apperr.Invalid(opField(i, "nutrient"), "不支援的營養素")
+			}
+			for _, x := range []struct {
+				field string
+				v     *string
+			}{{"min", o.Min}, {"max", o.Max}} {
+				if x.v == nil {
+					continue
+				}
+				if _, err := decimal.NewFromString(*x.v); err != nil {
+					return nil, apperr.Invalid(opField(i, x.field), "請輸入數字")
+				}
+			}
+		}
+		if !emptyJSON(o.Food) {
+			// 以固定的占位 ID 代入代稱後解碼，只驗證格式；實際 ID 在 apply 時才有。
+			sub, err := substituteFoodRefs(i, o.Food, func(name string) (string, bool) {
+				return uuid.Nil.String(), foodRefs[name]
+			})
+			if err != nil {
+				return nil, err
+			}
+			if _, err := diet.DecodeFoodInput(sub, opField(i, "food")); err != nil {
+				return nil, err
+			}
+		}
 		if o.Ref != "" {
 			if strings.TrimSpace(o.Ref) != o.Ref || utf8.RuneCountInString(o.Ref) > maxRefLen {
 				return nil, apperr.Invalid(opField(i, "ref"), fmt.Sprintf("代稱不可有前後空白，且不得超過 %d 字", maxRefLen))
 			}
-			if refs[o.Ref] {
+			if refs[o.Ref] || foodRefs[o.Ref] {
 				return nil, apperr.Invalid(opField(i, "ref"), "代稱 "+o.Ref+" 重複")
 			}
-			refs[o.Ref] = true
+			if o.Op == "food_create" {
+				foodRefs[o.Ref] = true
+			} else {
+				refs[o.Ref] = true
+			}
 		}
 		if !emptyJSON(o.Definition) {
 			if _, err := parseDefinition(o.Definition); err != nil {

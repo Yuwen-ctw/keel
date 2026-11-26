@@ -2,13 +2,16 @@ package settingsdraft
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/metrics"
+	"keel/internal/diet"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
 )
@@ -69,7 +72,9 @@ type applier struct {
 	tx   pgx.Tx
 	uid  uuid.UUID
 	refs map[string]uuid.UUID
-	out  Content
+	// foodRefs 是 food_create 的代稱對應，與分類代稱分開。
+	foodRefs map[string]uuid.UUID
+	out      Content
 }
 
 // name 記下 ID 的名稱；已記過時保留最早（套用前）的值。
@@ -174,6 +179,59 @@ func (a *applier) definition(i int, o Op) (metrics.Definition, error) {
 		return d, apperr.Invalid(opField(i, "definition"), "指標定義格式錯誤：只能包含 kind、name、year、numerator、denominator、items")
 	}
 	return d, nil
+}
+
+// foodName 記下食物目前的名稱；看不到時略過。
+func (a *applier) foodName(id uuid.UUID) error {
+	var n string
+	err := a.tx.QueryRow(a.ctx, `SELECT name FROM diet.foods WHERE id=$1`, id).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	a.name(id, n)
+	return nil
+}
+
+// food 解析 food_update／food_archive 的目標食物 ID，必須存在；記下修改前的名稱。
+func (a *applier) food(i int, v string) (uuid.UUID, error) {
+	id, err := uuid.Parse(v)
+	if err != nil {
+		return id, apperr.Invalid(opField(i, "id"), "食物 ID 格式不正確")
+	}
+	var n string
+	err = a.tx.QueryRow(a.ctx, `SELECT name FROM diet.foods WHERE id=$1`, id).Scan(&n)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return id, apperr.Invalid(opField(i, "id"), "食物不存在")
+	}
+	if err != nil {
+		return id, err
+	}
+	a.name(id, n)
+	return id, nil
+}
+
+// foodInput 把 food JSON 內食材的 ref:<代稱> 換成已建立的食物 ID 後解碼，並記下既有食材的名稱。
+func (a *applier) foodInput(i int, raw json.RawMessage) (diet.FoodInput, error) {
+	sub, err := substituteFoodRefs(i, raw, func(name string) (string, bool) {
+		id, ok := a.foodRefs[name]
+		return id.String(), ok
+	})
+	if err != nil {
+		return diet.FoodInput{}, err
+	}
+	in, err := diet.DecodeFoodInput(sub, opField(i, "food"))
+	if err != nil {
+		return in, err
+	}
+	for _, g := range in.Ingredients {
+		if err := a.foodName(g.FoodID); err != nil {
+			return in, err
+		}
+	}
+	return in, nil
 }
 
 func (a *applier) op(i int, o Op) error {
@@ -289,6 +347,59 @@ func (a *applier) op(i int, o Op) error {
 		if _, err := metrics.ArchiveTx(ctx, tx, uid, cur.ID); err != nil {
 			return opErr(i, "", err)
 		}
+	case "nutrient_target_set":
+		t := diet.Target{Nutrient: o.Nutrient}
+		for _, x := range []struct {
+			field string
+			v     *string
+			dst   **decimal.Decimal
+		}{{"min", o.Min, &t.Min}, {"max", o.Max, &t.Max}} {
+			if x.v == nil {
+				continue
+			}
+			d, err := decimal.NewFromString(*x.v)
+			if err != nil {
+				return apperr.Invalid(opField(i, x.field), "請輸入數字")
+			}
+			*x.dst = &d
+		}
+		if err := diet.SetTargetTx(ctx, tx, uid, t); err != nil {
+			return opErr(i, "", err)
+		}
+	case "food_create":
+		in, err := a.foodInput(i, o.Food)
+		if err != nil {
+			return err
+		}
+		id, err := diet.CreateFoodTx(ctx, tx, uid, in)
+		if err != nil {
+			return opErr(i, "food", err)
+		}
+		a.name(id, strings.TrimSpace(in.Name))
+		if o.Ref != "" {
+			a.foodRefs[o.Ref] = id
+			a.out.Refs[o.Ref] = id.String()
+		}
+	case "food_update":
+		id, err := a.food(i, o.ID)
+		if err != nil {
+			return err
+		}
+		in, err := a.foodInput(i, o.Food)
+		if err != nil {
+			return err
+		}
+		if _, err := diet.UpdateFoodTx(ctx, tx, uid, id, in, o.FromLookup); err != nil {
+			return opErr(i, "food", err)
+		}
+	case "food_archive":
+		id, err := a.food(i, o.ID)
+		if err != nil {
+			return err
+		}
+		if err := diet.ArchiveFoodTx(ctx, tx, uid, id); err != nil {
+			return opErr(i, "", err)
+		}
 	default:
 		return apperr.Invalid(opField(i, "op"), "未知的設定變更種類")
 	}
@@ -299,7 +410,7 @@ func (a *applier) op(i int, o Op) error {
 // 有分類變更時先取得使用者的合併鎖，再鎖任何分類列：合併必須如此（見 categories.LockMerges），
 // 改名、封存也一併序列化，避免與設定頁的並行合併以相反順序互等。
 func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op) (Content, error) {
-	a := &applier{m: m, ctx: ctx, tx: tx, uid: uid, refs: map[string]uuid.UUID{}, out: newContent(ops)}
+	a := &applier{m: m, ctx: ctx, tx: tx, uid: uid, refs: map[string]uuid.UUID{}, foodRefs: map[string]uuid.UUID{}, out: newContent(ops)}
 	for _, o := range ops {
 		if strings.HasPrefix(o.Op, "category_") {
 			if err := categories.LockMerges(ctx, tx, uid); err != nil {
@@ -319,8 +430,15 @@ func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op) (
 // current 依目前資料組出草稿的顯示內容：各 ID 目前的名稱、metric_update 目標目前的定義。
 func current(ctx context.Context, tx pgx.Tx, ops []Op) (Content, error) {
 	c := newContent(ops)
-	var catIDs, metricIDs, updateIDs []uuid.UUID
+	var catIDs, metricIDs, updateIDs, foodIDs []uuid.UUID
 	for _, o := range ops {
+		if isFoodOp(o.Op) {
+			if id, err := uuid.Parse(o.ID); err == nil {
+				foodIDs = append(foodIDs, id)
+			}
+			foodIDs = append(foodIDs, ingredientIDs(o.Food)...)
+			continue
+		}
 		if isMetricOp(o.Op) {
 			if !emptyJSON(o.Definition) {
 				if d, err := parseDefinition(o.Definition); err == nil {
@@ -347,6 +465,7 @@ func current(ctx context.Context, tx pgx.Tx, ops []Op) (Content, error) {
 	}{
 		{`SELECT id, name FROM finance.categories WHERE id = ANY($1)`, catIDs},
 		{`SELECT id, name FROM analytics.metric_definitions WHERE id = ANY($1)`, metricIDs},
+		{`SELECT id, name FROM diet.foods WHERE id = ANY($1)`, foodIDs},
 	} {
 		if len(q.ids) == 0 {
 			continue
