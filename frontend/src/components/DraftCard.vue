@@ -28,7 +28,10 @@ interface Finance {
   budget_entries?: { amount: string; kind: string; note?: string }[]
   transfers?: { from_account_id: string; to_account_id: string; amount_from: string }[]
   balances?: { account_id: string; amount: string }[]
-  trades?: { account_id: string; quantity: string; price: string; fee?: string; tax?: string; note?: string }[]
+  trades?: {
+    account_id: string; symbol?: string; asset_class?: string; new_instrument?: boolean
+    quantity: string; price: string; fee?: string; tax?: string; note?: string
+  }[]
   amendments?: Amendment[]
 }
 interface RevisionItemDiff {
@@ -198,6 +201,12 @@ const amendRows = computed<AmendRow[]>(() =>
   }),
 )
 
+// 投資交易的標的：代號（新標的・股票）；沒有代號時省略
+function tradeSymbol(x: { symbol?: string; asset_class?: string; new_instrument?: boolean }): string {
+  if (!x.symbol) return ''
+  return `${x.symbol}（${x.new_instrument ? '新標的・' : ''}${x.asset_class === 'bond' ? '債券' : '股票'}）`
+}
+
 const otherLines = computed<string[]>(() => {
   const f = finance.value
   const out: string[] = []
@@ -206,7 +215,7 @@ const otherLines = computed<string[]>(() => {
   for (const x of f.transfers ?? [])
     out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
   for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)
-  for (const x of f.trades ?? []) out.push(`投資交易 ${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.fee ? ' · 手續費 ' + acctPrice(x.fee, x.account_id) : ''}${x.tax ? ' · 稅 ' + acctPrice(x.tax, x.account_id) : ''}${x.note ?' · ' + x.note : ''}`)
+  for (const x of f.trades ?? []) out.push(`投資交易 ${tradeSymbol(x)}${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.fee ? ' · 手續費 ' + acctPrice(x.fee, x.account_id) : ''}${x.tax ? ' · 稅 ' + acctPrice(x.tax, x.account_id) : ''}${x.note ?' · ' + x.note : ''}`)
   return out
 })
 

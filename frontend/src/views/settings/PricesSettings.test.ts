@@ -14,7 +14,7 @@ import { btn, field, setVal } from './testHelpers'
 let w: VueWrapper
 const writes = () => apiMock.mock.calls.filter((c) => c[0] !== 'GET')
 
-const instruments = [{ id: 'i1', symbol: '2330', market: 'TW', currency: 'TWD', asset_class: 'equity', name: '台積電', status: 'active' }]
+const instruments = [{ id: 'i1', symbol: '2330', market: 'TW', currency: 'TWD', asset_class: 'equity', name: '台積電' }]
 const existing = { id: 'p1', kind: 'price', market: 'TW', symbol: '2330', date: '2026-11-17', value: '950', note: '盤後', created_at: '' }
 
 function setup(list: unknown[], post?: () => unknown) {

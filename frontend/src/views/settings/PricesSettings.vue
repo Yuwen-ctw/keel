@@ -24,12 +24,11 @@ interface Instrument {
   symbol: string
   market: string
   name: string
-  status: string
 }
 
 const prices = useResource(async () => (await api<{ items: ManualPrice[] }>('GET', '/v1/manual-prices')).items)
 const instruments = useResource(async () => (await api<{ items: Instrument[] }>('GET', '/v1/instruments')).items)
-const choices = computed(() => (instruments.data.value ?? []).filter((i) => i.status === 'active'))
+const choices = computed(() => instruments.data.value ?? [])
 const items = computed(() => prices.data.value ?? [])
 const loadError = computed(() => prices.error.value ?? instruments.error.value)
 function retry() {

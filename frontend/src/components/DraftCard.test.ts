@@ -186,6 +186,22 @@ describe('DraftCard', () => {
     expect(w.text()).toContain('投資交易 10 × US$98.5')
   })
 
+  it('投資交易顯示代號與股債類別，新標的另外標示', async () => {
+    route({
+      '/v1/events/e5': () =>
+        generic('e5', {
+          trades: [
+            { account_id: 'acc-usd', symbol: 'VT', asset_class: 'equity', new_instrument: true, quantity: '10', price: '120.5', fee: '1' },
+            { account_id: 'acc-usd', symbol: 'BWX', asset_class: 'bond', quantity: '5', price: '22' },
+          ],
+        }),
+    })
+    const w = await mountCard('e5')
+    expect(w.text()).toContain('投資交易 VT（新標的・股票）10 × US$120.5')
+    expect(w.text()).toContain('投資交易 BWX（債券）5 × US$22')
+    expect(w.text().match(/新標的/g)).toHaveLength(1)
+  })
+
   it('只有收入的草稿標題為「收入草稿」，混合明細為「草稿」', async () => {
     route({
       '/v1/events/e6': () => generic('e6', { incomes: [{ amount: '50000', note: '' }] }),

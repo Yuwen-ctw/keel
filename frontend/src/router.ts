@@ -27,7 +27,6 @@ const router = createRouter({
         { path: 'accounts', component: () => import('./views/settings/AccountsSettings.vue') },
         { path: 'categories', component: () => import('./views/settings/CategoriesSettings.vue') },
         { path: 'budget-rules', component: () => import('./views/settings/BudgetRulesSettings.vue') },
-        { path: 'instruments', component: () => import('./views/settings/InstrumentsSettings.vue') },
         { path: 'prices', component: () => import('./views/settings/PricesSettings.vue') },
         { path: 'recurring', component: () => import('./views/settings/RecurringSettings.vue') },
         { path: 'instructions', component: () => import('./views/settings/InstructionsSettings.vue') },

@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
 import { formatDateY } from '../lib/dates'
 import { formatMoney, formatPrice } from '../lib/money'
 import Card from '../components/Card.vue'
+import Button from '../components/Button.vue'
+import FormField from '../components/FormField.vue'
+import Sheet from '../components/Sheet.vue'
+import { useFormErrors } from '../lib/formErrors'
 
-interface Instrument { id: string; symbol: string; name: string; currency: string }
+interface Instrument { id: string; symbol: string; name: string; currency: string; asset_class: string }
 interface Trade {
   trade_id: string; event_id: string; date: string; account_name: string
   quantity: string; price: string; fee: string; tax: string; amount: string; note: string
@@ -39,6 +43,28 @@ const abs = (s: string) => (s.startsWith('-') ? s.slice(1) : s)
 const qty = (s: string) => (s.startsWith('-') ? '−' + s.slice(1) : '+' + s)
 const isSell = (t: Trade) => t.quantity.startsWith('-')
 const amountLabel = (t: Trade) => (t.note.startsWith('持股校正') ? '校正' : isSell(t) ? '收到' : '支付')
+
+// 編輯名稱與股債類別；代號、市場、幣別建立後不能修改
+const showEdit = ref(false)
+const edit = reactive({ name: '', asset_class: 'equity' })
+const editForm = useFormErrors(['name', 'asset_class'])
+function openEdit() {
+  const i = instrument.data.value
+  if (!i) return
+  edit.name = i.name
+  edit.asset_class = i.asset_class === 'bond' ? 'bond' : 'equity'
+  editForm.clear()
+  showEdit.value = true
+}
+async function submitEdit() {
+  const ok = await editForm.run(() =>
+    api('PATCH', `/v1/instruments/${encodeURIComponent(id.value)}`, { name: edit.name, asset_class: edit.asset_class }),
+  )
+  if (ok) {
+    showEdit.value = false
+    await instrument.reload()
+  }
+}
 </script>
 
 <template>
@@ -46,6 +72,13 @@ const amountLabel = (t: Trade) => (t.note.startsWith('持股校正') ? '校正' 
     <header class="head">
       <RouterLink to="/investments" class="back tap" aria-label="回投資">‹</RouterLink>
       <h1 class="title">{{ instrument.data.value ? `${instrument.data.value.symbol} ${instrument.data.value.name}` : '交易紀錄' }}</h1>
+      <button
+        v-if="instrument.data.value"
+        type="button"
+        class="link tap"
+        data-testid="edit-instrument"
+        @click="openEdit"
+      >編輯</button>
     </header>
 
     <div class="stack">
@@ -69,6 +102,23 @@ const amountLabel = (t: Trade) => (t.note.startsWith('持股校正') ? '校正' 
         </Card>
       </template>
     </div>
+
+    <Sheet v-model="showEdit" title="編輯標的">
+      <form class="st-form" novalidate data-testid="instrument-form" @submit.prevent="submitEdit">
+        <p v-if="editForm.general.value" class="st-err" role="alert">{{ editForm.general.value }}</p>
+        <FormField label="名稱" :error="editForm.errors.name">
+          <input v-model="edit.name" type="text" maxlength="50" data-testid="instrument-name" />
+        </FormField>
+        <FormField label="股債類別" :error="editForm.errors.asset_class">
+          <select v-model="edit.asset_class" data-testid="instrument-class">
+            <option value="equity">股票</option>
+            <option value="bond">債券</option>
+          </select>
+        </FormField>
+        <p class="st-muted">代號、市場與幣別建立後不能修改。</p>
+        <Button type="submit" variant="primary" block :disabled="editForm.busy.value">儲存</Button>
+      </form>
+    </Sheet>
   </section>
 </template>
 

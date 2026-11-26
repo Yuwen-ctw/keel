@@ -87,6 +87,32 @@ describe('InvestmentTradesView', () => {
     expect(w.text()).not.toContain('US$')
   })
 
+  it('編輯名稱與股債類別：PATCH 後標題更新', async () => {
+    document.body.innerHTML = ''
+    let current = { ...usd, asset_class: 'equity' }
+    apiMock.mockImplementation(async (m: string, path: string, body?: { name: string; asset_class: string }) => {
+      if (m === 'PATCH' && path === '/v1/instruments/i1') {
+        current = { ...current, ...body }
+        return current
+      }
+      if (path.startsWith('/v1/instruments/')) return current
+      return trades
+    })
+    const w = await mountAt('i1')
+    await w.get('[data-testid="edit-instrument"]').trigger('click')
+    const el = <T extends HTMLElement>(id: string) => document.querySelector<T>(`[data-testid="${id}"]`)!
+    const name = el<HTMLInputElement>('instrument-name')
+    name.value = '新名稱'
+    name.dispatchEvent(new Event('input'))
+    const cls = el<HTMLSelectElement>('instrument-class')
+    cls.value = 'bond'
+    cls.dispatchEvent(new Event('change'))
+    el<HTMLFormElement>('instrument-form').dispatchEvent(new Event('submit'))
+    await flushPromises()
+    expect(apiMock).toHaveBeenCalledWith('PATCH', '/v1/instruments/i1', { name: '新名稱', asset_class: 'bond' })
+    expect(w.get('h1').text()).toContain('新名稱')
+  })
+
   it.each([404, 400])('標的 API 回 %i 顯示「找不到這個標的」', async (status) => {
     apiMock.mockImplementation(async (_m: string, path: string) => {
       if (path.startsWith('/v1/instruments/')) throw new ApiError(status, 'not_found', 'x')

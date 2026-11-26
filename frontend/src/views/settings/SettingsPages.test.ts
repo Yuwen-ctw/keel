@@ -8,7 +8,6 @@ vi.mock('../../lib/api', async (orig) => ({
 }))
 
 import BudgetRulesSettings from './BudgetRulesSettings.vue'
-import InstrumentsSettings from './InstrumentsSettings.vue'
 import RecurringSettings from './RecurringSettings.vue'
 import InstructionsSettings from './InstructionsSettings.vue'
 import { ApiError } from '../../lib/api'
@@ -68,35 +67,6 @@ describe('BudgetRulesSettings 必選欄位', () => {
     expect(fieldError('消費類型')).toBe('請選擇消費類型')
     expect(fieldError('預算')).toBe('請選擇預算')
     expect(writes()).toHaveLength(0)
-  })
-})
-
-describe('InstrumentsSettings', () => {
-  it('列出標的並新增、封存', async () => {
-    apiMock.mockImplementation(async (m: string, path: string) => {
-      if (m === 'GET' && path === '/v1/instruments')
-        return { items: [{ id: 'i1', symbol: '0050', market: 'TW', currency: 'TWD', asset_class: 'equity', name: '元大台灣50', status: 'active' }] }
-      return {}
-    })
-    w = mount(InstrumentsSettings, { attachTo: document.body })
-    await flushPromises()
-    expect(w.text()).toContain('0050')
-    expect(w.text()).toContain('使用中')
-    await w.find('[data-testid="add-instrument"]').trigger('click')
-    await setVal(field('代號'), 'VT')
-    await setVal(field('市場'), 'US')
-    await setVal(field('類型'), 'equity')
-    await setVal(field('名稱'), 'Vanguard Total World')
-    btn('建立').click()
-    await flushPromises()
-    expect(writes()[0]).toEqual([
-      'POST',
-      '/v1/instruments',
-      { symbol: 'VT', market: 'US', currency: 'USD', asset_class: 'equity', name: 'Vanguard Total World' },
-    ])
-    await w.find('[data-testid="archive-instrument"]').trigger('click')
-    await flushPromises()
-    expect(writes()[1]).toEqual(['PATCH', '/v1/instruments/i1', { status: 'archived' }])
   })
 })
 
