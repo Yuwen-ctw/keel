@@ -12,6 +12,7 @@ import (
 	"keel/internal/agent"
 	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
+	"keel/internal/analytics/nutrition"
 	"keel/internal/analytics/pivot"
 	"keel/internal/auth"
 	"keel/internal/blob"
@@ -238,6 +239,9 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&prices.Handler{Svc: &prices.Service{Pool: pool}}).Register(r.Authed)
 	evSvc := &events.Service{Pool: pool, Modules: EventModules(pool)}
 	(&events.Handler{Svc: evSvc}).Register(r.Authed)
+	(&diet.Handler{Pool: pool, Foods: &diet.FoodService{Pool: pool}, Targets: &diet.TargetService{Pool: pool},
+		Meals: &diet.MealService{Pool: pool}, Events: evSvc}).Register(r.Authed)
+	(&nutrition.Handler{Svc: &nutrition.Service{Pool: pool}}).Register(r.Authed)
 	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
 	(&expenses.Handler{Svc: &expenses.Service{Pool: pool}}).Register(r.Authed)

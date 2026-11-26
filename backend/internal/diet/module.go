@@ -74,61 +74,17 @@ type newFoodInput struct {
 	Food json.RawMessage `json:"food"`
 }
 
-// unitJSON 是換算單位的 JSON 格式。
-type unitJSON struct {
-	Name   string          `json:"name"`
-	Amount decimal.Decimal `json:"amount"`
-}
-
-// foodJSON 是 FoodInput 的 JSON 格式（不含 ingredients：草稿只能提出 packaged 或 dish）。
-type foodJSON struct {
-	Kind       string          `json:"kind"`
-	Name       string          `json:"name"`
-	Brand      string          `json:"brand"`
-	BaseAmount decimal.Decimal `json:"base_amount"`
-	BaseUnit   string          `json:"base_unit"`
-	Nutrients  Nutrients       `json:"nutrients"`
-	Source     string          `json:"source"`
-	SourceURLs []string        `json:"source_urls"`
-	LookedUpAt *time.Time      `json:"looked_up_at"`
-	Units      []unitJSON      `json:"units"`
-}
-
-// foodJSONInput 與 foodJSON 相同，但營養素先保留原始 JSON，以便用正確的欄位路徑回報錯誤。
-type foodJSONInput struct {
-	Kind       string          `json:"kind"`
-	Name       string          `json:"name"`
-	Brand      string          `json:"brand"`
-	BaseAmount decimal.Decimal `json:"base_amount"`
-	BaseUnit   string          `json:"base_unit"`
-	Nutrients  json.RawMessage `json:"nutrients,omitempty"`
-	Source     string          `json:"source"`
-	SourceURLs []string        `json:"source_urls"`
-	LookedUpAt *time.Time      `json:"looked_up_at"`
-	Units      []unitJSON      `json:"units"`
-}
-
 // storedFood 是 diet.draft_foods.definition 的內容：食物定義，另以底線開頭的內部鍵
 // （_position、_entries）與食物 JSON 存在同一個物件裡，記錄在 new_foods 中的順序
 // 與引用它的紀錄位置（meal_entries.position）；內部鍵不會輸出給呼叫端。
 type storedFood struct {
-	foodJSON
+	FoodInput
 	Position int   `json:"_position"`
 	Entries  []int `json:"_entries"`
 }
 
-func (f foodJSON) input() FoodInput {
-	in := FoodInput{Kind: f.Kind, Name: f.Name, Brand: f.Brand, BaseAmount: f.BaseAmount, BaseUnit: f.BaseUnit,
-		Nutrients: f.Nutrients, Source: f.Source, SourceURLs: f.SourceURLs, LookedUpAt: f.LookedUpAt}
-	for _, u := range f.Units {
-		in.Units = append(in.Units, Unit{Name: u.Name, Amount: u.Amount})
-	}
-	return in
-}
-
-// food 建立記憶體中的 Food，供尚未入庫的新食物計算營養。
-func (f foodJSON) food() Food {
-	in := f.input()
+// foodOf 建立記憶體中的 Food，供尚未入庫的新食物計算營養。
+func foodOf(in FoodInput) Food {
 	return Food{Kind: in.Kind, Name: in.Name, Brand: in.Brand, BaseAmount: in.BaseAmount, BaseUnit: in.BaseUnit,
 		Nutrients: in.Nutrients, Source: in.Source, Units: in.Units}
 }
@@ -150,9 +106,9 @@ type Entry struct {
 
 // NewFood 是 ReadDraft 回傳的一個草稿新食物。
 type NewFood struct {
-	Ref  string   `json:"ref"`
-	Save bool     `json:"save"`
-	Food foodJSON `json:"food"`
+	Ref  string    `json:"ref"`
+	Save bool      `json:"save"`
+	Food FoodInput `json:"food"`
 }
 
 // Content 是 ReadDraft 回傳的飲食內容。
@@ -202,7 +158,7 @@ func prefixed(err error, prefix string) error {
 type draftFood struct {
 	ref     string
 	save    bool
-	def     foodJSON
+	def     FoodInput
 	entries []int
 }
 
@@ -230,43 +186,35 @@ func parseNewFoods(in []newFoodInput) ([]*draftFood, map[string]*draftFood, erro
 	return list, byRef, nil
 }
 
-// parseFood 解碼並驗證一個新食物定義；只接受 packaged 或 dish。
-func parseFood(raw json.RawMessage, field string) (foodJSON, error) {
-	var in foodJSONInput
+// parseFood 解碼並驗證一個新食物定義；只接受 packaged 或 dish，且不可有 ingredients。
+func parseFood(raw json.RawMessage, field string) (FoodInput, error) {
 	if emptyJSON(raw) {
-		return foodJSON{}, apperr.Invalid(field, "缺少食物定義")
+		return FoodInput{}, apperr.Invalid(field, "缺少食物定義")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || dec.More() {
-		return foodJSON{}, apperr.Invalid(field, "食物定義格式錯誤")
+	in, err := DecodeFoodInput(raw, field)
+	if err != nil {
+		return FoodInput{}, err
+	}
+	if in.Ingredients != nil {
+		return FoodInput{}, apperr.Invalid(field, "食物定義格式錯誤")
 	}
 	if in.Kind != "packaged" && in.Kind != "dish" {
-		return foodJSON{}, apperr.Invalid(field+".kind", "草稿只能新增包裝食品（packaged）或外食（dish）")
+		return FoodInput{}, apperr.Invalid(field+".kind", "草稿只能新增包裝食品（packaged）或外食（dish）")
 	}
-	out := foodJSON{Kind: in.Kind, Name: strings.TrimSpace(in.Name), Brand: strings.TrimSpace(in.Brand),
-		BaseAmount: in.BaseAmount, BaseUnit: strings.TrimSpace(in.BaseUnit), Source: in.Source,
-		SourceURLs: in.SourceURLs, LookedUpAt: in.LookedUpAt}
-	if !emptyJSON(in.Nutrients) {
-		n, err := ParseNutrients(in.Nutrients, field+".nutrients")
-		if err != nil {
-			return foodJSON{}, err
-		}
-		out.Nutrients = n
+	in.Name, in.Brand, in.BaseUnit = strings.TrimSpace(in.Name), strings.TrimSpace(in.Brand), strings.TrimSpace(in.BaseUnit)
+	for i := range in.Units {
+		in.Units[i].Name = strings.TrimSpace(in.Units[i].Name)
 	}
-	for _, u := range in.Units {
-		out.Units = append(out.Units, unitJSON{Name: strings.TrimSpace(u.Name), Amount: u.Amount})
+	if in.SourceURLs == nil {
+		in.SourceURLs = []string{}
 	}
-	if out.SourceURLs == nil {
-		out.SourceURLs = []string{}
+	if in.Units == nil {
+		in.Units = []Unit{}
 	}
-	if out.Units == nil {
-		out.Units = []unitJSON{}
+	if err := validateFoodInput(in); err != nil {
+		return FoodInput{}, prefixed(err, field)
 	}
-	if err := validateFoodInput(out.input()); err != nil {
-		return foodJSON{}, prefixed(err, field)
-	}
-	return out, nil
+	return in, nil
 }
 
 // entryRow 是驗證後、準備寫入 diet.meal_entries 的一筆紀錄。
@@ -348,7 +296,7 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 				return nil, apperr.Invalid(field+".food_ref", "food_ref 必須是 ref:<代稱>，且指向同一草稿的 new_foods")
 			}
 			d.entries = append(d.entries, i)
-			f := d.def.food()
+			f := foodOf(d.def)
 			food = &f
 		}
 
@@ -481,7 +429,7 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 		if entries == nil {
 			entries = []int{}
 		}
-		def, err := json.Marshal(storedFood{foodJSON: d.def, Position: i, Entries: entries})
+		def, err := json.Marshal(storedFood{FoodInput: d.def, Position: i, Entries: entries})
 		if err != nil {
 			return err
 		}
@@ -521,7 +469,7 @@ func readDraftFoods(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]NewFoo
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return nil, nil, err
 		}
-		nf.Food = s.foodJSON
+		nf.Food = s.FoodInput
 		out = append(out, nf)
 		stored = append(stored, s)
 	}
@@ -628,7 +576,7 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 		if !newFoods[i].Save {
 			continue
 		}
-		id, err := CreateFoodTx(ctx, tx, uid, s.foodJSON.input())
+		id, err := CreateFoodTx(ctx, tx, uid, s.FoodInput)
 		if err != nil {
 			return prefixed(err, "new_foods["+itoa(i)+"].food")
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
 )
 
@@ -102,6 +103,7 @@ ORDER BY m.eaten_at, m.position, m.id`,
 			if err := rows.Scan(dests...); err != nil {
 				return err
 			}
+			m.EatenAt = m.EatenAt.In(clock.Taipei()) // 輸出一律帶台北時區位移
 			out = append(out, m)
 		}
 		return rows.Err()

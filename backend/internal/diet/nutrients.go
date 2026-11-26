@@ -74,6 +74,9 @@ func (n Nutrients) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON 以 "nutrients" 為欄位前綴解碼，見 ParseNutrients。
 func (n *Nutrients) UnmarshalJSON(b []byte) error {
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return nil // null 視同未提供，全為 0
+	}
 	v, err := ParseNutrients(b, "nutrients")
 	if err != nil {
 		return err

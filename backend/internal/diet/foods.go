@@ -25,55 +25,56 @@ const maxRecipeDepth = 32
 
 // Unit 是換算單位：Name 等於 Amount 個基準單位。
 type Unit struct {
-	Name   string
-	Amount decimal.Decimal
+	Name   string          `json:"name"`
+	Amount decimal.Decimal `json:"amount"`
 }
 
 // Ingredient 是料理的食材：Quantity 個 Unit 的 FoodID。
 type Ingredient struct {
-	FoodID   uuid.UUID
-	Quantity decimal.Decimal
-	Unit     string
+	FoodID   uuid.UUID       `json:"food_id"`
+	Quantity decimal.Decimal `json:"quantity"`
+	Unit     string          `json:"unit"`
 }
 
 // IngredientView 是讀取時的食材，另帶食材名稱。
 type IngredientView struct {
-	FoodID   uuid.UUID
-	Name     string
-	Quantity decimal.Decimal
-	Unit     string
+	FoodID   uuid.UUID       `json:"food_id"`
+	Name     string          `json:"name"`
+	Quantity decimal.Decimal `json:"quantity"`
+	Unit     string          `json:"unit"`
 }
 
 // FoodInput 是新增或修改食物的輸入。Ingredients 只有 recipe 可有且至少一項；recipe 的 Nutrients 會被忽略。
+// JSON 格式即 API 與草稿 new_foods[].food 的格式，以 DecodeFoodInput 解碼。
 type FoodInput struct {
-	Kind        string
-	Name        string
-	Brand       string
-	BaseAmount  decimal.Decimal
-	BaseUnit    string
-	Nutrients   Nutrients
-	Source      string
-	SourceURLs  []string
-	LookedUpAt  *time.Time
-	Units       []Unit
-	Ingredients []Ingredient
+	Kind        string          `json:"kind"`
+	Name        string          `json:"name"`
+	Brand       string          `json:"brand"`
+	BaseAmount  decimal.Decimal `json:"base_amount"`
+	BaseUnit    string          `json:"base_unit"`
+	Nutrients   Nutrients       `json:"nutrients"`
+	Source      string          `json:"source"`
+	SourceURLs  []string        `json:"source_urls"`
+	LookedUpAt  *time.Time      `json:"looked_up_at"`
+	Units       []Unit          `json:"units"`
+	Ingredients []Ingredient    `json:"ingredients,omitempty"`
 }
 
 // Food 是食物庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
 type Food struct {
-	ID          uuid.UUID
-	Kind        string
-	Name        string
-	Brand       string
-	BaseAmount  decimal.Decimal
-	BaseUnit    string
-	Nutrients   Nutrients
-	Source      string
-	SourceURLs  []string
-	LookedUpAt  *time.Time
-	Status      string
-	Units       []Unit
-	Ingredients []IngredientView
+	ID          uuid.UUID        `json:"id"`
+	Kind        string           `json:"kind"`
+	Name        string           `json:"name"`
+	Brand       string           `json:"brand"`
+	BaseAmount  decimal.Decimal  `json:"base_amount"`
+	BaseUnit    string           `json:"base_unit"`
+	Nutrients   Nutrients        `json:"nutrients"`
+	Source      string           `json:"source"`
+	SourceURLs  []string         `json:"source_urls"`
+	LookedUpAt  *time.Time       `json:"looked_up_at"`
+	Status      string           `json:"status"`
+	Units       []Unit           `json:"units"`
+	Ingredients []IngredientView `json:"ingredients"`
 }
 
 // FoodService 管理食物庫。
