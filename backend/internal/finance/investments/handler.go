@@ -54,32 +54,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
-func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
-	u, err := uid(r)
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	var body struct {
-		Symbol     string `json:"symbol"`
-		Market     string `json:"market"`
-		Currency   string `json:"currency"`
-		AssetClass string `json:"asset_class"`
-		Name       string `json:"name"`
-	}
-	if err := httpx.DecodeJSON(r, &body); err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	i, err := h.Svc.Create(r.Context(), u, Instrument{Symbol: body.Symbol, Market: body.Market, Currency: body.Currency, AssetClass: body.AssetClass, Name: body.Name})
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, i)
-}
-
-// Patch 只接受 name、asset_class、status；其他欄位（含 symbol、market、currency）會被拒絕。
+// Patch 只接受 name、asset_class；其他欄位（含 symbol、market、currency）會被拒絕。
 func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 	u, err := uid(r)
 	if err != nil {
@@ -94,13 +69,12 @@ func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name       *string `json:"name"`
 		AssetClass *string `json:"asset_class"`
-		Status     *string `json:"status"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	i, err := h.Svc.Update(r.Context(), u, id, body.Name, body.AssetClass, body.Status)
+	i, err := h.Svc.Update(r.Context(), u, id, body.Name, body.AssetClass)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -112,7 +86,6 @@ func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/instruments", http.HandlerFunc(h.List))
 	authed("GET /v1/instruments/{id}", http.HandlerFunc(h.Get))
-	authed("POST /v1/instruments", http.HandlerFunc(h.Create))
 	authed("PATCH /v1/instruments/{id}", http.HandlerFunc(h.Patch))
 	authed("GET /v1/investments/summary", http.HandlerFunc(h.Summary))
 	authed("GET /v1/investments/holdings", http.HandlerFunc(h.Holdings))

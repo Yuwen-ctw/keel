@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/market"
@@ -63,19 +64,34 @@ func (f *fakeTW) DailyClose(_ context.Context, syms []string) ([]market.Price, [
 	return out, listed, f.err
 }
 
-func addInstrument(t *testing.T, pool *pgxpool.Pool, mk, sym, status string) {
+// addHolding 為新使用者建立證券帳戶與標的，並依序寫入已入帳的交易（股數為 qtys）。
+func addHolding(t *testing.T, pool *pgxpool.Pool, mk, sym string, qtys ...string) {
 	t.Helper()
 	ctx := context.Background()
 	uid := testdb.NewUser(t, pool)
 	cur := map[string]string{"TW": "TWD", "US": "USD"}[mk]
+	mode := map[string]string{"TW": "holdings", "US": "account"}[mk]
 	tx, err := pool.Begin(ctx)
 	testdb.Require(t, err == nil, "begin: %v", err)
 	defer tx.Rollback(ctx)
 	_, err = tx.Exec(ctx, `SELECT set_config('app.user_id', $1, true)`, uid.String())
 	testdb.Require(t, err == nil, "set uid: %v", err)
-	_, err = tx.Exec(ctx, `INSERT INTO finance.instruments (user_id, symbol, market, currency, asset_class, status)
-VALUES ($1,$2,$3,$4,'equity',$5)`, uid, sym, mk, cur, status)
+	var acct, inst uuid.UUID
+	err = tx.QueryRow(ctx, `INSERT INTO finance.accounts (user_id, name, type, currency, basket_mode)
+VALUES ($1,'證券','brokerage',$2,$3) RETURNING id`, uid, cur, mode).Scan(&acct)
+	testdb.Require(t, err == nil, "insert account: %v", err)
+	err = tx.QueryRow(ctx, `INSERT INTO finance.instruments (user_id, symbol, market, currency, asset_class)
+VALUES ($1,$2,$3,$4,'equity') RETURNING id`, uid, sym, mk, cur).Scan(&inst)
 	testdb.Require(t, err == nil, "insert instrument: %v", err)
+	for _, q := range qtys {
+		var ev uuid.UUID
+		err = tx.QueryRow(ctx, `INSERT INTO core.events (user_id, kind, status, occurred_on, confirmed_at)
+VALUES ($1,'general','confirmed','2026-11-01',now()) RETURNING id`, uid).Scan(&ev)
+		testdb.Require(t, err == nil, "insert event: %v", err)
+		_, err = tx.Exec(ctx, `INSERT INTO finance.investment_trades (user_id, event_id, account_id, instrument_id, quantity, price)
+VALUES ($1,$2,$3,$4,$5::numeric,100)`, uid, ev, acct, inst, q)
+		testdb.Require(t, err == nil, "insert trade: %v", err)
+	}
 	testdb.Require(t, tx.Commit(ctx) == nil, "commit")
 }
 
@@ -86,7 +102,7 @@ func newJob(pool *pgxpool.Pool) (*market.Job, *fakeUS, *fakeFX, *fakeTW) {
 
 func TestRunUS_RefetchesLast7DaysFromLatest(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "US", "VT", "active")
+	addHolding(t, pool, "US", "VT", "10")
 	j, us, fx, _ := newJob(pool)
 	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-11-14", Close: d("90"), Source: "x"}})
 	testdb.Require(t, err == nil, "%v", err)
@@ -101,7 +117,7 @@ func TestRunUS_RefetchesLast7DaysFromLatest(t *testing.T) {
 
 func TestRunUS_NoHistoryStarts30DaysBack(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "US", "VT", "active")
+	addHolding(t, pool, "US", "VT", "10")
 	j, us, fx, _ := newJob(pool)
 	_, err := j.RunUS(context.Background(), "2026-11-18")
 	testdb.Require(t, err == nil, "%v", err)
@@ -111,7 +127,7 @@ func TestRunUS_NoHistoryStarts30DaysBack(t *testing.T) {
 
 func TestRunUS_UpToDateStillRefetchesAndOverwritesLastDay(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "US", "VT", "active")
+	addHolding(t, pool, "US", "VT", "10")
 	j, us, _, _ := newJob(pool)
 	// 盤中存下的 11-18 價格 90，重跑後應被 fake 回傳的 100 覆蓋。
 	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-11-18", Close: d("90"), Source: "x"}})
@@ -126,8 +142,8 @@ func TestRunUS_UpToDateStillRefetchesAndOverwritesLastDay(t *testing.T) {
 
 func TestRunUS_OneSymbolFailsOthersWritten(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "US", "VT", "active")
-	addInstrument(t, pool, "US", "BWX", "active")
+	addHolding(t, pool, "US", "VT", "10")
+	addHolding(t, pool, "US", "BWX", "10")
 	j, us, _, _ := newJob(pool)
 	us.fail = map[string]error{"VT": &market.HTTPError{Status: 500}}
 	res, err := j.RunUS(context.Background(), "2026-11-18")
@@ -143,8 +159,8 @@ func TestRunUS_OneSymbolFailsOthersWritten(t *testing.T) {
 
 func TestRunUS_HTTPAndParseCodes(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "US", "VT", "active")
-	addInstrument(t, pool, "US", "BWX", "active")
+	addHolding(t, pool, "US", "VT", "10")
+	addHolding(t, pool, "US", "BWX", "10")
 	j, us, _, _ := newJob(pool)
 	us.fail = map[string]error{"VT": &market.HTTPError{Status: 429}, "BWX": market.ErrParse}
 	res, err := j.RunUS(context.Background(), "2026-11-18")
@@ -153,25 +169,25 @@ func TestRunUS_HTTPAndParseCodes(t *testing.T) {
 	testdb.Require(t, slices.Equal(res.Failures, want), "failures=%+v", res.Failures)
 }
 
-func TestRunTW_WritesOnlyActiveSymbols(t *testing.T) {
+func TestRunTW_WritesOnlyHeldSymbols(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "TW", "006208", "active")
-	addInstrument(t, pool, "TW", "2330", "archived")
-	addInstrument(t, pool, "US", "VT", "active")
+	addHolding(t, pool, "TW", "006208", "10")
+	addHolding(t, pool, "TW", "2330", "10", "-10")
+	addHolding(t, pool, "US", "VT", "10")
 	j, _, _, tw := newJob(pool)
 	res, err := j.RunTW(context.Background(), "2026-11-18")
 	testdb.Require(t, err == nil && len(res.Failures) == 0, "err=%v res=%+v", err, res)
 	testdb.Require(t, slices.Equal(tw.got, []string{"006208"}) && res.Written == 1, "got=%v written=%d", tw.got, res.Written)
 	_, ok, _ := j.Store.LatestPriceDate(context.Background(), "TW", "2330")
-	testdb.Require(t, !ok, "封存標的不應寫入")
+	testdb.Require(t, !ok, "已出清的標的不應寫入")
 }
 
 // 證交所回應中沒有的代號（如上櫃的 00679B）不可默默略過：記為 missing，讓排程以失敗結束。
 func TestRunTW_MissingSymbolsRecorded(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "TW", "006208", "active")
-	addInstrument(t, pool, "TW", "00679B", "active")
-	addInstrument(t, pool, "TW", "00687B", "active")
+	addHolding(t, pool, "TW", "006208", "10")
+	addHolding(t, pool, "TW", "00679B", "10")
+	addHolding(t, pool, "TW", "00687B", "10")
 	j, _, _, tw := newJob(pool)
 	tw.skip = map[string]bool{"00679B": true, "00687B": true}
 	res, err := j.RunTW(context.Background(), "2026-11-18")
@@ -184,9 +200,9 @@ func TestRunTW_MissingSymbolsRecorded(t *testing.T) {
 // 回應中有此代號但當日無成交（收盤價 "--"）不是缺漏：沿用前一筆價格，不記失敗；完全不在回應中的才記 missing。
 func TestRunTW_NoTradeIsNotMissing(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "TW", "006208", "active")
-	addInstrument(t, pool, "TW", "00692", "active")
-	addInstrument(t, pool, "TW", "00679B", "active")
+	addHolding(t, pool, "TW", "006208", "10")
+	addHolding(t, pool, "TW", "00692", "10")
+	addHolding(t, pool, "TW", "00679B", "10")
 	j, _, _, tw := newJob(pool)
 	tw.noTrade = map[string]bool{"00692": true}
 	tw.skip = map[string]bool{"00679B": true}
@@ -200,8 +216,8 @@ func TestRunTW_NoTradeIsNotMissing(t *testing.T) {
 // 部分台股來源失敗（如櫃買中心逾時）時，仍寫入其他來源的價格，並記一筆 "*" 失敗；不再逐一記 missing。
 func TestRunTW_PartialSourceFailureWritesPricesAndRecordsFailure(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "TW", "006208", "active")
-	addInstrument(t, pool, "TW", "00679B", "active")
+	addHolding(t, pool, "TW", "006208", "10")
+	addHolding(t, pool, "TW", "00679B", "10")
 	j, _, _, tw := newJob(pool)
 	tw.skip = map[string]bool{"00679B": true}
 	tw.err = &market.HTTPError{Status: 503}
@@ -214,7 +230,7 @@ func TestRunTW_PartialSourceFailureWritesPricesAndRecordsFailure(t *testing.T) {
 
 func TestRunUS_StaleHistoryOlderThan30DaysStartsFromLatestMinus7(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "US", "VT", "active")
+	addHolding(t, pool, "US", "VT", "10")
 	j, us, fx, _ := newJob(pool)
 	// 最新資料比 today-30 還舊（停機 45 天）：不可留下缺口。
 	_, err := j.Store.UpsertPrices(context.Background(), []market.Price{{Market: "US", Symbol: "VT", Date: "2026-10-04", Close: d("90"), Source: "x"}})
@@ -230,8 +246,8 @@ func TestRunUS_StaleHistoryOlderThan30DaysStartsFromLatestMinus7(t *testing.T) {
 // context 結束（排程步驟逾時）時不再抓下一個代號與匯率。
 func TestRunUS_StopsBetweenSymbolsWhenContextDone(t *testing.T) {
 	pool := testdb.New(t)
-	addInstrument(t, pool, "US", "AAA", "active")
-	addInstrument(t, pool, "US", "BBB", "active")
+	addHolding(t, pool, "US", "AAA", "10")
+	addHolding(t, pool, "US", "BBB", "10")
 	j, us, fx, _ := newJob(pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

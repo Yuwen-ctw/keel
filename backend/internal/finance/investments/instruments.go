@@ -11,13 +11,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 )
 
+// Instrument 是投資標的。標的在第一次記到該代號的交易時自動建立（見 EnsureInstrument），
+// 是否為目前的投資完全由交易紀錄決定。
 type Instrument struct {
 	ID         uuid.UUID `json:"id"`
 	Symbol     string    `json:"symbol"`
@@ -25,95 +26,137 @@ type Instrument struct {
 	Currency   string    `json:"currency"`    // TWD|USD
 	AssetClass string    `json:"asset_class"` // equity|bond
 	Name       string    `json:"name"`
-	Status     string    `json:"status"` // active|archived
 }
 
 type Service struct{ Pool *pgxpool.Pool }
 
-const instCols = `id, symbol, market, currency, asset_class, name, status`
+const instCols = `id, symbol, market, currency, asset_class, name`
 
 var symbolRe = regexp.MustCompile(`^[A-Z0-9.-]{1,12}$`)
 
+// marketCurrency 是各市場的計價幣別。
+var marketCurrency = map[string]string{"TW": "TWD", "US": "USD"}
+
 func scanInstrument(row pgx.Row) (Instrument, error) {
 	var i Instrument
-	err := row.Scan(&i.ID, &i.Symbol, &i.Market, &i.Currency, &i.AssetClass, &i.Name, &i.Status)
+	err := row.Scan(&i.ID, &i.Symbol, &i.Market, &i.Currency, &i.AssetClass, &i.Name)
 	return i, err
 }
 
-func validName(v string) (string, error) {
+func validName(field, v string) (string, error) {
 	v = strings.TrimSpace(v)
 	if utf8.RuneCountInString(v) > 50 {
-		return "", apperr.Invalid("name", "長度不得超過 50 字")
+		return "", apperr.Invalid(field, "長度不得超過 50 字")
 	}
 	return v, nil
 }
 
-func validAssetClass(v string) error {
+func validAssetClass(field, v string) error {
 	if v != "equity" && v != "bond" {
-		return apperr.Invalid("asset_class", "asset_class 只能是 equity 或 bond")
+		return apperr.Invalid(field, "asset_class 只能是 equity 或 bond")
 	}
 	return nil
 }
 
-func mapInstrumentErr(err error) error {
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && pe.Code == "23505" {
-		return apperr.Conflict("已有相同市場與代號的標的")
+func normalizeSymbol(field, v string) (string, error) {
+	sym := strings.ToUpper(strings.TrimSpace(v))
+	if !symbolRe.MatchString(sym) {
+		return "", apperr.Invalid(field, "代號需為 1 到 12 個字元，只能是英數字、. 或 -")
 	}
-	return err
+	return sym, nil
 }
 
-// MaxActiveInstruments 是每位使用者 active 標的的上限；每日排程會為所有 active 標的逐一抓取行情。
-const MaxActiveInstruments = 200
+// MaxInstruments 是每位使用者標的總數的上限，避免自動建立讓標的無限增加。
+const MaxInstruments = 200
 
-// checkActiveLimit 在新增或重新啟用標的前確認 active 標的數未達上限；
+// checkLimit 在新增標的前確認標的數未達上限；
 // 以使用者為單位的 advisory lock 讓並行的新增依序檢查，不會一起越過上限。
-func checkActiveLimit(ctx context.Context, tx pgx.Tx, uid uuid.UUID, field string) error {
+func checkLimit(ctx context.Context, tx pgx.Tx, uid uuid.UUID, field string) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('instruments:' || $1::text))`, uid); err != nil {
 		return err
 	}
 	var n int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM finance.instruments WHERE status='active'`).Scan(&n); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM finance.instruments`).Scan(&n); err != nil {
 		return err
 	}
-	if n >= MaxActiveInstruments {
-		return apperr.Invalid(field, fmt.Sprintf("使用中的標的最多 %d 個，請先封存不再追蹤的標的", MaxActiveInstruments))
+	if n >= MaxInstruments {
+		return apperr.Invalid(field, fmt.Sprintf("投資標的最多 %d 個", MaxInstruments))
 	}
 	return nil
 }
 
+func findInstrument(ctx context.Context, tx pgx.Tx, market, symbol string) (uuid.UUID, bool, error) {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM finance.instruments WHERE market=$1 AND symbol=$2`, market, symbol).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return id, false, nil
+	}
+	return id, err == nil, err
+}
+
+// EnsureInstrument 在 tx（已設定為 uid）中依市場與代號找到標的，沒有就建立。
+// 已存在時直接回傳，不驗證也不修改 assetClass 與 name；建立時 assetClass 必填。
+// field 是錯誤欄位的前綴（例如 "trades[0]."），錯誤欄位為 field+"symbol"、field+"asset_class"、field+"name"。
+func EnsureInstrument(ctx context.Context, tx pgx.Tx, uid uuid.UUID, market, symbol, assetClass, name, field string) (uuid.UUID, error) {
+	cur, ok := marketCurrency[market]
+	if !ok {
+		return uuid.Nil, apperr.Invalid(field+"market", "market 只能是 TW 或 US")
+	}
+	sym, err := normalizeSymbol(field+"symbol", symbol)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if id, found, err := findInstrument(ctx, tx, market, sym); err != nil || found {
+		return id, err
+	}
+	if err := validAssetClass(field+"asset_class", assetClass); err != nil {
+		return uuid.Nil, err
+	}
+	n, err := validName(field+"name", name)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := checkLimit(ctx, tx, uid, field+"symbol"); err != nil {
+		return uuid.Nil, err
+	}
+	var id uuid.UUID
+	err = tx.QueryRow(ctx,
+		`INSERT INTO finance.instruments (user_id, symbol, market, currency, asset_class, name) VALUES ($1,$2,$3,$4,$5,$6)
+		 ON CONFLICT ON CONSTRAINT instruments_unique_symbol DO NOTHING RETURNING id`,
+		uid, sym, market, cur, assetClass, n).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) { // 並行建立了同一個代號
+		id, _, err = findInstrument(ctx, tx, market, sym)
+	}
+	return id, err
+}
+
+// Create 建立一個新標的；已有相同市場與代號時回 conflict。供測試與匯入使用，API 不提供新增。
 func (s *Service) Create(ctx context.Context, uid uuid.UUID, in Instrument) (Instrument, error) {
 	var out Instrument
-	sym := strings.ToUpper(strings.TrimSpace(in.Symbol))
-	if !symbolRe.MatchString(sym) {
-		return out, apperr.Invalid("symbol", "代號需為 1 到 12 個字元，只能是英數字、. 或 -")
+	if _, err := normalizeSymbol("symbol", in.Symbol); err != nil {
+		return out, err
 	}
-	if in.Market != "TW" && in.Market != "US" {
+	want, ok := marketCurrency[in.Market]
+	if !ok {
 		return out, apperr.Invalid("market", "market 只能是 TW 或 US")
 	}
-	wantCur := map[string]string{"TW": "TWD", "US": "USD"}[in.Market]
-	if in.Currency != wantCur {
+	if in.Currency != want {
 		return out, apperr.Invalid("currency", "幣別必須與市場一致（TW 為 TWD、US 為 USD）")
 	}
-	if err := validAssetClass(in.AssetClass); err != nil {
-		return out, err
-	}
-	name, err := validName(in.Name)
-	if err != nil {
-		return out, err
-	}
-	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if err := checkActiveLimit(ctx, tx, uid, "symbol"); err != nil {
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		sym, _ := normalizeSymbol("symbol", in.Symbol)
+		if _, found, err := findInstrument(ctx, tx, in.Market, sym); err != nil || found {
+			if found {
+				return apperr.Conflict("已有相同市場與代號的標的")
+			}
 			return err
 		}
-		i, err := scanInstrument(tx.QueryRow(ctx,
-			`INSERT INTO finance.instruments (user_id, symbol, market, currency, asset_class, name) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+instCols,
-			uid, sym, in.Market, in.Currency, in.AssetClass, name))
+		id, err := EnsureInstrument(ctx, tx, uid, in.Market, sym, in.AssetClass, in.Name, "")
 		if err != nil {
-			return mapInstrumentErr(err)
+			return err
 		}
-		out = i
-		return nil
+		out, err = scanInstrument(tx.QueryRow(ctx, `SELECT `+instCols+` FROM finance.instruments WHERE id=$1`, id))
+		return err
 	})
 	return out, err
 }
@@ -152,52 +195,31 @@ func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Instrument, error
 	return out, err
 }
 
-// Update 只能修改名稱、資產類別與狀態；代號、市場、幣別建立後不可變更。
-func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, name, assetClass, status *string) (Instrument, error) {
+// Update 只能修改名稱與資產類別；代號、市場、幣別建立後不可變更。
+func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, name, assetClass *string) (Instrument, error) {
 	var out Instrument
 	var n *string
 	if name != nil {
-		v, err := validName(*name)
+		v, err := validName("name", *name)
 		if err != nil {
 			return out, err
 		}
 		n = &v
 	}
 	if assetClass != nil {
-		if err := validAssetClass(*assetClass); err != nil {
+		if err := validAssetClass("asset_class", *assetClass); err != nil {
 			return out, err
 		}
 	}
-	if status != nil && *status != "active" && *status != "archived" {
-		return out, apperr.Invalid("status", "status 只能是 active 或 archived")
-	}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if status != nil && *status == "active" {
-			var cur string
-			err := tx.QueryRow(ctx, `SELECT status FROM finance.instruments WHERE id=$1`, id).Scan(&cur)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return apperr.NotFound("找不到此標的")
-			}
-			if err != nil {
-				return err
-			}
-			if cur != "active" {
-				if err := checkActiveLimit(ctx, tx, uid, "status"); err != nil {
-					return err
-				}
-			}
-		}
 		i, err := scanInstrument(tx.QueryRow(ctx,
-			`UPDATE finance.instruments SET name=COALESCE($2,name), asset_class=COALESCE($3,asset_class), status=COALESCE($4,status)
-			 WHERE id=$1 RETURNING `+instCols, id, n, assetClass, status))
+			`UPDATE finance.instruments SET name=COALESCE($2,name), asset_class=COALESCE($3,asset_class)
+			 WHERE id=$1 RETURNING `+instCols, id, n, assetClass))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.NotFound("找不到此標的")
 		}
-		if err != nil {
-			return mapInstrumentErr(err)
-		}
 		out = i
-		return nil
+		return err
 	})
 	return out, err
 }

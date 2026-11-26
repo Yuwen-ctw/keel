@@ -155,7 +155,7 @@ type acctInfo struct {
 	basketMode            *string
 }
 
-type instInfo struct{ currency, status string }
+type instInfo struct{ currency string }
 
 func loadCategories(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]catInfo, error) {
 	out := map[uuid.UUID]catInfo{}
@@ -204,7 +204,7 @@ func loadInstruments(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT id, currency, status FROM finance.instruments WHERE id = ANY($1)`, ids)
+	rows, err := tx.Query(ctx, `SELECT id, currency FROM finance.instruments WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +212,7 @@ func loadInstruments(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.
 	for rows.Next() {
 		var id uuid.UUID
 		var i instInfo
-		if err := rows.Scan(&id, &i.currency, &i.status); err != nil {
+		if err := rows.Scan(&id, &i.currency); err != nil {
 			return nil, err
 		}
 		out[id] = i
@@ -499,9 +499,6 @@ func validateTrade(t TradeInput, p string, has func(string) bool, accts map[uuid
 		in, ok := insts[t.InstrumentID]
 		if !ok {
 			return apperr.Invalid(p+"instrument_id", "標的不存在")
-		}
-		if in.status != "active" {
-			return apperr.Invalid(p+"instrument_id", "標的已封存")
 		}
 		if a, ok := accts[t.AccountID]; ok && a.currency != in.currency {
 			return apperr.Invalid(p+"instrument_id", "標的幣別必須與證券帳戶幣別相同")
