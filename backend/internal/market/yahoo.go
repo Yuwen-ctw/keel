@@ -3,6 +3,7 @@ package market
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -116,7 +117,9 @@ func (c Yahoo) fetch(ctx context.Context, symbol, from, to string) ([]yahooPoint
 		// 來源本身是 JSON 數字，這是唯一接觸浮點數之處；經最短十進位字串轉 decimal 後取 6 位。
 		d, err := decimal.NewFromString(strconv.FormatFloat(*v, 'f', -1, 64))
 		if err != nil {
-			return nil, fmt.Errorf("%w: yahoo 收盤價格式錯誤", ErrParse)
+			// 單一列收盤價異常只略過該列並記錄。
+			log.Printf("market: 略過收盤價格式異常的列 source=yahoo symbol=%s", symbol)
+			continue
 		}
 		d = d.Round(6)
 		if !d.IsPositive() {

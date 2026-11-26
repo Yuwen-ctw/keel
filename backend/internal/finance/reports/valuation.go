@@ -48,11 +48,11 @@ func (s *Service) InvestmentChange(ctx context.Context, tx pgx.Tx, from, to stri
 	}
 	inv := investments.Service{Pool: s.Pool}
 	for _, id := range ids {
-		b0, err := inv.Basket(ctx, tx, id, from)
+		b0, err := inv.BasketValue(ctx, tx, id, from)
 		if err != nil {
 			return total, false, err
 		}
-		b1, err := inv.Basket(ctx, tx, id, to)
+		b1, err := inv.BasketValue(ctx, tx, id, to)
 		if err != nil {
 			return total, false, err
 		}
@@ -82,7 +82,8 @@ func (s *Service) InvestmentChange(ctx context.Context, tx pgx.Tx, from, to stri
 }
 
 // netWorth 在呼叫端的 RLS 交易內計算淨值；另回傳因缺價格或缺匯率而無法計算的帳戶。
-// 所有帳戶（含已關閉）都計入；asOf 需已驗證。
+// 所有帳戶（含已關閉）都計入；asOf 需已驗證。證券帳戶只算市值（BasketValue），
+// 不讀取現金流、不計算 XIRR，淨值趨勢逐點呼叫時成本只與持股數有關。
 func (s *Service) netWorth(ctx context.Context, tx pgx.Tx, asOf string) (NetWorth, map[uuid.UUID]bool, error) {
 	out := NetWorth{AsOf: asOf, Assets: []AssetLine{}, Liabilities: []AssetLine{}, Missing: []string{}}
 	broken := map[uuid.UUID]bool{}
@@ -120,7 +121,7 @@ ORDER BY a.name, a.id`, asOf)
 	for i := range lines {
 		l := &lines[i]
 		if l.Type == string(accounts.TypeBrokerage) {
-			b, err := inv.Basket(ctx, tx, l.AccountID, asOf)
+			b, err := inv.BasketValue(ctx, tx, l.AccountID, asOf)
 			if err != nil {
 				return out, nil, err
 			}

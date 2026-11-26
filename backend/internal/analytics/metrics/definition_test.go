@@ -383,3 +383,70 @@ func TestValidate_DoesNotPersist(t *testing.T) {
 		Numerator: []metrics.Term{incomeAll()}, Denominator: []metrics.Term{incomeAll()}})
 	wantApp(t, err, "not_found")
 }
+
+func TestCreate_DedupesFilterIDs(t *testing.T) {
+	f := setup(t)
+	food := f.category(categories.KindExpense, "伙食", nil, nil)
+	d := simpleRatio("A")
+	d.Numerator = []metrics.Term{{Sign: 1, Source: metrics.SourceExpense, Filter: metrics.Filter{
+		CategoryIDs: []uuid.UUID{food, food, food},
+		Natures:     []string{"consumption", "consumption"},
+	}}}
+	got, err := f.svc.Create(f.ctx, f.uid, d)
+	testdb.Require(t, err == nil, "create: %v", err)
+	flt := got.Numerator[0].Filter
+	testdb.Require(t, len(flt.CategoryIDs) == 1 && flt.CategoryIDs[0] == food && len(flt.Natures) == 1, "filter %+v", flt)
+	stored, err := f.svc.Get(f.ctx, f.uid, got.ID)
+	testdb.Require(t, err == nil && len(stored.Numerator[0].Filter.CategoryIDs) == 1, "get: %v %+v", err, stored)
+}
+
+func TestCreate_LimitsTermsAndFilterIDs(t *testing.T) {
+	f := setup(t)
+	food := f.category(categories.KindExpense, "伙食", nil, nil)
+
+	// 篩選 ID 去重後超過 50 個。
+	ids := make([]uuid.UUID, 51)
+	for i := range ids {
+		ids[i] = uuid.New()
+	}
+	d := simpleRatio("A")
+	d.Numerator = []metrics.Term{{Sign: 1, Source: metrics.SourceExpense, Filter: metrics.Filter{CategoryIDs: ids}}}
+	_, err := f.svc.Create(f.ctx, f.uid, d)
+	wantApp(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "50"), "message should mention limit: %v", err)
+
+	// 重複的 ID 不計入上限。
+	dup := make([]uuid.UUID, 200)
+	for i := range dup {
+		dup[i] = food
+	}
+	d = simpleRatio("B")
+	d.Numerator = []metrics.Term{{Sign: 1, Source: metrics.SourceExpense, Filter: metrics.Filter{CategoryIDs: dup}}}
+	_, err = f.svc.Create(f.ctx, f.uid, d)
+	testdb.Require(t, err == nil, "duplicates within limit: %v", err)
+
+	// 項數合計超過 40。
+	d = simpleRatio("C")
+	d.Numerator = make([]metrics.Term, 21)
+	d.Denominator = make([]metrics.Term, 20)
+	for i := range d.Numerator {
+		d.Numerator[i] = incomeAll()
+	}
+	for i := range d.Denominator {
+		d.Denominator[i] = incomeAll()
+	}
+	_, err = f.svc.Create(f.ctx, f.uid, d)
+	wantApp(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "40"), "message should mention limit: %v", err)
+
+	// 剛好 40 項可以儲存；報表的項目合計也適用同一上限。
+	d.Numerator = d.Numerator[:20]
+	_, err = f.svc.Create(f.ctx, f.uid, d)
+	testdb.Require(t, err == nil, "40 terms: %v", err)
+	items := make([]metrics.Item, 41)
+	for i := range items {
+		items[i] = metrics.Item{Name: fmt.Sprintf("項目%d", i), Terms: []metrics.Term{incomeAll()}}
+	}
+	_, err = f.svc.Create(f.ctx, f.uid, metrics.Definition{Kind: "report", Name: "R", Items: items})
+	wantApp(t, err, "invalid")
+}

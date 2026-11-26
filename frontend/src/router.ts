@@ -7,7 +7,11 @@ const router = createRouter({
     { path: '/', redirect: '/chat' },
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/chat', component: () => import('./views/ChatView.vue') },
-    { path: '/chat/:id', component: () => import('./views/ChatView.vue') },
+    // 對話 ID 只接受 UUID 格式；其他值由最後的萬用路由導回 /chat
+    {
+      path: '/chat/:id([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})',
+      component: () => import('./views/ChatView.vue'),
+    },
     { path: '/review', component: () => import('./views/ReviewView.vue') },
     { path: '/overview', component: () => import('./views/OverviewView.vue') },
     { path: '/budgets/:id', component: () => import('./views/BudgetDetailView.vue') },

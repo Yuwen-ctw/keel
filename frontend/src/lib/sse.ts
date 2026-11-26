@@ -60,7 +60,7 @@ export async function sendMessage(
   onEvent: (e: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await apiStream(`/v1/conversations/${convId}/messages`, body, signal)
+  const res = await apiStream(`/v1/conversations/${encodeURIComponent(convId)}/messages`, body, signal)
   if (!(res.headers.get('Content-Type') ?? '').includes('text/event-stream') || !res.body) {
     throw new ApiError(res.status, 'internal', '回應格式不正確，請稍後再試')
   }

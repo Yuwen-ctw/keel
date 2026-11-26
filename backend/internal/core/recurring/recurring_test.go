@@ -40,7 +40,9 @@ func setup(t *testing.T) *fixture {
 	t.Helper()
 	pool := testdb.New(t)
 	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}}
-	return &fixture{t: t, pool: pool, ev: ev, cat: &categories.Service{Pool: pool}, svc: &recurring.Service{Pool: pool, Events: ev}}
+	// 固定「今天」，讓 next_on 一年下限的判斷不隨執行日期改變。
+	svc := &recurring.Service{Pool: pool, Events: ev, Now: fixedNow("2026-11-19")}
+	return &fixture{t: t, pool: pool, ev: ev, cat: &categories.Service{Pool: pool}, svc: svc}
 }
 
 // expenseCategory 建立「居住／房租」並回傳子分類 id。
@@ -214,6 +216,8 @@ func TestGenerateDue_CatchesUpMissedPeriods(t *testing.T) {
 func TestGenerateDue_CatchUpCappedAt12(t *testing.T) {
 	f := setup(t)
 	u := testdb.NewUser(t, f.pool)
+	// 建立時 next_on 在一年內；之後排程停了將近三年才執行。
+	f.svc.Now = fixedNow("2024-01-10")
 	tpl := f.create(u, rent(f.expenseCategory(u), "2024-01-05"))
 	res := f.generate("2026-11-19")
 	testdb.Require(t, same(res, recurring.GenerateResult{Created: 12}), "result = %+v", res)
@@ -517,4 +521,98 @@ func TestEvents_RecurringRefUniqueInDatabase(t *testing.T) {
 		return err
 	})
 	testdb.Require(t, err == nil, "manual duplicate ref: %v", err)
+}
+
+// fixedNow 回傳 Asia/Taipei 某日中午的時間。
+func fixedNow(day string) func() time.Time {
+	t, err := time.ParseInLocation(time.DateOnly, day, time.FixedZone("Asia/Taipei", 8*3600))
+	if err != nil {
+		panic(err)
+	}
+	return func() time.Time { return t.Add(12 * time.Hour) }
+}
+
+func TestCreate_NextOnNotOlderThanOneYear(t *testing.T) {
+	f := setup(t)
+	f.svc.Now = fixedNow("2026-11-19")
+	u := testdb.NewUser(t, f.pool)
+	cat := f.expenseCategory(u)
+	_, err := f.svc.Create(context.Background(), u, rent(cat, "2025-11-18"))
+	wantApp(t, err, "invalid", "next_on")
+	testdb.Require(t, strings.Contains(err.Error(), "2025-11-19"), "message should mention earliest date: %v", err)
+	_, err = f.svc.Create(context.Background(), u, rent(cat, "0001-01-01"))
+	wantApp(t, err, "invalid", "next_on")
+
+	tpl := f.create(u, rent(cat, "2025-11-19"))
+	_, err = f.svc.Update(context.Background(), u, tpl.ID, rent(cat, "2025-01-05"))
+	wantApp(t, err, "invalid", "next_on")
+}
+
+func TestCreate_ActiveTemplateLimit(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	cat := f.expenseCategory(u)
+	ctx := context.Background()
+	err := db.WithUserTx(ctx, f.pool, u, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO core.recurring_templates (user_id, name, event_kind, payload, every_months, day_of_month, next_on)
+			SELECT $1, 't' || g, 'general', '{}', 1, 1, '2099-01-01' FROM generate_series(1, $2::int) g`, u, recurring.MaxActiveTemplates)
+		return err
+	})
+	testdb.Require(t, err == nil, "seed: %v", err)
+
+	_, err = f.svc.Create(ctx, u, rent(cat, "2026-12-05"))
+	wantApp(t, err, "invalid", "status")
+	testdb.Require(t, strings.Contains(err.Error(), "100"), "message should mention limit: %v", err)
+
+	// 暫停的範本不計入上限；但重新啟用時要檢查。
+	paused := rent(cat, "2026-12-05")
+	paused.Status = "paused"
+	p := f.create(u, paused)
+	_, err = f.svc.Update(ctx, u, p.ID, rent(cat, "2026-12-05"))
+	wantApp(t, err, "invalid", "status")
+
+	// 已經 active 的範本修改內容不受影響。
+	list, err := f.svc.List(ctx, u)
+	testdb.Require(t, err == nil, "list: %v", err)
+	var active recurring.Template
+	for _, x := range list {
+		if x.Status == "active" {
+			active = x
+			break
+		}
+	}
+	_, err = f.svc.Update(ctx, u, active.ID, rent(cat, "2026-12-05"))
+	testdb.Require(t, err == nil, "update active: %v", err)
+}
+
+// cancelModule 在第一次寫入草稿時取消排程的 context，模擬步驟逾時。
+type cancelModule struct{ cancel *context.CancelFunc }
+
+func (cancelModule) Name() string { return "cancel_test" }
+func (m cancelModule) WriteDraft(context.Context, pgx.Tx, uuid.UUID, uuid.UUID, string, json.RawMessage) error {
+	if *m.cancel != nil {
+		(*m.cancel)()
+	}
+	return nil
+}
+func (cancelModule) ReadDraft(context.Context, pgx.Tx, uuid.UUID) (json.RawMessage, error) {
+	return nil, nil
+}
+func (cancelModule) Validate(context.Context, pgx.Tx, uuid.UUID, events.Event) error  { return nil }
+func (cancelModule) OnConfirm(context.Context, pgx.Tx, uuid.UUID, events.Event) error { return nil }
+
+func TestGenerateDue_StopsWhenContextDone(t *testing.T) {
+	f := setup(t)
+	var cancel context.CancelFunc
+	f.ev.Modules = append(f.ev.Modules, cancelModule{cancel: &cancel})
+	a, b := testdb.NewUser(t, f.pool), testdb.NewUser(t, f.pool)
+	f.create(a, rent(f.expenseCategory(a), "2026-11-05"))
+	f.create(b, rent(f.expenseCategory(b), "2026-11-05"))
+
+	ctx, c := context.WithCancel(context.Background())
+	cancel = c
+	res, err := f.svc.GenerateDue(ctx, "2026-11-05")
+	testdb.Require(t, errors.Is(err, context.Canceled), "err = %v", err)
+	testdb.Require(t, res.Created == 0 && res.Remaining == 2, "result = %+v", res)
+	testdb.Require(t, len(f.drafts(a)) == 0 && len(f.drafts(b)) == 0, "drafts created after cancel")
 }

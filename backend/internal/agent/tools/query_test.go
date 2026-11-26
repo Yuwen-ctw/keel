@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool/toolconfirmation"
@@ -17,11 +18,13 @@ import (
 	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/pivot"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
 
@@ -31,6 +34,7 @@ type fixture struct {
 	pool *pgxpool.Pool
 	ev   *events.Service
 	uid  uuid.UUID
+	conv uuid.UUID // f.tb 所屬的對話
 	tb   *tools.Toolbox
 }
 
@@ -39,8 +43,34 @@ func setup(t *testing.T) *fixture {
 	pool := testdb.New(t)
 	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}, networth.RevisionModule{Valuer: &reports.Service{Pool: pool}}}}
 	uid := testdb.NewUser(t, pool)
-	return &fixture{t: t, ctx: context.Background(), pool: pool, ev: ev, uid: uid,
-		tb: tools.New(pool, ev, uid, uuid.New())}
+	f := &fixture{t: t, ctx: context.Background(), pool: pool, ev: ev, uid: uid}
+	conv, err := (&chat.Service{Pool: pool}).CreateConversation(f.ctx, uid)
+	testdb.Require(t, err == nil, "create conversation: %v", err)
+	f.conv = conv.ID
+	f.tb = f.toolbox(uid, conv.ID)
+	return f
+}
+
+// toolbox 在對話 convID 新增一則使用者訊息，回傳以該訊息觸發的 Toolbox（與 agent 的設定方式相同）。
+func (f *fixture) toolbox(uid, convID uuid.UUID) *tools.Toolbox {
+	f.t.Helper()
+	var m chat.Message
+	err := db.WithUserTx(f.ctx, f.pool, uid, func(tx pgx.Tx) (err error) {
+		m, err = chat.AppendMessage(f.ctx, tx, uid, convID, "user", "記帳", nil, nil)
+		return err
+	})
+	testdb.Require(f.t, err == nil, "append message: %v", err)
+	tb := tools.New(f.pool, f.ev, uid, m.ID)
+	tb.ConversationID = convID
+	return tb
+}
+
+// newConversation 建立 uid 的新對話。
+func (f *fixture) newConversation(uid uuid.UUID) uuid.UUID {
+	f.t.Helper()
+	c, err := (&chat.Service{Pool: f.pool}).CreateConversation(f.ctx, uid)
+	testdb.Require(f.t, err == nil, "create conversation: %v", err)
+	return c.ID
 }
 
 func (f *fixture) category(uid uuid.UUID, kind categories.Kind, name string) uuid.UUID {

@@ -4,6 +4,7 @@ package investments
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -62,6 +63,25 @@ func mapInstrumentErr(err error) error {
 	return err
 }
 
+// MaxActiveInstruments 是每位使用者 active 標的的上限；每日排程會為所有 active 標的逐一抓取行情。
+const MaxActiveInstruments = 200
+
+// checkActiveLimit 在新增或重新啟用標的前確認 active 標的數未達上限；
+// 以使用者為單位的 advisory lock 讓並行的新增依序檢查，不會一起越過上限。
+func checkActiveLimit(ctx context.Context, tx pgx.Tx, uid uuid.UUID, field string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('instruments:' || $1::text))`, uid); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM finance.instruments WHERE status='active'`).Scan(&n); err != nil {
+		return err
+	}
+	if n >= MaxActiveInstruments {
+		return apperr.Invalid(field, fmt.Sprintf("使用中的標的最多 %d 個，請先封存不再追蹤的標的", MaxActiveInstruments))
+	}
+	return nil
+}
+
 func (s *Service) Create(ctx context.Context, uid uuid.UUID, in Instrument) (Instrument, error) {
 	var out Instrument
 	sym := strings.ToUpper(strings.TrimSpace(in.Symbol))
@@ -83,6 +103,9 @@ func (s *Service) Create(ctx context.Context, uid uuid.UUID, in Instrument) (Ins
 		return out, err
 	}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if err := checkActiveLimit(ctx, tx, uid, "symbol"); err != nil {
+			return err
+		}
 		i, err := scanInstrument(tx.QueryRow(ctx,
 			`INSERT INTO finance.instruments (user_id, symbol, market, currency, asset_class, name) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+instCols,
 			uid, sym, in.Market, in.Currency, in.AssetClass, name))
@@ -149,6 +172,21 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, name, assetClas
 		return out, apperr.Invalid("status", "status 只能是 active 或 archived")
 	}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if status != nil && *status == "active" {
+			var cur string
+			err := tx.QueryRow(ctx, `SELECT status FROM finance.instruments WHERE id=$1`, id).Scan(&cur)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return apperr.NotFound("找不到此標的")
+			}
+			if err != nil {
+				return err
+			}
+			if cur != "active" {
+				if err := checkActiveLimit(ctx, tx, uid, "status"); err != nil {
+					return err
+				}
+			}
+		}
 		i, err := scanInstrument(tx.QueryRow(ctx,
 			`UPDATE finance.instruments SET name=COALESCE($2,name), asset_class=COALESCE($3,asset_class), status=COALESCE($4,status)
 			 WHERE id=$1 RETURNING `+instCols, id, n, assetClass, status))

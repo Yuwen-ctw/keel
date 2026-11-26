@@ -3,6 +3,7 @@ package market
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
@@ -25,7 +26,8 @@ type twseRow struct {
 	ClosingPrice string `json:"ClosingPrice"`
 }
 
-// DailyClose 回傳 symbols 中有收盤價的資料，以及 symbols 中出現在回應裡的代號（含當日無成交、收盤價為空白或 "--" 者）；
+// DailyClose 回傳 symbols 中有收盤價的資料，以及 symbols 中出現在回應裡的代號（含當日無成交、收盤價為空白或 "--"、
+// 日期或收盤價格式異常而略過者）；
 // 證交所此端點只提供最新交易日。
 func (c TWSE) DailyClose(ctx context.Context, symbols []string) ([]Price, []string, error) {
 	base := c.BaseURL
@@ -52,13 +54,16 @@ func (c TWSE) DailyClose(ctx context.Context, symbols []string) ([]Price, []stri
 		if r.ClosingPrice == "" || r.ClosingPrice == "--" {
 			continue
 		}
+		// 單一列格式異常只略過該列並記錄，不讓其他代號的價格一起失敗。
 		date, err := rocToISO(r.Date)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: twse %s 日期格式錯誤", ErrParse, r.Code)
+			log.Printf("market: 略過日期格式異常的列 source=twse symbol=%s", r.Code)
+			continue
 		}
 		close, err := decimal.NewFromString(r.ClosingPrice)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: twse %s 收盤價格式錯誤", ErrParse, r.Code)
+			log.Printf("market: 略過收盤價格式異常的列 source=twse symbol=%s", r.Code)
+			continue
 		}
 		if !close.IsPositive() {
 			continue

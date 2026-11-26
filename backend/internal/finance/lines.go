@@ -101,7 +101,17 @@ const (
 	unitPlaces   = 6 // 股數與成交價（欄位精度）
 )
 
-// DecodeLines 解碼 payload；nil 或 null 視為沒有明細，未知欄位回 Invalid。
+// MaxLinesPerEvent 是單一事件所有明細（含修改項目）的合計上限；每筆明細寫入時各需一次資料庫往返，
+// 週期性範本每期也會依同一份明細產生草稿。
+const MaxLinesPerEvent = 200
+
+// count 回傳所有陣列的明細合計。
+func (l Lines) count() int {
+	return len(l.Expenses) + len(l.Incomes) + len(l.BudgetEntries) + len(l.Transfers) +
+		len(l.Balances) + len(l.Trades) + len(l.Amendments)
+}
+
+// DecodeLines 解碼 payload；nil 或 null 視為沒有明細，未知欄位或明細合計超過上限回 Invalid。
 func DecodeLines(payload json.RawMessage) (Lines, error) {
 	var l Lines
 	if len(bytes.TrimSpace(payload)) == 0 || string(bytes.TrimSpace(payload)) == "null" {
@@ -111,6 +121,9 @@ func DecodeLines(payload json.RawMessage) (Lines, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&l); err != nil || dec.More() {
 		return l, apperr.Invalid("payload.finance", "財務明細格式錯誤")
+	}
+	if n := l.count(); n > MaxLinesPerEvent {
+		return Lines{}, apperr.Invalid("payload.finance", fmt.Sprintf("單一事件的明細最多 %d 筆，目前 %d 筆", MaxLinesPerEvent, n))
 	}
 	return l, nil
 }

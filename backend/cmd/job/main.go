@@ -1,10 +1,12 @@
 // Command job 執行每日排程：週期性草稿 → 美股與匯率 → 台股 → 月底淨值快照 → 附件清理。
-// 每個步驟都可重複執行，前一步失敗不中斷後面的步驟；任一步驟失敗以 1 結束，下一次執行即是重試。
+// 每個步驟各有執行期限（見 stepTimeouts），前一步失敗或逾時不中斷後面的步驟；任一步驟失敗以 1 結束，
+// 下一次執行即是重試。
 // 用法：go run ./cmd/job [-today=2006-01-02]
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"os"
@@ -32,9 +34,13 @@ func main() {
 	}
 
 	ctx := context.Background()
-	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"))
+	// 排程的批次查詢（例如月底快照估值）比 API 請求久，查詢逾時放寬為 5 分鐘。
+	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"), db.WithStatementTimeout(5*time.Minute))
 	if err != nil {
 		log.Fatalf("open db: %v", err)
+	}
+	if err := db.CheckAppRole(ctx, pool); err != nil {
+		log.Fatal(err)
 	}
 
 	mj := &market.Job{
@@ -47,15 +53,19 @@ func main() {
 
 	cleanupStep, closeBlob := newCleanupStep(ctx, pool, os.Getenv)
 	// 價格更新後才補月底快照，避免因缺價格而延後。
-	code := runSteps([]step{
-		{"recurring", func() bool { return recurringOK(runRecurring(ctx, pool, *today)) }},
-		{"market-us", func() bool {
+	code := runSteps(ctx, []step{
+		{"recurring", stepTimeouts["recurring"], func(ctx context.Context) bool {
+			return recurringOK(runRecurring(ctx, pool, *today))
+		}},
+		{"market-us", stepTimeouts["market-us"], func(ctx context.Context) bool {
 			return marketOK(runMarket("market-us", func() (market.RunResult, error) { return mj.RunUS(ctx, *today) }))
 		}},
-		{"market-tw", func() bool {
+		{"market-tw", stepTimeouts["market-tw"], func(ctx context.Context) bool {
 			return marketOK(runMarket("market-tw", func() (market.RunResult, error) { return mj.RunTW(ctx, *today) }))
 		}},
-		{"snapshot", func() bool { return snapshotOK(runSnapshot(ctx, pool, *today)) }},
+		{"snapshot", stepTimeouts["snapshot"], func(ctx context.Context) bool {
+			return snapshotOK(runSnapshot(ctx, pool, *today))
+		}},
 		cleanupStep,
 	})
 	if err := closeBlob(); err != nil {
@@ -65,18 +75,36 @@ func main() {
 	os.Exit(code)
 }
 
-// step 是排程工作的一個步驟；run 回傳該步驟是否成功（已依各自規則判定）。
-type step struct {
-	name string
-	run  func() bool
+// stepTimeouts 是各步驟的執行期限，合計 14 分鐘，小於 Cloud Run 工作的 task-timeout（15 分鐘）：
+// 任一步驟卡住（例如外部行情 API 很慢）只會讓該步驟逾時失敗，後面的步驟仍會執行。
+var stepTimeouts = map[string]time.Duration{
+	"recurring": 3 * time.Minute,
+	"market-us": 4 * time.Minute,
+	"market-tw": 2 * time.Minute,
+	"snapshot":  3 * time.Minute,
+	"cleanup":   2 * time.Minute,
 }
 
-// runSteps 依序執行全部步驟，不因失敗中斷；任一失敗回 1，否則 0。
-// 每個步驟都可重複執行，失敗由下一次排程重試。
-func runSteps(steps []step) int {
+// step 是排程工作的一個步驟；run 在 timeout 期限的 ctx 內執行，回傳該步驟是否成功（已依各自規則判定）。
+type step struct {
+	name    string
+	timeout time.Duration
+	run     func(ctx context.Context) bool
+}
+
+// runSteps 依序執行全部步驟，每個步驟各自以 context.WithTimeout 設定期限，不因失敗或逾時中斷；
+// 任一失敗回 1，否則 0。每個步驟都可重複執行，失敗由下一次排程重試。
+func runSteps(ctx context.Context, steps []step) int {
 	code := 0
 	for _, s := range steps {
-		if !s.run() {
+		sctx, cancel := context.WithTimeout(ctx, s.timeout)
+		ok := s.run(sctx)
+		timedOut := errors.Is(sctx.Err(), context.DeadlineExceeded)
+		cancel()
+		if timedOut {
+			log.Printf("%s: 步驟逾時（期限 %s）", s.name, s.timeout)
+		}
+		if !ok {
 			log.Printf("%s: 步驟失敗", s.name)
 			code = 1
 		}
@@ -91,7 +119,7 @@ func runSteps(steps []step) int {
 func newCleanupStep(ctx context.Context, pool *pgxpool.Pool, getenv func(string) string) (step, func() error) {
 	noop := func() error { return nil }
 	fail := func(msg string) (step, func() error) {
-		return step{"cleanup", func() bool { log.Printf("cleanup: %s", msg); return false }}, noop
+		return step{"cleanup", stepTimeouts["cleanup"], func(context.Context) bool { log.Printf("cleanup: %s", msg); return false }}, noop
 	}
 	if getenv("CLOUD_RUN_JOB") != "" && getenv("BLOB_BUCKET") == "" {
 		return fail("Cloud Run 工作未設定 BLOB_BUCKET，略過清理")
@@ -101,7 +129,7 @@ func newCleanupStep(ctx context.Context, pool *pgxpool.Pool, getenv func(string)
 		return fail("附件儲存設定錯誤：" + err.Error())
 	}
 	log.Printf("附件儲存：%s", desc)
-	return step{"cleanup", func() bool { return runCleanup(ctx, pool, store) }}, closeFn
+	return step{"cleanup", stepTimeouts["cleanup"], func(ctx context.Context) bool { return runCleanup(ctx, pool, store) }}, closeFn
 }
 
 // runCleanup 對帳附件；查詢或列舉出錯、歸屬不一致或有檔案刪除失敗都視為失敗。
@@ -119,7 +147,7 @@ func runRecurring(ctx context.Context, pool *pgxpool.Pool, today string) (recurr
 	svc := &recurring.Service{Pool: pool, Events: ev}
 	res, err := svc.GenerateDue(ctx, today)
 	// 日誌只記錄筆數、範本 ID 與錯誤代碼，不記錄範本或草稿內容。
-	log.Printf("recurring: today=%s created=%d failed=%d", today, res.Created, res.Failed)
+	log.Printf("recurring: today=%s created=%d failed=%d remaining=%d", today, res.Created, res.Failed, res.Remaining)
 	for _, f := range res.Failures {
 		log.Printf("recurring: failed template_id=%s code=%s", f.TemplateID, f.Code)
 	}
@@ -143,7 +171,7 @@ func runSnapshot(ctx context.Context, pool *pgxpool.Pool, today string) (networt
 // runMarket 執行價格工作並記錄；日誌只含工作名稱、寫入筆數，以及失敗的市場、代號與代碼。
 func runMarket(name string, run func() (market.RunResult, error)) (market.RunResult, error) {
 	res, err := run()
-	log.Printf("%s: written=%d failed=%d", name, res.Written, len(res.Failures))
+	log.Printf("%s: written=%d failed=%d remaining=%d", name, res.Written, len(res.Failures), res.Remaining)
 	for _, f := range res.Failures {
 		log.Printf("%s: failed market=%s symbol=%s code=%s", name, f.Market, f.Symbol, f.Code)
 	}

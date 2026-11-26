@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -125,7 +126,11 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		if !started {
-			httpx.WriteError(w, err) // 驗證錯誤或使用者訊息保存失敗
+			// 每日用量上限：Retry-After 為到台北隔日 00:00 的秒數（無條件進位）。
+			if d := RetryAfter(err); d > 0 {
+				w.Header().Set("Retry-After", strconv.FormatInt(int64((d+time.Second-1)/time.Second), 10))
+			}
+			httpx.WriteError(w, err) // 驗證錯誤、用量上限或使用者訊息保存失敗
 			return
 		}
 		// 中途失敗時仍附上已建立或修改的草稿 ID；有保存「回覆中斷」訊息時一併送出。

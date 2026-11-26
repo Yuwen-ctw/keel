@@ -88,8 +88,8 @@ func TestReplaceAndDiscardDraft(t *testing.T) {
 	testdb.Require(t, err == nil, "create: %v", err)
 	id := res.Event.ID
 
-	// 下一則訊息改內容：來源仍為 chat，Ref 為目前訊息。
-	next := tools.New(f.pool, f.ev, f.uid, uuid.New())
+	// 同對話的下一則訊息改內容：來源仍為 chat，Ref 為目前訊息。
+	next := f.toolbox(f.uid, f.conv)
 	rep, err := next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-03-03", Note: "改", Finance: expenseLines(food, "400")})
 	testdb.Require(t, err == nil, "replace: %v", err)
 	testdb.Require(t, rep.Event.ID == id && rep.Event.OccurredOn == "2026-03-03" && rep.Event.Status == "draft", "replaced %+v", rep.Event)
@@ -106,7 +106,8 @@ func TestReplaceAndDiscardDraft(t *testing.T) {
 	wantCode(t, err, "invalid")
 
 	// 他人的草稿：not_found。
-	other := tools.New(f.pool, f.ev, testdb.NewUser(t, f.pool), uuid.New())
+	stranger := testdb.NewUser(t, f.pool)
+	other := f.toolbox(stranger, f.newConversation(stranger))
 	_, err = other.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
 	wantCode(t, err, "not_found")
 	_, err = other.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-03-03", Finance: expenseLines(food, "1")})
@@ -118,10 +119,81 @@ func TestReplaceAndDiscardDraft(t *testing.T) {
 	wantCode(t, err, "conflict")
 	testdb.Require(t, len(next.Touched) == 1, "touched %v", next.Touched)
 
-	// 已確認的事件不能捨棄。
-	conf := f.record(f.uid, "2026-03-04", `{"expenses":[{"amount":"80","category_id":"`+food.String()+`"}]}`, true)
-	_, err = next.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: conf.ID.String()})
+	// 本對話 AI 建立、但已確認的事件不能捨棄。
+	made, err := next.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-04", Finance: expenseLines(food, "80")})
+	testdb.Require(t, err == nil, "create: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, made.Event.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	_, err = next.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: made.Event.ID.String()})
 	wantCode(t, err, "conflict")
+}
+
+// 草稿意圖綁定：只能捨棄或替換本對話中 AI 建立的草稿。
+// 手動建立、週期性排程產生、其他對話建立的草稿一律 invalid，且內容與狀態不變。
+func TestDraftMutation_OnlyDraftsFromThisConversation(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+
+	manual := f.record(f.uid, "2026-03-01", `{"expenses":[{"amount":"80","category_id":"`+food.String()+`"}]}`, false)
+	var recurring events.Event
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) (err error) {
+		recurring, err = f.ev.CreateDraftTx(f.ctx, tx, f.uid, events.CreateInput{Kind: "salary", OccurredOn: "2026-03-01",
+			Source:  events.Source{Type: "recurring", Ref: uuid.NewString() + ":2026-03-01"},
+			Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"expenses":[{"amount":"100","category_id":"` + food.String() + `"}]}`)}})
+		return err
+	})
+	testdb.Require(t, err == nil, "create recurring: %v", err)
+	elsewhere, err := f.toolbox(f.uid, f.newConversation(f.uid)).CreateDraft(f.ctx,
+		tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-01", Finance: expenseLines(food, "90")})
+	testdb.Require(t, err == nil, "create elsewhere: %v", err)
+	// 來源為 chat、但 ref 不是任何訊息 ID 的草稿（例如以 API 指定來源）。
+	forged, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-03-01",
+		Source:  events.Source{Type: "chat", Ref: uuid.NewString()},
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"expenses":[{"amount":"70","category_id":"` + food.String() + `"}]}`)}})
+	testdb.Require(t, err == nil, "create forged: %v", err)
+
+	for name, ev := range map[string]events.Event{"manual": manual, "recurring": recurring, "other_conversation": elsewhere.Event, "forged_ref": forged} {
+		_, err := f.tb.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: ev.ID.String()})
+		wantCode(t, err, "invalid")
+		testdb.Require(t, strings.Contains(err.Error(), "介面"), "%s: message should tell user to use the UI: %v", name, err)
+		_, err = f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: ev.ID.String(), Kind: "general", OccurredOn: "2026-03-05", Finance: expenseLines(food, "9999")})
+		wantCode(t, err, "invalid")
+		got, err := f.ev.Get(f.ctx, f.uid, ev.ID)
+		testdb.Require(t, err == nil && got.Status == "draft" && got.OccurredOn == "2026-03-01" && got.Source == ev.Source,
+			"%s changed: %+v %v", name, got, err)
+	}
+	testdb.Require(t, len(f.tb.Touched) == 0, "touched %v", f.tb.Touched)
+
+	// 未設定對話（ConversationID 為零值）時一律拒絕。
+	mine, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "50")})
+	testdb.Require(t, err == nil, "create: %v", err)
+	noConv := tools.New(f.pool, f.ev, f.uid, f.tb.MessageID)
+	_, err = noConv.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: mine.Event.ID.String()})
+	wantCode(t, err, "invalid")
+}
+
+// 本對話建立的草稿被替換後（來源改為新的訊息）仍可在同對話繼續替換與捨棄，其他對話則不行。
+func TestDraftMutation_ReplacedDraftStaysInConversation(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	res, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "350")})
+	testdb.Require(t, err == nil, "create: %v", err)
+	id := res.Event.ID
+
+	second := f.toolbox(f.uid, f.conv)
+	rep, err := second.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "360")})
+	testdb.Require(t, err == nil && rep.Event.Source == events.Source{Type: "chat", Ref: second.MessageID.String()}, "replace: %+v %v", rep.Event.Source, err)
+
+	third := f.toolbox(f.uid, f.conv)
+	_, err = third.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "370")})
+	testdb.Require(t, err == nil, "replace again: %v", err)
+
+	outsider := f.toolbox(f.uid, f.newConversation(f.uid))
+	_, err = outsider.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
+	wantCode(t, err, "invalid")
+
+	dis, err := f.toolbox(f.uid, f.conv).DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
+	testdb.Require(t, err == nil && dis.Event.Status == "discarded", "discard: %+v %v", dis.Event, err)
 }
 
 // 已確認支出 350 → 提案草稿含 current.amount "350"；原支出不變。
@@ -304,32 +376,17 @@ func TestDraftAmounts_RejectInexactNumbers(t *testing.T) {
 	testdb.Require(t, err == nil && strings.Contains(string(linesOf(t, am).Amendments[0].Set["amount"]), "380"), "set %s %v", am.Payload["finance"], err)
 }
 
-// 排程產生的草稿經 replace_draft 修改後，仍保留原類型與週期性來源；修改提案草稿不能替換。
-func TestReplaceDraft_KeepsRecurringSource(t *testing.T) {
+// 本對話建立的修改提案草稿不能替換（請捨棄後重新提案）。
+func TestReplaceDraft_RejectsAmendment(t *testing.T) {
 	f := setup(t)
 	food := f.category(f.uid, categories.KindExpense, "伙食")
-	src := events.Source{Type: "recurring", Ref: uuid.NewString() + ":2026-03-01"}
-	var gen events.Event
-	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) (err error) {
-		gen, err = f.ev.CreateDraftTx(f.ctx, tx, f.uid, events.CreateInput{Kind: "salary", OccurredOn: "2026-03-01", Source: src,
-			Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"expenses":[{"amount":"100","category_id":"` + food.String() + `"}]}`)}})
-		return err
-	})
-	testdb.Require(t, err == nil, "create recurring: %v", err)
-
-	rep, err := f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: gen.ID.String(), Kind: "general", OccurredOn: "2026-03-01", Finance: expenseLines(food, "120")})
-	testdb.Require(t, err == nil, "replace: %v", err)
-	got, err := f.ev.Get(f.ctx, f.uid, gen.ID)
-	testdb.Require(t, err == nil && got.Source == src && got.Kind == "salary" && rep.Event.Source == src, "source %+v kind %s (%v)", got.Source, got.Kind, err)
-	testdb.Require(t, linesOf(t, got).Expenses[0].Amount.String() == "120", "lines %s", got.Payload["finance"])
-
 	orig := f.record(f.uid, "2026-03-02", `{"expenses":[{"amount":"350","category_id":"`+food.String()+`"}]}`, true)
 	am, err := f.tb.ProposeAmendment(f.ctx, tools.ProposeAmendmentArgs{OccurredOn: "2026-03-10",
 		Amendments: []tools.AmendmentArg{{Target: "expense_line", TargetID: linesOf(t, orig).Expenses[0].ID.String(), Action: "void"}}})
 	testdb.Require(t, err == nil, "propose: %v", err)
 	_, err = f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: am.Event.ID.String(), Kind: "general", OccurredOn: "2026-03-10", Finance: expenseLines(food, "1")})
 	wantCode(t, err, "invalid")
-	got, err = f.ev.Get(f.ctx, f.uid, am.Event.ID)
+	got, err := f.ev.Get(f.ctx, f.uid, am.Event.ID)
 	testdb.Require(t, err == nil && got.Kind == "amendment", "amendment replaced: %+v %v", got, err)
 }
 

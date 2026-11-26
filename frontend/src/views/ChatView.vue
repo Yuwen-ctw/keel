@@ -102,6 +102,11 @@ function scrollToBottom(force = false) {
   })
 }
 
+// 對話 API 路徑；ID 來自網址，一律編碼後才放進路徑
+function convPath(id: string): string {
+  return `/v1/conversations/${encodeURIComponent(id)}`
+}
+
 async function newConversation(): Promise<string | null> {
   try {
     const c = await api<Conversation>('POST', '/v1/conversations')
@@ -143,8 +148,8 @@ async function loadConversation(id: string) {
   title.value = '新對話'
   try {
     const [conv, page] = await Promise.all([
-      api<Conversation>('GET', `/v1/conversations/${id}`),
-      api<{ items: Message[]; next?: string }>('GET', `/v1/conversations/${id}/messages?limit=${PAGE_SIZE}`),
+      api<Conversation>('GET', convPath(id)),
+      api<{ items: Message[]; next?: string }>('GET', `${convPath(id)}/messages?limit=${PAGE_SIZE}`),
     ])
     if (id !== convId.value) return
     title.value = conv.title || '新對話'
@@ -167,7 +172,7 @@ function refreshTitleLater(id: string) {
   if (titleTimer) clearTimeout(titleTimer)
   titleTimer = setTimeout(async () => {
     try {
-      const conv = await api<Conversation>('GET', `/v1/conversations/${id}`)
+      const conv = await api<Conversation>('GET', convPath(id))
       if (id === convId.value && conv.title) title.value = conv.title
     } catch {
       // 標題更新失敗不打擾使用者
@@ -185,7 +190,7 @@ async function loadOlder() {
   try {
     const page = await api<{ items: Message[]; next?: string }>(
       'GET',
-      `/v1/conversations/${id}/messages?before=${next.value}&limit=${PAGE_SIZE}`,
+      `${convPath(id)}/messages?before=${encodeURIComponent(next.value)}&limit=${PAGE_SIZE}`,
     )
     if (id !== convId.value) return
     messages.value = [...[...page.items].reverse(), ...messages.value]

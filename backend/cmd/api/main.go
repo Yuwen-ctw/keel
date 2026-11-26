@@ -52,18 +52,15 @@ func main() {
 		port = "8080"
 	}
 
-	if url := os.Getenv("MIGRATE_DATABASE_URL"); url != "" {
-		if err := db.Migrate(ctx, url); err != nil {
-			log.Fatalf("migrate: %v", err)
-		}
-	} else {
-		log.Printf("MIGRATE_DATABASE_URL 未設定，略過 migration")
-	}
+	// migration 由 cmd/migrate 在部署時執行；API 只以受 RLS 約束的應用程式角色連線。
 	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		log.Fatalf("open db: %v", err)
 	}
 	defer pool.Close()
+	if err := db.CheckAppRole(ctx, pool); err != nil {
+		log.Fatal(err)
+	}
 
 	store, blobDesc, closeBlob, err := blob.Open(ctx, os.Getenv)
 	if err != nil {
@@ -84,12 +81,17 @@ func main() {
 	} else if err != nil {
 		log.Fatalf("建立模型失敗: %v", err)
 	}
+	dailyTokens, err := agent.DailyTokenLimitFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
 	ev := &events.Service{Pool: pool, Modules: server.EventModules(pool)}
 	ag := &agent.Service{
-		Pool:        pool,
-		Model:       llm,
-		Chat:        &chat.Service{Pool: pool},
-		Attachments: &chat.AttachmentService{Pool: pool, Blob: store},
+		Pool:            pool,
+		Model:           llm,
+		DailyTokenLimit: &dailyTokens,
+		Chat:            &chat.Service{Pool: pool},
+		Attachments:     &chat.AttachmentService{Pool: pool, Blob: store},
 		NewToolbox: func(uid, messageID uuid.UUID) *tools.Toolbox {
 			return tools.New(pool, ev, uid, messageID)
 		},
@@ -104,14 +106,15 @@ func main() {
 		extraConnectSrc = append(extraConnectSrc, "http://"+cfg.EmulatorHost)
 	}
 	srv := &http.Server{
-		Addr:              ":" + port,
+		Addr:              listenAddr(port, cfg.EmulatorHost, os.Getenv("KEEL_LISTEN_HOST")),
 		Handler:           server.Site(server.New(pool, verifier, server.WithBlob(store), server.WithAgent(ag), server.WithAuthConfig(cfg)), staticDir, extraConnectSrc...),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return root },
 	}
 	errc := make(chan error, 1)
 	go func() {
-		log.Printf("listening on :%s", port)
+		log.Printf("listening on %s", srv.Addr)
 		errc <- srv.ListenAndServe()
 	}()
 
@@ -137,6 +140,19 @@ func main() {
 	if err := closeBlob(); err != nil {
 		log.Printf("關閉附件儲存: %v", err)
 	}
+}
+
+// listenAddr 回傳 API 監聽位址。Firebase Auth 模擬器模式只用於本機開發，
+// 模擬器簽發的權杖任何人都能偽造，因此預設只綁 127.0.0.1，不讓區網連入；正式環境聽所有介面。
+// listenHost（KEEL_LISTEN_HOST）非空時以它為準，例如在容器內須聽 0.0.0.0，埠對應才有效。
+func listenAddr(port, emulatorHost, listenHost string) string {
+	if listenHost != "" {
+		return net.JoinHostPort(listenHost, port)
+	}
+	if emulatorHost != "" {
+		return "127.0.0.1:" + port
+	}
+	return ":" + port
 }
 
 const (

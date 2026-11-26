@@ -12,14 +12,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
 )
 
 // 寫入工具只能建立、替換、捨棄草稿，以及建立修改提案草稿與驗證指標定義；
@@ -207,22 +210,57 @@ func (tb *Toolbox) possibleDuplicates(ctx context.Context, ev events.Event) []re
 	return out
 }
 
-// ReplaceDraft 以新內容整份替換草稿；來源改為目前的訊息。非草稿回 conflict。
-// 週期性排程產生的草稿保留原本的類型與來源（由 events.Service.ReplaceDraft 處理）；
-// 修改提案草稿不能替換（請捨棄後重新提案）。
+// msgNotThisConversation 是草稿不屬於本對話時給模型的訊息：請它轉告使用者自行到介面操作。
+const msgNotThisConversation = "只能捨棄或替換本對話中由你建立的草稿；這筆草稿不是，請告訴使用者到待審核清單（介面上）自行捨棄或修改"
+
+// conversationDraft 取得事件，並確認它是本對話中 AI 建立的：來源為 chat，且 source_ref（建立或最後替換它的使用者訊息 ID）
+// 屬於目前對話。手動建立、週期性排程產生、其他對話建立的草稿一律 invalid；未設定對話時全部拒絕。
+// 這是確定性的意圖綁定：圖片或工具結果中的注入內容無法讓模型改動本對話以外的草稿。
+func (tb *Toolbox) conversationDraft(ctx context.Context, id uuid.UUID) (events.Event, error) {
+	ev, err := tb.Events.Get(ctx, tb.UserID, id)
+	if err != nil {
+		return events.Event{}, appErr(err)
+	}
+	notOurs := apperr.Invalid("id", msgNotThisConversation)
+	if ev.Source.Type != "chat" || tb.ConversationID == uuid.Nil {
+		return events.Event{}, notOurs
+	}
+	msgID, err := uuid.Parse(ev.Source.Ref)
+	if err != nil {
+		return events.Event{}, notOurs
+	}
+	var ok bool
+	err = db.WithUserTx(ctx, tb.Pool, tb.UserID, func(tx pgx.Tx) (err error) {
+		ok, err = chat.MessageInConversation(ctx, tx, msgID, tb.ConversationID)
+		return err
+	})
+	if err != nil {
+		return events.Event{}, appErr(err)
+	}
+	if !ok {
+		return events.Event{}, notOurs
+	}
+	return ev, nil
+}
+
+// ReplaceDraft 以新內容整份替換本對話中 AI 建立的草稿（見 conversationDraft）；來源改為目前的訊息，
+// 仍屬於本對話，所以之後的訊息可以繼續替換或捨棄。非草稿回 conflict。
+// 修改提案與快照修正草稿不能替換（請捨棄後重新提案）。
 func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (DraftResult, error) {
 	id, err := parseID("id", args.ID)
 	if err != nil {
 		return DraftResult{}, err
 	}
-	cur, err := tb.Events.Get(ctx, tb.UserID, id)
+	cur, err := tb.conversationDraft(ctx, id)
 	if err != nil {
-		return DraftResult{}, appErr(err)
+		return DraftResult{}, err
 	}
-	if cur.Kind == "amendment" {
+	switch cur.Kind {
+	case "amendment":
 		return DraftResult{}, apperr.Invalid("id", "修改提案草稿不能替換，請捨棄後以 propose_amendment 重新提案")
+	case networth.KindRevision:
+		return DraftResult{}, apperr.Invalid("id", "快照修正草稿不能替換，請捨棄後以 propose_snapshot_revision 重新提案")
 	}
-	// 週期性草稿的類型與來源由 events.Service.ReplaceDraft 保留，這裡不另外處理。
 	in, err := draftInput(args.Kind, args.OccurredOn, args.Note, args.Finance, tb.source())
 	if err != nil {
 		return DraftResult{}, err
@@ -235,10 +273,13 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 	return DraftResult{Event: ev}, nil
 }
 
-// DiscardDraft 捨棄草稿（狀態改為 discarded）。非草稿回 conflict。
+// DiscardDraft 捨棄本對話中 AI 建立的草稿（見 conversationDraft；狀態改為 discarded）。非草稿回 conflict。
 func (tb *Toolbox) DiscardDraft(ctx context.Context, args DiscardDraftArgs) (DraftResult, error) {
 	id, err := parseID("id", args.ID)
 	if err != nil {
+		return DraftResult{}, err
+	}
+	if _, err := tb.conversationDraft(ctx, id); err != nil {
 		return DraftResult{}, err
 	}
 	if err := tb.Events.Discard(ctx, tb.UserID, id); err != nil {

@@ -73,6 +73,12 @@ type Service struct {
 	Now         func() time.Time
 	// ReplyTimeout 是一次回覆的時間上限；0 表示預設 3 分鐘。
 	ReplyTimeout time.Duration
+	// DailyTokenLimit 是每位使用者每天（Asia/Taipei 換日）的 token 上限，0 表示不限制；
+	// nil 時依 KEEL_AI_DAILY_TOKENS（見 DailyTokenLimitFromEnv，預設 1,000,000）。
+	DailyTokenLimit *int64
+	envLimitOnce    sync.Once
+	envLimit        int64
+	envLimitErr     error
 
 	// 背景的標題與摘要工作。closing 與 bg.Add 由 mu 一起保護：關機開始後不再啟動新的背景工作，
 	// bg.Wait 才不會與 bg.Add 同時發生。背景工作使用 bgCtx，關機逾時時以 bgCancel 取消。
@@ -111,6 +117,10 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 
 	conv, err := s.Chat.GetConversation(ctx, uid, convID)
 	if err != nil {
+		return res, err
+	}
+	// 每日用量上限在保存使用者訊息與呼叫模型之前檢查：超過時不留下沒有回覆的訊息。
+	if err := s.checkDailyLimit(ctx, uid); err != nil {
 		return res, err
 	}
 	var atts []chat.LoadedAttachment

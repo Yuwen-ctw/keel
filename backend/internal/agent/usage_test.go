@@ -3,6 +3,7 @@ package agent_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -10,6 +11,8 @@ import (
 
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
+	"keel/internal/chat"
+	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
@@ -130,4 +133,86 @@ func TestReply_TitleAndSummaryUsage(t *testing.T) {
 	rows := f.usage(f.conv.ID)
 	testdb.Require(t, len(rows) == 1 && rows[0].kind == "title" && rows[0].userMsg == nil && rows[0].asstMsg == nil &&
 		rows[0].prompt == 30 && rows[0].thinking == 2, "rows %+v", rows)
+}
+
+func limit(n int64) *int64 { return &n }
+
+// seedUsage 以 f.uid 在對話 convID 寫入一筆 tokens 個 token 的用量（今天）。
+func (f *fixture) seedUsage(uid, convID uuid.UUID, tokens int32) {
+	f.t.Helper()
+	err := db.WithUserTx(f.ctx, f.pool, uid, func(tx pgx.Tx) error {
+		return chat.InsertUsage(f.ctx, tx, uid, convID, nil, nil, []chat.LLMCall{{Kind: "title", Model: "m", PromptTokens: tokens - 1, OutputTokens: 1}})
+	})
+	testdb.Require(f.t, err == nil, "seed usage: %v", err)
+}
+
+// 當天用量達上限：呼叫模型前就回 rate_limited，不保存使用者訊息、不呼叫模型；未達上限照常回覆。
+func TestReply_DailyTokenLimit(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好的"})
+	f.setTitle(f.conv.ID, "記帳")
+	f.svc.DailyTokenLimit = limit(100)
+	other := f.newConv(f.uid)
+	f.seedUsage(f.uid, other.ID, 99) // 其他對話的用量也算
+
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "午餐 120", nil, nil)
+	testdb.Require(t, err == nil, "under limit: %v", err)
+
+	f.seedUsage(f.uid, other.ID, 1)
+	n := len(f.model.Requests)
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "晚餐 200", nil, nil)
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Code == "rate_limited" && ae.Message == "今日 AI 用量已達上限，明天 00:00 重置", "err %v", err)
+	testdb.Require(t, len(f.model.Requests) == n, "model called over limit")
+	ms := f.messages(f.conv.ID)
+	testdb.Require(t, len(ms) == 2 && ms[0].Role == "assistant", "user message saved over limit: %d", len(ms))
+	// fixedNow 為台北 09:00，到隔日 00:00 還有 15 小時。
+	testdb.Require(t, agent.RetryAfter(err) == 15*time.Hour, "retry after %v", agent.RetryAfter(err))
+
+	// 其他使用者不受影響。
+	stranger := testdb.NewUser(t, f.pool)
+	sc := f.newConv(stranger)
+	title := "記帳" // 有標題才不會在背景多呼叫一次模型
+	_, err = f.svc.Chat.UpdateConversation(f.ctx, stranger, sc.ID, &title, nil)
+	testdb.Require(t, err == nil, "set title: %v", err)
+	f.model.Steps = append(f.model.Steps, agenttest.Step{Text: "好的"})
+	_, err = f.svc.Reply(f.ctx, stranger, sc.ID, "午餐", nil, nil)
+	testdb.Require(t, err == nil, "other user: %v", err)
+
+	// 0 表示不限制。
+	f.svc.DailyTokenLimit = limit(0)
+	f.model.Steps = append(f.model.Steps, agenttest.Step{Text: "好的"})
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "晚餐 200", nil, nil)
+	testdb.Require(t, err == nil, "unlimited: %v", err)
+}
+
+func TestDailyTokenLimitFromEnv(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == "KEEL_AI_DAILY_TOKENS" {
+				return v
+			}
+			return ""
+		}
+	}
+	for v, want := range map[string]int64{"": 1_000_000, "0": 0, "250000": 250_000, " 42 ": 42} {
+		got, err := agent.DailyTokenLimitFromEnv(env(v))
+		testdb.Require(t, err == nil && got == want, "%q: got %d %v, want %d", v, got, err, want)
+	}
+	for _, v := range []string{"-1", "abc", "1e6", "1_000"} {
+		_, err := agent.DailyTokenLimitFromEnv(env(v))
+		testdb.Require(t, err != nil, "%q: want error", v)
+	}
+}
+
+func TestRetryAfter_NextTaipeiMidnight(t *testing.T) {
+	cases := map[time.Time]time.Duration{
+		time.Date(2026, 11, 19, 15, 59, 59, 0, time.UTC): time.Second,    // 台北 23:59:59
+		time.Date(2026, 11, 19, 16, 0, 0, 0, time.UTC):   24 * time.Hour, // 台北 00:00
+		time.Date(2026, 11, 19, 1, 0, 0, 0, time.UTC):    15 * time.Hour, // 台北 09:00
+	}
+	for now, want := range cases {
+		if got := agent.UntilTaipeiMidnight(now); got != want {
+			t.Errorf("UntilTaipeiMidnight(%v) = %v, want %v", now, got, want)
+		}
+	}
 }

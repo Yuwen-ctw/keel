@@ -377,3 +377,30 @@ func TestSummary_UsesManualFx(t *testing.T) {
 	testdb.Require(t, s.Fx != nil && s.Fx.Source == "manual" && s.Fx.Value.Equal(decimal.NewFromInt(32)), "fx %+v", s.Fx)
 	eqp(t, "TotalValueTWD", s.TotalValueTWD, "166400")
 }
+
+// BasketValue 只算市值：總值、持股與現金與 Basket 相同，不計算流量與報酬。
+func TestBasketValue_MatchesBasketWithoutReturns(t *testing.T) {
+	f := newSfx(t)
+	ids := []uuid.UUID{f.scenarioA(), f.scenarioB()}
+	ctx := context.Background()
+	for _, id := range ids {
+		err := db.WithUserTx(ctx, f.inv.Pool, f.uid, func(tx pgx.Tx) error {
+			full, err := f.inv.Basket(ctx, tx, id, "2026-11-18")
+			if err != nil {
+				return err
+			}
+			v, err := f.inv.BasketValue(ctx, tx, id, "2026-11-18")
+			if err != nil {
+				return err
+			}
+			testdb.Require(t, full.TotalValue != nil && v.TotalValue != nil && v.TotalValue.Equal(*full.TotalValue),
+				"total: basket %v value %v", full.TotalValue, v.TotalValue)
+			testdb.Require(t, len(v.Holdings) == len(full.Holdings) && v.CashDate == full.CashDate && v.Currency == full.Currency,
+				"value %+v vs basket %+v", v, full)
+			testdb.Require(t, full.XIRR != nil && v.XIRR == nil && v.ReturnRate == nil && v.Inflow.IsZero() && v.Outflow.IsZero(),
+				"value should not compute returns: %+v", v)
+			return nil
+		})
+		testdb.Require(t, err == nil, "tx: %v", err)
+	}
+}

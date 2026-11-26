@@ -16,7 +16,9 @@ type fakeClient struct {
 	token    *fbauth.Token
 	verr     error
 	disabled bool
-	getUsers int
+	// validAfterMillis 對應 UserRecord.TokensValidAfterMillis（撤銷時間）
+	validAfterMillis int64
+	getUsers         int
 	// getUser 不為 nil 時改由它回應 GetUser（模擬查詢失敗）
 	getUser func(ctx context.Context, uid string) (*fbauth.UserRecord, error)
 }
@@ -30,11 +32,16 @@ func (f *fakeClient) GetUser(ctx context.Context, uid string) (*fbauth.UserRecor
 	if f.getUser != nil {
 		return f.getUser(ctx, uid)
 	}
-	return &fbauth.UserRecord{UserInfo: &fbauth.UserInfo{UID: uid}, Disabled: f.disabled}, nil
+	return &fbauth.UserRecord{UserInfo: &fbauth.UserInfo{UID: uid}, Disabled: f.disabled, TokensValidAfterMillis: f.validAfterMillis}, nil
 }
 
 func tokenFor(email string, verified bool) *fbauth.Token {
-	return &fbauth.Token{UID: "uid1", Claims: map[string]any{"email": email, "email_verified": verified}}
+	return &fbauth.Token{
+		UID:      "uid1",
+		AuthTime: 1_000_000,
+		Firebase: fbauth.FirebaseInfo{SignInProvider: "google.com"},
+		Claims:   map[string]any{"email": email, "email_verified": verified},
+	}
 }
 
 func mustAllow(t *testing.T) Allowlist {
@@ -155,5 +162,76 @@ func TestFirebaseVerifier_UserNotFoundIsNotUnavailable(t *testing.T) {
 	_, err = v.Verify(context.Background(), "tok")
 	if err == nil || errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFirebaseVerifier_RejectsNonGoogleProvider(t *testing.T) {
+	for _, provider := range []string{"password", "anonymous", "custom", "phone", "github.com", ""} {
+		tok := tokenFor("me@gmail.com", true)
+		tok.Firebase.SignInProvider = provider
+		f := &fakeClient{token: tok}
+		v := NewFirebaseVerifier(f, mustAllow(t), time.Now)
+		_, err := v.Verify(context.Background(), "tok")
+		if err == nil || errors.Is(err, ErrNotAllowed) || errors.Is(err, ErrUnavailable) {
+			t.Fatalf("provider %q: err = %v", provider, err)
+		}
+		if f.getUsers != 0 {
+			t.Fatalf("provider %q: getUsers = %d", provider, f.getUsers)
+		}
+	}
+}
+
+func TestFirebaseVerifier_RejectsTenantToken(t *testing.T) {
+	tok := tokenFor("me@gmail.com", true)
+	tok.Firebase.Tenant = "tenant-1"
+	f := &fakeClient{token: tok}
+	v := NewFirebaseVerifier(f, mustAllow(t), time.Now)
+	_, err := v.Verify(context.Background(), "tok")
+	if err == nil || errors.Is(err, ErrNotAllowed) || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	if f.getUsers != 0 {
+		t.Fatalf("getUsers = %d", f.getUsers)
+	}
+}
+
+func TestFirebaseVerifier_RejectsTokenAuthenticatedBeforeRevocation(t *testing.T) {
+	// auth_time = 1_000_000 秒，撤銷時間晚 1 秒
+	f := &fakeClient{token: tokenFor("me@gmail.com", true), validAfterMillis: 1_000_001_000}
+	v := NewFirebaseVerifier(f, mustAllow(t), time.Now)
+	_, err := v.Verify(context.Background(), "tok")
+	if err == nil || errors.Is(err, ErrNotAllowed) || errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	if f.getUsers != 1 {
+		t.Fatalf("getUsers = %d, want 1", f.getUsers)
+	}
+}
+
+func TestFirebaseVerifier_AcceptsTokenAuthenticatedAtRevocationSecond(t *testing.T) {
+	f := &fakeClient{token: tokenFor("me@gmail.com", true), validAfterMillis: 1_000_000_000}
+	v := NewFirebaseVerifier(f, mustAllow(t), time.Now)
+	if _, err := v.Verify(context.Background(), "tok"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFirebaseVerifier_RevocationUsesCachedUserWithoutExtraRPC(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	f := &fakeClient{token: tokenFor("me@gmail.com", true), validAfterMillis: 1_000_000_000}
+	v := NewFirebaseVerifier(f, mustAllow(t), func() time.Time { return now })
+	ctx := context.Background()
+	if _, err := v.Verify(ctx, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	// 快取期間內，撤銷前登入的權杖以快取的撤銷時間判斷而被拒，不再呼叫 GetUser。
+	old := tokenFor("me@gmail.com", true)
+	old.AuthTime = 999_999
+	f.token = old
+	if _, err := v.Verify(ctx, "tok"); err == nil {
+		t.Fatal("撤銷前登入的權杖應被拒絕")
+	}
+	if f.getUsers != 1 {
+		t.Fatalf("getUsers = %d, want 1", f.getUsers)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +18,7 @@ import (
 
 	"keel/internal/core/events"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
 )
 
@@ -34,12 +36,15 @@ type Template struct {
 type Service struct {
 	Pool   *pgxpool.Pool
 	Events *events.Service
+	// Now 回傳目前時間，用來計算 next_on 的下限；nil 時使用 time.Now。
+	Now func() time.Time
 }
 
 type GenerateResult struct {
-	Created  int       // 產生的草稿筆數
-	Failed   int       // 失敗（已 rollback）的範本數
-	Failures []Failure // 每個失敗範本一筆；只有 ID 與錯誤代碼，不含內容
+	Created   int       // 產生的草稿筆數
+	Failed    int       // 失敗（已 rollback）的範本數
+	Failures  []Failure // 每個失敗範本一筆；只有 ID 與錯誤代碼，不含內容
+	Remaining int       // context 結束（逾時或取消）時尚未處理的到期範本數
 }
 
 // Failure 是單一範本產生失敗的摘要。Code 為 apperr 的代碼（例如 invalid）、
@@ -54,6 +59,46 @@ const (
 	// maxCatchUp 是單一範本每次執行最多補產生的期數。
 	maxCatchUp = 12
 )
+
+// MaxActiveTemplates 是每位使用者 active 範本的上限；暫停的範本不計入。
+const MaxActiveTemplates = 100
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// earliestNextOn 回傳 next_on 可設定的最早日期：Asia/Taipei 今天的一年前。
+func (s *Service) earliestNextOn() string {
+	today, _ := time.Parse(time.DateOnly, clock.TodayTaipei(s.now()))
+	return today.AddDate(-1, 0, 0).Format(time.DateOnly)
+}
+
+// checkNextOn 拒絕早於一年前的 next_on，避免一個範本每天都補產生大量過去的期別。
+func (s *Service) checkNextOn(nextOn string) error {
+	if min := s.earliestNextOn(); nextOn < min {
+		return apperr.Invalid("next_on", fmt.Sprintf("下次產生日最早只能是一年前（%s）", min))
+	}
+	return nil
+}
+
+// checkActiveLimit 確認使用者 active 範本數未達上限；以使用者為單位的 advisory lock
+// 讓並行的新增或重新啟用依序檢查。exclude 為正在修改的範本（不重複計算）。
+func checkActiveLimit(ctx context.Context, tx pgx.Tx, uid, exclude uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('recurring_templates:' || $1::text))`, uid); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM core.recurring_templates WHERE status = 'active' AND id <> $1`, exclude).Scan(&n); err != nil {
+		return err
+	}
+	if n >= MaxActiveTemplates {
+		return apperr.Invalid("status", fmt.Sprintf("啟用中的週期性範本最多 %d 個，請先暫停不再使用的範本", MaxActiveTemplates))
+	}
+	return nil
+}
 
 var validKinds = map[string]bool{"general": true, "salary": true}
 
@@ -127,6 +172,9 @@ func (s *Service) Create(ctx context.Context, uid uuid.UUID, t Template) (Templa
 	if err != nil {
 		return Template{}, err
 	}
+	if err := s.checkNextOn(t.NextOn); err != nil {
+		return Template{}, err
+	}
 	if err := s.checkPayload(ctx, uid, t); err != nil {
 		return Template{}, err
 	}
@@ -136,6 +184,11 @@ func (s *Service) Create(ctx context.Context, uid uuid.UUID, t Template) (Templa
 	}
 	var out Template
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if t.Status == "active" {
+			if err := checkActiveLimit(ctx, tx, uid, uuid.Nil); err != nil {
+				return err
+			}
+		}
 		out, err = scan(tx.QueryRow(ctx,
 			`INSERT INTO core.recurring_templates (user_id, name, event_kind, payload, every_months, day_of_month, next_on, status)
 			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+cols,
@@ -163,6 +216,9 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, t Template) (Te
 	if err != nil {
 		return Template{}, err
 	}
+	if err := s.checkNextOn(t.NextOn); err != nil {
+		return Template{}, err
+	}
 	if err := s.checkPayload(ctx, uid, t); err != nil {
 		return Template{}, err
 	}
@@ -172,6 +228,11 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, t Template) (Te
 	}
 	var out Template
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if t.Status == "active" {
+			if err := checkActiveLimit(ctx, tx, uid, id); err != nil {
+				return err
+			}
+		}
 		out, err = scan(tx.QueryRow(ctx,
 			`UPDATE core.recurring_templates
 			 SET name = $2, event_kind = $3, payload = $4, every_months = $5, day_of_month = $6, next_on = $7,
@@ -224,6 +285,7 @@ type due struct{ userID, templateID uuid.UUID }
 
 // GenerateDue 為所有使用者到期（next_on <= today）的 active 範本產生草稿並推進 next_on。
 // 每個範本各自一個交易；單一範本失敗只 rollback 該範本並計入 Failed，其他範本照常處理。
+// ctx 結束（例如排程步驟逾時）時停止處理，回傳已完成的結果、尚未處理的範本數與 ctx 的錯誤。
 func (s *Service) GenerateDue(ctx context.Context, today string) (GenerateResult, error) {
 	var res GenerateResult
 	if _, err := time.Parse(time.DateOnly, today); err != nil {
@@ -241,10 +303,16 @@ func (s *Service) GenerateDue(ctx context.Context, today string) (GenerateResult
 	if err != nil {
 		return res, err
 	}
-	for _, d := range list {
+	for i, d := range list {
+		if err := ctx.Err(); err != nil {
+			res.Remaining = len(list) - i
+			return res, err
+		}
 		n, err := s.generateOne(ctx, d.userID, d.templateID, today)
 		if err != nil {
 			if ctx.Err() != nil {
+				// 這個範本的交易已 rollback，與其後的範本都算尚未處理。
+				res.Remaining = len(list) - i
 				return res, ctx.Err()
 			}
 			res.Failed++

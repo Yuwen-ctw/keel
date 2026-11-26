@@ -168,3 +168,37 @@ func TestCostUSD_ByDate(t *testing.T) {
 	}
 	testdb.Require(t, near(cost("gemini-3.5-flash", before, in), 1.50) && near(cost("gemini-3.5-flash", after, in), 1.50), "3.5 input")
 }
+
+func tokensSince(t *testing.T, s *chat.Service, uid uuid.UUID, since time.Time) int64 {
+	t.Helper()
+	var n int64
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) (err error) {
+		n, err = chat.TokensSince(context.Background(), tx, uid, since)
+		return err
+	})
+	testdb.Require(t, err == nil, "tokens since: %v", err)
+	return n
+}
+
+// TokensSince 加總 since 之後的 prompt + output + thinking + tool_prompt（與 MessageUsage.Tokens 同算法，快取不重複計），只算本人。
+func TestTokensSince(t *testing.T) {
+	s, a, b := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, a)
+	testdb.Require(t, tokensSince(t, s, a, time.Now().Add(-time.Hour)) == 0, "empty")
+	err := insertUsage(t, s, a, c.ID, nil, nil,
+		chat.LLMCall{Kind: "reply", Model: "m", PromptTokens: 1000, CachedTokens: 400, OutputTokens: 200, ThinkingTokens: 300, ToolPromptTokens: 7},
+		chat.LLMCall{Kind: "title", Model: "m", PromptTokens: 2000, OutputTokens: 100},
+	)
+	testdb.Require(t, err == nil, "insert: %v", err)
+	since := time.Now().Add(-time.Hour)
+	testdb.Require(t, tokensSince(t, s, a, since) == 3607, "total %d", tokensSince(t, s, a, since))
+	testdb.Require(t, tokensSince(t, s, b, since) == 0, "other user sees usage")
+	testdb.Require(t, tokensSince(t, s, a, time.Now().Add(time.Hour)) == 0, "future since")
+
+	// 早於 since 的紀錄不計。
+	su := testdb.Superuser(t, s.Pool)
+	_, err = su.Exec(ctx, `UPDATE chat.llm_usage SET created_at = now() - interval '2 days' WHERE kind = 'title' AND user_id = $1`, a)
+	testdb.Require(t, err == nil, "backdate: %v", err)
+	testdb.Require(t, tokensSince(t, s, a, since) == 1507, "after backdate %d", tokensSince(t, s, a, since))
+}

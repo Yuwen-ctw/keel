@@ -109,4 +109,25 @@ describe('sendMessage', () => {
     await expect(run()).rejects.toMatchObject({ name: 'ApiError', code: 'invalid', status: 400 })
     await expect(run()).rejects.toBeInstanceOf(ApiError)
   })
+
+  it('每日 AI 用量已達上限（429）丟出帶後端訊息的 ApiError', async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({ error: { code: 'rate_limited', message: '今日 AI 用量已達上限，明天 00:00 重置' } }),
+          { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '3600' } },
+        ),
+    )
+    await expect(run()).rejects.toMatchObject({
+      code: 'rate_limited',
+      status: 429,
+      message: '今日 AI 用量已達上限，明天 00:00 重置',
+    })
+  })
+
+  it('對話 ID 以 encodeURIComponent 放進網址', async () => {
+    fetchMock.mockResolvedValue(streamOf(['event: done\ndata: {"message":{},"event_ids":[]}\n\n']))
+    await sendMessage('a/../b?x#y', { text: 'hi', attachment_ids: [] }, () => {})
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/conversations/a%2F..%2Fb%3Fx%23y/messages')
+  })
 })

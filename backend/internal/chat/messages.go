@@ -142,6 +142,14 @@ func RecentMessages(ctx context.Context, tx pgx.Tx, convID uuid.UUID, n int) ([]
 		convID, n)
 }
 
+// MessageInConversation 回傳訊息 msgID 是否屬於對話 convID（在呼叫端的 RLS 交易內查詢，只看得到本人的訊息）。
+func MessageInConversation(ctx context.Context, tx pgx.Tx, msgID, convID uuid.UUID) (bool, error) {
+	var ok bool
+	err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM chat.messages WHERE id = $1 AND conversation_id = $2)`, msgID, convID).Scan(&ok)
+	return ok, err
+}
+
 // lockAttachments 對訊息要引用的每個附件取交易層級的共享 advisory lock（trigger
 // chat.attachments_referenced_guard 刪除前取同 key 的排他鎖），再確認附件都存在：
 // 刪除進行中時等它結束，之後看到已刪除而回 not_found；送出先取得鎖時，刪除等到訊息提交，trigger 看到引用而拒絕。

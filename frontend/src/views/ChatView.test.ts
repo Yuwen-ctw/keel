@@ -213,6 +213,23 @@ describe('ChatView', () => {
     expect(notice.value).toBeNull()
   })
 
+  it('每日 AI 用量已達上限：顯示後端訊息並保留輸入內容', async () => {
+    sendMock.mockRejectedValue(new ApiError(429, 'rate_limited', '今日 AI 用量已達上限，明天 00:00 重置'))
+    const w = await mountView()
+    await send(w, '午餐 120')
+    expect(w.find('[role="alert"]').text()).toContain('今日 AI 用量已達上限，明天 00:00 重置')
+    expect((w.find('textarea').element as HTMLTextAreaElement).value).toBe('午餐 120')
+    expect(w.find('textarea').attributes('disabled')).toBeUndefined()
+  })
+
+  it('對話 ID 以 encodeURIComponent 放進 API 網址', async () => {
+    await mountView('/chat/a%3Fb')
+    const paths = apiMock.mock.calls.map((c) => c[1] as string)
+    expect(paths).toContain('/v1/conversations/a%3Fb')
+    expect(paths.some((p) => p.startsWith('/v1/conversations/a%3Fb/messages?limit='))).toBe(true)
+    expect(paths.some((p) => p.startsWith('/v1/conversations/a?b'))).toBe(false)
+  })
+
   it('送出中切換對話：中止不顯示錯誤', async () => {
     sendMock.mockImplementation(
       (_id: string, _b: unknown, _on: unknown, signal: AbortSignal) =>

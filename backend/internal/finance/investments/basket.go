@@ -66,19 +66,8 @@ func round4(d decimal.Decimal) *decimal.Decimal {
 // Basket 在呼叫端的 RLS 交易內計算單一證券帳戶的籃子；只計入 occurred_on <= asOf 的已入帳資料。
 // 帳戶不存在、看不到或不是證券帳戶時回 not_found。
 func (s *Service) Basket(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, asOf string) (Basket, error) {
-	b := Basket{AccountID: accountID, Holdings: []Holding{}, MissingPrices: []string{}}
-	var mode *string
-	err := tx.QueryRow(ctx, `SELECT name, currency, basket_mode FROM finance.accounts WHERE id = $1 AND type = $2`,
-		accountID, string(accounts.TypeBrokerage)).Scan(&b.Name, &b.Currency, &mode)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && mode == nil) {
-		return b, apperr.NotFound("找不到此證券帳戶")
-	}
+	b, err := s.BasketValue(ctx, tx, accountID, asOf)
 	if err != nil {
-		return b, err
-	}
-	b.Mode = *mode
-
-	if err := s.loadHoldings(ctx, tx, &b, asOf); err != nil {
 		return b, err
 	}
 
@@ -99,7 +88,43 @@ func (s *Service) Basket(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, as
 			b.Outflow = b.Outflow.Add(f.Amount)
 		}
 	}
+	if b.TotalValue == nil {
+		return b, nil
+	}
+	total := *b.TotalValue
 
+	if b.Inflow.IsPositive() {
+		rr := ratio(total.Add(b.Outflow).Sub(b.Inflow), b.Inflow)
+		b.ReturnRate = round4(rr)
+		if b.Mode == accounts.BasketHoldings {
+			dr := ratio(dividends, b.Inflow)
+			b.DividendReturn = round4(dr)
+			b.PriceReturn = round4(rr.Sub(dr))
+		}
+	}
+	b.XIRR = XIRR(append(flows, CashFlow{Date: asOf, Amount: total}))
+	return b, nil
+}
+
+// BasketValue 只計算籃子在 asOf 的市值：持股、account 模式的現金與總值（缺價格時 TotalValue 為 nil）。
+// 不讀取現金流、不計算報酬與 XIRR（Inflow、Outflow 為 0，報酬欄位為 nil），
+// 供淨值等只需要市值、而且可能逐日重算的呼叫端使用。帳戶不存在、看不到或不是證券帳戶時回 not_found。
+func (s *Service) BasketValue(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, asOf string) (Basket, error) {
+	b := Basket{AccountID: accountID, Holdings: []Holding{}, MissingPrices: []string{}}
+	var mode *string
+	err := tx.QueryRow(ctx, `SELECT name, currency, basket_mode FROM finance.accounts WHERE id = $1 AND type = $2`,
+		accountID, string(accounts.TypeBrokerage)).Scan(&b.Name, &b.Currency, &mode)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && mode == nil) {
+		return b, apperr.NotFound("找不到此證券帳戶")
+	}
+	if err != nil {
+		return b, err
+	}
+	b.Mode = *mode
+
+	if err := s.loadHoldings(ctx, tx, &b, asOf); err != nil {
+		return b, err
+	}
 	total := decimal.Zero
 	for _, h := range b.Holdings {
 		if h.MarketValue != nil {
@@ -126,17 +151,6 @@ LIMIT 1`, accountID, asOf).Scan(&amt, &on)
 		return b, nil
 	}
 	b.TotalValue = &total
-
-	if b.Inflow.IsPositive() {
-		rr := ratio(total.Add(b.Outflow).Sub(b.Inflow), b.Inflow)
-		b.ReturnRate = round4(rr)
-		if b.Mode == accounts.BasketHoldings {
-			dr := ratio(dividends, b.Inflow)
-			b.DividendReturn = round4(dr)
-			b.PriceReturn = round4(rr.Sub(dr))
-		}
-	}
-	b.XIRR = XIRR(append(flows, CashFlow{Date: asOf, Amount: total}))
 	return b, nil
 }
 

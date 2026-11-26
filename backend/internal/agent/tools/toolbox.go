@@ -28,7 +28,9 @@ type Toolbox struct {
 	MessageID uuid.UUID // 觸發這次回覆的使用者訊息，作為草稿來源
 	Pool      *pgxpool.Pool
 
-	ConversationID uuid.UUID // 只用於工具呼叫日誌
+	// ConversationID 是目前對話：用於工具呼叫日誌，以及限定 replace_draft／discard_draft 只能操作本對話中 AI 建立的草稿。
+	// 零值時這兩個工具一律拒絕。
+	ConversationID uuid.UUID
 
 	Categories  *categories.Service
 	Accounts    *accounts.Service

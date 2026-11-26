@@ -10,7 +10,7 @@
 docker compose up -d db
 ```
 
-資料庫對外埠為 `5433`。第一次初始化時會執行 `deploy/local/initdb/`，建立：
+資料庫對外埠為 `5433`。docker compose 的資料庫、Auth 模擬器與 GCS 模擬器都只綁在 `127.0.0.1`，區網連不進來。第一次初始化時會執行 `deploy/local/initdb/`，建立：
 
 - `keel_owner`：執行 migration 的角色（資料庫擁有者）
 - `keel_app`：執行期間連線的角色（`NOBYPASSRLS`，受 RLS 約束）
@@ -43,10 +43,13 @@ cp .env.example .env
 ./scripts/dev-api.sh
 ```
 
-腳本會啟動資料庫與 Firebase Auth 模擬器容器（已啟動則略過）、載入根目錄的 `.env`，再以 `go run ./cmd/api` 啟動 API。環境變數都在 `.env` 調整：
+腳本會啟動資料庫與 Firebase Auth 模擬器容器（已啟動則略過）、載入根目錄的 `.env`，先以 `go run ./cmd/migrate` 執行 migration，再以 `go run ./cmd/api` 啟動 API。環境變數都在 `.env` 調整：
 
-- 啟動時以 `MIGRATE_DATABASE_URL`（`keel_owner`）執行 migration；未設定時會記錄一行訊息並略過 migration。
-- 登入驗證 Firebase ID 權杖。本機由 `auth` 容器（Firebase Auth 模擬器，`localhost:9099`）簽發，`.env` 設 `FIREBASE_AUTH_EMULATOR_HOST` 即啟用模擬器模式（啟動訊息會註明「模擬器 localhost:9099」）；`FIREBASE_PROJECT_ID` 用 `demo-keel`，不會連到真的 Firebase，`KEEL_FIREBASE_API_KEY` 與 `KEEL_GOOGLE_CLIENT_ID` 可留空。只有 `KEEL_ALLOWED_EMAILS`（逗號分隔）內的 email 能使用，其他回 403 `forbidden`。公開設定端點為 `GET /api/v1/auth/config`。
+- migration 由獨立程式 `cmd/migrate` 以 `MIGRATE_DATABASE_URL`（`keel_owner`，資料表擁有者）執行，跑完即結束；未設定時錯誤結束。API 本身不執行 migration，也不讀 `MIGRATE_DATABASE_URL`（腳本啟動 API 前會把它從環境變數移除）。單獨執行：`cd backend && MIGRATE_DATABASE_URL=postgres://keel_owner:keel_owner@localhost:5433/keel go run ./cmd/migrate`。
+- API 以 `DATABASE_URL`（`keel_app`）連線。啟動時檢查連線角色，若是 superuser、具 `BYPASSRLS`，或是 `core` schema 擁有者（或其成員，例如 `keel_owner`），會拒絕啟動。
+- 連線池上限預設 8 條、每條查詢逾時 30 秒；連線字串帶有 `pool_max_conns` 或 `statement_timeout` 參數時以連線字串為準。
+- 模擬器模式（設定了 `FIREBASE_AUTH_EMULATOR_HOST`）下 API 只聽 `127.0.0.1:<PORT>`，區網無法直接連線；未設定時聽所有介面。`KEEL_LISTEN_HOST` 可明確指定監聽位址（只在容器內需要，見「建置部署映像」）。
+- 登入驗證 Firebase ID 權杖。本機由 `auth` 容器（Firebase Auth 模擬器，`localhost:9099`）簽發，`.env` 設 `FIREBASE_AUTH_EMULATOR_HOST` 即啟用模擬器模式（啟動訊息會註明「模擬器 localhost:9099」）；`FIREBASE_PROJECT_ID` 用 `demo-keel`，不會連到真的 Firebase，`KEEL_FIREBASE_API_KEY` 與 `KEEL_GOOGLE_CLIENT_ID` 可留空。模擬器不驗證權杖簽章，因此模擬器模式下 `FIREBASE_PROJECT_ID` 必須以 `demo-` 開頭，否則 API 拒絕啟動。只有 `KEEL_ALLOWED_EMAILS`（逗號分隔）內的 email 能使用，其他回 403 `forbidden`。權杖必須是以 Google 登入（`firebase.sign_in_provider` 為 `google.com`，模擬器的登入流程也是）且不屬於任何 tenant；帳號被停用，或登入時間早於撤銷時間（`auth_time` 早於 Firebase 的 `tokensValidAfterTime`，例如執行過 `revokeRefreshTokens`）時回 401，這兩項帳號狀態最多快取 5 分鐘。公開設定端點為 `GET /api/v1/auth/config`。
 - 預設埠為 `8080`，可用 `PORT` 變更。
 - API 的路徑都在 `/api` 前綴下（例如 `/api/v1/events`），只有 `/healthz` 維持在根路徑。
 - 附件儲存：設定 `BLOB_BUCKET`（值區名稱，不含 `gs://`）時直接呼叫 GCS API 存取，憑證使用 ADC；未設定時寫到本機目錄 `BLOB_DIR`（預設 `./var/blobs`）。兩者都設定時以 `BLOB_BUCKET` 為準。啟動訊息會印出目前使用哪一種。
@@ -99,18 +102,22 @@ STORAGE_EMULATOR_HOST=localhost:9023 go test ./internal/blob/
 
 每個步驟都可以重複執行（草稿以唯一索引防重複、價格同日覆寫、快照已存在即略過）。某步驟失敗不會中斷後面的步驟，但工作以 1 結束；下一次執行就是自動重試。
 
+每個步驟各有執行期限：週期性草稿 3 分鐘、美股與匯率 4 分鐘、台股 2 分鐘、月底快照 3 分鐘、附件清理 2 分鐘，合計 14 分鐘，小於 Cloud Run 工作的 15 分鐘逾時。步驟逾時只讓該步驟失敗（日誌記「步驟逾時」），後面的步驟照常以自己的期限執行。週期性草稿與美股在範本、代號之間檢查期限，逾時時停止並在日誌記錄尚未處理的數量（`remaining`）。
+
 ```bash
 cd backend
 DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
 ```
 
-要補跑任何步驟就再執行一次整個工作。可加上 `-today=YYYY-MM-DD` 指定「今天」（預設為 Asia/Taipei 的今天）。附件清理讀取與 API 相同的 `BLOB_BUCKET`／`BLOB_DIR`。
+要補跑任何步驟就再執行一次整個工作。可加上 `-today=YYYY-MM-DD` 指定「今天」（預設為 Asia/Taipei 的今天）。附件清理讀取與 API 相同的 `BLOB_BUCKET`／`BLOB_DIR`。工作與 API 一樣以 `keel_app` 連線並在啟動時檢查角色；查詢逾時預設放寬為 5 分鐘（連線字串的 `statement_timeout` 優先）。
 
 ### 5. 價格與匯率
 
 三個價格來源都不需要金鑰：美股收盤價與 USD/TWD 匯率來自 Yahoo Finance chart 端點，台股上市收盤價來自證交所 OpenAPI，上櫃（含債券 ETF）收盤價來自櫃買中心 OpenAPI。Yahoo Finance 為非官方端點，可能被限流（HTTP 429），失敗時會記為 `http_429`，下一次執行再補。台股來源只提供最新交易日，早上那次會補上前一交易日、下午那次補上當天。
 
-只會抓有啟用標的的代號；每個代號從已存最新日期的隔天開始抓，沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗、台股代號不在證交所與櫃買中心任一回應中（記為 `missing`），或其中一個台股來源失敗（記為 `*`）時，工作會以 1 結束。
+只會抓有啟用標的的代號；美股每個代號從已存最新日期往前 7 天重抓（Yahoo 盤中會回傳未收盤的價格，重抓可修正），沒有資料時回溯 30 天。日誌只記錄寫入筆數，以及失敗的市場、代號與代碼。任一代號抓取失敗、台股代號不在證交所與櫃買中心任一回應中（記為 `missing`），或其中一個台股來源失敗（記為 `*`）時，工作會以 1 結束。
+
+單一外部回應上限 32 MiB（目前最大的是櫃買中心全市場收盤行情，約 5 MiB），超過時該來源記為 `too_large`。台股與美股回應中單一列的日期或收盤價格式異常時，只略過該列並在日誌記錄來源與代號，其他代號照常寫入。
 
 ### 6. 月底淨值快照
 
@@ -178,6 +185,7 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
    | `GOOGLE_CLOUD_PROJECT` | GCP 專案 ID，必填才會啟用 AI | 無 |
    | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
    | `KEEL_GEMINI_MODEL` | Gemini 模型名稱 | `gemini-3.8-flash` |
+   | `KEEL_AI_DAILY_TOKENS` | 每位使用者每天的 AI token 上限，`0` 表示不限制（見下方「用量與費用」） | `1000000` |
 
 #### 本機使用 AI 對話（與雲端相同的權限）
 
@@ -209,6 +217,14 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
 - 金額由 `backend/internal/chat/pricing.go` 的價格表依呼叫時間換算（美金，Vertex AI Global 區域標準價；思考 token 按輸出價）。`gemini-3.6`～`3.8-flash` 在 2026 年底前為優惠價，2027-01-01 起自動改用正式價。價格表沒有的模型只顯示 token。
 - 訊息列表與串流 `done` 事件的 AI 回覆帶 `usage`（`calls`、`tokens`、`cost_usd`）。前端在 AI 回覆上滑鼠移入（電腦）或點一下（手機）時顯示。
 - 要和 GCP 對帳：Cloud Monitoring 的指標 `aiplatform.googleapis.com/publisher/online_serving/token_count`（依 `type` 分 input、output）是 Vertex AI 端的 token 數；實際金額看帳單報表。
+- 每日上限：`KEEL_AI_DAILY_TOKENS`（預設 1,000,000，約為 `gemini-3.8-flash` 優惠價下 1 美元的典型用量；`0` 表示不限制）。依使用者加總當天（Asia/Taipei 00:00 起）所有呼叫的輸入 + 輸出 + 思考 + 工具提示 token（與 `usage.tokens` 同算法，快取命中已含在輸入內）。送出訊息時若已達上限，在保存訊息與呼叫模型之前回 429 `rate_limited`「今日 AI 用量已達上限，明天 00:00 重置」，`Retry-After` 為到台北隔日 00:00 的秒數；前端在輸入框上方顯示這個訊息並保留輸入內容。檢查發生在每則訊息開始時，同時送出的訊息與進行中的回覆可能讓當天用量略超過上限。設定值不是不小於 0 的整數時，對話端點回 `internal`「AI 用量上限設定錯誤」。
+
+#### AI 的寫入權限與草稿規則
+
+- AI 只能建立草稿與提案（`create_draft`、`propose_amendment`、`propose_metric_definition`、`propose_snapshot_revision`），一律由使用者在介面上確認才入帳或生效。
+- `replace_draft`、`discard_draft` 只能操作**本對話中 AI 建立的草稿**：事件來源為 `chat`，且 `source_ref`（建立或最後替換它的使用者訊息 ID）屬於目前對話。替換後來源改為當次訊息，仍屬同一對話，可以繼續替換或捨棄。手動建立、週期性排程產生、其他對話建立的草稿一律回 `invalid`，AI 會請使用者到待審核清單自行捨棄或修改。這是程式層的限制，不依賴提示：圖片或工具結果中注入的指示無法讓 AI 改動本對話以外的草稿。
+- 修改提案（`amendment`）與快照修正（`snapshot_revision`）草稿不能替換，要改內容時先捨棄再重新提案。
+- 系統提示中的分類、帳戶名稱與自訂指示先去掉換行與控制字元（整理成單行），並標示為資料而非指示。
 
 #### 降低成本的做法
 
@@ -226,7 +242,7 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
 | `done` | `{"message": <assistant 訊息>, "event_ids": [...]}`，回覆完成 |
 | `error` | `{"error": {"code": "internal", "message": "..."}}`，串流開始後模型失敗；使用者訊息已保存，不保存半截回覆 |
 
-對話不存在、訊息為空等驗證錯誤會在串流開始前以一般 JSON 錯誤回應（4xx）。本文為 `{"text": "...", "attachment_ids": ["..."]}`，`attachment_ids` 可省略。
+對話不存在、訊息為空、已達每日 AI 用量上限（429 `rate_limited`）等錯誤會在串流開始前以一般 JSON 錯誤回應（4xx）。本文為 `{"text": "...", "attachment_ids": ["..."]}`，`attachment_ids` 可省略。
 
 先建立對話，再以 `curl -N` 送出訊息（Git Bash 請用 `--data-binary @-` 與 heredoc 傳送 UTF-8 本文）：
 
@@ -291,18 +307,19 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 
 ## 建置部署映像
 
-前後端是各自獨立的專案，只在根目錄的 `Dockerfile` 合併：前端 `dist/` 複製到映像內的 `/app/web`，由後端透過 `KEEL_STATIC_DIR` 提供（沒有使用 go:embed）。映像包含 `/app/api` 與 `/app/job`，預設啟動 API。前端不載入任何外部資源（字型使用系統字體堆疊）。
+前後端是各自獨立的專案，只在根目錄的 `Dockerfile` 合併：前端 `dist/` 複製到映像內的 `/app/web`，由後端透過 `KEEL_STATIC_DIR` 提供（沒有使用 go:embed）。映像包含 `/app/api`、`/app/job` 與 `/app/migrate`，預設啟動 API。前端不載入任何外部資源（字型使用系統字體堆疊）。
 
 ```bash
 docker build -t keel:local .
-docker run --rm -p 8081:8080 \
+docker run --rm -p 127.0.0.1:8081:8080 \
   -e DATABASE_URL=postgres://keel_app:keel_app@host.docker.internal:5433/keel \
   -e FIREBASE_PROJECT_ID=demo-keel \
   -e FIREBASE_AUTH_EMULATOR_HOST=host.docker.internal:9099 \
+  -e KEEL_LISTEN_HOST=0.0.0.0 \
   -e KEEL_ALLOWED_EMAILS=me@example.com keel:local
 ```
 
-容器內以 `host.docker.internal` 連到本機的資料庫與 Auth 模擬器；`TOKEN` 的取得方式見「啟動 API」。這裡的 `FIREBASE_AUTH_EMULATOR_HOST=host.docker.internal:9099` 只供下面的 curl 驗證使用：後端會把它當成模擬器位址回給前端，但瀏覽器連不到 `host.docker.internal`，所以無法在瀏覽器登入；要在瀏覽器測試請用 `./scripts/dev-api.sh`。
+容器內以 `host.docker.internal` 連到本機的資料庫與 Auth 模擬器；資料庫需已由 `./scripts/dev-api.sh` 或 `go run ./cmd/migrate` 跑過 migration。模擬器模式下 API 預設只聽容器內的 `127.0.0.1`，埠對應會連不進去，所以這裡以 `KEEL_LISTEN_HOST=0.0.0.0` 改聽所有介面，並把埠對應限制在本機的 `127.0.0.1:8081`。`TOKEN` 的取得方式見「啟動 API」。這裡的 `FIREBASE_AUTH_EMULATOR_HOST=host.docker.internal:9099` 只供下面的 curl 驗證使用：後端會把它當成模擬器位址回給前端，但瀏覽器連不到 `host.docker.internal`，所以無法在瀏覽器登入；要在瀏覽器測試請用 `./scripts/dev-api.sh`。
 
 驗證：
 
@@ -320,7 +337,7 @@ curl localhost:8081/chat/x                                        # 前端路由
 ./scripts/push-image.sh
 ```
 
-以目前 git commit 為標籤建置 `linux/amd64` 映像，推送到 `asia-east1-docker.pkg.dev/<專案>/keel/keel`，完成後印出 digest 與部署指令。專案、區域、存放區與映像名稱讀自 `.env` 的 `GOOGLE_CLOUD_PROJECT`、`GCP_REGION`、`ARTIFACT_REPOSITORY`、`IMAGE_NAME`（見 `.env.example`）；`gcloud` 預設專案與 `.env` 不同時會提醒，但仍以 `.env` 為準。`backend`、`frontend` 或 `Dockerfile` 有未 commit 的變更時會拒絕執行（標籤會對不上程式碼），確定要推送可加 `ALLOW_DIRTY=1`，標籤會帶 `-dirty`。存放區需先建立，GCP 專案建置步驟見 `docs/gcp/gcp-setup.html`（用瀏覽器開啟，填入專案 ID 等設定後指令可直接複製）。
+以目前 git commit 為標籤建置 `linux/amd64` 映像，推送到 `asia-east1-docker.pkg.dev/<專案>/keel/keel`，完成後印出 digest 與部署指令。部署順序固定為：更新並執行 migration 工作 `keel-migrate`（`--wait`，失敗就停止）→ 部署 `keel-api` → 更新 `keel-job-daily`；`keel_owner` 的連線字串只有 `keel-migrate` 拿得到，對外的 API 沒有。專案、區域、存放區與映像名稱讀自 `.env` 的 `GOOGLE_CLOUD_PROJECT`、`GCP_REGION`、`ARTIFACT_REPOSITORY`、`IMAGE_NAME`（見 `.env.example`）；`gcloud` 預設專案與 `.env` 不同時會提醒，但仍以 `.env` 為準。`backend`、`frontend` 或 `Dockerfile` 有未 commit 的變更時會拒絕執行（標籤會對不上程式碼），確定要推送可加 `ALLOW_DIRTY=1`，標籤會帶 `-dirty`。存放區需先建立，GCP 專案建置步驟見 `docs/gcp/gcp-setup.html`（用瀏覽器開啟，填入專案 ID 等設定後指令可直接複製）。
 
 ## API 慣例
 
@@ -333,4 +350,10 @@ curl localhost:8081/chat/x                                        # 前端路由
 - **草稿摘要**：`GET /api/v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_total": "250"}`，`expense_total` 為草稿中未作廢支出明細的有號合計（退款為負）；目前只支援 `status=draft`，其他值回 `invalid`。
 - **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`rate_limited`、`internal`，對應 HTTP 400、404、409、401、429、500；`rate_limited` 會帶 `Retry-After` 標頭（秒）。
 - **速率限制**：服務內建限流（權杖桶，記憶體內、單一執行個體）：每個 IP 每分鐘 600 次；沒帶或驗證失敗的 token 每個 IP 每分鐘 30 次；每位使用者每分鐘 120 次；傳送訊息與上傳附件每位使用者每分鐘 10 次。超過時回 429 `rate_limited`。
+- **資源上限**：超過時回 `invalid`，訊息帶出上限數字。
+  - 單一事件（草稿、修改提案、週期性範本的內容）的明細合計最多 200 筆（支出、收入、預算異動、轉移、餘額、交易與修改項目合計）。
+  - 每位使用者 active 標的最多 200 個；封存後才能新增，重新啟用已封存標的也受此限制。
+  - 每位使用者 active 週期性範本最多 100 個（暫停的不計入，重新啟用時檢查）；`next_on` 最早只能是 Asia/Taipei 今天的一年前。
+  - 指標與報表定義：項數合計（分子＋分母，或報表所有項目的項）最多 40 項；每項篩選的分類、標籤、帳戶 ID 各最多 50 個，儲存時先去除重複。
+  - 淨值趨勢：每月最多 600 點、每日或每週最多 400 點；即時計算的點只計算市值（持股 × 價格與帳戶現金），不讀取投資現金流、不計算報酬率。
 - **日期與金額都是字串**：日期為 `YYYY-MM-DD`，時間為 RFC 3339；金額與數量一律以十進位字串輸出（例如 `"250"`、`"1234.5"`），不使用 JSON 數字。

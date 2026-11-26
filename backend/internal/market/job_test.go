@@ -2,6 +2,7 @@ package market_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -12,11 +13,15 @@ import (
 )
 
 type fakeUS struct {
-	calls map[string][2]string
-	fail  map[string]error
+	calls  map[string][2]string
+	fail   map[string]error
+	onCall func() // 每次呼叫時執行（例如模擬步驟逾時而取消 context）
 }
 
 func (f *fakeUS) DailyClose(_ context.Context, sym, from, to string) ([]market.Price, error) {
+	if f.onCall != nil {
+		f.onCall()
+	}
 	if f.calls == nil {
 		f.calls = map[string][2]string{}
 	}
@@ -220,4 +225,20 @@ func TestRunUS_StaleHistoryOlderThan30DaysStartsFromLatestMinus7(t *testing.T) {
 	testdb.Require(t, err == nil, "%v", err)
 	testdb.Require(t, us.calls["VT"] == [2]string{"2026-09-27", "2026-11-18"}, "calls=%v", us.calls)
 	testdb.Require(t, fx.from == "2026-09-27", "fx=%+v", fx)
+}
+
+// context 結束（排程步驟逾時）時不再抓下一個代號與匯率。
+func TestRunUS_StopsBetweenSymbolsWhenContextDone(t *testing.T) {
+	pool := testdb.New(t)
+	addInstrument(t, pool, "US", "AAA", "active")
+	addInstrument(t, pool, "US", "BBB", "active")
+	j, us, fx, _ := newJob(pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	us.onCall = cancel
+	res, err := j.RunUS(ctx, "2026-11-18")
+	testdb.Require(t, errors.Is(err, context.Canceled), "err=%v", err)
+	testdb.Require(t, len(us.calls) == 1, "calls=%v", us.calls)
+	testdb.Require(t, fx.from == "", "fx should not be fetched: %+v", fx)
+	testdb.Require(t, res.Remaining == 1, "remaining=%d", res.Remaining)
 }

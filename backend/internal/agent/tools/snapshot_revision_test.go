@@ -34,6 +34,13 @@ func TestProposeSnapshotRevision(t *testing.T) {
 	v, err := f.tb.NetWorthSvc.At(f.ctx, f.uid, "2026-10-31")
 	testdb.Require(t, err == nil && v.NetWorth.String() == "500", "snapshot must stay until confirmed: %+v %v", v, err)
 
+	// 快照修正草稿不能以 replace_draft 替換（比照修改提案），內容不變。
+	_, err = f.tb.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: ev.ID.String(), Kind: "general", OccurredOn: "2026-11-25",
+		Finance: map[string]any{"balances": []any{map[string]any{"account_id": a.ID.String(), "amount": "1"}}}})
+	wantCode(t, err, "invalid")
+	got, err := f.ev.Get(f.ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil && got.Kind == networth.KindRevision && got.Status == "draft", "revision replaced: %+v %v", got, err)
+
 	_, err = f.tb.ProposeSnapshotRevision(f.ctx, tools.ProposeSnapshotRevisionArgs{Date: "2026-09-30", OccurredOn: "2026-11-25"})
 	wantCode(t, err, "invalid")
 }

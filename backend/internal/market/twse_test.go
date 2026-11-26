@@ -77,11 +77,15 @@ func TestTWSE_Non200IsHTTPError(t *testing.T) {
 	}
 }
 
-func TestTWSE_BadROCDateIsError(t *testing.T) {
-	srv := twseServer(`[{"Date":"abc","Code":"006208","ClosingPrice":"212.00"}]`)
+func TestTWSE_BadRowSkippedOthersKept(t *testing.T) {
+	srv := twseServer(`[{"Date":"abc","Code":"006208","ClosingPrice":"212.00"},{"Date":"1151118","Code":"0050","ClosingPrice":"N/A"},{"Date":"1151118","Code":"2330","ClosingPrice":"1000"}]`)
 	defer srv.Close()
-	if _, _, err := (TWSE{BaseURL: srv.URL}).DailyClose(context.Background(), []string{"006208"}); err == nil {
-		t.Fatal("expected error")
+	got, _, err := (TWSE{BaseURL: srv.URL}).DailyClose(context.Background(), []string{"006208", "0050", "2330"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Symbol != "2330" {
+		t.Fatalf("got %+v", got)
 	}
 }
 

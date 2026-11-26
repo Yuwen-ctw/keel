@@ -41,7 +41,7 @@ function open(id: string) {
 
 async function archive(c: Conversation) {
   try {
-    await api('PATCH', `/v1/conversations/${c.id}`, { archived: true })
+    await api('PATCH', `/v1/conversations/${encodeURIComponent(c.id)}`, { archived: true })
     items.value = items.value.filter((x) => x.id !== c.id)
     emit('archived', c.id)
   } catch (e) {

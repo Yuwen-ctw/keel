@@ -69,6 +69,17 @@ func SummarizeUsage(calls []LLMCall) *MessageUsage {
 	return u
 }
 
+// TokensSince 回傳使用者 uid 自 since 起所有模型呼叫（回覆、標題、摘要）的 token 合計，
+// 算法與 MessageUsage.Tokens 相同：prompt + output + thinking + tool_prompt（cached 已含在 prompt 內，不重複計）。
+// 在呼叫端的 RLS 交易內查詢。
+func TokensSince(ctx context.Context, tx pgx.Tx, uid uuid.UUID, since time.Time) (int64, error) {
+	var n int64
+	err := tx.QueryRow(ctx,
+		`SELECT coalesce(sum(prompt_tokens::bigint + output_tokens + thinking_tokens + tool_prompt_tokens), 0)::bigint
+		 FROM chat.llm_usage WHERE user_id = $1 AND created_at >= $2`, uid, since).Scan(&n)
+	return n, err
+}
+
 // UsageByAssistantMessage 回傳每則 AI 回覆的用量摘要；沒有用量紀錄的訊息不在結果中。
 func UsageByAssistantMessage(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]*MessageUsage, error) {
 	out := map[uuid.UUID]*MessageUsage{}

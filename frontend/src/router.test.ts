@@ -54,6 +54,18 @@ describe('router 守衛', () => {
     expect(router.currentRoute.value.path).toBe('/chat')
   })
 
+  it('對話路由只接受 UUID 格式的 ID，其他導回 /chat', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    const id = '0b8f2c3e-5d4a-4b6f-9e1a-2c3d4e5f6a7b'
+    await router.push(`/chat/${id}`)
+    expect(router.currentRoute.value.path).toBe(`/chat/${id}`)
+    expect(router.currentRoute.value.params.id).toBe(id)
+    await router.push('/chat/not-a-uuid')
+    expect(router.currentRoute.value.path).toBe('/chat')
+    await router.push('/chat/..%2Fevents')
+    expect(router.currentRoute.value.path).toBe('/chat')
+  })
+
   it('authReady 失敗時視為未登入，仍可到登入頁', async () => {
     h.ready = () => Promise.reject(new Error('x'))
     await router.push('/chat')

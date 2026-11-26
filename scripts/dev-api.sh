@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 本機啟動 API：啟動 docker 資料庫與 Firebase Auth 模擬器、載入根目錄 .env，再以 go run 執行。
+# 本機啟動 API：啟動 docker 資料庫與 Firebase Auth 模擬器、載入根目錄 .env，
+# 先以 MIGRATE_DATABASE_URL（keel_owner）執行 migration，再以 go run 啟動 API。
 # 用法（Git Bash，repo 任意位置）：./scripts/dev-api.sh
 set -euo pipefail
 
@@ -17,4 +18,7 @@ set -a
 set +a
 
 cd "$root/backend"
+go run ./cmd/migrate
+# API 不需要也不應持有擁有者的連線字串。
+unset MIGRATE_DATABASE_URL
 exec go run ./cmd/api

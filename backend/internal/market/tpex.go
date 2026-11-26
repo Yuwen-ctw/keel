@@ -2,7 +2,7 @@ package market
 
 import (
 	"context"
-	"fmt"
+	"log"
 	"net/http"
 	"slices"
 
@@ -23,7 +23,8 @@ type tpexRow struct {
 	Close string `json:"Close"`
 }
 
-// DailyClose 回傳 symbols 中有收盤價的資料，以及出現在回應裡的代號（含收盤價為空、"--"、"---"、無法解析或 0 的無成交列）；
+// DailyClose 回傳 symbols 中有收盤價的資料，以及出現在回應裡的代號（含收盤價為空、"--"、"---"、無法解析或 0 的無成交列，
+// 以及日期格式異常而略過的列）；
 // 櫃買中心此端點只提供最新交易日。
 func (c TPEx) DailyClose(ctx context.Context, symbols []string) ([]Price, []string, error) {
 	base := c.BaseURL
@@ -52,7 +53,9 @@ func (c TPEx) DailyClose(ctx context.Context, symbols []string) ([]Price, []stri
 		}
 		date, err := rocToISO(r.Date)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: tpex %s 日期格式錯誤", ErrParse, r.Code)
+			// 單一列日期格式異常只略過該列並記錄，不拖垮整個來源。
+			log.Printf("market: 略過日期格式異常的列 source=tpex symbol=%s", r.Code)
+			continue
 		}
 		close, err := decimal.NewFromString(r.Close)
 		if err != nil {

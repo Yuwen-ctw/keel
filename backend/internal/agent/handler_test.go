@@ -209,3 +209,18 @@ func TestSSE_ModelRejectsRequest(t *testing.T) {
 	_, has := last.Data["message"]
 	testdb.Require(t, !has && !strings.Contains(rec.Body.String(), "secret"), "body %s", rec.Body)
 }
+
+// 每日用量已達上限：一般 JSON 429 rate_limited，Retry-After 為到台北隔日 00:00 的秒數，不開始串流。
+func TestSSE_DailyTokenLimit(t *testing.T) {
+	f, h := devFixture(t, agenttest.Step{Text: "x"})
+	f.svc.DailyTokenLimit = limit(10)
+	conv := createConv(t, h)
+	uid := userID(t, f, h)
+	id, _ := uuid.Parse(conv)
+	f.seedUsage(uid, id, 10)
+	rec := post(h, conv, "test:alice", `{"text":"午餐"}`)
+	testdb.Require(t, rec.Code == 429, "status %d %s", rec.Code, rec.Body)
+	testdb.Require(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"), "content-type %q", rec.Header().Get("Content-Type"))
+	testdb.Require(t, rec.Header().Get("Retry-After") == "54000", "retry-after %q", rec.Header().Get("Retry-After"))
+	testdb.Require(t, strings.Contains(rec.Body.String(), `"rate_limited"`) && strings.Contains(rec.Body.String(), "今日 AI 用量已達上限，明天 00:00 重置"), "body %s", rec.Body)
+}

@@ -3,6 +3,7 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Config 是身分驗證的啟動設定。
@@ -32,6 +33,9 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	cfg.Allowed = allowed
 	if cfg.EmulatorHost != "" && getenv("K_SERVICE") != "" {
 		return Config{}, errors.New("FIREBASE_AUTH_EMULATOR_HOST 不可在 Cloud Run 上設定：模擬器不會驗證簽章，正式環境必須移除")
+	}
+	if cfg.EmulatorHost != "" && !strings.HasPrefix(cfg.ProjectID, "demo-") {
+		return Config{}, errors.New("FIREBASE_PROJECT_ID 必須以 demo- 開頭：設定 FIREBASE_AUTH_EMULATOR_HOST（模擬器模式，不驗證簽章）時只能使用 demo- 專案")
 	}
 	if cfg.EmulatorHost == "" {
 		if cfg.APIKey == "" {

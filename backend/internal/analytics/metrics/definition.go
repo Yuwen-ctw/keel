@@ -104,12 +104,25 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
+// dedupe 去除重複值並保留第一次出現的順序；nil 換成空切片。
+func dedupe[T comparable](s []T) []T {
+	out := make([]T, 0, len(s))
+	seen := make(map[T]bool, len(s))
+	for _, v := range s {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func normFilter(f Filter) Filter {
 	return Filter{
-		CategoryIDs: nonNil(f.CategoryIDs),
-		TagIDs:      nonNil(f.TagIDs),
-		Natures:     nonNil(f.Natures),
-		AccountIDs:  nonNil(f.AccountIDs),
+		CategoryIDs: dedupe(f.CategoryIDs),
+		TagIDs:      dedupe(f.TagIDs),
+		Natures:     dedupe(f.Natures),
+		AccountIDs:  dedupe(f.AccountIDs),
 	}
 }
 
@@ -121,7 +134,7 @@ func normTerms(ts []Term) []Term {
 	return out
 }
 
-// normalize 把 nil 切片換成空切片，讓 JSON 一律輸出陣列。
+// normalize 把 nil 切片換成空切片（讓 JSON 一律輸出陣列），並去除篩選中重複的值。
 func normalize(d Definition) Definition {
 	d.Numerator = normTerms(d.Numerator)
 	d.Denominator = normTerms(d.Denominator)
@@ -133,6 +146,12 @@ func normalize(d Definition) Definition {
 	return d
 }
 
+// 定義的數量上限：計算時每一項各執行一次查詢，篩選 ID 數直接放大每筆明細的比對成本。
+const (
+	maxTerms     = 40 // 一個定義的項數合計（分子＋分母，或報表所有項目的項）
+	maxFilterIDs = 50 // 每項篩選的分類、標籤、帳戶 ID 各自的數量（去重後）
+)
+
 func notFound() error { return apperr.NotFound("找不到此指標定義") }
 
 func mapErr(err error) error {
@@ -143,12 +162,20 @@ func mapErr(err error) error {
 	return err
 }
 
-// validateTerm 檢查單一項的格式；資料庫參照另由 checkRefs 檢查。
+// validateTerm 檢查單一項的格式；資料庫參照另由 checkRefs 檢查。t 的篩選須已去重。
 func validateTerm(field string, t Term) error {
 	if t.Sign != 1 && t.Sign != -1 {
 		return apperr.Invalid(field+".sign", "正負號只能是 1 或 -1")
 	}
 	f := t.Filter
+	for _, c := range []struct {
+		name string
+		n    int
+	}{{"category_ids", len(f.CategoryIDs)}, {"tag_ids", len(f.TagIDs)}, {"account_ids", len(f.AccountIDs)}} {
+		if c.n > maxFilterIDs {
+			return apperr.Invalid(field+".filter."+c.name, fmt.Sprintf("每項篩選最多 %d 個 ID", maxFilterIDs))
+		}
+	}
 	switch t.Source {
 	case SourceIncome:
 		if len(f.TagIDs) > 0 {
@@ -197,8 +224,9 @@ func validateTerms(field string, ts []Term, required bool) error {
 	return nil
 }
 
-// validate 檢查定義格式並回傳整理後的定義（名稱去除前後空白）。
+// validate 檢查定義格式並回傳整理後的定義（名稱去除前後空白、篩選去重）。
 func validate(d Definition) (Definition, error) {
+	d = normalize(d)
 	d.Name = strings.TrimSpace(d.Name)
 	if d.Name == "" {
 		return d, apperr.Invalid("name", "名稱不得為空")
@@ -252,7 +280,10 @@ func validate(d Definition) (Definition, error) {
 	default:
 		return d, apperr.Invalid("kind", "定義類型只能是 ratio 或 report")
 	}
-	return normalize(d), nil
+	if n := len(allTerms(d)); n > maxTerms {
+		return d, apperr.Invalid("terms", fmt.Sprintf("一個定義最多 %d 項，目前 %d 項", maxTerms, n))
+	}
+	return d, nil
 }
 
 type termRef struct {

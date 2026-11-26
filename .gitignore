@@ -10,3 +10,6 @@ var/
 frontend/node_modules/
 frontend/dist/
 tools/excel-import/
+*.csv
+.env.*
+!.env.example

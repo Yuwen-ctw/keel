@@ -414,3 +414,25 @@ func basket(typ accounts.Type) *string {
 	m := accounts.BasketHoldings
 	return &m
 }
+
+func TestDecodeLines_LimitsTotalLines(t *testing.T) {
+	line := func(n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = `{"amount":"1","category_id":"00000000-0000-0000-0000-000000000001"}`
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+	// 各陣列合計剛好 200 筆可以解碼。
+	ok := fmt.Sprintf(`{"expenses":%s,"incomes":%s}`, line(150), line(finance.MaxLinesPerEvent-150))
+	l, err := finance.DecodeLines(json.RawMessage(ok))
+	if err != nil || len(l.Expenses)+len(l.Incomes) != finance.MaxLinesPerEvent {
+		t.Fatalf("at limit: %v", err)
+	}
+	over := fmt.Sprintf(`{"expenses":%s,"incomes":%s}`, line(150), line(finance.MaxLinesPerEvent-149))
+	_, err = finance.DecodeLines(json.RawMessage(over))
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != "invalid" || !strings.Contains(ae.Message, "200") {
+		t.Fatalf("over limit: want invalid mentioning 200, got %v", err)
+	}
+}

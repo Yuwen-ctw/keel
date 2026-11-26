@@ -23,12 +23,13 @@ type TWSource interface {
 	DailyClose(ctx context.Context, symbols []string) (prices []Price, listed []string, err error)
 }
 
-// Failure 記錄單一代號的失敗；Code 為 http_<status>、parse、db、missing（回應中沒有此代號）或 error，不含任何回應內容。
+// Failure 記錄單一代號的失敗；Code 為 http_<status>、parse、too_large、db、missing（回應中沒有此代號）或 error，不含任何回應內容。
 type Failure struct{ Market, Symbol, Code string }
 
 type RunResult struct {
-	Written  int // 寫入（upsert）筆數，含重抓的近日
-	Failures []Failure
+	Written   int // 寫入（upsert）筆數，含重抓的近日
+	Failures  []Failure
+	Remaining int // context 結束（逾時或取消）時尚未抓取的代號數
 }
 
 type Job struct {
@@ -48,6 +49,8 @@ func errCode(err error) string {
 		return fmt.Sprintf("http_%d", he.Status)
 	case errors.Is(err, ErrParse):
 		return "parse"
+	case errors.Is(err, ErrTooLarge):
+		return "too_large"
 	default:
 		return "error"
 	}
@@ -93,13 +96,19 @@ func fetchFrom(latest string, ok bool, today string) (string, error) {
 }
 
 // RunUS 抓美股（active_symbols('US')）與 USDTWD；單一項目失敗只記入 Failures。
+// 每個代號之前檢查 ctx：ctx 結束（排程步驟逾時）時停止，回傳已寫入的結果、尚未抓取的代號數與 ctx 的錯誤，
+// 匯率也不再抓取。
 func (j *Job) RunUS(ctx context.Context, today string) (RunResult, error) {
 	var res RunResult
 	syms, err := j.activeSymbols(ctx, "US")
 	if err != nil {
 		return res, err
 	}
-	for _, sym := range syms {
+	for i, sym := range syms {
+		if err := ctx.Err(); err != nil {
+			res.Remaining = len(syms) - i
+			return res, err
+		}
 		from, skip, err := j.priceFrom(ctx, "US", sym, today)
 		if err != nil {
 			return res, err
@@ -120,6 +129,9 @@ func (j *Job) RunUS(ctx context.Context, today string) (RunResult, error) {
 		res.Written += n
 	}
 
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
 	latest, ok, err := j.Store.LatestRateDate(ctx, "USDTWD")
 	if err != nil {
 		return res, err

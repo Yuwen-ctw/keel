@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -77,9 +78,9 @@ func TestSnapshotOK(t *testing.T) {
 func TestRunSteps_ContinuesAfterFailure(t *testing.T) {
 	var called []string
 	mk := func(name string, ok bool) step {
-		return step{name: name, run: func() bool { called = append(called, name); return ok }}
+		return step{name: name, timeout: time.Second, run: func(context.Context) bool { called = append(called, name); return ok }}
 	}
-	got := runSteps([]step{mk("a", true), mk("b", false), mk("c", true)})
+	got := runSteps(context.Background(), []step{mk("a", true), mk("b", false), mk("c", true)})
 	if got != 1 {
 		t.Fatalf("runSteps = %d, want 1", got)
 	}
@@ -89,8 +90,8 @@ func TestRunSteps_ContinuesAfterFailure(t *testing.T) {
 }
 
 func TestRunSteps_AllOK(t *testing.T) {
-	ok := func() bool { return true }
-	if got := runSteps([]step{{"a", ok}, {"b", ok}}); got != 0 {
+	ok := func(context.Context) bool { return true }
+	if got := runSteps(context.Background(), []step{{"a", time.Second, ok}, {"b", time.Second, ok}}); got != 0 {
 		t.Fatalf("runSteps = %d, want 0", got)
 	}
 }
@@ -101,7 +102,7 @@ func TestCleanupStep_OpenFailureOnlyFailsCleanup(t *testing.T) {
 	// BLOB_BUCKET 格式錯誤：只讓清理步驟失敗，不能讓整個工作提早結束。
 	s, closeFn := newCleanupStep(context.Background(), nil, envMap(map[string]string{"BLOB_BUCKET": "gs://x"}))
 	defer closeFn()
-	if s.run() {
+	if s.run(context.Background()) {
 		t.Fatal("cleanup should fail when storage cannot be opened")
 	}
 }
@@ -110,7 +111,42 @@ func TestCleanupStep_CloudRunWithoutBucketFails(t *testing.T) {
 	// Cloud Run 工作漏設 BLOB_BUCKET 時會清到容器內的空目錄，必須回報失敗而不是默默成功。
 	s, closeFn := newCleanupStep(context.Background(), nil, envMap(map[string]string{"CLOUD_RUN_JOB": "keel-job-daily"}))
 	defer closeFn()
-	if s.run() {
+	if s.run(context.Background()) {
 		t.Fatal("cleanup should fail on Cloud Run without BLOB_BUCKET")
+	}
+}
+
+// 每個步驟各有自己的期限：前一步逾時只讓該步驟失敗，後面的步驟仍以完整的期限執行。
+func TestRunSteps_TimeoutOnlyAffectsThatStep(t *testing.T) {
+	var laterErr error
+	var laterHasDeadline bool
+	steps := []step{
+		{"slow", 20 * time.Millisecond, func(ctx context.Context) bool {
+			<-ctx.Done() // 模擬卡住直到逾時
+			return ctx.Err() == nil
+		}},
+		{"next", time.Minute, func(ctx context.Context) bool {
+			laterErr = ctx.Err()
+			dl, ok := ctx.Deadline()
+			laterHasDeadline = ok && time.Until(dl) > 30*time.Second
+			return true
+		}},
+	}
+	if got := runSteps(context.Background(), steps); got != 1 {
+		t.Fatalf("runSteps = %d, want 1", got)
+	}
+	if laterErr != nil || !laterHasDeadline {
+		t.Fatalf("later step ctx err=%v hasDeadline=%v", laterErr, laterHasDeadline)
+	}
+}
+
+// 各步驟期限合計須小於 Cloud Run 工作的 task-timeout（15 分鐘）。
+func TestStepTimeouts_SumBelowTaskTimeout(t *testing.T) {
+	var sum time.Duration
+	for _, d := range stepTimeouts {
+		sum += d
+	}
+	if sum >= 15*time.Minute {
+		t.Fatalf("step timeouts sum to %v, want < 15m", sum)
 	}
 }
