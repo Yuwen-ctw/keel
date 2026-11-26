@@ -36,3 +36,28 @@ func TestCheckTotals_SalaryPerCurrencyMessage(t *testing.T) {
 		t.Fatalf("want error mentioning 90 USD, got %v", err)
 	}
 }
+
+func TestCheckTotals_MoveTwoCurrenciesBothNegativeInvalid(t *testing.T) {
+	d := decimal.RequireFromString
+	moves := map[string]decimal.Decimal{"TWD": d("-32000"), "USD": d("-1000")}
+	signs := map[string][2]bool{"TWD": {true, false}, "USD": {true, false}}
+	if err := checkTotals("budget_entries", "general", nil, nil, moves, signs); err == nil {
+		t.Fatal("兩種幣別都是移出應被拒絕")
+	}
+	// 對照：一負一正可以通過
+	signs = map[string][2]bool{"TWD": {true, false}, "USD": {false, true}}
+	moves["USD"] = d("1000")
+	if err := checkTotals("budget_entries", "general", nil, nil, moves, signs); err != nil {
+		t.Fatalf("一種幣別移出、另一種移入應通過，got %v", err)
+	}
+}
+
+func TestCheckTotals_SalaryAllocationWithoutIncomeInvalid(t *testing.T) {
+	d := decimal.RequireFromString
+	err := checkTotals("budget_entries", "salary",
+		map[string]decimal.Decimal{"TWD": d("50000")},
+		map[string]decimal.Decimal{"TWD": d("50000"), "USD": d("100")}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "100 USD") {
+		t.Fatalf("美元有分配但沒有美元收入應被拒絕並提到 100 USD，got %v", err)
+	}
+}

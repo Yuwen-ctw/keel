@@ -90,6 +90,11 @@ describe('ReportsView', () => {
     const w = mount(ReportsView)
     await flushPromises()
     expect(w.get('.warn').text()).toContain('部分外幣明細缺匯率，未計入')
+    // 預設的指標評估沒有缺匯率：切到指標後不應殘留樞紐的提示
+    await w.findAll('button').find((b) => b.text() === '指標')!.trigger('click')
+    await flushPromises()
+    expect(apiMock.mock.calls.some((c) => c[1] === '/v1/metrics/m1/evaluate')).toBe(true)
+    expect(w.find('.warn').exists()).toBe(false)
   })
 
   it('指標 incomplete 時也顯示缺匯率提示', async () => {

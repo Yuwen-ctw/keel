@@ -266,6 +266,41 @@ describe('DraftCard', () => {
     expect(w.text()).not.toContain('bud1')
   })
 
+  it('修改提案：金額依明細幣別顯示，幣別欄位標為「幣別」', async () => {
+    route({
+      '/v1/events/e9': () =>
+        generic(
+          'e9',
+          {
+            amendments: [
+              {
+                target: 'expense_line',
+                target_id: 'x',
+                action: 'update',
+                set: { amount: '10' },
+                current: { amount: '12', currency: 'USD' },
+              },
+              {
+                target: 'expense_line',
+                target_id: 'y',
+                action: 'update',
+                set: { currency: 'USD', amount: '30' },
+                current: { amount: '1000', currency: 'TWD' },
+              },
+              { target: 'income_line', target_id: 'z', action: 'void', set: {}, current: { amount: '5.5', currency: 'USD' } },
+            ],
+          },
+          'amendment',
+        ),
+    })
+    const w = await mountCard('e9')
+    expect(w.text()).toContain('金額：US$12 → US$10')
+    expect(w.text()).toContain('幣別：TWD → USD')
+    expect(w.text()).toContain('金額：1,000 → US$30')
+    expect(w.get('del').text()).toContain('US$5.50')
+    expect(w.text()).not.toContain('currency')
+  })
+
   it('捨棄需在 Sheet 內二次確認', async () => {
     let discarded = 0
     route({

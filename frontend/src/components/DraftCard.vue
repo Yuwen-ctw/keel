@@ -172,13 +172,16 @@ const FIELD_LABEL: Record<string, string> = {
   budget_override_id: '預算',
   budget_id: '預算',
   fx_rate: '匯率',
+  currency: '幣別',
 }
 const MONEY_KEYS = new Set(['amount', 'amount_from', 'amount_to', 'price', 'fee', 'tax'])
 
-function fmtValue(target: string, key: string, v: unknown, accountId = ''): string {
+function fmtValue(target: string, key: string, v: unknown, accountId = '', currency: Currency = 'TWD'): string {
   if (v === null || v === undefined || v === '') return '—'
   if (key === 'price' || (target === 'investment_trade' && (key === 'fee' || key === 'tax')))
     return formatPrice(String(v), { currency: accountCurrency(accountId) })
+  if (key === 'amount' && (target === 'expense_line' || target === 'income_line' || target === 'budget_entry'))
+    return formatMoney(String(v), { currency })
   if (MONEY_KEYS.has(key)) return formatMoney(String(v))
   if (key === 'category_id')
     return categoryLabel(target === 'income_line' ? incomeCats.value : expenseCats.value, String(v))
@@ -194,23 +197,34 @@ interface AmendRow {
   voided: boolean
   changes: string[]
 }
+// 修改提案金額的幣別：支出、收入看明細的 currency，預算異動看預算的幣別。
+// vals 為要看的那一側（修改前為 current，修改後為 set，沒改的欄位沿用 current）。
+function amendCurrency(a: Amendment, vals: Record<string, unknown>): Currency {
+  const pick = (k: string) => vals[k] ?? a.current?.[k]
+  if (a.target === 'budget_entry')
+    return budgetCats.value.find((c) => c.id === String(pick('budget_id') ?? ''))?.currency === 'USD' ? 'USD' : 'TWD'
+  return pick('currency') === 'USD' ? 'USD' : 'TWD'
+}
 const amendRows = computed<AmendRow[]>(() =>
   (finance.value.amendments ?? []).map((a, i) => {
     const label = TARGET_LABEL[a.target] ?? a.target
+    const before = a.current ?? {}
     if (a.action === 'void') {
-      const cur = a.current ?? {}
-      const parts = [cur.merchant, cur.item].filter(Boolean).map(String)
-      const amt = cur.amount !== undefined ? fmtValue(a.target, 'amount', cur.amount) : ''
+      const parts = [before.merchant, before.item].filter(Boolean).map(String)
+      const amt = before.amount !== undefined ? fmtValue(a.target, 'amount', before.amount, '', amendCurrency(a, before)) : ''
       return { key: `${i}`, label, voided: true, changes: [[...parts, amt].filter(Boolean).join(' ')] }
     }
     const set = a.set ?? {}
     const acct = String(a.current?.account_id ?? set.account_id ?? '')
+    const curBefore = amendCurrency(a, before)
+    const curAfter = amendCurrency(a, set)
     return {
       key: `${i}`,
       label,
       voided: false,
       changes: Object.keys(set).map(
-        (k) => `${FIELD_LABEL[k] ?? k}：${fmtValue(a.target, k, a.current?.[k], acct)} → ${fmtValue(a.target, k, set[k], acct)}`,
+        (k) =>
+          `${FIELD_LABEL[k] ?? k}：${fmtValue(a.target, k, before[k], acct, curBefore)} → ${fmtValue(a.target, k, set[k], acct, curAfter)}`,
       ),
     }
   }),
