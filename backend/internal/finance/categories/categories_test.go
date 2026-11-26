@@ -301,3 +301,47 @@ func TestMerge_ConcurrentOppositeMergesOneWins(t *testing.T) {
 		testdb.Require(t, ra == a.ID || ra == b.ID, "terminal must be A or B")
 	}
 }
+
+var errTxRollback = errors.New("rollback for test")
+
+// 交易內版本隨呼叫端交易回滾：回滾後資料庫沒有任何變更。
+func TestCategoriesTx_RollsBackWithCaller(t *testing.T) {
+	s, uid := setup(t)
+	ctx := context.Background()
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	c := mk(t, s, uid, categories.KindExpense, "C", nil, nil)
+	d := mk(t, s, uid, categories.KindExpense, "D", nil, nil)
+
+	var createdID uuid.UUID
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		n, err := s.CreateTx(ctx, tx, uid, categories.CreateInput{Kind: categories.KindExpense, Name: "新的"})
+		if err != nil {
+			return err
+		}
+		createdID = n.ID
+		if _, err := s.RenameTx(ctx, tx, uid, a.ID, "A2"); err != nil {
+			return err
+		}
+		if _, err := s.ArchiveTx(ctx, tx, uid, b.ID); err != nil {
+			return err
+		}
+		if err := categories.LockMerges(ctx, tx, uid); err != nil {
+			return err
+		}
+		if _, err := s.MergeTx(ctx, tx, uid, c.ID, d.ID); err != nil {
+			return err
+		}
+		return errTxRollback
+	})
+	testdb.Require(t, errors.Is(err, errTxRollback), "want rollback error, got %v", err)
+
+	_, err = s.Get(ctx, uid, createdID)
+	wantApp(t, err, "not_found", "")
+	got, err := s.Get(ctx, uid, a.ID)
+	testdb.Require(t, err == nil && got.Name == "A", "rename should roll back: %v %+v", err, got)
+	got, err = s.Get(ctx, uid, b.ID)
+	testdb.Require(t, err == nil && got.Status == "active", "archive should roll back: %v %+v", err, got)
+	got, err = s.Get(ctx, uid, c.ID)
+	testdb.Require(t, err == nil && got.MergedInto == nil, "merge should roll back: %v %+v", err, got)
+}

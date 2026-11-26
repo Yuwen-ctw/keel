@@ -422,13 +422,14 @@ func insert(ctx context.Context, tx pgx.Tx, uid uuid.UUID, d Definition) (Defini
 func (s *Service) Create(ctx context.Context, uid uuid.UUID, d Definition) (Definition, error) {
 	var out Definition
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
-		out, err = createTx(ctx, tx, uid, d)
+		out, err = CreateTx(ctx, tx, uid, d)
 		return err
 	})
 	return out, err
 }
 
-func createTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, d Definition) (Definition, error) {
+// CreateTx 在呼叫端的交易內新增定義；tx 須已設定 app.user_id。
+func CreateTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, d Definition) (Definition, error) {
 	d, err := validate(d)
 	if err != nil {
 		return Definition{}, err
@@ -443,13 +444,14 @@ func createTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, d Definition) (Defi
 func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, d Definition) (Definition, error) {
 	var out Definition
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
-		out, err = updateTx(ctx, tx, uid, id, d)
+		out, err = UpdateTx(ctx, tx, uid, id, d)
 		return err
 	})
 	return out, err
 }
 
-func updateTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, d Definition) (Definition, error) {
+// UpdateTx 在呼叫端的交易內修改定義；tx 須已設定 app.user_id。
+func UpdateTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, d Definition) (Definition, error) {
 	cur, err := load(ctx, tx, id, true)
 	if err != nil {
 		return Definition{}, err
@@ -487,9 +489,9 @@ func (s *Service) Validate(ctx context.Context, uid uuid.UUID, d Definition) (De
 	var out Definition
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
 		if d.ID == uuid.Nil {
-			out, err = createTx(ctx, tx, uid, d)
+			out, err = CreateTx(ctx, tx, uid, d)
 		} else {
-			out, err = updateTx(ctx, tx, uid, d.ID, d)
+			out, err = UpdateTx(ctx, tx, uid, d.ID, d)
 		}
 		if err != nil {
 			return err
@@ -508,22 +510,28 @@ func (s *Service) Validate(ctx context.Context, uid uuid.UUID, d Definition) (De
 // Archive 封存定義；封存後仍可計算歷史數字，但不可再修改。
 func (s *Service) Archive(ctx context.Context, uid, id uuid.UUID) (Definition, error) {
 	var out Definition
-	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		cur, err := load(ctx, tx, id, true)
-		if err != nil {
-			return err
-		}
-		if cur.Status == "archived" {
-			return apperr.Conflict("此指標定義已封存")
-		}
-		out, err = scan(tx.QueryRow(ctx,
-			`UPDATE analytics.metric_definitions SET status='archived', updated_at=now() WHERE id=$1 RETURNING `+cols, id))
-		if err != nil {
-			return err
-		}
-		return logChange(ctx, tx, uid, id, "archive", &cur, &out)
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = ArchiveTx(ctx, tx, uid, id)
+		return err
 	})
 	return out, err
+}
+
+// ArchiveTx 在呼叫端的交易內封存定義；tx 須已設定 app.user_id。
+func ArchiveTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) (Definition, error) {
+	cur, err := load(ctx, tx, id, true)
+	if err != nil {
+		return Definition{}, err
+	}
+	if cur.Status == "archived" {
+		return Definition{}, apperr.Conflict("此指標定義已封存")
+	}
+	out, err := scan(tx.QueryRow(ctx,
+		`UPDATE analytics.metric_definitions SET status='archived', updated_at=now() WHERE id=$1 RETURNING `+cols, id))
+	if err != nil {
+		return Definition{}, err
+	}
+	return out, logChange(ctx, tx, uid, id, "archive", &cur, &out)
 }
 
 // Get 取得一個定義。

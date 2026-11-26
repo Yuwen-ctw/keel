@@ -180,3 +180,20 @@ func TestLookup_ChildOfMergedParent(t *testing.T) {
 		testdb.Require(t, got != nil && *got == bud && *rule == r.ID, "ruleOnSource=%v: lookup child → %v %v", ruleOnSource, got, rule)
 	}
 }
+
+func TestBudgetRulesTx_RollsBackWithCaller(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exp := f.category(categories.KindExpense, "諮商", nil)
+	bud := f.category(categories.KindBudget, "投資儲蓄", nil)
+	errRollback := errors.New("rollback for test")
+	err := db.WithUserTx(ctx, f.svc.Pool, f.uid, func(tx pgx.Tx) error {
+		if _, err := f.svc.CreateTx(ctx, tx, f.uid, exp, bud, "2026-01-01"); err != nil {
+			return err
+		}
+		return errRollback
+	})
+	testdb.Require(t, errors.Is(err, errRollback), "want rollback error, got %v", err)
+	list, err := f.svc.List(ctx, f.uid)
+	testdb.Require(t, err == nil && len(list) == 0, "rule should roll back: %v %+v", err, list)
+}

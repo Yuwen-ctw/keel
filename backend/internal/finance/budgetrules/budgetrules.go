@@ -55,27 +55,35 @@ func checkCategory(ctx context.Context, tx pgx.Tx, field string, id uuid.UUID, k
 // Create 新增規則；同一消費類型同一生效日已有規則時回 conflict。
 func (s *Service) Create(ctx context.Context, uid, expenseCategoryID, budgetID uuid.UUID, effectiveFrom string) (Rule, error) {
 	var out Rule
-	if _, err := time.Parse(time.DateOnly, effectiveFrom); err != nil {
-		return out, apperr.Invalid("effective_from", "日期格式須為 YYYY-MM-DD")
-	}
-	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if err := checkCategory(ctx, tx, "expense_category_id", expenseCategoryID, "expense", "消費類型"); err != nil {
-			return err
-		}
-		if err := checkCategory(ctx, tx, "budget_id", budgetID, "budget", "預算"); err != nil {
-			return err
-		}
-		r, err := scan(tx.QueryRow(ctx,
-			`INSERT INTO finance.budget_rules (user_id, expense_category_id, budget_id, effective_from)
-			 VALUES ($1,$2,$3,$4) RETURNING `+cols, uid, expenseCategoryID, budgetID, effectiveFrom))
-		var pe *pgconn.PgError
-		if errors.As(err, &pe) && pe.Code == "23505" {
-			return apperr.Conflict("此消費類型在同一天已有預算規則")
-		}
-		out = r
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = s.CreateTx(ctx, tx, uid, expenseCategoryID, budgetID, effectiveFrom)
 		return err
 	})
 	return out, err
+}
+
+// CreateTx 在呼叫端的交易內新增規則；tx 須已設定 app.user_id。
+func (s *Service) CreateTx(ctx context.Context, tx pgx.Tx, uid, expenseCategoryID, budgetID uuid.UUID, effectiveFrom string) (Rule, error) {
+	if _, err := time.Parse(time.DateOnly, effectiveFrom); err != nil {
+		return Rule{}, apperr.Invalid("effective_from", "日期格式須為 YYYY-MM-DD")
+	}
+	if err := checkCategory(ctx, tx, "expense_category_id", expenseCategoryID, "expense", "消費類型"); err != nil {
+		return Rule{}, err
+	}
+	if err := checkCategory(ctx, tx, "budget_id", budgetID, "budget", "預算"); err != nil {
+		return Rule{}, err
+	}
+	r, err := scan(tx.QueryRow(ctx,
+		`INSERT INTO finance.budget_rules (user_id, expense_category_id, budget_id, effective_from)
+		 VALUES ($1,$2,$3,$4) RETURNING `+cols, uid, expenseCategoryID, budgetID, effectiveFrom))
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23505" {
+		return Rule{}, apperr.Conflict("此消費類型在同一天已有預算規則")
+	}
+	if err != nil {
+		return Rule{}, err
+	}
+	return r, nil
 }
 
 // List 依消費類型與生效日列出使用者的所有規則。

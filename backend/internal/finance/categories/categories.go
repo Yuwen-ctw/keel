@@ -123,6 +123,16 @@ func logChange(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, action string,
 
 func (s *Service) Create(ctx context.Context, uid uuid.UUID, in CreateInput) (Category, error) {
 	var out Category
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = s.CreateTx(ctx, tx, uid, in)
+		return err
+	})
+	return out, err
+}
+
+// CreateTx 在呼叫端的交易內新增分類；tx 須已設定 app.user_id。
+func (s *Service) CreateTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in CreateInput) (Category, error) {
+	var out Category
 	name, err := validName(in.Name)
 	if err != nil {
 		return out, err
@@ -142,35 +152,34 @@ func (s *Service) Create(ctx context.Context, uid uuid.UUID, in CreateInput) (Ca
 		return out, apperr.Invalid("parent_id", "標籤不可設定上層")
 	}
 	nature := in.Nature
-	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if in.ParentID != nil {
-			p, err := load(ctx, tx, *in.ParentID, false)
-			if err != nil {
-				if ae, ok := err.(*apperr.Error); ok && ae.Code == "not_found" {
-					return apperr.Invalid("parent_id", "上層分類不存在")
-				}
-				return err
-			}
-			if p.Kind != in.Kind {
-				return apperr.Invalid("parent_id", "上層分類必須與本分類同類型")
-			}
-			if p.ParentID != nil {
-				return apperr.Invalid("parent_id", "分類最多兩層")
-			}
-		} else if in.Kind == KindExpense && nature == nil {
-			n := NatureConsumption
-			nature = &n
-		}
-		c, err := scan(tx.QueryRow(ctx,
-			`INSERT INTO finance.categories (user_id, kind, name, parent_id, nature) VALUES ($1,$2,$3,$4,$5) RETURNING `+cols,
-			uid, in.Kind, name, in.ParentID, nature))
+	if in.ParentID != nil {
+		p, err := load(ctx, tx, *in.ParentID, false)
 		if err != nil {
-			return mapErr(err)
+			if ae, ok := err.(*apperr.Error); ok && ae.Code == "not_found" {
+				return out, apperr.Invalid("parent_id", "上層分類不存在")
+			}
+			return out, err
 		}
-		out = c
-		return logChange(ctx, tx, uid, c.ID, "create", nil, &c)
-	})
-	return out, err
+		if p.Kind != in.Kind {
+			return out, apperr.Invalid("parent_id", "上層分類必須與本分類同類型")
+		}
+		if p.ParentID != nil {
+			return out, apperr.Invalid("parent_id", "分類最多兩層")
+		}
+	} else if in.Kind == KindExpense && nature == nil {
+		n := NatureConsumption
+		nature = &n
+	}
+	c, err := scan(tx.QueryRow(ctx,
+		`INSERT INTO finance.categories (user_id, kind, name, parent_id, nature) VALUES ($1,$2,$3,$4,$5) RETURNING `+cols,
+		uid, in.Kind, name, in.ParentID, nature))
+	if err != nil {
+		return out, mapErr(err)
+	}
+	if err := logChange(ctx, tx, uid, c.ID, "create", nil, &c); err != nil {
+		return out, err
+	}
+	return c, nil
 }
 
 func (s *Service) List(ctx context.Context, uid uuid.UUID, kind Kind) ([]Category, error) {
@@ -205,41 +214,53 @@ func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Category, error) 
 // mutate 在同一個交易中鎖定、修改並記錄變更。
 func (s *Service) mutate(ctx context.Context, uid, id uuid.UUID, action string,
 	apply func(tx pgx.Tx, cur Category) (Category, error)) (Category, error) {
-	return s.mutateTx(ctx, uid, id, action, false, apply)
-}
-
-// mutateTx 同 mutate；mergeLock 為 true 時先取得使用者的合併鎖，再鎖定任何分類列。
-// 合併鎖必須在列鎖之前取得：否則相反方向的並行合併會各持一列、互等合併鎖與外鍵檢查的 KEY SHARE 而死結。
-func (s *Service) mutateTx(ctx context.Context, uid, id uuid.UUID, action string, mergeLock bool,
-	apply func(tx pgx.Tx, cur Category) (Category, error)) (Category, error) {
 	var out Category
-	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if mergeLock {
-			// 以使用者為單位序列化合併，避免並行合併形成循環。
-			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('category_merge:' || $1::text))`, uid); err != nil {
-				return err
-			}
-		}
-		cur, err := load(ctx, tx, id, true)
-		if err != nil {
-			return err
-		}
-		next, err := apply(tx, cur)
-		if err != nil {
-			return mapErr(err)
-		}
-		out = next
-		return logChange(ctx, tx, uid, id, action, &cur, &next)
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = mutateTx(ctx, tx, uid, id, action, apply)
+		return err
 	})
 	return out, err
 }
 
+// LockMerges 取得使用者的合併鎖，以使用者為單位序列化合併，避免並行合併形成循環。
+// 合併鎖必須在列鎖之前取得：呼叫端須在鎖定任何分類列（含 RenameTx、ArchiveTx 等）之前呼叫，
+// 否則相反方向的並行合併會各持一列、互等合併鎖與外鍵檢查的 KEY SHARE 而死結。
+// tx 須已設定 app.user_id。
+func LockMerges(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('category_merge:' || $1::text))`, uid)
+	return err
+}
+
+// mutateTx 在呼叫端的交易內鎖定、修改並記錄變更。
+func mutateTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, action string,
+	apply func(tx pgx.Tx, cur Category) (Category, error)) (Category, error) {
+	cur, err := load(ctx, tx, id, true)
+	if err != nil {
+		return Category{}, err
+	}
+	next, err := apply(tx, cur)
+	if err != nil {
+		return Category{}, mapErr(err)
+	}
+	return next, logChange(ctx, tx, uid, id, action, &cur, &next)
+}
+
 func (s *Service) Rename(ctx context.Context, uid, id uuid.UUID, name string) (Category, error) {
+	var out Category
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = s.RenameTx(ctx, tx, uid, id, name)
+		return err
+	})
+	return out, err
+}
+
+// RenameTx 在呼叫端的交易內改名；tx 須已設定 app.user_id。
+func (s *Service) RenameTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, name string) (Category, error) {
 	name, err := validName(name)
 	if err != nil {
 		return Category{}, err
 	}
-	return s.mutate(ctx, uid, id, "rename", func(tx pgx.Tx, _ Category) (Category, error) {
+	return mutateTx(ctx, tx, uid, id, "rename", func(tx pgx.Tx, _ Category) (Category, error) {
 		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET name=$2 WHERE id=$1 RETURNING `+cols, id, name))
 	})
 }
@@ -257,13 +278,37 @@ func (s *Service) SetNature(ctx context.Context, uid, id uuid.UUID, nature *Natu
 }
 
 func (s *Service) Archive(ctx context.Context, uid, id uuid.UUID) (Category, error) {
-	return s.mutate(ctx, uid, id, "archive", func(tx pgx.Tx, _ Category) (Category, error) {
+	var out Category
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = s.ArchiveTx(ctx, tx, uid, id)
+		return err
+	})
+	return out, err
+}
+
+// ArchiveTx 在呼叫端的交易內封存分類；tx 須已設定 app.user_id。
+func (s *Service) ArchiveTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) (Category, error) {
+	return mutateTx(ctx, tx, uid, id, "archive", func(tx pgx.Tx, _ Category) (Category, error) {
 		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET status='archived' WHERE id=$1 RETURNING `+cols, id))
 	})
 }
 
 func (s *Service) Merge(ctx context.Context, uid, id, into uuid.UUID) (Category, error) {
-	return s.mutateTx(ctx, uid, id, "merge", true, func(tx pgx.Tx, cur Category) (Category, error) {
+	var out Category
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		if err := LockMerges(ctx, tx, uid); err != nil {
+			return err
+		}
+		out, err = s.MergeTx(ctx, tx, uid, id, into)
+		return err
+	})
+	return out, err
+}
+
+// MergeTx 在呼叫端的交易內合併分類；tx 須已設定 app.user_id。
+// 不取合併鎖：呼叫端須先呼叫 LockMerges（且在鎖定任何分類列之前）。
+func (s *Service) MergeTx(ctx context.Context, tx pgx.Tx, uid, id, into uuid.UUID) (Category, error) {
+	return mutateTx(ctx, tx, uid, id, "merge", func(tx pgx.Tx, cur Category) (Category, error) {
 		if into == id {
 			return cur, apperr.Invalid("into", "不能合併到自己")
 		}

@@ -450,3 +450,36 @@ func TestCreate_LimitsTermsAndFilterIDs(t *testing.T) {
 	_, err = f.svc.Create(f.ctx, f.uid, metrics.Definition{Kind: "report", Name: "R", Items: items})
 	wantApp(t, err, "invalid")
 }
+
+func TestMetricsTx_RollsBackWithCaller(t *testing.T) {
+	f := setup(t)
+	existing, err := f.svc.Create(f.ctx, f.uid, simpleRatio("既有"))
+	testdb.Require(t, err == nil, "create: %v", err)
+	toArchive, err := f.svc.Create(f.ctx, f.uid, simpleRatio("待封存"))
+	testdb.Require(t, err == nil, "create: %v", err)
+
+	errRollback := errors.New("rollback for test")
+	var createdID uuid.UUID
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		n, err := metrics.CreateTx(f.ctx, tx, f.uid, simpleRatio("新的"))
+		if err != nil {
+			return err
+		}
+		createdID = n.ID
+		if _, err := metrics.UpdateTx(f.ctx, tx, f.uid, existing.ID, simpleRatio("改名")); err != nil {
+			return err
+		}
+		if _, err := metrics.ArchiveTx(f.ctx, tx, f.uid, toArchive.ID); err != nil {
+			return err
+		}
+		return errRollback
+	})
+	testdb.Require(t, errors.Is(err, errRollback), "want rollback error, got %v", err)
+
+	_, err = f.svc.Get(f.ctx, f.uid, createdID)
+	wantApp(t, err, "not_found")
+	got, err := f.svc.Get(f.ctx, f.uid, existing.ID)
+	testdb.Require(t, err == nil && got.Name == "既有", "update should roll back: %v %+v", err, got)
+	got, err = f.svc.Get(f.ctx, f.uid, toArchive.ID)
+	testdb.Require(t, err == nil && got.Status == "active", "archive should roll back: %v %+v", err, got)
+}
