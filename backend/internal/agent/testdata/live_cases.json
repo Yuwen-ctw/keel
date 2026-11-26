@@ -1,0 +1,20 @@
+[
+  {"name": "午餐120", "text": "今天午餐 120 元", "group": "finance", "require": ["create_draft"], "forbid": []},
+  {"name": "超市發票文字", "text": "全聯發票：鮮奶 89、雞蛋 65、吐司 45、洗衣精 159，合計 358 元，今天買的", "group": "finance", "require": ["create_draft"], "forbid": []},
+  {"name": "薪資分配", "text": "今天薪資入帳 60000，其中 30000 撥進生活費預算", "group": "finance", "require": ["create_draft"], "forbid": []},
+  {"name": "轉帳", "text": "從現金帳戶轉 5000 元到證券帳戶", "group": "finance", "require": ["create_draft"], "forbid": []},
+  {"name": "投資買入", "text": "今天在證券帳戶買了 0050 十股，每股 180 元，手續費 20 元", "group": "finance", "require": ["create_draft"], "forbid": []},
+  {"name": "查本月伙食", "text": "這個月伙食花了多少錢？", "group": "finance", "require": ["pivot"], "forbid": ["create_draft"]},
+  {"name": "查預算餘額", "text": "生活費預算現在還剩多少？", "group": "finance", "require": ["budget_balances"], "forbid": ["create_draft"]},
+  {"name": "修改上一筆", "text": "昨天全聯那筆金額記錯了，應該是 380 元，幫我改", "group": "finance", "require": ["propose_amendment"], "forbid": []},
+  {"name": "退款", "text": "昨天全聯買的東西退貨了，退回 100 元", "group": "finance", "require": ["create_draft"], "forbid": []},
+  {"name": "美元支出", "text": "今天訂閱服務扣了 20 美元，從美元預算扣", "group": "finance", "require": ["create_draft"], "forbid": []},
+  {"name": "純飲食牛肉麵", "text": "我午餐吃了一碗牛肉麵", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"]},
+  {"name": "純飲食營養標示文字", "text": "剛喝了一罐飲料，營養標示每份 250ml：熱量 110 大卡、蛋白質 0 克、脂肪 0 克、碳水 27 克、糖 26 克，我喝了一份", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"]},
+  {"name": "純飲食包裝食品品牌", "text": "早餐吃了一包統一肉燥麵", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"]},
+  {"name": "純飲食肉醬麵份量", "text": "晚餐吃了 1.5 碗肉醬麵", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"]},
+  {"name": "純飲食查熱量", "text": "這週我吃了多少熱量？", "group": "diet", "require": [], "forbid": ["create_draft", "create_meal_draft"]},
+  {"name": "混合牛肉麵180", "text": "中午牛肉麵 180 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
+  {"name": "混合便當85", "text": "晚餐吃雞腿便當，花了 85 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
+  {"name": "混合早餐咖啡", "text": "早上買了一杯拿鐵 65 元和一個三明治 50 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []}
+]
