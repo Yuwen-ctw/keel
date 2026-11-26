@@ -8,6 +8,7 @@ export interface Category {
   parent_id: string | null
   status: string
   merged_into: string | null
+  currency?: 'TWD' | 'USD' | null
 }
 export interface Account {
   id: string

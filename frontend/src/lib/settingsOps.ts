@@ -25,6 +25,7 @@ export interface SettingsOp {
   name?: string
   parent_id?: string | null
   nature?: string
+  currency?: string | null
   id?: string
   into?: string
   expense_category_id?: string
@@ -66,7 +67,8 @@ export function describeOp(op: SettingsOp, s: SettingsPayload): string {
   switch (op.op) {
     case 'category_create': {
       const parent = op.parent_id ? `（上層：${nameOf(op.parent_id)}）` : ''
-      return `新增${KIND_TEXT[op.kind ?? ''] ?? ''}分類「${op.name ?? ''}」${parent}`
+      const cur = op.kind === 'budget' && op.currency ? `（幣別：${op.currency}）` : ''
+      return `新增${KIND_TEXT[op.kind ?? ''] ?? ''}分類「${op.name ?? ''}」${parent}${cur}`
     }
     case 'category_rename':
       return `「${nameOf(op.id)}」改名為「${op.name ?? ''}」`

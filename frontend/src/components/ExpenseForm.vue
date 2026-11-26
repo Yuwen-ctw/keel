@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import Button from './Button.vue'
+import type { Currency } from '../lib/money'
 import { categoryLabel, type Category } from '../lib/catalog'
 
 export interface ExpenseLine {
   amount: string
+  currency?: Currency
   merchant: string
   item: string
   note: string
@@ -29,6 +31,7 @@ const emit = defineEmits<{
 const form = reactive({
   occurred_on: props.occurredOn,
   amount: props.expense.amount,
+  currency: (props.expense.currency ?? 'TWD') as Currency,
   merchant: props.expense.merchant,
   item: props.expense.item,
   note: props.expense.note,
@@ -54,6 +57,7 @@ function submit() {
     expense: {
       ...props.expense,
       amount: form.amount.trim(),
+      currency: form.currency,
       merchant: form.merchant,
       item: form.item,
       note: form.note,
@@ -75,6 +79,14 @@ function submit() {
       <span class="lbl">金額</span>
       <input v-model="form.amount" type="text" inputmode="decimal" name="amount" :aria-invalid="!!err('amount')" />
       <span v-if="err('amount')" class="err" role="alert">{{ err('amount') }}</span>
+    </label>
+    <label class="field">
+      <span class="lbl">幣別</span>
+      <select v-model="form.currency" name="currency" :aria-invalid="!!err('currency')">
+        <option value="TWD">TWD</option>
+        <option value="USD">USD</option>
+      </select>
+      <span v-if="err('currency')" class="err" role="alert">{{ err('currency') }}</span>
     </label>
     <label class="field">
       <span class="lbl">店家</span>

@@ -18,6 +18,7 @@ interface Cat {
   id: string
   name: string
   parent_id: string | null
+  currency?: string | null
   status: string
 }
 
@@ -29,7 +30,8 @@ function label(list: Cat[] | null, id: string): string {
   const c = list?.find((x) => x.id === id)
   if (!c) return '（已不存在）'
   const p = c.parent_id ? list?.find((x) => x.id === c.parent_id) : undefined
-  return p ? `${p.name}／${c.name}` : c.name
+  const name = p ? `${p.name}／${c.name}` : c.name
+  return c.currency === 'USD' ? `${name}（USD）` : name
 }
 const sorted = computed(() =>
   [...(rules.data.value ?? [])].sort((a, b) => b.effective_from.localeCompare(a.effective_from)),
@@ -101,7 +103,7 @@ async function submit() {
         <FormField label="預算" :error="form.errors.budget_id">
           <select v-model="f.budget">
             <option value="">請選擇</option>
-            <option v-for="c in budgetChoices" :key="c.id" :value="c.id">{{ c.name }}</option>
+            <option v-for="c in budgetChoices" :key="c.id" :value="c.id">{{ label(budget.data.value, c.id) }}</option>
           </select>
         </FormField>
         <FormField label="生效日" :error="form.errors.effective_from"><input v-model="f.from" type="date" /></FormField>

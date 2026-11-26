@@ -12,7 +12,7 @@ import { ApiError } from '../../lib/api'
 import { resetCatalog } from '../../lib/catalog'
 import { btn, field, fieldError, hasBtn, setVal } from './testHelpers'
 
-type Cat = { id: string; kind: string; name: string; parent_id: string | null; status: string; merged_into: string | null; nature: string | null }
+type Cat = { id: string; kind: string; name: string; parent_id: string | null; status: string; merged_into: string | null; nature: string | null; currency?: string | null }
 const cat = (id: string, name: string, parent: string | null = null, extra: Partial<Cat> = {}): Cat => ({
   id, kind: 'expense', name, parent_id: parent, status: 'active', merged_into: null, nature: null, ...extra,
 })
@@ -23,6 +23,8 @@ function setup(mergeImpl?: () => unknown) {
   expense = [cat('p1', '伙食'), cat('c1', '外食', 'p1'), cat('p2', '餐飲'), cat('p3', '交通')]
   apiMock.mockImplementation(async (m: string, path: string, body?: { into?: string }) => {
     if (m === 'GET' && path.startsWith('/v1/categories?kind=expense')) return { items: expense }
+    if (m === 'GET' && path.startsWith('/v1/categories?kind=budget'))
+      return { items: [cat('b1', '生活', null, { kind: 'budget', currency: 'TWD' }), cat('b2', '美股', null, { kind: 'budget', currency: 'USD' })] }
     if (m === 'GET') return { items: [] }
     if (path.endsWith('/merge')) {
       if (mergeImpl) return mergeImpl()
@@ -129,5 +131,32 @@ describe('CategoriesSettings', () => {
     btn('建立').click()
     await flushPromises()
     expect(writes()[0]).toEqual(['POST', '/v1/categories', { kind: 'expense', name: '早餐', parent_id: 'p1' }])
+  })
+
+  it('建立預算可選幣別，子預算不顯示幣別選擇', async () => {
+    setup()
+    await flushPromises()
+    await w.findAll('.st-tab').find((b) => b.text() === '預算')!.trigger('click')
+    await flushPromises()
+    await w.find('[data-testid="add-category"]').trigger('click')
+    await setVal(field('名稱'), '美股')
+    await setVal(field('幣別'), 'USD')
+    btn('建立').click()
+    await flushPromises()
+    expect(writes()[0]).toEqual(['POST', '/v1/categories', { kind: 'budget', name: '美股', currency: 'USD' }])
+
+    await w.find('[data-testid="add-category"]').trigger('click')
+    await flushPromises()
+    await setVal(field('上層分類'), 'b1')
+    expect(() => field('幣別')).toThrow()
+  })
+
+  it('美元預算名稱旁顯示 USD 標記', async () => {
+    setup()
+    await flushPromises()
+    await w.findAll('.st-tab').find((b) => b.text() === '預算')!.trigger('click')
+    await flushPromises()
+    expect(rowOf('生活').find('.cur-badge').exists()).toBe(false)
+    expect(rowOf('美股').find('.cur-badge').text()).toBe('USD')
   })
 })

@@ -23,10 +23,12 @@ function group(int: string): string {
   return int.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
+export type Currency = 'TWD' | 'USD'
+
 // 金額顯示為整數（四捨五入，half away from zero），不帶 NT$ 前綴；USD 加 US$
 export function formatMoney(
   s: string,
-  opts: { sign?: boolean; currency?: 'TWD' | 'USD' } = {},
+  opts: { sign?: boolean; currency?: Currency } = {},
 ): string {
   const { negative, int, frac } = parse(s)
   const rounded = frac !== '' && frac[0] >= '5' ? (BigInt(int) + 1n).toString() : int
@@ -37,7 +39,7 @@ export function formatMoney(
 }
 
 // 單價顯示：最多 4 位小數並去掉尾端 0；USD 加 US$
-export function formatPrice(s: string, opts: { currency?: 'TWD' | 'USD' } = {}): string {
+export function formatPrice(s: string, opts: { currency?: Currency } = {}): string {
   const { negative, int, frac } = parse(s)
   const f = frac.slice(0, 4).replace(/0+$/, '')
   const isZero = int === '0' && f === ''

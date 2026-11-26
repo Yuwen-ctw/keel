@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { categoryLabel, reloadCatalog, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
-import { formatMoney, formatPrice } from '../lib/money'
+import { formatMoney, formatPrice, type Currency } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
@@ -25,8 +25,8 @@ interface Amendment {
 }
 interface Finance {
   expenses?: ExpenseLine[]
-  incomes?: { amount: string; note?: string }[]
-  budget_entries?: { amount: string; kind: string; note?: string }[]
+  incomes?: { amount: string; currency?: Currency; note?: string }[]
+  budget_entries?: { amount: string; currency?: Currency; kind: string; note?: string }[]
   transfers?: { from_account_id: string; to_account_id: string; amount_from: string }[]
   balances?: { account_id: string; amount: string }[]
   trades?: {
@@ -225,8 +225,8 @@ function tradeSymbol(x: { symbol?: string; name?: string; asset_class?: string; 
 const otherLines = computed<string[]>(() => {
   const f = finance.value
   const out: string[] = []
-  for (const x of f.incomes ?? []) out.push(`收入 ${formatMoney(x.amount)}${x.note ? ' · ' + x.note : ''}`)
-  for (const x of f.budget_entries ?? []) out.push(`預算異動 ${formatMoney(x.amount)}${x.note ? ' · ' + x.note : ''}`)
+  for (const x of f.incomes ?? []) out.push(`收入 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
+  for (const x of f.budget_entries ?? []) out.push(`預算異動 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
   for (const x of f.transfers ?? [])
     out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
   for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)
@@ -385,7 +385,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
         <div v-for="(x, i) in expenses" :key="i" class="expense">
           <div class="main">
             <span class="what">{{ [x.merchant, x.item].filter(Boolean).join(' · ') || '支出' }}</span>
-            <span class="amount">{{ formatMoney(x.amount) }}</span>
+            <span class="amount">{{ formatMoney(x.amount, { currency: x.currency }) }}</span>
           </div>
           <div class="chips">
             <span class="chip">{{ categoryLabel(expenseCats, x.category_id) }}</span>
@@ -420,7 +420,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
           <span class="muted">要修改的明細</span>
           <select v-model.number="editIndex" aria-label="要修改的明細">
             <option v-for="(x, i) in expenses" :key="i" :value="i">
-              {{ [x.merchant, x.item].filter(Boolean).join(' · ') || '支出' }} {{ formatMoney(x.amount) }}
+              {{ [x.merchant, x.item].filter(Boolean).join(' · ') || '支出' }} {{ formatMoney(x.amount, { currency: x.currency }) }}
             </option>
           </select>
         </label>

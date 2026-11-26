@@ -16,6 +16,7 @@ interface Cat {
   status: string
   merged_into: string | null
   nature: string | null
+  currency?: string | null
 }
 
 const KINDS = [
@@ -46,6 +47,8 @@ const rows = computed(() => {
 })
 const canParent = computed(() => kind.value !== 'tag')
 const hasNature = computed(() => kind.value === 'expense')
+// 只有頂層預算可選幣別；子預算沿用上層
+const showCurrency = computed(() => kind.value === 'budget' && !add.parent)
 const topChoices = computed(() => all.value.filter((c) => !c.parent_id && c.status === 'active' && !c.merged_into))
 
 async function refresh() {
@@ -55,10 +58,10 @@ async function refresh() {
 
 // 新增
 const showAdd = ref(false)
-const add = reactive({ name: '', parent: '', nature: '' })
-const addForm = useFormErrors(['name', 'parent_id', 'nature', 'kind'])
+const add = reactive({ name: '', parent: '', nature: '', currency: 'TWD' })
+const addForm = useFormErrors(['name', 'parent_id', 'nature', 'kind', 'currency'])
 function openAdd() {
-  Object.assign(add, { name: '', parent: '', nature: '' })
+  Object.assign(add, { name: '', parent: '', nature: '', currency: 'TWD' })
   addForm.clear()
   showAdd.value = true
 }
@@ -66,6 +69,7 @@ async function submitAdd() {
   const body: Record<string, string> = { kind: kind.value, name: add.name }
   if (add.parent) body.parent_id = add.parent
   if (hasNature.value && add.nature) body.nature = add.nature
+  if (showCurrency.value) body.currency = add.currency
   const ok = await addForm.run(() => api('POST', '/v1/categories', body))
   if (ok) {
     showAdd.value = false
@@ -144,6 +148,7 @@ const unmerge = () => act(() => api('POST', `/v1/categories/${managing.value!.id
       <li v-for="r in rows" :key="r.c.id" class="st-row" :class="{ child: r.child }" data-testid="cat-row">
         <div class="st-main">
           <span class="name">{{ r.c.name }}</span>
+          <span v-if="r.c.currency === 'USD'" class="st-badge cur-badge">USD</span>
           <span v-if="r.c.nature" class="st-sub">{{ NATURES[r.c.nature] ?? r.c.nature }}</span>
         </div>
         <span v-if="r.c.merged_into" class="st-badge off">已併入 {{ nameOf(r.c.merged_into) }}</span>
@@ -160,6 +165,12 @@ const unmerge = () => act(() => api('POST', `/v1/categories/${managing.value!.id
           <select v-model="add.parent">
             <option value="">無（頂層）</option>
             <option v-for="t in topChoices" :key="t.id" :value="t.id">{{ t.name }}</option>
+          </select>
+        </FormField>
+        <FormField v-if="showCurrency" label="幣別" :error="addForm.errors.currency">
+          <select v-model="add.currency">
+            <option value="TWD">TWD</option>
+            <option value="USD">USD</option>
           </select>
         </FormField>
         <FormField v-if="hasNature" label="資金性質" :error="addForm.errors.nature">

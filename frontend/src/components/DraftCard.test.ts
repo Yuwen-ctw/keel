@@ -464,6 +464,50 @@ const settingsEvent = (status = 'draft') => ({
   },
 })
 
+describe('DraftCard 幣別', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+  const withFinance = (finance: Record<string, unknown>) => ({
+    ...expenseEvent(),
+    payload: { finance },
+  })
+
+  it('美元支出顯示 US$ 前綴（金額沿用 formatMoney 取整）', async () => {
+    const ev = withFinance({
+      expenses: [{ amount: '12.50', currency: 'USD', merchant: 'AWS', item: '', note: '', category_id: 'cat1', tag_ids: [] }],
+    })
+    route({ '/v1/events/e1': () => ev })
+    const w = await mountCard()
+    expect(w.text()).toContain('US$13')
+  })
+
+  it('收入依 currency 顯示', async () => {
+    const ev = withFinance({ incomes: [{ amount: '100', currency: 'USD', account_id: 'acc-usd' }] })
+    route({ '/v1/events/e1': () => ev })
+    const w = await mountCard()
+    expect(w.text()).toContain('收入 US$100')
+  })
+
+  it('預算異動依 currency 顯示', async () => {
+    const ev = withFinance({ budget_entries: [{ amount: '50', currency: 'USD', kind: 'allocate' }] })
+    route({ '/v1/events/e1': () => ev })
+    const w = await mountCard()
+    expect(w.text()).toContain('預算異動 US$50')
+  })
+
+  it('設定變更 category_create 顯示預算幣別 USD', async () => {
+    const ev = settingsEvent()
+    ev.payload.settings.ops = [{ op: 'category_create', ref: 'n1', kind: 'budget', name: '美股', currency: 'USD' } as never]
+    route({ '/v1/events/e4': () => ev })
+    const w = await mountCard('e4')
+    expect(w.text()).toContain('新增預算分類「美股」')
+    expect(w.text()).toContain('USD')
+  })
+})
+
 describe('DraftCard 設定變更', () => {
   beforeEach(() => {
     apiMock.mockReset()
