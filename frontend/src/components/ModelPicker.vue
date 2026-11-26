@@ -27,7 +27,6 @@ function pick(name: string) {
         <span v-if="name === current" class="check" aria-hidden="true">✓</span>
       </button>
     </div>
-    <p class="hint">只影響這個對話</p>
   </Sheet>
 </template>
 
@@ -58,10 +57,5 @@ function pick(name: string) {
 }
 .check {
   color: var(--accent);
-}
-.hint {
-  margin: 12px 0 0;
-  font-size: 12px;
-  color: var(--text-muted);
 }
 </style>
