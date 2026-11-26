@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -272,7 +273,7 @@ func (tb *Toolbox) EvaluateMetric(ctx context.Context, args EvaluateMetricArgs) 
 }
 
 type FxRateArgs struct {
-	Currency string `json:"currency" jsonschema:"外幣幣別，目前只有 USD；不可為 TWD"`
+	Currency string `json:"currency" jsonschema:"外幣幣別，目前只支援 USD；不可為 TWD"`
 	AsOf     string `json:"as_of,omitempty" jsonschema:"查詢日期，格式 YYYY-MM-DD；省略為今天"`
 }
 
@@ -285,8 +286,10 @@ type FxRateResult struct {
 
 // FxRate 查詢外幣對台幣在 as_of 當天或之前最近一筆匯率（自動與手動匯率合併後）。
 func (tb *Toolbox) FxRate(ctx context.Context, args FxRateArgs) (FxRateResult, error) {
-	if args.Currency == "" || args.Currency == "TWD" {
-		return FxRateResult{}, apperr.Invalid("currency", "currency 必須是外幣（例如 USD），台幣不需要匯率")
+	// 只接受支援的外幣（目前只有 USD）；不分大小寫、忽略前後空白
+	cur := strings.ToUpper(strings.TrimSpace(args.Currency))
+	if cur != "USD" {
+		return FxRateResult{}, apperr.Invalid("currency", "currency 必須是支援的外幣，目前只有 USD；台幣不需要匯率")
 	}
 	date := args.AsOf
 	if date == "" {
@@ -294,7 +297,7 @@ func (tb *Toolbox) FxRate(ctx context.Context, args FxRateArgs) (FxRateResult, e
 	} else if _, err := time.Parse(time.DateOnly, date); err != nil {
 		return FxRateResult{}, apperr.Invalid("as_of", "as_of 格式須為 YYYY-MM-DD")
 	}
-	pair := args.Currency + "TWD"
+	pair := cur + "TWD"
 	var res FxRateResult
 	err := db.WithUserTx(ctx, tb.Pool, tb.UserID, func(tx pgx.Tx) error {
 		q, ok, err := prices.RateAsOf(ctx, tx, pair, date)

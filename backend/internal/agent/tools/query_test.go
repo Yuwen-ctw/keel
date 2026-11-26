@@ -3,6 +3,7 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -208,9 +209,9 @@ func TestToolDescriptions_CarryMovedGuidance(t *testing.T) {
 		desc[tl.Name()] = tl.Description()
 	}
 	check := map[string][]string{
-		"create_draft":              {"possible_duplicates", "網銀", "asset_class", "new_instrument", "發票", "currency", "fx_rate", "備註", "同幣別的預算", "兩邊金額"},
-		"replace_draft":             {"asset_class", "fx_rate"},
-		"budget_balances":           {"依幣別分列"},
+		"create_draft":              {"possible_duplicates", "網銀", "asset_class", "new_instrument", "發票", "currency", "fx_rate", "備註", "同幣別的預算", "兩邊金額", "全為負數", "全為正數"},
+		"replace_draft":             {"asset_class", "fx_rate", "全為負數"},
+		"budget_balances":           {"依幣別分列", "draft_amounts", "不跨幣別相加"},
 		"propose_settings_change":   {"currency"},
 		"fx_rate":                   {"台幣", "最近一筆"},
 		"propose_snapshot_revision": {"source=computed", "確認更新", "先補登", "不代表快照已更新"},
@@ -220,6 +221,8 @@ func TestToolDescriptions_CarryMovedGuidance(t *testing.T) {
 			testdb.Require(t, strings.Contains(desc[name], w), "%s 描述缺少 %q", name, w)
 		}
 	}
+	// budget_balances 不回傳換算後的台幣合計，描述不可宣稱有
+	testdb.Require(t, !strings.Contains(desc["budget_balances"], "台幣合計"), "budget_balances 描述不應宣稱有台幣合計：%s", desc["budget_balances"])
 }
 
 func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
@@ -287,6 +290,19 @@ func TestFxRate_Latest(t *testing.T) {
 	res, err := f.tb.FxRate(f.ctx, tools.FxRateArgs{Currency: "USD", AsOf: "2026-11-10"})
 	testdb.Require(t, err == nil, "fx_rate: %v", err)
 	testdb.Require(t, res.Pair == "USDTWD" && res.Rate.String() == "32.1" && res.Date == "2026-11-05", "res %+v", res)
+}
+
+func TestFxRate_NormalizesAndRejectsUnsupported(t *testing.T) {
+	f := setup(t)
+	f.rates(market.Rate{Pair: "USDTWD", Date: "2026-11-05", Rate: decimal.RequireFromString("32.1"), Source: "test"})
+	res, err := f.tb.FxRate(f.ctx, tools.FxRateArgs{Currency: " usd ", AsOf: "2026-11-10"})
+	testdb.Require(t, err == nil && res.Pair == "USDTWD" && res.Rate.String() == "32.1", "lower-case usd: %+v %v", res, err)
+	for _, c := range []string{"", "twd", "JPY", "eur", "US"} {
+		_, err := f.tb.FxRate(f.ctx, tools.FxRateArgs{Currency: c, AsOf: "2026-11-10"})
+		wantCode(t, err, "invalid")
+		var ae *apperr.Error
+		testdb.Require(t, errors.As(err, &ae) && ae.Field == "currency" && strings.Contains(ae.Message, "USD"), "%q: %v", c, err)
+	}
 }
 
 func TestFxRate_NoRate(t *testing.T) {

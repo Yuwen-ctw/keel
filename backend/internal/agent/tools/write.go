@@ -30,7 +30,7 @@ import (
 // Toolbox 沒有任何會確認事件、直接修改已入帳明細或直接變更設定的方法。
 
 const financeShape = "財務明細（物件），只能包含這些陣列欄位：expenses（支出：amount、currency（TWD 或 USD，預設 TWD；須與扣款預算同幣別）、merchant、item、note、category_id、tag_ids、budget_override_id）、" +
-	"incomes（收入：amount、currency（TWD 或 USD，預設為帳戶幣別，須與帳戶同幣別；配息收入一律台幣）、category_id、account_id、note、basket_account_id）、budget_entries（預算異動：budget_id、amount、kind=allocation|withdrawal|move、note；跨幣別移轉時台幣與美元兩邊金額都要明確給）、" +
+	"incomes（收入：amount、currency（TWD 或 USD，預設為帳戶幣別，須與帳戶同幣別；配息收入一律台幣）、category_id、account_id、note、basket_account_id）、budget_entries（預算異動：budget_id、amount、kind=allocation|withdrawal|move、note；跨幣別移轉時台幣與美元兩邊金額都要明確給：移出的幣別各筆全為負數、移入的幣別各筆全為正數）、" +
 	"transfers（轉移：from_account_id、to_account_id、amount_from、amount_to、fx_rate、note）、balances（餘額：account_id、amount）、" +
 	"trades（投資交易：account_id、symbol、asset_class、name、quantity、price、fee、tax、note；symbol 為代號，市場依證券帳戶幣別決定；asset_class=equity|bond 一律填寫（新代號必填；已入帳過的標的沿用原類別），name 選填）。金額請用十進位字串（例如 \"350\"），ID 為 UUID 字串；不得有其他欄位"
 
@@ -476,4 +476,4 @@ const snapshotRevisionGuidance = "使用者認為某個月底淨值快照不對�
 // currencyGuidance 是外幣記帳的共用說明，create_draft 與 replace_draft 共用。
 const currencyGuidance = "外幣付款但從台幣來源扣錢時，記成台幣支出並把外幣原價寫在備註；使用者沒給台幣金額時，以 fx_rate 換算並在回覆中說明用的匯率與日期，金額寫進草稿讓使用者確認。" +
 	"支出因幣別與預算不符而被驗證擋下時，詢問使用者要指定哪個同幣別的預算，或改用台幣記。" +
-	"跨幣別的預算移轉要兩邊金額都有；使用者只給一邊時，以 fx_rate 換算另一邊並說明。"
+	"跨幣別的預算移轉（kind=move）要兩邊金額都明確給：移出那個幣別的各筆全為負數、移入那個幣別的各筆全為正數（例如台幣預算 -32000、美元預算 1000），不可兩邊都是正數或同一幣別有正有負；使用者只給一邊時，以 fx_rate 換算另一邊並說明。"
