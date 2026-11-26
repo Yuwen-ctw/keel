@@ -37,4 +37,19 @@ describe('describeDefinition', () => {
     )
     expect(lines).toEqual(['分子：＋支出（分類：咖啡）', '分母：＋收入'])
   })
+
+  it('分類與標籤只查 names，帳戶用 accountName；查不到顯示未知', () => {
+    const acct = (id: string) => (id === 'a1' ? '現金' : '帳戶')
+    const lines = describeDefinition(
+      {
+        kind: 'ratio',
+        numerator: [{ sign: 1, source: 'expense', filter: { category_ids: ['c3', 'zz'], tag_ids: ['yy'] } }],
+        denominator: [{ sign: 1, source: 'income', filter: { account_ids: ['a1'] } }],
+      },
+      s,
+      acct,
+    )
+    expect(lines).toEqual(['分子：＋支出（分類：咖啡、未知分類；標籤：未知標籤）', '分母：＋收入（帳戶：現金）'])
+    expect(lines.join('')).not.toContain('帳戶：帳戶')
+  })
 })

@@ -511,7 +511,7 @@ describe('DraftCard 設定變更', () => {
   it('確認失敗顯示後端訊息', async () => {
     route({
       '/v1/events/e4/confirm': () => {
-        throw new ApiError(409, 'conflict', '分類「餐飲」已被封存')
+        throw new ApiError(422, 'invalid', '分類「餐飲」已被封存')
       },
       '/v1/events/e4': () => settingsEvent(),
     })

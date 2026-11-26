@@ -100,7 +100,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "list_budget_rules", "列出預算規則：哪個支出分類自哪天起從哪個預算扣款。", tb.ListBudgetRules)
 	add(b, "list_events", "依建立時間由新到舊列出事件摘要（不含明細），可依狀態與類型篩選。", tb.ListEvents)
 	add(b, "get_event", "取得單一事件與全部明細；明細的 id 為唯讀，可作為修改提案的目標。", tb.GetEvent)
-	add(b, "search_records", "依日期區間、金額範圍、關鍵字（店家、品項、備註）與類型搜尋既有的支出、收入與轉帳明細，結果依日期由新到舊。記帳前用來確認是否已經記過。"+dateHint, tb.SearchRecords)
+	add(b, "search_records", "依日期區間、金額範圍、關鍵字（店家、品項、備註）與類型搜尋既有的支出、收入與轉帳明細，結果依日期由新到舊。用來查詢既有紀錄（記帳時的重複檢查由 create_draft 負責）。"+dateHint, tb.SearchRecords)
 	add(b, "pivot", "樞紐分析：依年、月、分類、子分類、預算等維度彙總期間內已入帳的支出（退款為負數）；同期間的草稿另列於 excluded，不計入數字。"+dateHint, tb.Pivot)
 	add(b, "budget_balances", "截止日當天各預算的餘額；截止日以前的草稿另列於 excluded，不計入餘額。"+dateHint, tb.BudgetBalances)
 	add(b, "account_balances", "每個啟用中帳戶（不含證券帳戶）的最新已入帳餘額與最後更新日期。", tb.AccountBalances)

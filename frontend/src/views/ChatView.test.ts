@@ -125,7 +125,7 @@ describe('ChatView', () => {
     expect(sendMock).toHaveBeenCalledTimes(2)
   })
 
-  it('有草稿時顯示尚未入帳提示列', async () => {
+  it('有草稿時顯示尚未確認提示列', async () => {
     apiMock.mockImplementation(async (_m: string, path: string) => {
       if (path.startsWith('/v1/events/summary')) return { count: 3, expense_total: '450' }
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
@@ -133,7 +133,7 @@ describe('ChatView', () => {
     })
     await refreshDraftSummary()
     const w = await mountView()
-    expect(w.text()).toContain('另有 3 筆、共 450 尚未入帳')
+    expect(w.text()).toContain('另有 3 筆、共 450 尚未確認')
   })
 
   it('只有非支出草稿（支出合計 0）時不顯示「共 0」', async () => {
@@ -144,7 +144,7 @@ describe('ChatView', () => {
     })
     await refreshDraftSummary()
     const w = await mountView()
-    expect(w.text()).toContain('另有 1 筆草稿尚未入帳')
+    expect(w.text()).toContain('另有 1 筆草稿尚未確認')
     expect(w.text()).not.toContain('共 0')
   })
 

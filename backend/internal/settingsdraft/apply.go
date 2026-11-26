@@ -123,6 +123,33 @@ func (a *applier) categoryName(id uuid.UUID) error {
 	return nil
 }
 
+// definitionRefIDs 收集指標定義內所有項目篩選用到的分類與標籤 ID（顯示名稱用）。
+func definitionRefIDs(d metrics.Definition) []uuid.UUID {
+	var out []uuid.UUID
+	collect := func(ts []metrics.Term) {
+		for _, t := range ts {
+			out = append(out, t.Filter.CategoryIDs...)
+			out = append(out, t.Filter.TagIDs...)
+		}
+	}
+	collect(d.Numerator)
+	collect(d.Denominator)
+	for _, it := range d.Items {
+		collect(it.Terms)
+	}
+	return out
+}
+
+// definitionNames 記下指標定義內分類與標籤目前的名稱；看不到的略過。
+func (a *applier) definitionNames(d metrics.Definition) error {
+	for _, id := range definitionRefIDs(d) {
+		if err := a.categoryName(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // metric 讀取指標定義並記下名稱；找不到回 ops[i].id 的 invalid。
 func (a *applier) metric(i int, v string) (metrics.Definition, error) {
 	id, err := uuid.Parse(v)
@@ -227,6 +254,9 @@ func (a *applier) op(i int, o Op) error {
 		if err != nil {
 			return err
 		}
+		if err := a.definitionNames(d); err != nil {
+			return err
+		}
 		out, err := metrics.CreateTx(ctx, tx, uid, d)
 		if err != nil {
 			return opErr(i, "definition", err)
@@ -242,6 +272,9 @@ func (a *applier) op(i int, o Op) error {
 		}
 		d, err := a.definition(i, o)
 		if err != nil {
+			return err
+		}
+		if err := a.definitionNames(d); err != nil {
 			return err
 		}
 		if _, err := metrics.UpdateTx(ctx, tx, uid, cur.ID, d); err != nil {
@@ -288,6 +321,11 @@ func current(ctx context.Context, tx pgx.Tx, ops []Op) (Content, error) {
 	var catIDs, metricIDs, updateIDs []uuid.UUID
 	for _, o := range ops {
 		if isMetricOp(o.Op) {
+			if !emptyJSON(o.Definition) {
+				if d, err := parseDefinition(o.Definition); err == nil {
+					catIDs = append(catIDs, definitionRefIDs(d)...)
+				}
+			}
 			if id, err := uuid.Parse(o.ID); err == nil {
 				metricIDs = append(metricIDs, id)
 				if o.Op == "metric_update" {

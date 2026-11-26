@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api, ApiError } from '../lib/api'
+import { reloadCatalog } from '../lib/catalog'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { errorMessage, showError } from '../lib/notice'
 import Button from '../components/Button.vue'
@@ -71,6 +72,8 @@ async function batchConfirm() {
     }
   }
   running.value = false
+  // 確認的設定變更草稿可能改了分類，無條件重新載入分類快取
+  reloadCatalog()
   await refreshDraftSummary()
 }
 </script>

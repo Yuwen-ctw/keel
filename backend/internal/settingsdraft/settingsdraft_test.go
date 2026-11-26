@@ -336,6 +336,24 @@ func TestReadDraft_DraftShowsCurrentNames(t *testing.T) {
 	testdb.Require(t, c.Names[a.ID.String()] == "吃", "names follow current data: %+v", c.Names)
 }
 
+func TestNames_IncludeDefinitionCategories(t *testing.T) {
+	f := setup(t)
+	e := f.category(categories.KindExpense, "外食")
+	i := f.category(categories.KindIncome, "薪資")
+	ev := f.mustPropose(`[{"op":"metric_create","definition":` + ratio("外食比", e.ID, i.ID) + `}]`)
+	c := contentOf(t, ev)
+	testdb.Require(t, c.Names[e.ID.String()] == "外食" && c.Names[i.ID.String()] == "薪資", "draft names: %+v", c.Names)
+
+	got := f.mustConfirm(ev.ID)
+	c = contentOf(t, got)
+	testdb.Require(t, c.Names[e.ID.String()] == "外食" && c.Names[i.ID.String()] == "薪資", "confirmed names: %+v", c.Names)
+
+	m := f.metric("甲", e.ID, i.ID)
+	f2 := f.mustPropose(fmt.Sprintf(`[{"op":"metric_update","id":%q,"definition":%s}]`, m.ID, ratio("乙", e.ID, i.ID)))
+	c = contentOf(t, f.mustConfirm(f2.ID))
+	testdb.Require(t, c.Names[e.ID.String()] == "外食" && c.Names[i.ID.String()] == "薪資", "update names: %+v", c.Names)
+}
+
 func TestContentImmutableAfterConfirm(t *testing.T) {
 	f := setup(t)
 	a := f.category(categories.KindExpense, "餐飲")

@@ -89,4 +89,28 @@ describe('ReviewView', () => {
     expect(w.text()).not.toContain('Failed to fetch')
     expect(w.findAll('[data-testid="draft-slot"]')).toHaveLength(2)
   })
+
+  it('批次確認成功後重新載入分類快取', async () => {
+    let catCalls = 0
+    apiMock.mockImplementation(async (method: string, path: string) => {
+      if (path.startsWith('/v1/events?status=draft')) return { items: [ev('a')], next: '' }
+      if (path.startsWith('/v1/categories')) {
+        catCalls++
+        return { items: [] }
+      }
+      if (path.startsWith('/v1/accounts')) return { items: [] }
+      if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+      if (method === 'POST' && path.endsWith('/confirm')) return undefined
+      const m = /^\/v1\/events\/(\w+)$/.exec(path)
+      if (m) return ev(m[1])
+      throw new Error('unexpected ' + path)
+    })
+    const w = mount(ReviewView)
+    await flushPromises()
+    const before = catCalls
+    await w.find('input[data-select]').setValue(true)
+    await w.findAll('button').find((b) => b.text().includes('批次確認'))!.trigger('click')
+    await flushPromises()
+    expect(catCalls).toBeGreaterThan(before)
+  })
 })

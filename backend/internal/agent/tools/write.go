@@ -293,10 +293,14 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 	}
 	var in events.CreateInput
 	if cur.Kind == settingsdraft.Kind {
-		if args.Kind != "" || args.Finance != nil || args.Ops == nil {
+		if (args.Kind != "" && args.Kind != settingsdraft.Kind) || args.Finance != nil || args.Ops == nil {
 			return DraftResult{}, apperr.Invalid("ops", msgKindSwitch)
 		}
-		in, err = settingsInput(args.OccurredOn, args.Note, args.Ops, tb.source())
+		on := args.OccurredOn
+		if on == "" {
+			on = cur.OccurredOn
+		}
+		in, err = settingsInput(on, args.Note, args.Ops, tb.source())
 	} else {
 		if args.Ops != nil {
 			return DraftResult{}, apperr.Invalid("ops", msgKindSwitch)

@@ -6,7 +6,7 @@ export interface DraftSummary {
   expense_total: string
 }
 
-// 草稿摘要（待審核徽章、對話頁「尚未入帳」提示共用）
+// 草稿摘要（待審核徽章、對話頁「尚未確認」提示共用）
 export const draftSummary = ref<DraftSummary | null>(null)
 
 export async function refreshDraftSummary(): Promise<void> {

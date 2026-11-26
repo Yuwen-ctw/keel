@@ -89,12 +89,12 @@ export function describeOp(op: SettingsOp, s: SettingsPayload): string {
 
 function describeTerm(t: SettingsTerm, s: SettingsPayload, accountName?: (id: string) => string): string {
   const f = t.filter ?? {}
-  const nameOf = makeNameOf(s, accountName)
+  const nameOf = (id: string, kind: string) => s.names?.[id] ?? `未知${kind}`
   const parts: string[] = []
-  if (f.category_ids?.length) parts.push(`分類：${f.category_ids.map(nameOf).join('、')}`)
-  if (f.tag_ids?.length) parts.push(`標籤：${f.tag_ids.map(nameOf).join('、')}`)
+  if (f.category_ids?.length) parts.push(`分類：${f.category_ids.map((c) => nameOf(c, '分類')).join('、')}`)
+  if (f.tag_ids?.length) parts.push(`標籤：${f.tag_ids.map((t) => nameOf(t, '標籤')).join('、')}`)
   if (f.natures?.length) parts.push(`性質：${f.natures.map((n) => NATURE_TEXT[n] ?? n).join('、')}`)
-  if (f.account_ids?.length) parts.push(`帳戶：${f.account_ids.map((a) => accountName?.(a) ?? nameOf(a)).join('、')}`)
+  if (f.account_ids?.length) parts.push(`帳戶：${f.account_ids.map((a) => accountName?.(a) ?? a).join('、')}`)
   return `${t.sign < 0 ? '－' : '＋'}${SOURCE_TEXT[t.source] ?? t.source}${parts.length ? `（${parts.join('；')}）` : ''}`
 }
 

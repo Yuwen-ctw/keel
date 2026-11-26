@@ -260,6 +260,9 @@ async function act(path: 'confirm' | 'discard'): Promise<void> {
       } else {
         actionError.value = e.message
       }
+    } else if (isSettings.value && e instanceof ApiError && e.code === 'invalid') {
+      // 設定變更確認失敗（422）：訊息指出哪一項有問題，顯示在卡片內
+      actionError.value = e.message
     } else {
       showError(e)
     }

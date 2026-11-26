@@ -447,7 +447,6 @@ func TestProposeSettingsChange_ErrorHasOpIndex(t *testing.T) {
 	_, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02", Ops: ops})
 	wantCode(t, err, "invalid")
 	testdb.Require(t, err.(*apperr.Error).Field == "ops[1].name", "field %v", err)
-	f.tool("propose_settings_change")
 	testdb.Require(t, f.eventCount() == 0 && len(f.tb.Touched) == 0, "created on invalid")
 }
 
@@ -461,6 +460,22 @@ func TestReplaceDraft_SettingsWithOps(t *testing.T) {
 	testdb.Require(t, err == nil, "replace: %v", err)
 	testdb.Require(t, rep.Event.Kind == settingsdraft.Kind && rep.Event.OccurredOn == "2026-03-03" && reflect.DeepEqual(settingsOpsOf(t, rep.Event), ops), "replaced %+v", rep.Event)
 	testdb.Require(t, len(next.Touched) == 1, "touched %v", next.Touched)
+}
+
+func TestReplaceDraft_SettingsKindAndDate(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02", Ops: catOps("交通")})
+	testdb.Require(t, err == nil, "propose: %v", err)
+	next := f.toolbox(f.uid, f.conv)
+
+	// kind 帶 settings_change 可以；省略 occurred_on 沿用原草稿日期。
+	rep, err := next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: res.Event.ID.String(), Kind: "settings_change", Ops: catOps("娛樂")})
+	testdb.Require(t, err == nil, "replace with kind: %v", err)
+	testdb.Require(t, rep.Event.OccurredOn == "2026-03-02", "date kept: %+v", rep.Event)
+
+	// 設定草稿沒給 ops 被拒。
+	_, err = next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: res.Event.ID.String(), OccurredOn: "2026-03-02"})
+	wantCode(t, err, "invalid")
 }
 
 func TestReplaceDraft_KindSwitchRejected(t *testing.T) {

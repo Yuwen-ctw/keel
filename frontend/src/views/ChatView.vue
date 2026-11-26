@@ -73,8 +73,8 @@ const noticeText = computed(() => {
   if (!s || s.count <= 0) return ''
   // 只有收入等非支出草稿時支出合計為 0，不顯示「共 NT$0」
   return isZeroMoney(s.expense_total)
-    ? `另有 ${s.count} 筆草稿尚未入帳`
-    : `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未入帳`
+    ? `另有 ${s.count} 筆草稿尚未確認`
+    : `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未確認`
 })
 
 // 日期分隔線：第一則或與前一則不同天（台北時區）時顯示

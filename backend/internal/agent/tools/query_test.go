@@ -206,9 +206,9 @@ func TestToolDescriptions_CarryMovedGuidance(t *testing.T) {
 		desc[tl.Name()] = tl.Description()
 	}
 	check := map[string][]string{
-		"create_draft":              {"possible_duplicates", "網銀", "asset_class", "new_instrument"},
+		"create_draft":              {"possible_duplicates", "網銀", "asset_class", "new_instrument", "發票"},
 		"replace_draft":             {"asset_class"},
-		"propose_snapshot_revision": {"source=computed", "確認更新", "先補登"},
+		"propose_snapshot_revision": {"source=computed", "確認更新", "先補登", "不代表快照已更新"},
 	}
 	for name, wants := range check {
 		for _, w := range wants {
