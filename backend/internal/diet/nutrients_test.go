@@ -1,0 +1,84 @@
+package diet_test
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/shopspring/decimal"
+
+	"keel/internal/diet"
+	"keel/internal/platform/apperr"
+)
+
+func TestNutrients_DecodeMissingKeysAreZero(t *testing.T) {
+	var n diet.Nutrients
+	if err := json.Unmarshal([]byte(`{"energy":"420"}`), &n); err != nil {
+		t.Fatal(err)
+	}
+	if !n.Energy.Equal(decimal.NewFromInt(420)) || !n.Protein.IsZero() {
+		t.Fatalf("got %+v", n)
+	}
+}
+
+func TestNutrients_DecodeRejectsNegative(t *testing.T) {
+	var n diet.Nutrients
+	err := json.Unmarshal([]byte(`{"sodium":"-1"}`), &n)
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Field != "nutrients.sodium" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestNutrients_DecodeRejectsBadValue(t *testing.T) {
+	for _, in := range []string{`{"fat":"abc"}`, `{"fat":12}`, `{"unknown":"1"}`} {
+		var n diet.Nutrients
+		if err := json.Unmarshal([]byte(in), &n); err == nil {
+			t.Fatalf("%s should fail", in)
+		}
+	}
+}
+
+func TestNutrients_ParsePrefix(t *testing.T) {
+	_, err := diet.ParseNutrients([]byte(`{"fiber":"-2"}`), "entries[0].nutrients")
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Field != "entries[0].nutrients.fiber" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestNutrients_MarshalAllKeys(t *testing.T) {
+	b, err := json.Marshal(diet.Nutrients{Energy: decimal.RequireFromString("1.5")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m) != 9 || m["energy"] != "1.5" || m["sodium"] != "0" {
+		t.Fatalf("got %s", b)
+	}
+}
+
+func TestNutrients_Scale(t *testing.T) {
+	n := diet.Nutrients{Energy: decimal.NewFromInt(650), Protein: decimal.NewFromInt(30)}
+	got := n.Scale(decimal.RequireFromString("1.5"))
+	if !got.Energy.Equal(decimal.NewFromInt(975)) || !got.Protein.Equal(decimal.NewFromInt(45)) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestNutrients_AddAndGet(t *testing.T) {
+	a := diet.Nutrients{Sodium: decimal.NewFromInt(100)}
+	got := a.Add(diet.Nutrients{Sodium: decimal.NewFromInt(50), Fiber: decimal.NewFromInt(2)})
+	if !got.Get("sodium").Equal(decimal.NewFromInt(150)) || !got.Get("fiber").Equal(decimal.NewFromInt(2)) {
+		t.Fatalf("got %+v", got)
+	}
+	if len(diet.NutrientKeys) != 9 {
+		t.Fatal("keys")
+	}
+	for _, k := range diet.NutrientKeys {
+		got.Get(k)
+	}
+}
