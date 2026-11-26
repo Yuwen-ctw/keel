@@ -96,7 +96,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	b := &builder{tb: tb}
 	add(b, "list_categories", "列出分類（支出、收入、預算、標籤），含上層分類 parent_id、狀態 status 與合併目標 merged_into。記帳前用來找分類 ID。", tb.ListCategories)
 	add(b, "list_accounts", "列出帳戶（現金、證券、估值資產、貸款、信用卡），含幣別與狀態。", tb.ListAccounts)
-	add(b, "list_instruments", "列出投資標的（代號、市場、幣別、股債類別）。", tb.ListInstruments)
+	add(b, "list_instruments", "列出曾經記過的投資標的（代號、市場、幣別、股債類別、名稱）。", tb.ListInstruments)
 	add(b, "list_budget_rules", "列出預算規則：哪個支出分類自哪天起從哪個預算扣款。", tb.ListBudgetRules)
 	add(b, "list_events", "依建立時間由新到舊列出事件摘要（不含明細），可依狀態與類型篩選。", tb.ListEvents)
 	add(b, "get_event", "取得單一事件與全部明細；明細的 id 為唯讀，可作為修改提案的目標。", tb.GetEvent)

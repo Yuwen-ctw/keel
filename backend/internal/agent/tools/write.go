@@ -31,7 +31,7 @@ import (
 const financeShape = "財務明細（物件），只能包含這些陣列欄位：expenses（支出：amount、merchant、item、note、category_id、tag_ids、budget_override_id）、" +
 	"incomes（收入：amount、category_id、account_id、note、basket_account_id）、budget_entries（預算異動：budget_id、amount、kind=allocation|withdrawal|move、note）、" +
 	"transfers（轉移：from_account_id、to_account_id、amount_from、amount_to、fx_rate、note）、balances（餘額：account_id、amount）、" +
-	"trades（投資交易：account_id、instrument_id、quantity、price、fee、tax、note）。金額請用十進位字串（例如 \"350\"），ID 為 UUID 字串；不得有其他欄位"
+	"trades（投資交易：account_id、symbol、asset_class、name、quantity、price、fee、tax、note；symbol 為代號，市場依證券帳戶幣別決定；已有的代號只需 symbol，新代號必須給 asset_class=equity|bond，name 選填）。金額請用十進位字串（例如 \"350\"），ID 為 UUID 字串；不得有其他欄位"
 
 // DraftArgs 是 create_draft 的參數。
 type DraftArgs struct {

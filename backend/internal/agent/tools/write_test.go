@@ -430,3 +430,18 @@ func TestCreateDraft_DuplicatesMatchTypeAndSign(t *testing.T) {
 		Finance: map[string]any{"incomes": []any{map[string]any{"amount": "120", "category_id": salary.String(), "account_id": acct.ID.String()}}}})
 	testdb.Require(t, err == nil && len(income.PossibleDuplicates) == 0, "income dups %+v %v", income.PossibleDuplicates, err)
 }
+
+// 投資交易以代號建立草稿；新代號自動建立標的，讀回標記為新標的。
+func TestCreateDraft_TradeBySymbol(t *testing.T) {
+	f := setup(t)
+	mode := accounts.BasketAccount
+	acct, err := (&accounts.Service{Pool: f.pool}).Create(f.ctx, f.uid,
+		accounts.Account{Name: "Firstrade", Type: accounts.TypeBrokerage, Currency: "USD", BasketMode: &mode})
+	testdb.Require(t, err == nil, "create account: %v", err)
+	res, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: map[string]any{
+		"trades": []any{map[string]any{"account_id": acct.ID.String(), "symbol": "VT", "asset_class": "equity", "quantity": "10", "price": "120.5"}},
+	}})
+	testdb.Require(t, err == nil, "create draft: %v", err)
+	l := linesOf(t, res.Event)
+	testdb.Require(t, len(l.Trades) == 1 && l.Trades[0].Symbol == "VT" && l.Trades[0].NewInstrument, "lines %s", res.Event.Payload["finance"])
+}
