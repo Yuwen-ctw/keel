@@ -43,3 +43,10 @@ export function dayLabel(iso: string, today: string): string {
 export function timeLabel(iso: string): string {
   return timeFormat.format(new Date(iso))
 }
+
+// 對話資訊卡的建立時間：本年 11/26 09:12；不是今年時 2025/11/26 09:12（台北時間）
+export function infoTimeLabel(iso: string, today: string): string {
+  const [y, m, d] = taipeiDay(iso).split('-')
+  const hm = timeLabel(iso)
+  return y === today.slice(0, 4) ? `${m}/${d} ${hm}` : `${y}/${m}/${d} ${hm}`
+}

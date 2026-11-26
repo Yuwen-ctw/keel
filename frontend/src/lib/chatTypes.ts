@@ -23,8 +23,9 @@ export interface ModelList {
   default: string
 }
 
-// GET /v1/conversations/{id}/usage：對話累計 token 與依模型的明細
-export interface ConversationUsage {
+// GET /v1/conversations/{id}/stats：訊息數、累計 token 與依模型的明細
+export interface ConversationStats {
+  messages: number
   tokens: number
   by_model: { model: string; calls: number; tokens: number }[]
 }
@@ -33,7 +34,6 @@ export interface Conversation {
   id: string
   title: string
   summary?: string
-  archived: boolean
   model: string
   created_at: string
   last_active_at: string

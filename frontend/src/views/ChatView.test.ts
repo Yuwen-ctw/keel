@@ -64,9 +64,9 @@ describe('ChatView', () => {
     sendMock.mockReset()
     apiMock.mockImplementation(async (_method: string, path: string) => {
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
-      if (path === '/v1/conversations/c2') return { id: 'c2', title: '第二個', archived: false }
+      if (path === '/v1/conversations/c2') return { id: 'c2', title: '第二個' }
       if (path.startsWith('/v1/conversations/c2/messages')) return { items: [], next: '' }
-      if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話', archived: false }
+      if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
       if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
       if (path.startsWith('/v1/events/'))
         return { id: path.split('/').pop(), status: 'draft', occurred_on: '2026-11-19', note: '午餐', kind: 'general' }
@@ -300,7 +300,7 @@ describe('ChatView', () => {
             ],
             next: '',
           }
-        if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話', archived: false }
+        if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
         if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
         return {}
       })
@@ -317,7 +317,7 @@ describe('ChatView', () => {
     function withMessages(items: unknown[]) {
       apiMock.mockImplementation(async (_method: string, path: string) => {
         if (path.startsWith('/v1/conversations/c1/messages')) return { items: [...items].reverse(), next: '' }
-        if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話', archived: false }
+        if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
         if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
         return {}
       })
@@ -379,19 +379,21 @@ describe('ChatView', () => {
     })
   })
 
-  describe('模型選單與累計 token', () => {
-    let conv = { id: 'c1', title: 't', archived: false, model: 'b' }
-    let usageBody: unknown = { tokens: 0, by_model: [] }
-    let usageCalls = 0
+  describe('模型選單與資訊卡', () => {
+    let conv = { id: 'c1', title: 't', model: 'b', created_at: '2026-11-26T01:12:00Z' }
+    let statsBody: unknown = { messages: 0, tokens: 0, by_model: [] }
+    let statsCalls = 0
     beforeEach(() => {
-      conv = { id: 'c1', title: 't', archived: false, model: 'b' }
-      usageBody = { tokens: 685, by_model: [{ model: 'b', calls: 1, tokens: 550 }, { model: 'a', calls: 2, tokens: 135 }] }
-      usageCalls = 0
+      conv = { id: 'c1', title: 't', model: 'b', created_at: '2026-11-26T01:12:00Z' }
+      statsBody = { messages: 18, tokens: 685, by_model: [{ model: 'b', calls: 1, tokens: 550 }, { model: 'a', calls: 2, tokens: 135 }] }
+      statsCalls = 0
       apiMock.mockImplementation(async (_method: string, path: string) => {
         if (path === '/v1/models') return { items: ['a', 'b'], default: 'a' }
-        if (path === '/v1/conversations/c1/usage') {
-          usageCalls++
-          return usageBody
+        if (path === '/v1/conversations' && _method === 'GET') return { items: [{ id: 'c2' }] }
+        if (_method === 'DELETE') return undefined
+        if (path === '/v1/conversations/c1/stats') {
+          statsCalls++
+          return statsBody
         }
         if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
         if (path === '/v1/conversations/c1') return { ...conv }
@@ -458,31 +460,72 @@ describe('ChatView', () => {
       expect((select(w).element as HTMLSelectElement).value).toBe('a')
     })
 
-    it('顯示對話累計 token，點擊展開依模型明細，done 後重新讀取', async () => {
-      let emit!: (e: ChatEvent) => void
-      sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
-        emit = on
-        return Promise.resolve()
-      })
+    it('頁面不再常駐顯示累計 token，進入時也不讀 stats', async () => {
       const w = await mountView()
-      expect(w.text()).toContain('累計 685 tokens')
-      expect(w.find('.by-model').exists()).toBe(false)
-      await w.find('.conv-usage .total').trigger('click')
-      expect(w.find('.by-model').text()).toContain('b')
-      expect(w.find('.by-model').text()).toContain('1 次呼叫 · 550 tokens')
-      expect(w.find('.by-model').text()).toContain('2 次呼叫 · 135 tokens')
-      await send(w, 'hi')
-      const before = usageCalls
-      usageBody = { tokens: 1200, by_model: [{ model: 'a', calls: 3, tokens: 1200 }] }
-      emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
-      await flushPromises()
-      expect(usageCalls).toBe(before + 1)
-      expect(w.text()).toContain('累計 1,200 tokens')
+      expect(w.text()).not.toContain('累計')
+      expect(w.find('.conv-usage').exists()).toBe(false)
+      expect(statsCalls).toBe(0)
     })
 
-    it('標題背景更新後（約 2 秒）再讀一次累計用量', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      try {
+    describe('對話資訊卡', () => {
+      const openCard = async (w: Awaited<ReturnType<typeof mountView>>) => {
+        await w.find('button[aria-label="對話資訊"]').trigger('click')
+        await flushPromises()
+      }
+      const body = () => document.body
+      const clickText = async (text: string) => {
+        const b = Array.from(body().querySelectorAll('button')).find((x) => x.textContent?.trim() === text)
+        expect(b, `找不到按鈕 ${text}`).toBeTruthy()
+        b!.click()
+        await flushPromises()
+      }
+
+      it('點 ⓘ 讀取 stats 並顯示卡片，點外面關閉', async () => {
+        const w = await mountView()
+        expect(w.find('.info').exists()).toBe(false)
+        await openCard(w)
+        expect(statsCalls).toBe(1)
+        expect(w.find('.info').text()).toContain('18 則')
+        expect(w.find('.info').text()).toContain('685')
+        expect(w.find('.by-model').exists()).toBe(true)
+        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        await flushPromises()
+        expect(w.find('.info').exists()).toBe(false)
+      })
+
+      it('再點 ⓘ 會收合卡片', async () => {
+        const w = await mountView()
+        await openCard(w)
+        await openCard(w)
+        expect(w.find('.info').exists()).toBe(false)
+      })
+
+      it('卡片開著時 done 後重新讀取 stats，標題更新後再讀一次', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          let emit!: (e: ChatEvent) => void
+          sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+            emit = on
+            return Promise.resolve()
+          })
+          const w = await mountView()
+          await openCard(w)
+          await send(w, 'hi')
+          const before = statsCalls
+          statsBody = { messages: 20, tokens: 1200, by_model: [{ model: 'a', calls: 3, tokens: 1200 }] }
+          emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+          await flushPromises()
+          expect(statsCalls).toBe(before + 1)
+          expect(w.find('.info').text()).toContain('1,200')
+          await vi.advanceTimersByTimeAsync(2100)
+          await flushPromises()
+          expect(statsCalls).toBe(before + 2)
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('卡片關閉時 done 後不讀 stats', async () => {
         let emit!: (e: ChatEvent) => void
         sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
           emit = on
@@ -492,41 +535,73 @@ describe('ChatView', () => {
         await send(w, 'hi')
         emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
         await flushPromises()
-        const before = usageCalls
-        usageBody = { tokens: 2000, by_model: [{ model: 'a', calls: 4, tokens: 2000 }] }
-        await vi.advanceTimersByTimeAsync(2100)
-        await flushPromises()
-        expect(usageCalls).toBe(before + 1)
-        expect(w.text()).toContain('累計 2,000 tokens')
-      } finally {
-        vi.useRealTimers()
-      }
-    })
-
-    it('回覆出錯時也清除停用提示並重新讀取累計用量', async () => {
-      conv.model = 'gone'
-      let emit!: (e: ChatEvent) => void
-      sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
-        emit = on
-        return Promise.resolve()
+        expect(statsCalls).toBe(0)
       })
-      const w = await mountView()
-      expect(w.text()).toContain('已停用')
-      await send(w, 'hi')
-      const before = usageCalls
-      conv.model = 'a' // 後端呼叫模型前已寫回
-      usageBody = { tokens: 900, by_model: [{ model: 'a', calls: 1, tokens: 900 }] }
-      emit({ type: 'error', error: { code: 'internal', message: '暫時無法回應' }, event_ids: [] })
-      await flushPromises()
-      expect(w.text()).not.toContain('已停用')
-      expect(usageCalls).toBe(before + 1)
-      expect(w.text()).toContain('累計 900 tokens')
-    })
 
-    it('沒有用量時不顯示累計', async () => {
-      usageBody = { tokens: 0, by_model: [] }
-      const w = await mountView()
-      expect(w.text()).not.toContain('累計')
+      it('回覆中資訊卡的刪除按鈕停用', async () => {
+        sendMock.mockImplementation(() => new Promise<void>(() => {}))
+        const w = await mountView()
+        await openCard(w)
+        expect(w.find('button.delete').attributes('disabled')).toBeUndefined()
+        await send(w, 'hi')
+        expect(w.find('button.delete').attributes('disabled')).toBeDefined()
+      })
+
+      it('刪除：先出現確認（刪除後無法復原），確認後送 DELETE 並導向最近的對話', async () => {
+        const w = await mountView()
+        await openCard(w)
+        await w.find('button.delete').trigger('click')
+        await flushPromises()
+        expect(body().textContent).toContain('刪除後無法復原')
+        expect(apiMock).not.toHaveBeenCalledWith('DELETE', '/v1/conversations/c1')
+        await clickText('確認刪除')
+        expect(apiMock).toHaveBeenCalledWith('DELETE', '/v1/conversations/c1')
+        expect(testRouter.currentRoute.value.path).toBe('/chat/c2')
+        expect(body().textContent).not.toContain('刪除後無法復原')
+      })
+
+      it('取消確認不送 DELETE', async () => {
+        const w = await mountView()
+        await openCard(w)
+        await w.find('button.delete').trigger('click')
+        await flushPromises()
+        await clickText('取消')
+        expect(apiMock).not.toHaveBeenCalledWith('DELETE', '/v1/conversations/c1')
+        expect(body().textContent).not.toContain('刪除後無法復原')
+      })
+
+      it('刪除後沒有其他對話時新建一個', async () => {
+        const base = apiMock.getMockImplementation()!
+        apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+          if (method === 'GET' && path === '/v1/conversations') return { items: [] }
+          if (method === 'POST' && path === '/v1/conversations') return { id: 'c9' }
+          return base(method, path, b)
+        })
+        const w = await mountView()
+        await openCard(w)
+        await w.find('button.delete').trigger('click')
+        await flushPromises()
+        await clickText('確認刪除')
+        expect(apiMock).toHaveBeenCalledWith('POST', '/v1/conversations')
+        expect(testRouter.currentRoute.value.path).toBe('/chat/c9')
+      })
+
+      it('409 顯示後端訊息並留在原對話', async () => {
+        const base = apiMock.getMockImplementation()!
+        const msg = '這個對話還有 2 筆草稿，請先確認或捨棄'
+        apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+          if (method === 'DELETE') throw new ApiError(409, 'conflict', msg)
+          return base(method, path, b)
+        })
+        const w = await mountView()
+        await openCard(w)
+        await w.find('button.delete').trigger('click')
+        await flushPromises()
+        await clickText('確認刪除')
+        expect(notice.value).toBe(msg)
+        expect(testRouter.currentRoute.value.path).toBe('/chat/c1')
+        expect(body().textContent).not.toContain('刪除後無法復原')
+      })
     })
   })
 })

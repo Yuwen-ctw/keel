@@ -2,16 +2,17 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AttachmentImg from '../components/AttachmentImg.vue'
-import ConversationUsageBar from '../components/ConversationUsage.vue'
+import ConversationInfo from '../components/ConversationInfo.vue'
 import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
+import Sheet from '../components/Sheet.vue'
 import UsagePopover from '../components/UsagePopover.vue'
 import { ApiError, api, upload } from '../lib/api'
 import { discardAttachment } from '../lib/attachments'
 import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
 import { compressImage } from '../lib/compressImage'
 import { todayTaipei } from '../lib/dates'
-import type { Conversation, ConversationUsage, Message, ModelList } from '../lib/chatTypes'
+import type { Conversation, ConversationStats, Message, ModelList } from '../lib/chatTypes'
 import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
 import { bumpEvents } from '../lib/eventRevision'
 import { formatMoney, isZeroMoney } from '../lib/money'
@@ -42,7 +43,11 @@ const scroller = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const models = ref<ModelList>({ items: [], default: '' })
 const convModel = ref('') // 後端保存的對話模型；可能已不在清單內
-const convUsage = ref<ConversationUsage | null>(null)
+const conversation = ref<Conversation | null>(null) // 資訊卡用的對話內容（建立時間）
+const stats = ref<ConversationStats | null>(null)
+const infoOpen = ref(false)
+const confirmOpen = ref(false)
+const deleting = ref(false)
 
 let abort: AbortController | null = null
 let titleTimer: ReturnType<typeof setTimeout> | null = null
@@ -59,7 +64,6 @@ const selectedModel = computed(() => (modelRemoved.value ? models.value.default 
 const modelNotice = computed(() =>
   modelRemoved.value ? `原模型 ${convModel.value} 已停用，接下來會使用 ${models.value.default}` : '',
 )
-const showUsage = computed(() => !!convUsage.value && convUsage.value.tokens > 0)
 const noticeText = computed(() => {
   const s = draftSummary.value
   if (!s || s.count <= 0) return ''
@@ -100,8 +104,16 @@ function onAiHover(m: Message, inside: boolean) {
 function onDocPointerDown(e: Event) {
   if (openUsageId.value && !(e.target as Element | null)?.closest('.usage-anchor')) openUsageId.value = null
 }
+// 對話資訊卡：點卡片與 ⓘ 以外的地方關閉
+function onInfoPointerDown(e: Event) {
+  if (infoOpen.value && !(e.target as Element | null)?.closest('.info-anchor')) infoOpen.value = false
+}
 document.addEventListener('pointerdown', onDocPointerDown)
-onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocPointerDown))
+document.addEventListener('pointerdown', onInfoPointerDown)
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocPointerDown)
+  document.removeEventListener('pointerdown', onInfoPointerDown)
+})
 
 function nearBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 80
@@ -157,18 +169,61 @@ async function loadModels() {
 }
 void loadModels()
 
-async function loadUsage(id: string) {
+async function loadStats(id: string) {
   try {
-    const u = await api<ConversationUsage>('GET', `${convPath(id)}/usage`)
-    if (id === convId.value) convUsage.value = u
+    const u = await api<ConversationStats>('GET', `${convPath(id)}/stats`)
+    if (id === convId.value) stats.value = u
   } catch {
-    // 累計用量讀取失敗不打擾使用者
+    // 對話資訊讀取失敗不打擾使用者
   }
 }
 
-// 回覆完成後立即重讀對話（後端可能已把停用的模型寫回）與累計用量
+// 資訊卡開著時才需要即時的 stats
+function refreshStatsIfOpen(id: string) {
+  if (infoOpen.value) void loadStats(id)
+}
+
+function toggleInfo() {
+  infoOpen.value = !infoOpen.value
+  if (infoOpen.value && convId.value) void loadStats(convId.value)
+}
+
+// 刪除後回到最近的對話，沒有就新建
+async function goAfterDelete() {
+  try {
+    const res = await api<{ items: Conversation[] }>('GET', '/v1/conversations')
+    const id = res.items[0]?.id ?? (await newConversation())
+    if (id) void router.replace(`/chat/${id}`)
+  } catch (e) {
+    showError(e)
+  }
+}
+
+async function confirmDelete() {
+  const id = convId.value
+  if (!id || deleting.value) return
+  deleting.value = true
+  try {
+    await api('DELETE', convPath(id))
+    confirmOpen.value = false
+    infoOpen.value = false
+    await goAfterDelete()
+  } catch (e) {
+    confirmOpen.value = false
+    showError(e) // 例如還有草稿（409）：顯示後端訊息並留在原對話
+  } finally {
+    deleting.value = false
+  }
+}
+
+function askDelete() {
+  infoOpen.value = false
+  confirmOpen.value = true
+}
+
+// 回覆完成後立即重讀對話（後端可能已把停用的模型寫回）與資訊卡（開著時）的 stats
 async function refreshAfterReply(id: string) {
-  void loadUsage(id)
+  refreshStatsIfOpen(id)
   try {
     const conv = await api<Conversation>('GET', convPath(id))
     if (id === convId.value) convModel.value = conv.model ?? convModel.value
@@ -206,14 +261,16 @@ async function loadConversation(id: string) {
   sending.value = false
   title.value = '新對話'
   convModel.value = ''
-  convUsage.value = null
+  conversation.value = null
+  stats.value = null
+  infoOpen.value = false
   try {
-    void loadUsage(id)
     const [conv, page] = await Promise.all([
       api<Conversation>('GET', convPath(id)),
       api<{ items: Message[]; next?: string }>('GET', `${convPath(id)}/messages?limit=${PAGE_SIZE}`),
     ])
     if (id !== convId.value) return
+    conversation.value = conv
     title.value = conv.title || '新對話'
     convModel.value = conv.model ?? ''
     messages.value = [...page.items].reverse()
@@ -239,7 +296,7 @@ function refreshTitleLater(id: string) {
       if (id === convId.value) {
         if (conv.title) title.value = conv.title
         // 標題在回覆後的背景呼叫模型，它的 token 要等這時才讀得到
-        void loadUsage(id)
+        refreshStatsIfOpen(id)
       }
     } catch {
       // 標題更新失敗不打擾使用者
@@ -398,15 +455,30 @@ onBeforeUnmount(() => {
           <path d="M4 6h16M4 12h16M4 18h16" />
         </svg>
       </button>
-      <h1 class="title">{{ title }}</h1>
+      <div class="title-wrap info-anchor">
+        <h1 class="title">{{ title }}</h1>
+        <button type="button" class="icon info-btn" aria-label="對話資訊" :aria-expanded="infoOpen" @click="toggleInfo">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11v5M12 8h.01" />
+          </svg>
+        </button>
+        <ConversationInfo
+          v-if="infoOpen && conversation"
+          :conversation="conversation"
+          :stats="stats"
+          :deleting="deleting"
+          :disabled="sending"
+          @delete="askDelete"
+          @close="infoOpen = false"
+        />
+      </div>
       <button type="button" class="icon" aria-label="新對話" @click="startNew">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <path d="M12 5v14M5 12h14" />
         </svg>
       </button>
     </header>
-
-    <ConversationUsageBar v-if="showUsage && convUsage" :usage="convUsage" />
 
     <div v-if="noticeText" class="draft-notice">
       <span>{{ noticeText }}</span>
@@ -520,7 +592,15 @@ onBeforeUnmount(() => {
       </div>
     </form>
 
-    <ConversationList v-model="listOpen" :current-id="convId" @archived="(id) => id === convId && startNew()" />
+    <ConversationList v-model="listOpen" :current-id="convId" @deleted="(id) => id === convId && goAfterDelete()" />
+
+    <Sheet v-model="confirmOpen" title="刪除對話">
+      <p class="confirm-text">確定要刪除「{{ title }}」？對話與其中的訊息會一併刪除，刪除後無法復原。</p>
+      <div class="confirm-actions">
+        <button type="button" class="cancel" @click="confirmOpen = false">取消</button>
+        <button type="button" class="danger" :disabled="deleting" @click="confirmDelete">確認刪除</button>
+      </div>
+    </Sheet>
   </div>
 </template>
 
@@ -539,8 +619,21 @@ onBeforeUnmount(() => {
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
 }
-.title {
+.title-wrap {
+  position: relative;
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.info-btn {
+  width: 32px;
+  height: var(--tap);
+  color: var(--text-muted);
+}
+.title {
+  min-width: 0;
   margin: 0;
   font-size: 17px;
   font-weight: 700;
@@ -564,6 +657,36 @@ onBeforeUnmount(() => {
 }
 .icon:disabled {
   color: var(--border-strong);
+  cursor: not-allowed;
+}
+.confirm-text {
+  margin: 0 0 16px;
+  line-height: 1.6;
+}
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+.confirm-actions button {
+  flex: 1;
+  min-height: var(--tap);
+  border-radius: var(--radius-input);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cancel {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+.danger {
+  background: var(--danger);
+  border: 0;
+  color: var(--on-accent);
+}
+.danger:disabled {
+  opacity: 0.6;
   cursor: not-allowed;
 }
 .draft-notice {

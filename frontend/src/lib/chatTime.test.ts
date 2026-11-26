@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dayLabel, taipeiDay, timeLabel } from './chatTime'
+import { dayLabel, infoTimeLabel, taipeiDay, timeLabel } from './chatTime'
 
 describe('chatTime', () => {
   it('以台北時區判斷日期', () => {
@@ -19,5 +19,11 @@ describe('chatTime', () => {
   it('時間：24 小時制 HH:mm', () => {
     expect(timeLabel('2026-11-24T16:05:00Z')).toBe('00:05')
     expect(timeLabel('2026-11-25T05:30:00Z')).toBe('13:30')
+  })
+
+  it('資訊卡建立時間：本年省略年份，往年與跨年顯示年份', () => {
+    expect(infoTimeLabel('2026-11-26T01:12:00Z', '2026-11-26')).toBe('11/26 09:12')
+    expect(infoTimeLabel('2025-11-26T01:12:00Z', '2026-11-26')).toBe('2025/11/26 09:12')
+    expect(infoTimeLabel('2026-12-31T16:30:00Z', '2026-12-31')).toBe('2027/01/01 00:30')
   })
 })
