@@ -22,29 +22,30 @@ type Conversation struct {
 	Summary      string    `json:"summary"`
 	SummaryUpto  int64     `json:"-"` // 摘要已涵蓋到的訊息 seq（含）
 	Archived     bool      `json:"archived"`
+	Model        string    `json:"model"`
 	CreatedAt    time.Time `json:"created_at"`
 	LastActiveAt time.Time `json:"last_active_at"`
 }
 
 type Service struct{ Pool *pgxpool.Pool }
 
-const convCols = `id, title, summary, summary_upto_seq, archived, created_at, last_active_at`
+const convCols = `id, title, summary, summary_upto_seq, archived, model, created_at, last_active_at`
 
 func scanConv(row pgx.Row) (Conversation, error) {
 	var c Conversation
-	err := row.Scan(&c.ID, &c.Title, &c.Summary, &c.SummaryUpto, &c.Archived, &c.CreatedAt, &c.LastActiveAt)
+	err := row.Scan(&c.ID, &c.Title, &c.Summary, &c.SummaryUpto, &c.Archived, &c.Model, &c.CreatedAt, &c.LastActiveAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, apperr.NotFound("找不到對話")
 	}
 	return c, err
 }
 
-func (s *Service) CreateConversation(ctx context.Context, uid uuid.UUID) (Conversation, error) {
+func (s *Service) CreateConversation(ctx context.Context, uid uuid.UUID, model string) (Conversation, error) {
 	var out Conversation
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
 		out, err = scanConv(tx.QueryRow(ctx,
-			`INSERT INTO chat.conversations (user_id) VALUES ($1) RETURNING `+convCols, uid))
+			`INSERT INTO chat.conversations (user_id, model) VALUES ($1, $2) RETURNING `+convCols, uid, model))
 		return err
 	})
 	return out, err
@@ -81,7 +82,7 @@ func (s *Service) GetConversation(ctx context.Context, uid, id uuid.UUID) (Conve
 	return out, err
 }
 
-func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, title *string, archived *bool) (Conversation, error) {
+func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, title *string, archived *bool, model *string) (Conversation, error) {
 	var out Conversation
 	if title != nil {
 		t := strings.TrimSpace(*title)
@@ -93,8 +94,8 @@ func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, tit
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
 		out, err = scanConv(tx.QueryRow(ctx,
-			`UPDATE chat.conversations SET title = coalesce($2, title), archived = coalesce($3, archived)
-			 WHERE id = $1 RETURNING `+convCols, id, title, archived))
+			`UPDATE chat.conversations SET title = coalesce($2, title), archived = coalesce($3, archived), model = coalesce($4, model)
+			 WHERE id = $1 RETURNING `+convCols, id, title, archived, model))
 		return err
 	})
 	return out, err
@@ -139,4 +140,34 @@ func (s *Service) SetSummary(ctx context.Context, uid, id uuid.UUID, summary str
 		}
 		return apperr.Conflict("摘要已涵蓋到更新的訊息")
 	})
+}
+
+// SetConversationModel 在呼叫端的 RLS 交易內寫入對話目前使用的模型（代理程式回覆成功時回寫）。
+func SetConversationModel(ctx context.Context, tx pgx.Tx, convID uuid.UUID, model string) error {
+	tag, err := tx.Exec(ctx, `UPDATE chat.conversations SET model = $2 WHERE id = $1`, convID, model)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return apperr.NotFound("找不到對話")
+	}
+	return nil
+}
+
+// ConversationUsage 回傳對話的累計用量；對話不存在（或不屬於該使用者）回 not_found。
+func (s *Service) ConversationUsage(ctx context.Context, uid, id uuid.UUID) (ConversationUsage, error) {
+	var out ConversationUsage
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var one int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM chat.conversations WHERE id = $1`, id).Scan(&one); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return apperr.NotFound("找不到對話")
+			}
+			return err
+		}
+		var err error
+		out, err = ConversationUsageOf(ctx, tx, id)
+		return err
+	})
+	return out, err
 }

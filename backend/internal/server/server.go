@@ -183,6 +183,7 @@ type options struct {
 	blob       blob.Store
 	agent      *agent.Service
 	authConfig *auth.Config
+	modelNames []string
 }
 
 // WithBlob 指定附件的檔案儲存；未指定時不掛附件路由。
@@ -213,7 +214,11 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	}))
 	(&categories.Handler{Svc: &categories.Service{Pool: pool}}).Register(r.Authed)
 	(&accounts.Handler{Svc: &accounts.Service{Pool: pool}}).Register(r.Authed)
-	(&chat.Handler{Svc: &chat.Service{Pool: pool}}).Register(r.Authed)
+	modelNames := o.modelNames
+	if len(modelNames) == 0 {
+		modelNames = []string{"gemini-3.5-flash-lite"}
+	}
+	(&chat.Handler{Svc: &chat.Service{Pool: pool}, ModelNames: func() []string { return modelNames }}).Register(r.Authed)
 	(&agent.Handler{Svc: o.agent}).Register(r.Authed)
 	if o.blob != nil {
 		(&chat.AttachmentHandler{Svc: &chat.AttachmentService{Pool: pool, Blob: o.blob}}).Register(r.Authed)

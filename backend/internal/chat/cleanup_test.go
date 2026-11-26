@@ -224,7 +224,7 @@ func TestCleaner_WaitsForConcurrentSend(t *testing.T) {
 	ageAtt(t, s, a.ID, 25)
 	ageFile(t, dir, key, 25)
 	ctx := context.Background()
-	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid)
+	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "conversation: %v", err)
 
 	sent := make(chan struct{})

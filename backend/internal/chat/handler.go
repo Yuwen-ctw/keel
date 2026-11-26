@@ -2,6 +2,7 @@ package chat
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -12,7 +13,11 @@ import (
 )
 
 // Handler 提供對話與使用者指示的 HTTP 端點；訊息只能由代理程式端點新增。
-type Handler struct{ Svc *Service }
+type Handler struct {
+	Svc *Service
+	// ModelNames 回傳可選的模型名稱，第一個為新對話的預設模型。
+	ModelNames func() []string
+}
 
 func uidOf(r *http.Request) (uuid.UUID, error) {
 	p, ok := auth.FromContext(r.Context())
@@ -62,7 +67,7 @@ func (h *Handler) CreateConversation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	c, err := h.Svc.CreateConversation(r.Context(), u)
+	c, err := h.Svc.CreateConversation(r.Context(), u, h.ModelNames()[0])
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -103,12 +108,17 @@ func (h *Handler) PatchConversation(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title    *string `json:"title"`
 		Archived *bool   `json:"archived"`
+		Model    *string `json:"model"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	c, err := h.Svc.UpdateConversation(r.Context(), u, id, body.Title, body.Archived)
+	if body.Model != nil && !slices.Contains(h.ModelNames(), *body.Model) {
+		httpx.WriteError(w, apperr.Invalid("model", "不支援的模型"))
+		return
+	}
+	c, err := h.Svc.UpdateConversation(r.Context(), u, id, body.Title, body.Archived, body.Model)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -232,12 +242,40 @@ func (h *Handler) PatchInstruction(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, in)
 }
 
+// ListModels 回傳可選模型與預設模型。
+func (h *Handler) ListModels(w http.ResponseWriter, _ *http.Request) {
+	names := h.ModelNames()
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": names, "default": names[0]})
+}
+
+// ConversationUsage 回傳對話的累計用量。
+func (h *Handler) ConversationUsage(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := idOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	v, err := h.Svc.ConversationUsage(r.Context(), u, id)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, v)
+}
+
 // Register 掛上所有對話與指示路由。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
+	authed("GET /v1/models", http.HandlerFunc(h.ListModels))
 	authed("GET /v1/conversations", http.HandlerFunc(h.ListConversations))
 	authed("POST /v1/conversations", http.HandlerFunc(h.CreateConversation))
 	authed("GET /v1/conversations/{id}", http.HandlerFunc(h.GetConversation))
 	authed("PATCH /v1/conversations/{id}", http.HandlerFunc(h.PatchConversation))
+	authed("GET /v1/conversations/{id}/usage", http.HandlerFunc(h.ConversationUsage))
 	authed("GET /v1/conversations/{id}/messages", http.HandlerFunc(h.ListMessages))
 	authed("GET /v1/instructions", http.HandlerFunc(h.ListInstructions))
 	authed("GET /v1/instructions/{id}", http.HandlerFunc(h.GetInstruction))

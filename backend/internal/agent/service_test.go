@@ -68,7 +68,7 @@ func setup(t *testing.T, steps ...agenttest.Step) *fixture {
 
 func (f *fixture) newConv(uid uuid.UUID) chat.Conversation {
 	f.t.Helper()
-	c, err := f.svc.Chat.CreateConversation(f.ctx, uid)
+	c, err := f.svc.Chat.CreateConversation(f.ctx, uid, "scripted")
 	testdb.Require(f.t, err == nil, "create conversation: %v", err)
 	return c
 }
@@ -89,7 +89,7 @@ func (f *fixture) messages(convID uuid.UUID) []chat.Message {
 
 func (f *fixture) setTitle(convID uuid.UUID, title string) {
 	f.t.Helper()
-	_, err := f.svc.Chat.UpdateConversation(f.ctx, f.uid, convID, &title, nil)
+	_, err := f.svc.Chat.UpdateConversation(f.ctx, f.uid, convID, &title, nil, nil)
 	testdb.Require(f.t, err == nil, "set title: %v", err)
 }
 

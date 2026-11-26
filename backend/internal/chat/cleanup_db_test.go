@@ -33,7 +33,7 @@ func uploadAtt(t *testing.T, s *chat.AttachmentService, uid uuid.UUID) (chat.Att
 func referenceAtt(t *testing.T, s *chat.AttachmentService, uid, attID uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid)
+	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "conversation: %v", err)
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		_, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{attID}, nil)

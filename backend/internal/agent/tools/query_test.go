@@ -44,7 +44,7 @@ func setup(t *testing.T) *fixture {
 	ev := &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}, networth.RevisionModule{Valuer: &reports.Service{Pool: pool}}}}
 	uid := testdb.NewUser(t, pool)
 	f := &fixture{t: t, ctx: context.Background(), pool: pool, ev: ev, uid: uid}
-	conv, err := (&chat.Service{Pool: pool}).CreateConversation(f.ctx, uid)
+	conv, err := (&chat.Service{Pool: pool}).CreateConversation(f.ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "create conversation: %v", err)
 	f.conv = conv.ID
 	f.tb = f.toolbox(uid, conv.ID)
@@ -68,7 +68,7 @@ func (f *fixture) toolbox(uid, convID uuid.UUID) *tools.Toolbox {
 // newConversation 建立 uid 的新對話。
 func (f *fixture) newConversation(uid uuid.UUID) uuid.UUID {
 	f.t.Helper()
-	c, err := (&chat.Service{Pool: f.pool}).CreateConversation(f.ctx, uid)
+	c, err := (&chat.Service{Pool: f.pool}).CreateConversation(f.ctx, uid, "scripted")
 	testdb.Require(f.t, err == nil, "create conversation: %v", err)
 	return c.ID
 }

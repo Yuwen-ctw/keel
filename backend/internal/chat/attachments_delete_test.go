@@ -81,7 +81,7 @@ func TestAppendMessage_DeletedAttachment(t *testing.T) {
 	a, _ := uploadAtt(t, s, uid)
 	ctx := context.Background()
 	testdb.Require(t, s.Delete(ctx, uid, a.ID) == nil, "delete")
-	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid)
+	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "conversation: %v", err)
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		_, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{a.ID}, nil)
@@ -138,7 +138,7 @@ func TestDelete_WaitsForConcurrentSend(t *testing.T) {
 	s, uid, _ := attSetup(t)
 	a, _ := uploadAtt(t, s, uid)
 	ctx := context.Background()
-	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid)
+	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "conversation: %v", err)
 
 	sent := make(chan struct{})

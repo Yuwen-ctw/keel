@@ -47,7 +47,7 @@ func TestLive_RecordsLunchAsDraft(t *testing.T) {
 		},
 		Now: time.Now,
 	}
-	conv, err := svc.Chat.CreateConversation(ctx, uid)
+	conv, err := svc.Chat.CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "conversation: %v", err)
 
 	res, err := svc.Reply(ctx, uid, conv.ID, "今天午餐 120 元", nil, func(agent.Delta) {})

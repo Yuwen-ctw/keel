@@ -29,7 +29,7 @@ type sseEvent struct {
 
 func (f *fixture) handler() http.Handler {
 	r := server.NewRouter(f.pool, authtest.Verifier{})
-	(&chat.Handler{Svc: f.svc.Chat}).Register(r.Authed)
+	(&chat.Handler{Svc: f.svc.Chat, ModelNames: func() []string { return []string{"scripted"} }}).Register(r.Authed)
 	(&agent.Handler{Svc: f.svc}).Register(r.Authed)
 	r.Authed("GET /v1/ping", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		p, _ := auth.FromContext(req.Context())

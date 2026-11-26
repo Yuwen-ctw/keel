@@ -25,7 +25,7 @@ import (
 func TestSSE_Heartbeat(t *testing.T) {
 	f := setup(t, agenttest.Step{Block: true}) // 模型卡住，只剩心跳
 	r := server.NewRouter(f.pool, authtest.Verifier{})
-	(&chat.Handler{Svc: f.svc.Chat}).Register(r.Authed)
+	(&chat.Handler{Svc: f.svc.Chat, ModelNames: func() []string { return []string{"scripted"} }}).Register(r.Authed)
 	(&agent.Handler{Svc: f.svc, HeartbeatInterval: 10 * time.Millisecond}).Register(r.Authed)
 	srv := httptest.NewServer(r.Handler())
 	defer srv.Close()
@@ -129,7 +129,7 @@ func TestSSE_StreamsIncrementallyThroughFullChain(t *testing.T) {
 func TestSSE_NoPingAfterStreamEnds(t *testing.T) {
 	f := setup(t, agenttest.Step{Text: "好"})
 	r := server.NewRouter(f.pool, authtest.Verifier{})
-	(&chat.Handler{Svc: f.svc.Chat}).Register(r.Authed)
+	(&chat.Handler{Svc: f.svc.Chat, ModelNames: func() []string { return []string{"scripted"} }}).Register(r.Authed)
 	(&agent.Handler{Svc: f.svc, HeartbeatInterval: 2 * time.Millisecond}).Register(r.Authed)
 	h := r.Handler()
 	conv := createConv(t, h)

@@ -2,8 +2,11 @@ package chat_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -12,10 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"keel/internal/auth/authtest"
 	"keel/internal/chat"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
+	"keel/internal/server"
 )
 
 func setup(t *testing.T) (*chat.Service, uuid.UUID, uuid.UUID) {
@@ -46,18 +51,18 @@ func appendMsg(t *testing.T, s *chat.Service, uid, cid uuid.UUID, role, content 
 func TestConversations_CreateListArchive(t *testing.T) {
 	s, uid, _ := setup(t)
 	ctx := context.Background()
-	a, err := s.CreateConversation(ctx, uid)
+	a, err := s.CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "create: %v", err)
-	b, err := s.CreateConversation(ctx, uid)
+	b, err := s.CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "create: %v", err)
 	archived := true
-	_, err = s.UpdateConversation(ctx, uid, a.ID, nil, &archived)
+	_, err = s.UpdateConversation(ctx, uid, a.ID, nil, &archived, nil)
 	testdb.Require(t, err == nil, "archive: %v", err)
 	title := "  早餐花費  "
-	c, err := s.UpdateConversation(ctx, uid, b.ID, &title, nil)
+	c, err := s.UpdateConversation(ctx, uid, b.ID, &title, nil, nil)
 	testdb.Require(t, err == nil && c.Title == "早餐花費", "title: %v %+v", err, c)
 	long := strings.Repeat("字", 61)
-	_, err = s.UpdateConversation(ctx, uid, b.ID, &long, nil)
+	_, err = s.UpdateConversation(ctx, uid, b.ID, &long, nil, nil)
 	wantApp(t, err, "invalid", "title")
 	list, err := s.ListConversations(ctx, uid, false)
 	testdb.Require(t, err == nil && len(list) == 1 && list[0].ID == b.ID, "default list: %v %+v", err, list)
@@ -76,7 +81,7 @@ func TestConversations_CreateListArchive(t *testing.T) {
 func TestAppendMessage_SeqIncrementsAndTouchesConversation(t *testing.T) {
 	s, uid, _ := setup(t)
 	ctx := context.Background()
-	c, _ := s.CreateConversation(ctx, uid)
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
 	for i := int64(1); i <= 3; i++ {
 		m := appendMsg(t, s, uid, c.ID, "user", "hi")
 		testdb.Require(t, m.Seq == i, "seq want %d got %d", i, m.Seq)
@@ -91,7 +96,7 @@ func TestAppendMessage_SeqIncrementsAndTouchesConversation(t *testing.T) {
 
 func TestAppendMessage_ConcurrentSeqUnique(t *testing.T) {
 	s, uid, _ := setup(t)
-	c, _ := s.CreateConversation(context.Background(), uid)
+	c, _ := s.CreateConversation(context.Background(), uid, "scripted")
 	var wg sync.WaitGroup
 	seqs := make([]int64, 2)
 	for i := range seqs {
@@ -114,7 +119,7 @@ func TestAppendMessage_ConcurrentSeqUnique(t *testing.T) {
 
 func TestMessages_AreInsertOnly(t *testing.T) {
 	s, uid, _ := setup(t)
-	c, _ := s.CreateConversation(context.Background(), uid)
+	c, _ := s.CreateConversation(context.Background(), uid, "scripted")
 	appendMsg(t, s, uid, c.ID, "user", "hi")
 	for _, q := range []string{`UPDATE chat.messages SET content = 'x'`, `DELETE FROM chat.messages`} {
 		err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
@@ -128,7 +133,7 @@ func TestMessages_AreInsertOnly(t *testing.T) {
 
 func TestRecentMessages_OldestFirst(t *testing.T) {
 	s, uid, _ := setup(t)
-	c, _ := s.CreateConversation(context.Background(), uid)
+	c, _ := s.CreateConversation(context.Background(), uid, "scripted")
 	for i := 0; i < 5; i++ {
 		appendMsg(t, s, uid, c.ID, "user", "m")
 	}
@@ -174,7 +179,7 @@ func TestInstructions_CRUDAndValidation(t *testing.T) {
 func TestChat_OtherUserNotFound(t *testing.T) {
 	s, a, b := setup(t)
 	ctx := context.Background()
-	c, _ := s.CreateConversation(ctx, a)
+	c, _ := s.CreateConversation(ctx, a, "scripted")
 	appendMsg(t, s, a, c.ID, "user", "secret")
 	in, _ := s.CreateInstruction(ctx, a, "指示")
 	_, err := s.GetConversation(ctx, b, c.ID)
@@ -195,12 +200,12 @@ func TestChat_OtherUserNotFound(t *testing.T) {
 func TestSetTitleIfEmpty(t *testing.T) {
 	s, uid, _ := setup(t)
 	ctx := context.Background()
-	c, err := s.CreateConversation(ctx, uid)
+	c, err := s.CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "create: %v", err)
 	ok, err := s.SetTitleIfEmpty(ctx, uid, c.ID, "自動標題")
 	testdb.Require(t, err == nil && ok, "first set: %v %v", ok, err)
 	user := "使用者標題"
-	_, err = s.UpdateConversation(ctx, uid, c.ID, &user, nil)
+	_, err = s.UpdateConversation(ctx, uid, c.ID, &user, nil, nil)
 	testdb.Require(t, err == nil, "update: %v", err)
 	ok, err = s.SetTitleIfEmpty(ctx, uid, c.ID, "另一個自動標題")
 	testdb.Require(t, err == nil && !ok, "second set: %v %v", ok, err)
@@ -245,4 +250,93 @@ func TestInstructions_ActiveLimit(t *testing.T) {
 		return nil
 	})
 	testdb.Require(t, err == nil, "active: %v", err)
+}
+
+// 建立對話時保存模型，重新讀取仍是同一個模型。
+func TestCreateConversation_StoresModel(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, err := s.CreateConversation(ctx, uid, "m1")
+	testdb.Require(t, err == nil && c.Model == "m1", "create: %v %+v", err, c)
+	got, err := s.GetConversation(ctx, uid, c.ID)
+	testdb.Require(t, err == nil && got.Model == "m1", "get: %v %+v", err, got)
+}
+
+// 更新時帶 model 才改，傳 nil 則維持原值。
+func TestUpdateConversation_Model(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid, "m1")
+	m2 := "m2"
+	got, err := s.UpdateConversation(ctx, uid, c.ID, nil, nil, &m2)
+	testdb.Require(t, err == nil && got.Model == "m2", "set model: %v %+v", err, got)
+	title := "標題"
+	got, err = s.UpdateConversation(ctx, uid, c.ID, &title, nil, nil)
+	testdb.Require(t, err == nil && got.Model == "m2" && got.Title == "標題", "nil keeps: %v %+v", err, got)
+}
+
+func modelHandler(t *testing.T) (http.Handler, *chat.Service) {
+	t.Helper()
+	pool := testdb.New(t)
+	svc := &chat.Service{Pool: pool}
+	r := server.NewRouter(pool, authtest.Verifier{})
+	(&chat.Handler{Svc: svc, ModelNames: func() []string { return []string{"a", "b"} }}).Register(r.Authed)
+	return r.Handler(), svc
+}
+
+func doReq(h http.Handler, method, path, user, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer test:"+user)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// 模型清單與預設模型（第一個）；新對話使用預設模型。
+func TestHandler_Models(t *testing.T) {
+	h, _ := modelHandler(t)
+	rec := doReq(h, "GET", "/v1/models", "alice", "")
+	testdb.Require(t, rec.Code == http.StatusOK, "models: %d %s", rec.Code, rec.Body)
+	var models struct {
+		Items   []string `json:"items"`
+		Default string   `json:"default"`
+	}
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &models) == nil &&
+		len(models.Items) == 2 && models.Items[0] == "a" && models.Items[1] == "b" && models.Default == "a", "body %s", rec.Body)
+	rec = doReq(h, "POST", "/v1/conversations", "alice", "{}")
+	var c chat.Conversation
+	testdb.Require(t, rec.Code == http.StatusCreated && json.Unmarshal(rec.Body.Bytes(), &c) == nil && c.Model == "a",
+		"create: %d %s", rec.Code, rec.Body)
+}
+
+// PATCH 的 model 必須在清單內，否則回 400 並指出 model 欄位。
+func TestHandler_PatchModelRejectsUnknown(t *testing.T) {
+	h, _ := modelHandler(t)
+	rec := doReq(h, "POST", "/v1/conversations", "alice", "{}")
+	var c chat.Conversation
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &c) == nil, "decode: %s", rec.Body)
+	path := "/v1/conversations/" + c.ID.String()
+	rec = doReq(h, "PATCH", path, "alice", `{"model":"zzz"}`)
+	var e struct {
+		Error struct {
+			Field string `json:"field"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &e)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && e.Error.Field == "model", "unknown: %d %s", rec.Code, rec.Body)
+	rec = doReq(h, "PATCH", path, "alice", `{"model":"b"}`)
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"model":"b"`), "valid: %d %s", rec.Code, rec.Body)
+}
+
+// 累計用量端點：別人的對話回 404，自己的回 200 並含 by_model。
+func TestHandler_ConversationUsage(t *testing.T) {
+	h, _ := modelHandler(t)
+	rec := doReq(h, "POST", "/v1/conversations", "alice", "{}")
+	var c chat.Conversation
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &c) == nil, "decode: %s", rec.Body)
+	path := "/v1/conversations/" + c.ID.String() + "/usage"
+	rec = doReq(h, "GET", path, "bob", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "other user: %d %s", rec.Code, rec.Body)
+	rec = doReq(h, "GET", path, "alice", "")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"by_model"`), "own: %d %s", rec.Code, rec.Body)
 }

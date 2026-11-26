@@ -172,7 +172,7 @@ func TestReply_DailyTokenLimit(t *testing.T) {
 	stranger := testdb.NewUser(t, f.pool)
 	sc := f.newConv(stranger)
 	title := "記帳" // 有標題才不會在背景多呼叫一次模型
-	_, err = f.svc.Chat.UpdateConversation(f.ctx, stranger, sc.ID, &title, nil)
+	_, err = f.svc.Chat.UpdateConversation(f.ctx, stranger, sc.ID, &title, nil, nil)
 	testdb.Require(t, err == nil, "set title: %v", err)
 	f.model.Steps = append(f.model.Steps, agenttest.Step{Text: "好的"})
 	_, err = f.svc.Reply(f.ctx, stranger, sc.ID, "午餐", nil, nil)

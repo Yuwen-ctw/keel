@@ -55,7 +55,7 @@ func usageRows(t *testing.T, s *chat.Service, uid uuid.UUID) []usageRow {
 
 func TestLLMUsage_InsertAndSummarize(t *testing.T) {
 	s, uid, _ := setup(t)
-	c, _ := s.CreateConversation(context.Background(), uid)
+	c, _ := s.CreateConversation(context.Background(), uid, "scripted")
 	u := appendMsg(t, s, uid, c.ID, "user", "午餐 120")
 	a := appendMsg(t, s, uid, c.ID, "assistant", "好的")
 	err := insertUsage(t, s, uid, c.ID, &u.ID, &a.ID,
@@ -79,7 +79,7 @@ func TestLLMUsage_InsertAndSummarize(t *testing.T) {
 
 func TestLLMUsage_IsolatedPerUser(t *testing.T) {
 	s, a, b := setup(t)
-	c, _ := s.CreateConversation(context.Background(), a)
+	c, _ := s.CreateConversation(context.Background(), a, "scripted")
 	err := insertUsage(t, s, a, c.ID, nil, nil, chat.LLMCall{Kind: "title", Model: "m", PromptTokens: 1})
 	testdb.Require(t, err == nil, "insert: %v", err)
 	testdb.Require(t, len(usageRows(t, s, b)) == 0, "B sees A's usage")
@@ -91,7 +91,7 @@ func TestLLMUsage_IsolatedPerUser(t *testing.T) {
 
 func TestLLMUsage_IsInsertOnly(t *testing.T) {
 	s, uid, _ := setup(t)
-	c, _ := s.CreateConversation(context.Background(), uid)
+	c, _ := s.CreateConversation(context.Background(), uid, "scripted")
 	testdb.Require(t, insertUsage(t, s, uid, c.ID, nil, nil, chat.LLMCall{Kind: "title", Model: "m", PromptTokens: 1}) == nil, "insert")
 	for _, q := range []string{`UPDATE chat.llm_usage SET prompt_tokens = 0`, `DELETE FROM chat.llm_usage`} {
 		err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
@@ -130,8 +130,8 @@ func conversationUsage(t *testing.T, s *chat.Service, uid, cid uuid.UUID) chat.C
 func TestConversationUsage_GroupsByModel(t *testing.T) {
 	s, uid, _ := setup(t)
 	ctx := context.Background()
-	c, _ := s.CreateConversation(ctx, uid)
-	other, _ := s.CreateConversation(ctx, uid)
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
+	other, _ := s.CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, insertUsage(t, s, uid, c.ID, nil, nil,
 		chat.LLMCall{Kind: "reply", Model: "a", PromptTokens: 100, OutputTokens: 10},
 		chat.LLMCall{Kind: "reply", Model: "b", PromptTokens: 500, OutputTokens: 50},
@@ -147,7 +147,7 @@ func TestConversationUsage_GroupsByModel(t *testing.T) {
 
 func TestConversationUsage_Empty(t *testing.T) {
 	s, uid, _ := setup(t)
-	c, _ := s.CreateConversation(context.Background(), uid)
+	c, _ := s.CreateConversation(context.Background(), uid, "scripted")
 	got := conversationUsage(t, s, uid, c.ID)
 	testdb.Require(t, got.Tokens == 0 && got.ByModel != nil && len(got.ByModel) == 0, "usage %+v", got)
 }
@@ -155,7 +155,7 @@ func TestConversationUsage_Empty(t *testing.T) {
 func TestListMessages_AttachesUsage(t *testing.T) {
 	s, uid, _ := setup(t)
 	ctx := context.Background()
-	c, _ := s.CreateConversation(ctx, uid)
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
 	u := appendMsg(t, s, uid, c.ID, "user", "午餐 120")
 	a := appendMsg(t, s, uid, c.ID, "assistant", "好的")
 	bare := appendMsg(t, s, uid, c.ID, "assistant", "沒有用量")
@@ -190,7 +190,7 @@ func tokensSince(t *testing.T, s *chat.Service, uid uuid.UUID, since time.Time) 
 func TestTokensSince(t *testing.T) {
 	s, a, b := setup(t)
 	ctx := context.Background()
-	c, _ := s.CreateConversation(ctx, a)
+	c, _ := s.CreateConversation(ctx, a, "scripted")
 	testdb.Require(t, tokensSince(t, s, a, time.Now().Add(-time.Hour)) == 0, "empty")
 	err := insertUsage(t, s, a, c.ID, nil, nil,
 		chat.LLMCall{Kind: "reply", Model: "m", PromptTokens: 1000, CachedTokens: 400, OutputTokens: 200, ThinkingTokens: 300, ToolPromptTokens: 7},
