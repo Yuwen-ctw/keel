@@ -538,10 +538,15 @@ func ArchiveTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) (Definition, e
 func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Definition, error) {
 	var out Definition
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
-		out, err = load(ctx, tx, id, false)
+		out, err = GetTx(ctx, tx, id)
 		return err
 	})
 	return out, err
+}
+
+// GetTx 在呼叫端的交易內取得一個定義；找不到回 not_found。tx 須已設定 app.user_id。
+func GetTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Definition, error) {
+	return load(ctx, tx, id, false)
 }
 
 // List 列出所有定義（含已封存）。使用者還沒有任何定義時，先寫入預設定義；

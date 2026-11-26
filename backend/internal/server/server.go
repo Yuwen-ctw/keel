@@ -30,6 +30,7 @@ import (
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/httpx"
 	"keel/internal/platform/ratelimit"
+	"keel/internal/settingsdraft"
 )
 
 // 速率限制（每分鐘）。服務直接面對網際網路、前面沒有 WAF，這些是唯一的濫用防護。
@@ -253,7 +254,11 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 // Flush 讓 SSE 串流經過本包裝層後仍能送出（內層的日誌包裝以 http.Flusher 斷言找 Flush）。
 func (g *authFailGuard) Flush() { _ = http.NewResponseController(g.ResponseWriter).Flush() }
 
-// EventModules 是掛進事件生命週期的業務模組：財務明細與分析層的快照修正。
+// EventModules 是掛進事件生命週期的業務模組：財務明細、分析層的快照修正與設定變更。
 func EventModules(pool *pgxpool.Pool) []events.Module {
-	return []events.Module{finance.Module{}, networth.RevisionModule{Valuer: &reports.Service{Pool: pool}}}
+	return []events.Module{
+		finance.Module{},
+		networth.RevisionModule{Valuer: &reports.Service{Pool: pool}},
+		settingsdraft.Module{Categories: &categories.Service{Pool: pool}, BudgetRules: &budgetrules.Service{Pool: pool}},
+	}
 }

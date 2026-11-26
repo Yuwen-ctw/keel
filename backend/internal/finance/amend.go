@@ -663,8 +663,8 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 // checkKind 檢查事件類型與明細的搭配：amendment 事件只能有修改項目（確認時至少一項）；
 // 其他事件不能有修改項目。
 func checkKind(kind string, l Lines, confirming bool) error {
-	if kind == "snapshot_revision" {
-		// 快照修正屬於分析層，不可夾帶任何財務明細。
+	// 快照修正屬於分析層、設定變更只改設定，都不可夾帶任何財務明細。
+	if label, ok := map[string]string{"snapshot_revision": "快照修正", "settings_change": "設定變更"}[kind]; ok {
 		for _, x := range []struct {
 			field string
 			n     int
@@ -674,7 +674,7 @@ func checkKind(kind string, l Lines, confirming bool) error {
 			{"amendments", len(l.Amendments)},
 		} {
 			if x.n > 0 {
-				return apperr.Invalid(x.field, "快照修正不可包含財務明細")
+				return apperr.Invalid(x.field, label+"不可包含財務明細")
 			}
 		}
 		return nil

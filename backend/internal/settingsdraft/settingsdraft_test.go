@@ -1,0 +1,426 @@
+package settingsdraft_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"keel/internal/analytics/metrics"
+	"keel/internal/core/events"
+	"keel/internal/finance/budgetrules"
+	"keel/internal/finance/categories"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+	"keel/internal/server"
+	"keel/internal/settingsdraft"
+)
+
+type fixture struct {
+	t     *testing.T
+	ctx   context.Context
+	pool  *pgxpool.Pool
+	ev    *events.Service
+	cat   *categories.Service
+	rules *budgetrules.Service
+	met   *metrics.Service
+	uid   uuid.UUID
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	pool := testdb.New(t)
+	return &fixture{
+		t: t, ctx: context.Background(), pool: pool,
+		ev:    &events.Service{Pool: pool, Modules: server.EventModules(pool)},
+		cat:   &categories.Service{Pool: pool},
+		rules: &budgetrules.Service{Pool: pool},
+		met:   &metrics.Service{Pool: pool},
+		uid:   testdb.NewUser(t, pool),
+	}
+}
+
+func (f *fixture) category(kind categories.Kind, name string) categories.Category {
+	f.t.Helper()
+	c, err := f.cat.Create(f.ctx, f.uid, categories.CreateInput{Kind: kind, Name: name})
+	testdb.Require(f.t, err == nil, "create category %s: %v", name, err)
+	return c
+}
+
+func (f *fixture) getCat(id uuid.UUID) categories.Category {
+	f.t.Helper()
+	c, err := f.cat.Get(f.ctx, f.uid, id)
+	testdb.Require(f.t, err == nil, "get category: %v", err)
+	return c
+}
+
+// ratio 回傳以 expense 分類為分子、income 分類為分母的比率定義 JSON。
+func ratio(name string, exp, inc uuid.UUID) string {
+	return fmt.Sprintf(`{"kind":"ratio","name":%q,"numerator":[{"sign":1,"source":"expense","filter":{"category_ids":[%q]}}],`+
+		`"denominator":[{"sign":1,"source":"income","filter":{"category_ids":[%q]}}]}`, name, exp, inc)
+}
+
+func (f *fixture) metric(name string, exp, inc uuid.UUID) metrics.Definition {
+	f.t.Helper()
+	var d metrics.Definition
+	testdb.Require(f.t, json.Unmarshal([]byte(ratio(name, exp, inc)), &d) == nil, "decode def")
+	out, err := f.met.Create(f.ctx, f.uid, d)
+	testdb.Require(f.t, err == nil, "create metric: %v", err)
+	return out
+}
+
+func (f *fixture) createAs(uid uuid.UUID, kind, payload string) (events.Event, error) {
+	return f.ev.CreateDraft(f.ctx, uid, events.CreateInput{
+		Kind: kind, OccurredOn: "2026-11-27",
+		Payload: map[string]json.RawMessage{settingsdraft.ModuleName: json.RawMessage(payload)},
+	})
+}
+
+func (f *fixture) propose(ops string) (events.Event, error) {
+	return f.createAs(f.uid, settingsdraft.Kind, `{"ops":`+ops+`}`)
+}
+
+func (f *fixture) mustPropose(ops string) events.Event {
+	f.t.Helper()
+	ev, err := f.propose(ops)
+	testdb.Require(f.t, err == nil, "propose %s: %v", ops, err)
+	return ev
+}
+
+func (f *fixture) mustConfirm(id uuid.UUID) events.Event {
+	f.t.Helper()
+	ev, err := f.ev.Confirm(f.ctx, f.uid, id)
+	testdb.Require(f.t, err == nil, "confirm: %v", err)
+	return ev
+}
+
+func contentOf(t *testing.T, ev events.Event) settingsdraft.Content {
+	t.Helper()
+	var c settingsdraft.Content
+	raw := ev.Payload[settingsdraft.ModuleName]
+	testdb.Require(t, raw != nil, "no settings payload: %+v", ev.Payload)
+	testdb.Require(t, json.Unmarshal(raw, &c) == nil, "decode content %s", raw)
+	return c
+}
+
+func wantApp(t *testing.T, err error, code, field string) {
+	t.Helper()
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae), "want apperr, got %v", err)
+	testdb.Require(t, ae.Code == code && ae.Field == field, "want %s/%s, got %s/%s (%s)", code, field, ae.Code, ae.Field, ae.Message)
+}
+
+func (f *fixture) status(id uuid.UUID) string {
+	f.t.Helper()
+	ev, err := f.ev.Get(f.ctx, f.uid, id)
+	testdb.Require(f.t, err == nil, "get event: %v", err)
+	return ev.Status
+}
+
+func TestCreate_EachOpApplies(t *testing.T) {
+	t.Run("category_create", func(t *testing.T) {
+		f := setup(t)
+		parent := f.category(categories.KindExpense, "生活")
+		ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_create","kind":"expense","name":"外食","parent_id":%q,"nature":"business_cost"}]`, parent.ID))
+		list, _ := f.cat.List(f.ctx, f.uid, categories.KindExpense)
+		testdb.Require(t, len(list) == 1, "draft must not apply: %+v", list)
+		f.mustConfirm(ev.ID)
+		list, _ = f.cat.List(f.ctx, f.uid, categories.KindExpense)
+		testdb.Require(t, len(list) == 2 && list[1].Name == "外食" && list[1].ParentID != nil && *list[1].ParentID == parent.ID &&
+			list[1].Nature != nil && *list[1].Nature == categories.NatureBusinessCost, "after confirm: %+v", list)
+	})
+	t.Run("category_rename", func(t *testing.T) {
+		f := setup(t)
+		a := f.category(categories.KindExpense, "餐飲")
+		ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"飲食"}]`, a.ID))
+		testdb.Require(t, f.getCat(a.ID).Name == "餐飲", "draft must not apply")
+		f.mustConfirm(ev.ID)
+		testdb.Require(t, f.getCat(a.ID).Name == "飲食", "renamed: %+v", f.getCat(a.ID))
+	})
+	t.Run("category_merge", func(t *testing.T) {
+		f := setup(t)
+		a := f.category(categories.KindExpense, "外食")
+		b := f.category(categories.KindExpense, "餐飲")
+		ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_merge","id":%q,"into":%q}]`, a.ID, b.ID))
+		testdb.Require(t, f.getCat(a.ID).MergedInto == nil, "draft must not apply")
+		f.mustConfirm(ev.ID)
+		got := f.getCat(a.ID)
+		testdb.Require(t, got.MergedInto != nil && *got.MergedInto == b.ID, "merged: %+v", got)
+	})
+	t.Run("category_archive", func(t *testing.T) {
+		f := setup(t)
+		a := f.category(categories.KindExpense, "外食")
+		ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_archive","id":%q}]`, a.ID))
+		testdb.Require(t, f.getCat(a.ID).Status == "active", "draft must not apply")
+		f.mustConfirm(ev.ID)
+		testdb.Require(t, f.getCat(a.ID).Status == "archived", "archived: %+v", f.getCat(a.ID))
+	})
+	t.Run("budget_rule_create", func(t *testing.T) {
+		f := setup(t)
+		e := f.category(categories.KindExpense, "外食")
+		b := f.category(categories.KindBudget, "生活費")
+		ev := f.mustPropose(fmt.Sprintf(`[{"op":"budget_rule_create","expense_category_id":%q,"budget_id":%q,"effective_from":"2026-12-01"}]`, e.ID, b.ID))
+		rs, _ := f.rules.List(f.ctx, f.uid)
+		testdb.Require(t, len(rs) == 0, "draft must not apply: %+v", rs)
+		f.mustConfirm(ev.ID)
+		rs, _ = f.rules.List(f.ctx, f.uid)
+		testdb.Require(t, len(rs) == 1 && rs[0].ExpenseCategoryID == e.ID && rs[0].BudgetID == b.ID && rs[0].EffectiveFrom == "2026-12-01", "rules: %+v", rs)
+	})
+	t.Run("metric_create", func(t *testing.T) {
+		f := setup(t)
+		e := f.category(categories.KindExpense, "外食")
+		i := f.category(categories.KindIncome, "薪資")
+		ev := f.mustPropose(`[{"op":"metric_create","definition":` + ratio("外食比", e.ID, i.ID) + `}]`)
+		count := func() int {
+			var n int
+			err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+				return tx.QueryRow(f.ctx, `SELECT count(*) FROM analytics.metric_definitions WHERE name='外食比'`).Scan(&n)
+			})
+			testdb.Require(t, err == nil, "count: %v", err)
+			return n
+		}
+		testdb.Require(t, count() == 0, "draft must not apply")
+		f.mustConfirm(ev.ID)
+		testdb.Require(t, count() == 1, "metric created")
+	})
+	t.Run("metric_update", func(t *testing.T) {
+		f := setup(t)
+		e := f.category(categories.KindExpense, "外食")
+		i := f.category(categories.KindIncome, "薪資")
+		m := f.metric("外食比", e.ID, i.ID)
+		ev := f.mustPropose(fmt.Sprintf(`[{"op":"metric_update","id":%q,"definition":%s}]`, m.ID, ratio("餐費比", e.ID, i.ID)))
+		got, _ := f.met.Get(f.ctx, f.uid, m.ID)
+		testdb.Require(t, got.Name == "外食比", "draft must not apply")
+		c := contentOf(t, ev)
+		testdb.Require(t, c.Metrics[m.ID.String()].Name == "外食比", "draft shows current definition: %+v", c.Metrics)
+		f.mustConfirm(ev.ID)
+		got, _ = f.met.Get(f.ctx, f.uid, m.ID)
+		testdb.Require(t, got.Name == "餐費比", "updated: %+v", got)
+	})
+	t.Run("metric_archive", func(t *testing.T) {
+		f := setup(t)
+		e := f.category(categories.KindExpense, "外食")
+		i := f.category(categories.KindIncome, "薪資")
+		m := f.metric("外食比", e.ID, i.ID)
+		ev := f.mustPropose(fmt.Sprintf(`[{"op":"metric_archive","id":%q}]`, m.ID))
+		got, _ := f.met.Get(f.ctx, f.uid, m.ID)
+		testdb.Require(t, got.Status == "active", "draft must not apply")
+		f.mustConfirm(ev.ID)
+		got, _ = f.met.Get(f.ctx, f.uid, m.ID)
+		testdb.Require(t, got.Status == "archived", "archived: %+v", got)
+	})
+}
+
+func TestConfirm_OpsInOrderAllOrNothing(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "餐飲")
+	b := f.category(categories.KindExpense, "交通")
+	_, err := f.cat.Archive(f.ctx, f.uid, b.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	ops := fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"X"},{"op":"category_archive","id":%q}]`, a.ID, b.ID)
+	_, err = f.propose(ops)
+	wantApp(t, err, "invalid", "ops[1].id")
+
+	c := f.category(categories.KindExpense, "購物")
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"X"},{"op":"category_archive","id":%q}]`, a.ID, c.ID))
+	_, err = f.cat.Archive(f.ctx, f.uid, c.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	wantApp(t, err, "invalid", "ops[1].id")
+	testdb.Require(t, f.getCat(a.ID).Name == "餐飲", "A must keep its name: %+v", f.getCat(a.ID))
+	testdb.Require(t, f.status(ev.ID) == "draft", "event must stay draft")
+}
+
+func TestRefs(t *testing.T) {
+	f := setup(t)
+	bud := f.category(categories.KindBudget, "生活費")
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_create","ref":"n1","kind":"expense","name":"外食"},`+
+		`{"op":"budget_rule_create","expense_category_id":"ref:n1","budget_id":%q,"effective_from":"2026-12-01"}]`, bud.ID))
+	got := f.mustConfirm(ev.ID)
+	rs, _ := f.rules.List(f.ctx, f.uid)
+	testdb.Require(t, len(rs) == 1, "rules: %+v", rs)
+	created := f.getCat(rs[0].ExpenseCategoryID)
+	testdb.Require(t, created.Name == "外食" && created.Kind == categories.KindExpense, "rule points to new category: %+v", created)
+	c := contentOf(t, got)
+	testdb.Require(t, c.Refs["n1"] == created.ID.String(), "refs: %+v", c.Refs)
+	testdb.Require(t, c.Names[created.ID.String()] == "外食", "names: %+v", c.Names)
+
+	_, err := f.propose(`[{"op":"category_create","ref":"n1","kind":"expense","name":"甲"},{"op":"category_create","ref":"n1","kind":"expense","name":"乙"}]`)
+	wantApp(t, err, "invalid", "ops[1].ref")
+
+	_, err = f.propose(fmt.Sprintf(`[{"op":"budget_rule_create","expense_category_id":"ref:n1","budget_id":%q,"effective_from":"2026-12-01"},`+
+		`{"op":"category_create","ref":"n1","kind":"expense","name":"外食2"}]`, bud.ID))
+	wantApp(t, err, "invalid", "ops[0].expense_category_id")
+
+	_, err = f.propose(`[{"op":"category_create","kind":"expense","name":"子類","parent_id":"ref:nope"}]`)
+	wantApp(t, err, "invalid", "ops[0].parent_id")
+}
+
+func TestConfirm_TargetArchivedAfterDraft(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "餐飲")
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"飲食"}]`, a.ID))
+	_, err := f.cat.Archive(f.ctx, f.uid, a.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	wantApp(t, err, "invalid", "ops[0].id")
+	testdb.Require(t, f.status(ev.ID) == "draft", "event must stay draft")
+}
+
+func TestConfirm_TargetMergedRejected(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "外食")
+	b := f.category(categories.KindExpense, "餐飲")
+	_, err := f.cat.Merge(f.ctx, f.uid, a.ID, b.ID)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	_, err = f.propose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"吃"}]`, a.ID))
+	wantApp(t, err, "invalid", "ops[0].id")
+	c := f.category(categories.KindExpense, "購物")
+	_, err = f.propose(fmt.Sprintf(`[{"op":"category_merge","id":%q,"into":%q}]`, c.ID, a.ID))
+	wantApp(t, err, "invalid", "ops[0].into")
+	inc := f.category(categories.KindIncome, "薪資")
+	_, err = f.propose(fmt.Sprintf(`[{"op":"category_merge","id":%q,"into":%q}]`, c.ID, inc.ID))
+	wantApp(t, err, "invalid", "ops[0].into")
+}
+
+func TestConfirm_RenameThenMerge(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	f.ctx = ctx
+	a := f.category(categories.KindExpense, "外食")
+	b := f.category(categories.KindExpense, "餐飲")
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"X"},{"op":"category_merge","id":%q,"into":%q}]`, a.ID, a.ID, b.ID))
+	f.mustConfirm(ev.ID)
+	got := f.getCat(a.ID)
+	testdb.Require(t, got.Name == "X" && got.MergedInto != nil && *got.MergedInto == b.ID, "got %+v", got)
+}
+
+func TestReadDraft_ConfirmedShowsAppliedNames(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "餐飲")
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"飲食"},`+
+		`{"op":"category_create","ref":"n1","kind":"expense","name":"宵夜","parent_id":%q}]`, a.ID, a.ID))
+	f.mustConfirm(ev.ID)
+	_, err := f.cat.Rename(f.ctx, f.uid, a.ID, "吃")
+	testdb.Require(t, err == nil, "rename: %v", err)
+	got, err := f.ev.Get(f.ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	c := contentOf(t, got)
+	testdb.Require(t, c.Names[a.ID.String()] == "餐飲", "names: %+v", c.Names)
+	testdb.Require(t, c.Applied, "applied")
+	n1, ok := c.Refs["n1"]
+	testdb.Require(t, ok && c.Names[n1] == "宵夜", "refs %+v names %+v", c.Refs, c.Names)
+	testdb.Require(t, len(c.Ops) == 2 && c.Ops[0].Op == "category_rename", "ops: %+v", c.Ops)
+}
+
+func TestReadDraft_DraftShowsCurrentNames(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "餐飲")
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"飲食"}]`, a.ID))
+	c := contentOf(t, ev)
+	testdb.Require(t, c.Names[a.ID.String()] == "餐飲" && !c.Applied && len(c.Refs) == 0, "content: %+v", c)
+	_, err := f.cat.Rename(f.ctx, f.uid, a.ID, "吃")
+	testdb.Require(t, err == nil, "rename: %v", err)
+	got, err := f.ev.Get(f.ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	c = contentOf(t, got)
+	testdb.Require(t, c.Names[a.ID.String()] == "吃", "names follow current data: %+v", c.Names)
+}
+
+func TestContentImmutableAfterConfirm(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "餐飲")
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"飲食"}]`, a.ID))
+	f.mustConfirm(ev.ID)
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE core.events SET content='{"ops":[]}' WHERE id=$1`, ev.ID)
+		return err
+	})
+	testdb.Require(t, err != nil, "content must not change after confirm")
+}
+
+func TestValidation(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "餐飲")
+	b := f.category(categories.KindExpense, "交通")
+
+	_, err := f.propose(`[]`)
+	wantApp(t, err, "invalid", "ops")
+
+	_, err = f.createAs(f.uid, settingsdraft.Kind, `{}`)
+	wantApp(t, err, "invalid", "ops")
+
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = fmt.Sprintf(`{"op":"category_rename","id":%q,"name":"n%d"}`, a.ID, i)
+	}
+	_, err = f.propose("[" + strings.Join(many, ",") + "]")
+	wantApp(t, err, "invalid", "ops")
+
+	_, err = f.propose(`[{"op":"category_delete","id":"` + a.ID.String() + `"}]`)
+	wantApp(t, err, "invalid", "ops[0].op")
+
+	_, err = f.propose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"X","into":%q}]`, a.ID, b.ID))
+	wantApp(t, err, "invalid", "ops[0]")
+
+	_, err = f.propose(fmt.Sprintf(`[{"op":"category_rename","id":%q}]`, a.ID))
+	wantApp(t, err, "invalid", "ops[0].name")
+
+	_, err = f.propose(`[{"op":"category_rename","id":"not-a-uuid","name":"X"}]`)
+	wantApp(t, err, "invalid", "ops[0].id")
+
+	_, err = f.propose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"X","bogus":1}]`, a.ID))
+	wantApp(t, err, "invalid", "ops[0]")
+
+	_, err = f.propose(`[{"op":"metric_create","definition":{"kind":"ratio","name":"x","bogus":1}}]`)
+	wantApp(t, err, "invalid", "ops[0].definition")
+
+	_, err = f.propose(`[{"op":"metric_create","definition":{"kind":"ratio","name":"x","numerator":[],"denominator":[]}}]`)
+	wantApp(t, err, "invalid", "ops[0].definition.numerator")
+
+	// 服務本身的驗證錯誤也帶上 op 位置。
+	_, err = f.propose(`[{"op":"category_create","kind":"expense","name":"  "}]`)
+	wantApp(t, err, "invalid", "ops[0].name")
+
+	// settings_change 不可夾帶財務明細。
+	_, err = f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{
+		Kind: settingsdraft.Kind, OccurredOn: "2026-11-27",
+		Payload: map[string]json.RawMessage{
+			settingsdraft.ModuleName: json.RawMessage(fmt.Sprintf(`{"ops":[{"op":"category_archive","id":%q}]}`, a.ID)),
+			"finance":                json.RawMessage(fmt.Sprintf(`{"expenses":[{"category_id":%q,"amount":"10"}]}`, a.ID)),
+		},
+	})
+	wantApp(t, err, "invalid", "expenses")
+
+	// 其他種類不可帶 settings payload。
+	_, err = f.createAs(f.uid, "general", fmt.Sprintf(`{"ops":[{"op":"category_archive","id":%q}]}`, a.ID))
+	wantApp(t, err, "invalid", "payload")
+
+	// 驗證失敗時不留下任何變更。
+	testdb.Require(t, f.getCat(a.ID).Name == "餐飲" && f.getCat(a.ID).Status == "active", "no side effects")
+}
+
+func TestRLS(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "餐飲")
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"飲食"}]`, a.ID))
+	other := testdb.NewUser(t, f.pool)
+
+	_, err := f.ev.Get(f.ctx, other, ev.ID)
+	wantApp(t, err, "not_found", "")
+	_, err = f.ev.Confirm(f.ctx, other, ev.ID)
+	wantApp(t, err, "not_found", "")
+	testdb.Require(t, f.getCat(a.ID).Name == "餐飲", "other user must not apply")
+
+	_, err = f.createAs(other, settingsdraft.Kind, fmt.Sprintf(`{"ops":[{"op":"category_rename","id":%q,"name":"偷改"}]}`, a.ID))
+	wantApp(t, err, "invalid", "ops[0].id")
+}
