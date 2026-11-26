@@ -1,6 +1,8 @@
 package diet
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
@@ -207,22 +209,55 @@ func (h *Handler) ListTargets(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"targets": list})
 }
 
-// SetTarget 設定單一營養素的門檻；min、max 為十進位字串或 null，兩者皆 null 即刪除。
+// targetBound 解碼門檻的 min 或 max：鍵必須存在，值為十進位字串或 null。
+func targetBound(raw json.RawMessage, field string) (*decimal.Decimal, error) {
+	if len(raw) == 0 {
+		return nil, apperr.Invalid(field, field+" 必填，可為字串或 null")
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, apperr.Invalid(field, field+" 必須是十進位字串或 null")
+	}
+	d, err := decimal.NewFromString(s)
+	if err != nil {
+		return nil, apperr.Invalid(field, field+" 必須是數字")
+	}
+	return &d, nil
+}
+
+// SetTarget 設定單一營養素的門檻；min、max 都必須出現，為十進位字串或 null，兩者皆 null 即刪除。
 func (h *Handler) SetTarget(w http.ResponseWriter, r *http.Request) {
 	u, err := uid(r)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	var body struct {
-		Min *decimal.Decimal `json:"min"`
-		Max *decimal.Decimal `json:"max"`
+	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
+	if err != nil {
+		httpx.WriteError(w, apperr.Invalid("body", "請求內容格式錯誤"))
+		return
 	}
-	if err := httpx.DecodeJSON(r, &body); err != nil {
+	var body struct {
+		Min json.RawMessage `json:"min"`
+		Max json.RawMessage `json:"max"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || dec.More() {
+		httpx.WriteError(w, apperr.Invalid("body", "請求內容格式錯誤"))
+		return
+	}
+	t := Target{Nutrient: r.PathValue("nutrient")}
+	if t.Min, err = targetBound(body.Min, "min"); err == nil {
+		t.Max, err = targetBound(body.Max, "max")
+	}
+	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	t := Target{Nutrient: r.PathValue("nutrient"), Min: body.Min, Max: body.Max}
 	if err := h.Targets.Set(r.Context(), u, t); err != nil {
 		httpx.WriteError(w, err)
 		return

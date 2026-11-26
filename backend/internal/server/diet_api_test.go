@@ -3,6 +3,7 @@ package server_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"keel/internal/platform/testdb"
@@ -29,9 +30,12 @@ func TestDietAPI_FoodRoundTrip(t *testing.T) {
 	testdb.Require(t, n["energy"] == "45.5" && n["protein"] == "1" && n["fat"] == "0", "nutrients %v", n)
 	u := got["units"].([]any)[0].(map[string]any)
 	testdb.Require(t, u["name"] == "盒" && u["amount"] == "250", "units %v", u)
+	ings, isArr := got["ingredients"].([]any)
+	testdb.Require(t, isArr && len(ings) == 0, "ingredients should be []: %v", got["ingredients"])
 
 	rec = a.do("alice", "PUT", "/v1/diet/foods/"+id, `{"kind":"packaged","name":"燕麥奶 2","base_amount":"100","base_unit":"ml","source":"user"}`)
-	testdb.Require(t, rec.Code == http.StatusOK, "put = %d %s", rec.Code, rec.Body)
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"units":[]`) &&
+		strings.Contains(rec.Body.String(), `"ingredients":[]`), "put = %d %s", rec.Code, rec.Body)
 
 	rec = a.do("alice", "GET", "/v1/diet/foods?q=燕麥&limit=5", "")
 	var list struct {
@@ -44,7 +48,13 @@ func TestDietAPI_FoodRoundTrip(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusOK && rec.Body.String() == "{\"entries\":0}\n", "usage %s", rec.Body)
 
 	rec = a.do("alice", "POST", "/v1/diet/foods/"+id+"/archive", "")
-	testdb.Require(t, rec.Code == http.StatusOK || rec.Code == http.StatusNoContent, "archive = %d", rec.Code)
+	testdb.Require(t, rec.Code == http.StatusNoContent, "archive = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/foods/"+id, "")
+	var arch struct{ Status string }
+	decode(t, rec.Body.Bytes(), &arch)
+	testdb.Require(t, rec.Code == http.StatusOK && arch.Status == "archived", "archived get %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/foods?q=燕麥", "")
+	testdb.Require(t, rec.Body.String() == "{\"foods\":[]}\n", "archived still searchable: %s", rec.Body)
 
 	rec = a.do("alice", "POST", "/v1/diet/foods", `{"kind":"packaged","name":"x","nutrients":{"energy":"-1"}}`)
 	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "nutrients.energy", "bad nutrient %d %s", rec.Code, rec.Body)
@@ -150,5 +160,20 @@ func TestDietAPI_OtherUserFood404(t *testing.T) {
 	} {
 		rec := a.do("bob", c.method, c.path, c.body)
 		testdb.Require(t, rec.Code == http.StatusNotFound, "%s %s = %d %s", c.method, c.path, rec.Code, rec.Body)
+	}
+}
+
+func TestDietAPI_TargetPutStrict(t *testing.T) {
+	a := newAPI(t)
+	for _, c := range []struct{ body, field string }{
+		{`{"min":"1"}`, "max"},
+		{`{"max":"1"}`, "min"},
+		{`{"min":null,"max":"1","extra":1}`, "body"},
+		{`{"min":null,"max":"1"} {}`, "body"},
+		{`{"min":1,"max":null}`, "min"},
+		{`{"min":"abc","max":null}`, "min"},
+	} {
+		rec := a.do("alice", "PUT", "/v1/diet/targets/sodium", c.body)
+		testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == c.field, "%s = %d %s", c.body, rec.Code, rec.Body)
 	}
 }

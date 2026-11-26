@@ -183,6 +183,7 @@ func loadFood(ctx context.Context, tx pgx.Tx, id uuid.UUID, path map[uuid.UUID]b
 	if err != nil {
 		return Food{}, err
 	}
+	f.Units, f.Ingredients = []Unit{}, []IngredientView{} // JSON 一律輸出陣列
 	for rows.Next() {
 		var u Unit
 		if err := rows.Scan(&u.Name, &u.Amount); err != nil {
