@@ -95,7 +95,8 @@ func findInstrument(ctx context.Context, tx pgx.Tx, market, symbol string) (uuid
 }
 
 // EnsureInstrument 在 tx（已設定為 uid）中依市場與代號找到標的，沒有就建立。
-// 已存在時直接回傳，不驗證也不修改 assetClass 與 name；建立時 assetClass 必填。
+// 已存在且有已入帳交易時直接回傳，不修改屬性；還沒有已入帳交易時（例如捨棄草稿後重記），
+// 以有給的 assetClass、name 覆寫，讓使用者能在確認前改正。建立時 assetClass 必填。
 // field 是錯誤欄位的前綴（例如 "trades[0]."），錯誤欄位為 field+"symbol"、field+"asset_class"、field+"name"。
 func EnsureInstrument(ctx context.Context, tx pgx.Tx, uid uuid.UUID, market, symbol, assetClass, name, field string) (uuid.UUID, error) {
 	cur, ok := marketCurrency[market]
@@ -106,8 +107,10 @@ func EnsureInstrument(ctx context.Context, tx pgx.Tx, uid uuid.UUID, market, sym
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if id, found, err := findInstrument(ctx, tx, market, sym); err != nil || found {
+	if id, found, err := findInstrument(ctx, tx, market, sym); err != nil {
 		return id, err
+	} else if found {
+		return id, refreshUnposted(ctx, tx, id, assetClass, name, field)
 	}
 	if err := validAssetClass(field+"asset_class", assetClass); err != nil {
 		return uuid.Nil, err
@@ -161,10 +164,14 @@ func (s *Service) Create(ctx context.Context, uid uuid.UUID, in Instrument) (Ins
 	return out, err
 }
 
+// List 列出有未作廢、且事件未捨棄之交易的標的；捨棄草稿留下的標的不列出。
 func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Instrument, error) {
 	out := []Instrument{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+instCols+` FROM finance.instruments ORDER BY market, symbol`)
+		rows, err := tx.Query(ctx, `SELECT `+instCols+` FROM finance.instruments i
+			WHERE EXISTS (SELECT 1 FROM finance.investment_trades t JOIN core.events e ON e.id = t.event_id
+			              WHERE t.instrument_id = i.id AND t.voided_at IS NULL AND e.status <> 'discarded')
+			ORDER BY market, symbol`)
 		if err != nil {
 			return err
 		}
@@ -222,4 +229,32 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, name, assetClas
 		return err
 	})
 	return out, err
+}
+
+// refreshUnposted 在標的還沒有任何已入帳交易時，以有給的 assetClass、name 覆寫；已入帳過的標的一律不動。
+func refreshUnposted(ctx context.Context, tx pgx.Tx, id uuid.UUID, assetClass, name, field string) error {
+	if assetClass == "" && strings.TrimSpace(name) == "" {
+		return nil
+	}
+	var posted bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM finance.posted_investment_trades WHERE instrument_id=$1)`, id).Scan(&posted)
+	if err != nil || posted {
+		return err
+	}
+	var ac, n *string
+	if assetClass != "" {
+		if err := validAssetClass(field+"asset_class", assetClass); err != nil {
+			return err
+		}
+		ac = &assetClass
+	}
+	if strings.TrimSpace(name) != "" {
+		v, err := validName(field+"name", name)
+		if err != nil {
+			return err
+		}
+		n = &v
+	}
+	_, err = tx.Exec(ctx, `UPDATE finance.instruments SET asset_class=COALESCE($2,asset_class), name=COALESCE($3,name) WHERE id=$1`, id, ac, n)
+	return err
 }

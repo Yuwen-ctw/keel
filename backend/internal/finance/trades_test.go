@@ -138,10 +138,12 @@ func TestTrades_SameNewSymbolTwiceOneInstrument(t *testing.T) {
 	testdb.Require(t, len(f.instruments()) == 1, "instruments %+v", f.instruments())
 }
 
+// 已有入帳交易的代號，草稿給了不同股債類別也不改動既有標的。
 func TestTrades_ExistingSymbolKeepsAttributes(t *testing.T) {
 	f := setup(t)
 	usd := f.account("Firstrade", "USD", accounts.TypeBrokerage)
 	vt := f.instrument("VT", "US", "equity", "全世界")
+	f.confirmed("2026-10-01", trades(tradeSym(usd, "VT", "", "5")))
 	ev, err := f.draft(trades(tradeSym(usd, "VT", "bond", "10")))
 	testdb.Require(t, err == nil, "draft: %v", err)
 	tr := readLines(t, ev).Trades[0]
@@ -244,4 +246,25 @@ func TestAmend_TradeQuantityRechecksHoldings(t *testing.T) {
 	cs := f.changes(ok.ID)
 	testdb.Require(t, len(cs) == 1 && cs[0].table == "finance.investment_trades" && cs[0].target == buyID, "changes %+v", cs)
 	testdb.Require(t, cs[0].before["quantity"] == "100" && cs[0].after["quantity"] == "120", "before %v after %v", cs[0].before, cs[0].after)
+}
+
+// 捨棄草稿後重記同一個代號：標的還沒有已入帳交易，採用新的股債類別與名稱。
+func TestTrades_DiscardThenRedraftUsesNewAttributes(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	usd := f.account("Firstrade", "USD", accounts.TypeBrokerage)
+	ev, err := f.draft(trades(tradeSym(usd, "BWX", "equity", "10")))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	testdb.Require(t, f.ev.Discard(ctx, f.uid, ev.ID) == nil, "discard")
+
+	ev, err = f.draft(trades(`{"account_id":"` + usd.String() + `","symbol":"BWX","asset_class":"bond","name":"國際公債","quantity":"10","price":"22"}`))
+	testdb.Require(t, err == nil, "redraft: %v", err)
+	tr := readLines(t, ev).Trades[0]
+	testdb.Require(t, tr.AssetClass == "bond" && tr.Name == "國際公債" && tr.NewInstrument, "trade %+v", tr)
+
+	// 沒給屬性時不覆寫成空值。
+	ev, err = f.draft(trades(tradeSym(usd, "BWX", "", "1")))
+	testdb.Require(t, err == nil, "draft without attrs: %v", err)
+	tr = readLines(t, ev).Trades[0]
+	testdb.Require(t, tr.AssetClass == "bond" && tr.Name == "國際公債", "trade %+v", tr)
 }

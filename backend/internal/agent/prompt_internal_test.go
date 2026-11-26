@@ -56,7 +56,7 @@ func TestPromptText(t *testing.T) {
 
 // 系統提示說明草稿意圖綁定：只能替換或捨棄本對話中由模型建立的草稿，其他請使用者到介面處理。
 func TestBasePrompt_DraftRules(t *testing.T) {
-	for _, want := range []string{"只能用在本對話中由你建立的草稿", "待審核清單自行捨棄或修改", "快照修正草稿不能替換", "新標的", "asset_class"} {
+	for _, want := range []string{"只能用在本對話中由你建立的草稿", "待審核清單自行捨棄或修改", "快照修正草稿不能替換", "新標的", "asset_class", "new_instrument"} {
 		if !strings.Contains(basePrompt, want) {
 			t.Fatalf("basePrompt lacks %q", want)
 		}

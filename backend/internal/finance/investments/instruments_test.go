@@ -218,11 +218,13 @@ func TestEnsure_InstrumentLimit(t *testing.T) {
 	testdb.Require(t, err == nil, "existing: %v", err)
 }
 
+// 已有入帳交易的標的，不因 AI 給了不同屬性而改動。
 func TestEnsure_ExistingIgnoresAttributes(t *testing.T) {
 	s, uid := setup(t)
 	ctx := context.Background()
 	i, err := s.Create(ctx, uid, investments.Instrument{Symbol: "VT", Market: "US", Currency: "USD", AssetClass: "equity", Name: "全世界"})
 	testdb.Require(t, err == nil, "create: %v", err)
+	seedTrade(t, s, uid, brokerage(t, s, uid, "X"), i.ID, "10", "confirmed", false)
 	id, err := ensure(t, s, uid, "US", "VT", "bond", "x")
 	testdb.Require(t, err == nil && id == i.ID, "ensure: %v %v", err, id)
 	got, err := s.Get(ctx, uid, i.ID)
@@ -251,4 +253,28 @@ func TestEnsure_NormalizesSymbol(t *testing.T) {
 	testdb.Require(t, err == nil, "ensure vt: %v", err)
 	id3, err := ensure(t, s, uid, "US", "VT", "", "")
 	testdb.Require(t, err == nil && id3 == id2, "same instrument: %v %v %v", err, id2, id3)
+}
+
+// 標的清單只列出有未作廢、且事件未捨棄之交易的標的；捨棄草稿留下的標的不列出。
+func TestList_OnlyInstrumentsWithLiveTrades(t *testing.T) {
+	s, uid := setup(t)
+	ctx := context.Background()
+	acct := brokerage(t, s, uid, "X")
+	inst := func(sym string) uuid.UUID {
+		i, err := s.Create(ctx, uid, us(sym))
+		testdb.Require(t, err == nil, "create %s: %v", sym, err)
+		return i.ID
+	}
+	seedTrade(t, s, uid, acct, inst("VT"), "10", "confirmed", false)
+	seedTrade(t, s, uid, acct, inst("BWX"), "5", "draft", false)
+	seedTrade(t, s, uid, acct, inst("VTT"), "5", "discarded", false)
+	seedTrade(t, s, uid, acct, inst("VGIT"), "5", "confirmed", true)
+	inst("VOO")
+	list, err := s.List(ctx, uid)
+	testdb.Require(t, err == nil, "list: %v", err)
+	var got []string
+	for _, i := range list {
+		got = append(got, i.Symbol)
+	}
+	testdb.Require(t, slices.Equal(got, []string{"BWX", "VT"}), "got %v", got)
 }
