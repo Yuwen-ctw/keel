@@ -401,14 +401,14 @@ describe('ChatView', () => {
     })
     const select = (w: Awaited<ReturnType<typeof mountView>>) => w.find('select[aria-label="模型"]')
 
-    it('model select shows conversation model', async () => {
+    it('模型選單顯示對話目前的模型', async () => {
       const w = await mountView()
       expect((select(w).element as HTMLSelectElement).value).toBe('b')
       expect(select(w).findAll('option').map((o) => o.text())).toEqual(['a', 'b'])
       expect(w.text()).not.toContain('已停用')
     })
 
-    it('changing model patches conversation', async () => {
+    it('切換模型時送出 PATCH 更新對話', async () => {
       const w = await mountView()
       await select(w).setValue('a')
       await flushPromises()
@@ -416,7 +416,7 @@ describe('ChatView', () => {
       expect((select(w).element as HTMLSelectElement).value).toBe('a')
     })
 
-    it('changing model reverts and keeps value when patch fails', async () => {
+    it('PATCH 失敗時選單還原為原模型', async () => {
       const base = apiMock.getMockImplementation()!
       apiMock.mockImplementation(async (method: string, path: string, body?: unknown) => {
         if (method === 'PATCH') throw new ApiError(400, 'invalid', '不支援的模型', 'model')
@@ -428,7 +428,7 @@ describe('ChatView', () => {
       expect((select(w).element as HTMLSelectElement).value).toBe('b')
     })
 
-    it('model select is disabled while sending', async () => {
+    it('回覆串流中模型選單停用', async () => {
       let finish!: () => void
       sendMock.mockImplementation(() => new Promise<void>((r) => (finish = r)))
       const w = await mountView()
@@ -440,7 +440,7 @@ describe('ChatView', () => {
       expect(select(w).attributes('disabled')).toBeUndefined()
     })
 
-    it('shows notice when model removed', async () => {
+    it('對話模型已停用時顯示提示，回覆完成後提示消失', async () => {
       conv.model = 'gone'
       let emit!: (e: ChatEvent) => void
       sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
@@ -458,7 +458,7 @@ describe('ChatView', () => {
       expect((select(w).element as HTMLSelectElement).value).toBe('a')
     })
 
-    it('shows conversation token total', async () => {
+    it('顯示對話累計 token，點擊展開依模型明細，done 後重新讀取', async () => {
       let emit!: (e: ChatEvent) => void
       sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
         emit = on
