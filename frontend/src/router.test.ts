@@ -13,7 +13,7 @@ vi.mock('./lib/auth', async () => {
 const u = vi.hoisted(() => ({ pending: false, apply: vi.fn(async (_url: string, _opts?: { replace?: boolean }) => {}) }))
 vi.mock('./lib/appUpdate', () => ({
   hasPendingUpdate: () => u.pending,
-  applyUpdate: (url: string, opts?: { replace?: boolean }) => (opts ? u.apply(url, opts) : u.apply(url)),
+  applyUpdate: (...a: [string, { replace?: boolean }?]) => u.apply(...a),
 }))
 
 import router from './router'
@@ -148,6 +148,24 @@ describe('router 守衛', () => {
     u.pending = true
     await router.push('/reports')
     expect(router.currentRoute.value.path).toBe('/overview')
+    expect(u.apply).toHaveBeenCalledWith(new URL('/reports', location.origin).href)
+  })
+
+  it('上一頁的換頁被新的換頁取代時，新的換頁仍套用新版', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    await router.push('/overview')
+    await router.push('/records')
+    u.pending = true
+    // 讓上一頁的換頁停在授權守衛，期間使用者又點了別的連結
+    let release!: () => void
+    h.ready = () => new Promise<void>((r) => (release = r))
+    router.back()
+    await new Promise((r) => setTimeout(r, 20))
+    h.ready = () => Promise.resolve()
+    const push = router.push('/reports')
+    release()
+    await push
+    await new Promise((r) => setTimeout(r, 0))
     expect(u.apply).toHaveBeenCalledWith(new URL('/reports', location.origin).href)
   })
 })

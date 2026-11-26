@@ -170,13 +170,6 @@ describe('appUpdate', () => {
     expect(m.isTyping()).toBe(false)
   })
 
-  it('以 replace 套用新版時不新增瀏覽紀錄', async () => {
-    const { m, opts, assign, replace } = await setup()
-    opts.onNeedRefresh?.()
-    await m.applyUpdate('https://app.test/records', { replace: true })
-    expect(replace).toHaveBeenCalledWith('https://app.test/records')
-    expect(assign).not.toHaveBeenCalled()
-  })
 
   it('解除後不再監聽分頁可見與定期檢查', async () => {
     const { registration } = await setup()

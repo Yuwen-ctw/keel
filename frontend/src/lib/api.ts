@@ -50,10 +50,15 @@ function redirectToLogin(reason?: UnauthorizedReason): void {
 function handleUnauthorized(reason?: UnauthorizedReason): void {
   const out = signOutHandler ? signOutHandler() : import('./auth').then((m) => m.signOutAll())
   // 清掉上一位使用者的快取（分類、帳戶、草稿摘要、提示）；延遲載入避免 api ↔ catalog 循環匯入
-  // 這個檔案載入失敗（例如部署後舊頁面要的檔案已不存在）時無法清快取，改為整頁導向登入頁，記憶體中的資料一併清掉
+  // 這個檔案載入失敗（例如部署後舊頁面要的檔案已不存在）時無法清快取，改為整頁導向登入頁，記憶體中的資料一併清掉；
+  // 同樣要等登出完成才導向，否則重新載入後仍是登入狀態
   void import('./session')
     .then((m) => m.resetSession())
-    .catch(() => location.assign(reason ? `/login?reason=${reason}` : '/login'))
+    .catch(() =>
+      out
+        .catch(() => undefined)
+        .then(() => location.assign(reason ? `/login?reason=${reason}` : '/login')),
+    )
   // 等登出完成（currentUser 已清空）才導向，否則路由守衛仍視為已登入，會把 /login 轉回 /chat
   void out.catch(() => undefined).then(() => redirectToLogin(reason))
 }

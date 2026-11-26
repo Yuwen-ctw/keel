@@ -69,7 +69,7 @@ export function hasPendingUpdate(): boolean {
 
 // applyUpdate 讓等待中的新 SW 接管，接管後整頁載入 url。
 // 沒有等待中的 SW（已被其他分頁啟用，或本頁不受 SW 控制）時直接載入，伺服器上就是新版。
-// replace 為 true 時取代目前的瀏覽紀錄（用於上一頁／下一頁換頁完成後原地換版）。
+// replace 為 true 時取代目前的瀏覽紀錄（用於分頁回到可見時原地換版）。
 export async function applyUpdate(url: string, opts: { replace?: boolean } = {}): Promise<void> {
   targetUrl = url
   replaceEntry = opts.replace === true
