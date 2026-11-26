@@ -65,6 +65,23 @@ func TestLogging_RecordsRoutePattern(t *testing.T) {
 	}
 }
 
+func TestVersion_Public(t *testing.T) {
+	h := server.New(testdb.New(t), authtest.Verifier{})
+	rec := do(h, "GET", "/v1/version", "")
+	if rec.Code != 200 {
+		t.Fatalf("version = %d %s", rec.Code, rec.Body)
+	}
+	var b map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+		t.Fatalf("not json: %q", rec.Body.String())
+	}
+	for _, k := range []string{"commit", "built_at"} {
+		if _, ok := b[k]; !ok {
+			t.Errorf("缺少 %s：%v", k, b)
+		}
+	}
+}
+
 func TestServer_AuthConfigIsPublic(t *testing.T) {
 	h := server.New(testdb.New(t), authtest.Verifier{}, server.WithAuthConfig(auth.Config{ProjectID: "p", APIKey: "k", GoogleClientID: "c"}))
 	rec := do(h, "GET", "/v1/auth/config", "")

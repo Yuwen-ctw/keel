@@ -102,7 +102,6 @@ const lineAmount = (l: NwLine) => {
   return formatMoney(l.amount_twd)
 }
 
-const hasImport = computed(() => chartPoints.value.some((p) => p.source === 'import'))
 const snapshotText = computed(() => {
   const s = netWorth.data.value?.snapshot
   if (!s) return ''
@@ -128,6 +127,8 @@ const nwDrafts = computed(
 )
 
 const isOver = (s: string) => s.startsWith('-')
+// 計算方式表格的減項：把正數金額顯示為負數（0 仍為 0）。
+const negate = (s: string) => (s.startsWith('-') ? s.slice(1) : '-' + s)
 const showTotal = computed(() => (unallocated.data.value?.by_currency.length ?? 0) > 1)
 const CURRENCY_NAMES: Record<string, string> = { TWD: '台幣', USD: '美元' }
 
@@ -162,7 +163,7 @@ const ratioText = computed(() => {
           </div>
           <p v-else-if="snapshotText" class="muted">{{ snapshotText }}</p>
           <button class="link tap" type="button" data-testid="nw-parts-toggle" :aria-expanded="showParts" @click="showParts = !showParts">
-            {{ showParts ? '收起組成' : '看組成' }}
+            {{ showParts ? '收合明細' : '資產負債明細' }}
           </button>
           <div v-if="showParts" class="parts" data-testid="nw-parts">
             <template v-if="parts">
@@ -203,14 +204,13 @@ const ratioText = computed(() => {
         </p>
         <p v-else-if="series.loading.value" class="muted" role="status" data-testid="series-loading">載入中…</p>
         <LineChart v-else :points="chartPoints" label="淨值走勢" />
-        <p v-if="hasImport" class="muted" data-testid="nw-import-note">虛線為 Excel 匯入的月底數字</p>
         <p v-if="nwDrafts > 0" class="muted">另有 {{ nwDrafts }} 筆草稿未計入</p>
       </Card>
 
       <Card>
         <div class="row">
-          <div class="label">未分配的錢</div>
-          <button class="link tap" type="button" :aria-expanded="showHow" @click="showHow = !showHow">怎麼算</button>
+          <div class="label">未分配資金</div>
+          <button class="link tap" type="button" :aria-expanded="showHow" @click="showHow = !showHow">計算方式</button>
         </div>
         <p v-if="unallocated.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="unallocated.reload()">重試</button>
@@ -230,14 +230,32 @@ const ratioText = computed(() => {
             台幣約當合計 {{ formatMoney(unallocated.data.value.total_twd) }}<template v-if="unallocated.data.value.fx">（美元匯率 {{ unallocated.data.value.fx.date }}）</template>
           </p>
           <div v-if="showHow" class="how" data-testid="un-how">
-            <p v-for="r in unallocated.data.value.by_currency" :key="r.currency" class="formula">
-              <template v-if="showTotal">{{ CURRENCY_NAMES[r.currency] ?? r.currency }}：</template>
-              現金帳戶合計 {{ formatMoney(r.cash, { currency: r.currency }) }}
-              − 信用卡未繳 {{ formatMoney(r.credit_card, { currency: r.currency }) }}
-              − 預算餘額合計 {{ formatMoney(r.budget_total, { currency: r.currency }) }}
-              = 未分配 {{ formatMoney(r.amount, { currency: r.currency }) }}
-            </p>
-            <p class="muted">未分配代表還沒被分到任何預算的錢。</p>
+            <table class="rates calc">
+              <thead>
+                <tr>
+                  <th scope="col">項目</th>
+                  <th v-for="r in unallocated.data.value.by_currency" :key="r.currency" scope="col">{{ CURRENCY_NAMES[r.currency] ?? r.currency }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">現金帳戶餘額</th>
+                  <td v-for="r in unallocated.data.value.by_currency" :key="r.currency">{{ formatMoney(r.cash, { currency: r.currency }) }}</td>
+                </tr>
+                <tr>
+                  <th scope="row">減：信用卡應付帳款</th>
+                  <td v-for="r in unallocated.data.value.by_currency" :key="r.currency">{{ formatMoney(negate(r.credit_card), { currency: r.currency }) }}</td>
+                </tr>
+                <tr>
+                  <th scope="row">減：預算餘額合計</th>
+                  <td v-for="r in unallocated.data.value.by_currency" :key="r.currency">{{ formatMoney(negate(r.budget_total), { currency: r.currency }) }}</td>
+                </tr>
+                <tr class="total">
+                  <th scope="row">未分配資金</th>
+                  <td v-for="r in unallocated.data.value.by_currency" :key="r.currency">{{ formatMoney(r.amount, { currency: r.currency }) }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
           <p v-if="unallocated.data.value.incomplete" class="warn">資料不完整<span class="partial">不含缺漏項目</span></p>
           <p v-if="unallocated.data.value.excluded.draft_count > 0" class="muted">
@@ -280,7 +298,7 @@ const ratioText = computed(() => {
       </Card>
 
       <Card>
-        <h2 class="h2">預算剩餘</h2>
+        <h2 class="h2">預算餘額</h2>
         <p v-if="budgets.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="budgets.reload()">重試</button>
         </p>
@@ -289,9 +307,9 @@ const ratioText = computed(() => {
           <RouterLink v-for="b in budgets.data.value.budgets" :key="b.budget_id" :to="`/budgets/${b.budget_id}`" class="budget tap">
             <div class="row">
               <span>{{ b.name }}</span>
-              <span class="num" :class="{ over: isOver(b.balance) }">{{ isOver(b.balance) ? '超支 ' + formatMoney(b.balance.slice(1), { currency: b.currency }) : '剩 ' + formatMoney(b.balance, { currency: b.currency }) }}</span>
+              <span class="num" :class="{ over: isOver(b.balance) }">{{ isOver(b.balance) ? '超支 ' + formatMoney(b.balance.slice(1), { currency: b.currency }) : '餘額 ' + formatMoney(b.balance, { currency: b.currency }) }}</span>
             </div>
-            <div class="sub">本月 撥入 {{ formatMoney(b.month_in, { currency: b.currency }) }} · 花費 {{ formatMoney(b.month_out, { currency: b.currency }) }}</div>
+            <div class="sub">本月撥入 {{ formatMoney(b.month_in, { currency: b.currency }) }} · 本月支出 {{ formatMoney(b.month_out, { currency: b.currency }) }}</div>
           </RouterLink>
           <p v-if="budgets.data.value.excluded.draft_count > 0" class="muted">
             另有 {{ budgets.data.value.excluded.draft_count }} 筆草稿未計入
@@ -339,7 +357,9 @@ const ratioText = computed(() => {
 .pgname { color: var(--text-muted); }
 .pitem { padding-left: 12px; }
 .pdate { margin-left: 6px; font-size: 12px; color: var(--text-muted); }
-.formula { margin: 0; font-variant-numeric: tabular-nums; }
+.calc { margin-top: 4px; }
+.calc td { padding-left: 12px; }
+.calc .total th, .calc .total td { font-weight: 700; border-top: 1px solid var(--border); padding-top: 6px; }
 .over { color: var(--danger); }
 .warn { margin: 6px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
 .err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }

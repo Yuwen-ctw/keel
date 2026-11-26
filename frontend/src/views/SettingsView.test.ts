@@ -12,9 +12,15 @@ vi.mock('../lib/auth', async () => {
 const resetSession = vi.fn()
 vi.mock('../lib/session', () => ({ resetSession: () => resetSession() }))
 const replace = vi.fn()
+const route = { path: '/settings' }
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ path: '/settings' }),
+  useRoute: () => route,
   useRouter: () => ({ replace }),
+}))
+const fetchLatestVersion = vi.fn(async () => '2026.11.28（7b1ef63）')
+vi.mock('../lib/version', () => ({
+  currentVersion: () => '2026.11.27（1234567）',
+  fetchLatestVersion: () => fetchLatestVersion(),
 }))
 
 import SettingsView from './SettingsView.vue'
@@ -31,7 +37,36 @@ describe('SettingsView 帳號區塊', () => {
     const w = mountView()
     expect(w.text()).toContain('me@example.com')
     expect(w.text()).toContain('uid-123')
-    expect(w.text()).toContain('匯入歷史資料時填入此 ID')
+  })
+
+  it('帳號 ID 下方不再有匯入說明', () => {
+    const w = mountView()
+    expect(w.text()).not.toContain('匯入歷史資料')
+  })
+
+  it('版本區塊顯示當前版本與最新版本', async () => {
+    const w = mountView()
+    await flushPromises()
+    const rows = w.get('[data-testid="version"]').findAll('.row').map((r) => r.text())
+    expect(rows).toEqual(['當前版本2026.11.27（1234567）', '最新版本2026.11.28（7b1ef63）'])
+  })
+
+  it('直接進入設定子頁時不呼叫版本 API', async () => {
+    route.path = '/settings/accounts'
+    try {
+      mountView()
+      await flushPromises()
+      expect(fetchLatestVersion).not.toHaveBeenCalled()
+    } finally {
+      route.path = '/settings'
+    }
+  })
+
+  it('最新版本取得失敗時顯示無法取得', async () => {
+    fetchLatestVersion.mockResolvedValueOnce('無法取得')
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="version"]').text()).toContain('最新版本無法取得')
   })
 
   it('按「複製」把 uid 寫入剪貼簿', async () => {
