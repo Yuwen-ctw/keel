@@ -53,7 +53,7 @@ func (h *Handler) ListConversations(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	list, err := h.Svc.ListConversations(r.Context(), u, r.URL.Query().Get("include_archived") == "true")
+	list, err := h.Svc.ListConversations(r.Context(), u)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -106,9 +106,8 @@ func (h *Handler) PatchConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title    *string `json:"title"`
-		Archived *bool   `json:"archived"`
-		Model    *string `json:"model"`
+		Title *string `json:"title"`
+		Model *string `json:"model"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, err)
@@ -118,12 +117,31 @@ func (h *Handler) PatchConversation(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, apperr.Invalid("model", "不支援的模型"))
 		return
 	}
-	c, err := h.Svc.UpdateConversation(r.Context(), u, id, body.Title, body.Archived, body.Model)
+	c, err := h.Svc.UpdateConversation(r.Context(), u, id, body.Title, body.Model)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, c)
+}
+
+// DeleteConversation 刪除對話與其訊息；還有草稿時回 409。
+func (h *Handler) DeleteConversation(w http.ResponseWriter, r *http.Request) {
+	u, err := uidOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := idOf(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := h.Svc.DeleteConversation(r.Context(), u, id); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) ListMessages(w http.ResponseWriter, r *http.Request) {
@@ -247,8 +265,8 @@ func (h *Handler) ListModels(w http.ResponseWriter, _ *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": h.ModelNames(), "default": h.defaultModel()})
 }
 
-// ConversationUsage 回傳對話的累計用量。
-func (h *Handler) ConversationUsage(w http.ResponseWriter, r *http.Request) {
+// ConversationStats 回傳對話資訊（訊息數、累計 token 與各模型明細）。
+func (h *Handler) ConversationStats(w http.ResponseWriter, r *http.Request) {
 	u, err := uidOf(r)
 	if err != nil {
 		httpx.WriteError(w, err)
@@ -259,7 +277,7 @@ func (h *Handler) ConversationUsage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	v, err := h.Svc.ConversationUsage(r.Context(), u, id)
+	v, err := h.Svc.ConversationStats(r.Context(), u, id)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -280,7 +298,8 @@ func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/conversations", http.HandlerFunc(h.CreateConversation))
 	authed("GET /v1/conversations/{id}", http.HandlerFunc(h.GetConversation))
 	authed("PATCH /v1/conversations/{id}", http.HandlerFunc(h.PatchConversation))
-	authed("GET /v1/conversations/{id}/usage", http.HandlerFunc(h.ConversationUsage))
+	authed("DELETE /v1/conversations/{id}", http.HandlerFunc(h.DeleteConversation))
+	authed("GET /v1/conversations/{id}/stats", http.HandlerFunc(h.ConversationStats))
 	authed("GET /v1/conversations/{id}/messages", http.HandlerFunc(h.ListMessages))
 	authed("GET /v1/instructions", http.HandlerFunc(h.ListInstructions))
 	authed("GET /v1/instructions/{id}", http.HandlerFunc(h.GetInstruction))

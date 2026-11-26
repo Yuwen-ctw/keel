@@ -4,6 +4,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,7 +22,6 @@ type Conversation struct {
 	Title        string    `json:"title"`
 	Summary      string    `json:"summary"`
 	SummaryUpto  int64     `json:"-"` // 摘要已涵蓋到的訊息 seq（含）
-	Archived     bool      `json:"archived"`
 	Model        string    `json:"model"`
 	CreatedAt    time.Time `json:"created_at"`
 	LastActiveAt time.Time `json:"last_active_at"`
@@ -29,11 +29,11 @@ type Conversation struct {
 
 type Service struct{ Pool *pgxpool.Pool }
 
-const convCols = `id, title, summary, summary_upto_seq, archived, model, created_at, last_active_at`
+const convCols = `id, title, summary, summary_upto_seq, model, created_at, last_active_at`
 
 func scanConv(row pgx.Row) (Conversation, error) {
 	var c Conversation
-	err := row.Scan(&c.ID, &c.Title, &c.Summary, &c.SummaryUpto, &c.Archived, &c.Model, &c.CreatedAt, &c.LastActiveAt)
+	err := row.Scan(&c.ID, &c.Title, &c.Summary, &c.SummaryUpto, &c.Model, &c.CreatedAt, &c.LastActiveAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, apperr.NotFound("找不到對話")
 	}
@@ -51,11 +51,12 @@ func (s *Service) CreateConversation(ctx context.Context, uid uuid.UUID, model s
 	return out, err
 }
 
-func (s *Service) ListConversations(ctx context.Context, uid uuid.UUID, includeArchived bool) ([]Conversation, error) {
+// ListConversations 列出使用者全部對話，最近活動的在前。
+func (s *Service) ListConversations(ctx context.Context, uid uuid.UUID) ([]Conversation, error) {
 	out := []Conversation{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx,
-			`SELECT `+convCols+` FROM chat.conversations WHERE ($1 OR NOT archived) ORDER BY last_active_at DESC, id DESC`, includeArchived)
+			`SELECT `+convCols+` FROM chat.conversations ORDER BY last_active_at DESC, id DESC`)
 		if err != nil {
 			return err
 		}
@@ -82,7 +83,7 @@ func (s *Service) GetConversation(ctx context.Context, uid, id uuid.UUID) (Conve
 	return out, err
 }
 
-func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, title *string, archived *bool, model *string) (Conversation, error) {
+func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, title *string, model *string) (Conversation, error) {
 	var out Conversation
 	if title != nil {
 		t := strings.TrimSpace(*title)
@@ -94,8 +95,8 @@ func (s *Service) UpdateConversation(ctx context.Context, uid, id uuid.UUID, tit
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
 		out, err = scanConv(tx.QueryRow(ctx,
-			`UPDATE chat.conversations SET title = coalesce($2, title), archived = coalesce($3, archived), model = coalesce($4, model)
-			 WHERE id = $1 RETURNING `+convCols, id, title, archived, model))
+			`UPDATE chat.conversations SET title = coalesce($2, title), model = coalesce($3, model)
+			 WHERE id = $1 RETURNING `+convCols, id, title, model))
 		return err
 	})
 	return out, err
@@ -154,9 +155,16 @@ func SetConversationModel(ctx context.Context, tx pgx.Tx, convID uuid.UUID, mode
 	return nil
 }
 
-// ConversationUsage 回傳對話的累計用量；對話不存在（或不屬於該使用者）回 not_found。
-func (s *Service) ConversationUsage(ctx context.Context, uid, id uuid.UUID) (ConversationUsage, error) {
-	var out ConversationUsage
+// ConversationStats 是對話資訊：訊息數（使用者與 AI 合計）、累計 token 與各模型明細。
+type ConversationStats struct {
+	Messages int64        `json:"messages"`
+	Tokens   int64        `json:"tokens"`
+	ByModel  []ModelUsage `json:"by_model"`
+}
+
+// ConversationStats 回傳對話資訊；對話不存在（或不屬於該使用者）回 not_found。
+func (s *Service) ConversationStats(ctx context.Context, uid, id uuid.UUID) (ConversationStats, error) {
+	var out ConversationStats
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var one int
 		if err := tx.QueryRow(ctx, `SELECT 1 FROM chat.conversations WHERE id = $1`, id).Scan(&one); err != nil {
@@ -165,9 +173,51 @@ func (s *Service) ConversationUsage(ctx context.Context, uid, id uuid.UUID) (Con
 			}
 			return err
 		}
-		var err error
-		out, err = ConversationUsageOf(ctx, tx, id)
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM chat.messages WHERE conversation_id = $1`, id).Scan(&out.Messages); err != nil {
+			return err
+		}
+		cu, err := ConversationUsageOf(ctx, tx, id)
+		out.Tokens, out.ByModel = cu.Tokens, cu.ByModel
 		return err
 	})
 	return out, err
+}
+
+// DeleteConversation 刪除對話與其所有訊息；對話還有未處理的草稿時回 conflict，不刪除任何東西。
+// 事件（含 finance）與用量不在刪除範圍：用量列的對話與訊息 ID 由外鍵清為 NULL，每日 token 上限照常計入。
+func (s *Service) DeleteConversation(ctx context.Context, uid, id uuid.UUID) error {
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		// 鎖住對話列：AppendMessage 同樣先鎖對話列，同一對話的新訊息須等刪除結束。
+		var locked uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT id FROM chat.conversations WHERE id = $1 FOR UPDATE`, id).Scan(&locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.NotFound("找不到對話")
+		}
+		if err != nil {
+			return err
+		}
+		// 草稿以訊息的 event_ids 或事件的 source_ref（訊息 ID 文字）連結到對話；同一筆兩種都連到時只算一次。
+		var drafts int64
+		err = tx.QueryRow(ctx,
+			`SELECT count(*) FROM (
+				SELECT e.id FROM core.events e
+				JOIN chat.messages m ON e.id = ANY (m.event_ids)
+				WHERE m.conversation_id = $1 AND e.status = 'draft'
+				UNION
+				SELECT e.id FROM core.events e
+				JOIN chat.messages m ON e.source_type = 'chat' AND e.source_ref = m.id::text
+				WHERE m.conversation_id = $1 AND e.status = 'draft'
+			) d`, id).Scan(&drafts)
+		if err != nil {
+			return err
+		}
+		if drafts > 0 {
+			return apperr.Conflict(fmt.Sprintf("這個對話還有 %d 筆草稿，請先確認或捨棄", drafts))
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM chat.messages WHERE conversation_id = $1`, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM chat.conversations WHERE id = $1`, id)
+		return err
+	})
 }

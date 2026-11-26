@@ -89,7 +89,7 @@ func (f *fixture) messages(convID uuid.UUID) []chat.Message {
 
 func (f *fixture) setTitle(convID uuid.UUID, title string) {
 	f.t.Helper()
-	_, err := f.svc.Chat.UpdateConversation(f.ctx, f.uid, convID, &title, nil, nil)
+	_, err := f.svc.Chat.UpdateConversation(f.ctx, f.uid, convID, &title, nil)
 	testdb.Require(f.t, err == nil, "set title: %v", err)
 }
 
@@ -695,7 +695,7 @@ func TestReply_FallsBackWhenModelRemoved(t *testing.T) {
 	testdb.Require(t, len(a.Requests) == 1 && res.Model == "a", "requests %d model %q", len(a.Requests), res.Model)
 	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, conv.ID)
 	testdb.Require(t, err == nil && c.Model == "a", "conversation model %q %v", c.Model, err)
-	cu, err := f.svc.Chat.ConversationUsage(f.ctx, f.uid, conv.ID)
+	cu, err := f.svc.Chat.ConversationStats(f.ctx, f.uid, conv.ID)
 	testdb.Require(t, err == nil, "conversation usage: %v", err)
 	byModel := map[string]int64{}
 	for _, m := range cu.ByModel {

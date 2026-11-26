@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -48,26 +50,22 @@ func appendMsg(t *testing.T, s *chat.Service, uid, cid uuid.UUID, role, content 
 	return m
 }
 
-func TestConversations_CreateListArchive(t *testing.T) {
+func TestConversations_CreateListUpdate(t *testing.T) {
 	s, uid, _ := setup(t)
 	ctx := context.Background()
 	a, err := s.CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "create: %v", err)
 	b, err := s.CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "create: %v", err)
-	archived := true
-	_, err = s.UpdateConversation(ctx, uid, a.ID, nil, &archived, nil)
-	testdb.Require(t, err == nil, "archive: %v", err)
 	title := "  早餐花費  "
-	c, err := s.UpdateConversation(ctx, uid, b.ID, &title, nil, nil)
+	c, err := s.UpdateConversation(ctx, uid, b.ID, &title, nil)
 	testdb.Require(t, err == nil && c.Title == "早餐花費", "title: %v %+v", err, c)
 	long := strings.Repeat("字", 61)
-	_, err = s.UpdateConversation(ctx, uid, b.ID, &long, nil, nil)
+	_, err = s.UpdateConversation(ctx, uid, b.ID, &long, nil)
 	wantApp(t, err, "invalid", "title")
-	list, err := s.ListConversations(ctx, uid, false)
-	testdb.Require(t, err == nil && len(list) == 1 && list[0].ID == b.ID, "default list: %v %+v", err, list)
-	list, err = s.ListConversations(ctx, uid, true)
-	testdb.Require(t, err == nil && len(list) == 2, "all list: %v %+v", err, list)
+	// 列出使用者全部對話，最近活動的在前。
+	list, err := s.ListConversations(ctx, uid)
+	testdb.Require(t, err == nil && len(list) == 2 && list[0].ID == b.ID && list[1].ID == a.ID, "list: %v %+v", err, list)
 	testdb.Require(t, s.SetSummary(ctx, uid, b.ID, "摘要", 10) == nil, "summary")
 	g, err := s.GetConversation(ctx, uid, b.ID)
 	testdb.Require(t, err == nil && g.Summary == "摘要" && g.SummaryUpto == 10, "get: %v %+v", err, g)
@@ -117,18 +115,17 @@ func TestAppendMessage_ConcurrentSeqUnique(t *testing.T) {
 	testdb.Require(t, seqs[0] != seqs[1] && seqs[0]+seqs[1] == 3, "seqs %v", seqs)
 }
 
-func TestMessages_AreInsertOnly(t *testing.T) {
+// 訊息不可修改；刪除只經由 DeleteConversation。
+func TestMessages_NotUpdatable(t *testing.T) {
 	s, uid, _ := setup(t)
 	c, _ := s.CreateConversation(context.Background(), uid, "scripted")
 	appendMsg(t, s, uid, c.ID, "user", "hi")
-	for _, q := range []string{`UPDATE chat.messages SET content = 'x'`, `DELETE FROM chat.messages`} {
-		err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
-			_, err := tx.Exec(context.Background(), q)
-			return err
-		})
-		var pe *pgconn.PgError
-		testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "%s: want 42501, got %v", q, err)
-	}
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE chat.messages SET content = 'x'`)
+		return err
+	})
+	var pe *pgconn.PgError
+	testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "want 42501, got %v", err)
 }
 
 func TestRecentMessages_OldestFirst(t *testing.T) {
@@ -205,7 +202,7 @@ func TestSetTitleIfEmpty(t *testing.T) {
 	ok, err := s.SetTitleIfEmpty(ctx, uid, c.ID, "自動標題")
 	testdb.Require(t, err == nil && ok, "first set: %v %v", ok, err)
 	user := "使用者標題"
-	_, err = s.UpdateConversation(ctx, uid, c.ID, &user, nil, nil)
+	_, err = s.UpdateConversation(ctx, uid, c.ID, &user, nil)
 	testdb.Require(t, err == nil, "update: %v", err)
 	ok, err = s.SetTitleIfEmpty(ctx, uid, c.ID, "另一個自動標題")
 	testdb.Require(t, err == nil && !ok, "second set: %v %v", ok, err)
@@ -268,10 +265,10 @@ func TestUpdateConversation_Model(t *testing.T) {
 	ctx := context.Background()
 	c, _ := s.CreateConversation(ctx, uid, "m1")
 	m2 := "m2"
-	got, err := s.UpdateConversation(ctx, uid, c.ID, nil, nil, &m2)
+	got, err := s.UpdateConversation(ctx, uid, c.ID, nil, &m2)
 	testdb.Require(t, err == nil && got.Model == "m2", "set model: %v %+v", err, got)
 	title := "標題"
-	got, err = s.UpdateConversation(ctx, uid, c.ID, &title, nil, nil)
+	got, err = s.UpdateConversation(ctx, uid, c.ID, &title, nil)
 	testdb.Require(t, err == nil && got.Model == "m2" && got.Title == "標題", "nil keeps: %v %+v", err, got)
 }
 
@@ -328,17 +325,247 @@ func TestHandler_PatchModelRejectsUnknown(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"model":"b"`), "valid: %d %s", rec.Code, rec.Body)
 }
 
-// 累計用量端點：別人的對話回 404，自己的回 200 並含 by_model。
-func TestHandler_ConversationUsage(t *testing.T) {
+// 對話資訊端點：別人的對話回 404，自己的回 200 並含 messages 與 by_model；對話物件沒有 archived。
+func TestHandler_ConversationStats(t *testing.T) {
 	h, _ := modelHandler(t)
 	rec := doReq(h, "POST", "/v1/conversations", "alice", "{}")
 	var c chat.Conversation
 	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &c) == nil, "decode: %s", rec.Body)
-	path := "/v1/conversations/" + c.ID.String() + "/usage"
+	testdb.Require(t, !strings.Contains(rec.Body.String(), "archived"), "對話物件不應有 archived：%s", rec.Body)
+	path := "/v1/conversations/" + c.ID.String() + "/stats"
 	rec = doReq(h, "GET", path, "bob", "")
 	testdb.Require(t, rec.Code == http.StatusNotFound, "other user: %d %s", rec.Code, rec.Body)
 	rec = doReq(h, "GET", path, "alice", "")
-	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"by_model"`), "own: %d %s", rec.Code, rec.Body)
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"messages":0`) &&
+		strings.Contains(rec.Body.String(), `"by_model":[]`), "own: %d %s", rec.Code, rec.Body)
+}
+
+// PATCH 不再接受 archived：httpx.DecodeJSON 拒絕未知欄位，回 400。
+func TestHandler_PatchRejectsArchived(t *testing.T) {
+	h, _ := modelHandler(t)
+	rec := doReq(h, "POST", "/v1/conversations", "alice", "{}")
+	var c chat.Conversation
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &c) == nil, "decode: %s", rec.Body)
+	rec = doReq(h, "PATCH", "/v1/conversations/"+c.ID.String(), "alice", `{"archived":true}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest, "archived patch: %d %s", rec.Code, rec.Body)
+}
+
+// insertEvent 以 keel_app 身分新增一筆事件；sourceRef 非空時 source_type 為 chat。
+func insertEvent(t *testing.T, s *chat.Service, uid uuid.UUID, status, sourceRef string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		var srcType, srcRef *string
+		if sourceRef != "" {
+			st := "chat"
+			srcType, srcRef = &st, &sourceRef
+		}
+		return tx.QueryRow(context.Background(),
+			`INSERT INTO core.events (user_id, kind, status, occurred_on, source_type, source_ref, confirmed_at)
+			 VALUES ($1, 'general', $2, current_date, $3, $4, CASE WHEN $2 = 'confirmed' THEN now() END) RETURNING id`,
+			uid, status, srcType, srcRef).Scan(&id)
+	})
+	testdb.Require(t, err == nil, "insert event: %v", err)
+	return id
+}
+
+// setEventStatus 把草稿確認或捨棄。
+func setEventStatus(t *testing.T, s *chat.Service, uid, id uuid.UUID, status string) {
+	t.Helper()
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(),
+			`UPDATE core.events SET status = $2, confirmed_at = CASE WHEN $2 = 'confirmed' THEN now() END WHERE id = $1`, id, status)
+		return err
+	})
+	testdb.Require(t, err == nil, "set event status: %v", err)
+}
+
+func appendMsgWithEvents(t *testing.T, s *chat.Service, uid, cid uuid.UUID, eventIDs ...uuid.UUID) chat.Message {
+	t.Helper()
+	var m chat.Message
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		m, err = chat.AppendMessage(context.Background(), tx, uid, cid, "assistant", "已記錄", nil, eventIDs)
+		return err
+	})
+	testdb.Require(t, err == nil, "append: %v", err)
+	return m
+}
+
+func eventExists(t *testing.T, s *chat.Service, uid, id uuid.UUID, status string) bool {
+	t.Helper()
+	var n int
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT count(*) FROM core.events WHERE id = $1 AND status = $2`, id, status).Scan(&n)
+	})
+	testdb.Require(t, err == nil, "event exists: %v", err)
+	return n == 1
+}
+
+func messageCount(t *testing.T, s *chat.Service, uid, cid uuid.UUID) int {
+	t.Helper()
+	var n int
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT count(*) FROM chat.messages WHERE conversation_id = $1`, cid).Scan(&n)
+	})
+	testdb.Require(t, err == nil, "message count: %v", err)
+	return n
+}
+
+// 沒有草稿：對話與訊息一併刪除，之後讀取回 not_found。
+func TestDeleteConversation_Deletes(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
+	appendMsg(t, s, uid, c.ID, "user", "午餐 120")
+	appendMsg(t, s, uid, c.ID, "assistant", "好的")
+	keep, _ := s.CreateConversation(ctx, uid, "scripted")
+	appendMsg(t, s, uid, keep.ID, "user", "保留")
+
+	testdb.Require(t, s.DeleteConversation(ctx, uid, c.ID) == nil, "delete")
+	_, err := s.GetConversation(ctx, uid, c.ID)
+	wantApp(t, err, "not_found", "")
+	testdb.Require(t, messageCount(t, s, uid, c.ID) == 0, "訊息應已刪除")
+	testdb.Require(t, messageCount(t, s, uid, keep.ID) == 1, "其他對話的訊息應保留")
+	wantApp(t, s.DeleteConversation(ctx, uid, c.ID), "not_found", "")
+}
+
+// 刪除後用量列保留：今日 token 合計不變，三個 ID 清為 NULL（以 keel_app 身分刪除）。
+func TestDeleteConversation_KeepsUsage(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
+	u := appendMsg(t, s, uid, c.ID, "user", "午餐 120")
+	a := appendMsg(t, s, uid, c.ID, "assistant", "好的")
+	testdb.Require(t, insertUsage(t, s, uid, c.ID, &u.ID, &a.ID,
+		chat.LLMCall{Kind: "reply", Model: "m", PromptTokens: 100, OutputTokens: 10}) == nil, "insert usage")
+	testdb.Require(t, insertUsage(t, s, uid, c.ID, nil, nil,
+		chat.LLMCall{Kind: "title", Model: "m", PromptTokens: 20, OutputTokens: 2}) == nil, "insert title usage")
+	since := time.Now().Add(-time.Hour)
+	before := tokensSince(t, s, uid, since)
+
+	testdb.Require(t, s.DeleteConversation(ctx, uid, c.ID) == nil, "delete")
+	testdb.Require(t, tokensSince(t, s, uid, since) == before && before == 132, "tokens %d → %d", before, tokensSince(t, s, uid, since))
+	var n int
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM chat.llm_usage
+			WHERE conversation_id IS NULL AND user_message_id IS NULL AND assistant_message_id IS NULL`).Scan(&n)
+	})
+	testdb.Require(t, err == nil && n == 2, "用量列應保留且 ID 為 NULL: %v %d", err, n)
+}
+
+// 已確認與已捨棄的事件不擋刪除，刪除後仍在。
+func TestDeleteConversation_KeepsEvents(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
+	confirmed := insertEvent(t, s, uid, "confirmed", "")
+	discarded := insertEvent(t, s, uid, "discarded", "")
+	appendMsgWithEvents(t, s, uid, c.ID, confirmed, discarded)
+
+	testdb.Require(t, s.DeleteConversation(ctx, uid, c.ID) == nil, "delete")
+	testdb.Require(t, eventExists(t, s, uid, confirmed, "confirmed"), "已確認事件應保留")
+	testdb.Require(t, eventExists(t, s, uid, discarded, "discarded"), "已捨棄事件應保留")
+}
+
+// 還有草稿（以 event_ids 或 source_ref 連結）時拒絕刪除，不動任何資料；草稿確認後即可刪除。
+func TestDeleteConversation_RejectsDrafts(t *testing.T) {
+	for name, link := range map[string]func(s *chat.Service, uid, cid uuid.UUID) uuid.UUID{
+		"event_ids": func(s *chat.Service, uid, cid uuid.UUID) uuid.UUID {
+			d := insertEvent(t, s, uid, "draft", "")
+			appendMsgWithEvents(t, s, uid, cid, d)
+			return d
+		},
+		"source_ref": func(s *chat.Service, uid, cid uuid.UUID) uuid.UUID {
+			m := appendMsg(t, s, uid, cid, "user", "午餐 120")
+			return insertEvent(t, s, uid, "draft", m.ID.String())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, uid, _ := setup(t)
+			ctx := context.Background()
+			c, _ := s.CreateConversation(ctx, uid, "scripted")
+			draft := link(s, uid, c.ID)
+			// 同一筆草稿同時以兩種方式連結時只算一筆。
+			appendMsgWithEvents(t, s, uid, c.ID, draft)
+			n := messageCount(t, s, uid, c.ID)
+
+			err := s.DeleteConversation(ctx, uid, c.ID)
+			wantApp(t, err, "conflict", "")
+			var ae *apperr.Error
+			errors.As(err, &ae)
+			testdb.Require(t, ae.Message == "這個對話還有 1 筆草稿，請先確認或捨棄", "message %q", ae.Message)
+			_, err = s.GetConversation(ctx, uid, c.ID)
+			testdb.Require(t, err == nil, "對話應仍在: %v", err)
+			testdb.Require(t, messageCount(t, s, uid, c.ID) == n, "訊息應仍在")
+
+			setEventStatus(t, s, uid, draft, "confirmed")
+			testdb.Require(t, s.DeleteConversation(ctx, uid, c.ID) == nil, "草稿確認後應可刪除")
+			testdb.Require(t, eventExists(t, s, uid, draft, "confirmed"), "事件應保留")
+		})
+	}
+}
+
+// 別人的對話回 not_found，對方資料不變。
+func TestDeleteConversation_OtherUser(t *testing.T) {
+	s, a, b := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, a, "scripted")
+	appendMsg(t, s, a, c.ID, "user", "secret")
+	wantApp(t, s.DeleteConversation(ctx, b, c.ID), "not_found", "")
+	_, err := s.GetConversation(ctx, a, c.ID)
+	testdb.Require(t, err == nil, "對方對話應仍在: %v", err)
+	testdb.Require(t, messageCount(t, s, a, c.ID) == 1, "對方訊息應仍在")
+}
+
+// DELETE 端點：成功 204、有草稿 409、別人的 404；舊的 usage 端點已移除。
+func TestHandler_DeleteConversation(t *testing.T) {
+	h, svc := modelHandler(t)
+	ctx := context.Background()
+	var alice uuid.UUID
+	err := svc.Pool.QueryRow(ctx, `SELECT core.ensure_user('alice')`).Scan(&alice)
+	testdb.Require(t, err == nil, "ensure_user: %v", err)
+	create := func() string {
+		rec := doReq(h, "POST", "/v1/conversations", "alice", "{}")
+		var c chat.Conversation
+		testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &c) == nil, "decode: %s", rec.Body)
+		return c.ID.String()
+	}
+
+	id := create()
+	rec := doReq(h, "GET", "/v1/conversations/"+id+"/usage", "alice", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "usage 路由應已移除: %d %s", rec.Code, rec.Body)
+	rec = doReq(h, "DELETE", "/v1/conversations/"+id, "bob", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "other user: %d %s", rec.Code, rec.Body)
+	rec = doReq(h, "DELETE", "/v1/conversations/"+id, "alice", "")
+	testdb.Require(t, rec.Code == http.StatusNoContent, "delete: %d %s", rec.Code, rec.Body)
+	rec = doReq(h, "GET", "/v1/conversations/"+id, "alice", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "deleted: %d %s", rec.Code, rec.Body)
+
+	id = create()
+	draft := insertEvent(t, svc, alice, "draft", "")
+	appendMsgWithEvents(t, svc, alice, uuid.MustParse(id), draft)
+	rec = doReq(h, "DELETE", "/v1/conversations/"+id, "alice", "")
+	testdb.Require(t, rec.Code == http.StatusConflict && strings.Contains(rec.Body.String(), "這個對話還有 1 筆草稿，請先確認或捨棄"),
+		"draft: %d %s", rec.Code, rec.Body)
+}
+
+// 對話資訊：訊息數、累計 token 與各模型明細；別人的對話回 not_found。
+func TestConversationStats(t *testing.T) {
+	s, uid, other := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
+	u := appendMsg(t, s, uid, c.ID, "user", "午餐 120")
+	a := appendMsg(t, s, uid, c.ID, "assistant", "好的")
+	testdb.Require(t, insertUsage(t, s, uid, c.ID, &u.ID, &a.ID,
+		chat.LLMCall{Kind: "reply", Model: "a", PromptTokens: 100, OutputTokens: 10},
+		chat.LLMCall{Kind: "reply", Model: "b", PromptTokens: 500, OutputTokens: 50},
+	) == nil, "insert usage")
+	st, err := s.ConversationStats(ctx, uid, c.ID)
+	want := []chat.ModelUsage{{Model: "b", Calls: 1, Tokens: 550}, {Model: "a", Calls: 1, Tokens: 110}}
+	testdb.Require(t, err == nil && st.Messages == 2 && st.Tokens == 660 && reflect.DeepEqual(st.ByModel, want), "stats %v %+v", err, st)
+	_, err = s.ConversationStats(ctx, other, c.ID)
+	wantApp(t, err, "not_found", "")
 }
 
 // 模型清單未設定或為空時，Register 在啟動就 panic，而不是等到請求才出錯。
