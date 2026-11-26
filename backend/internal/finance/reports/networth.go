@@ -3,6 +3,7 @@ package reports
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,6 +11,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"keel/internal/finance/accounts"
+	"keel/internal/finance/prices"
 	"keel/internal/market"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -52,16 +54,24 @@ type NetWorth struct {
 	Source string `json:"source"`
 }
 
-// Unallocated 是未分配的錢：現金存款台幣合計 − 信用卡未繳合計 − 預算餘額合計。
+// UnallocatedCurrency 是單一幣別的未分配：現金 − 信用卡 − 預算餘額合計，皆為該幣別原幣金額。
+type UnallocatedCurrency struct {
+	Currency    string          `json:"currency"`
+	Cash        decimal.Decimal `json:"cash"`
+	CreditCard  decimal.Decimal `json:"credit_card"`
+	BudgetTotal decimal.Decimal `json:"budget_total"`
+	Amount      decimal.Decimal `json:"amount"`
+}
+
+// Unallocated 是未分配的錢，依幣別分列；TotalTWD 為各幣別以 as_of 匯率換算後的台幣合計。
 type Unallocated struct {
-	AsOf          string          `json:"as_of"`
-	CashTWD       decimal.Decimal `json:"cash_twd"`
-	CreditCardTWD decimal.Decimal `json:"credit_card_twd"`
-	BudgetTotal   decimal.Decimal `json:"budget_total"`
-	Amount        decimal.Decimal `json:"amount"`
-	Accounts      []AssetLine     `json:"accounts"` // 現金與信用卡帳戶，含最後更新日期
-	Incomplete    bool            `json:"incomplete"`
-	Excluded      struct {
+	AsOf       string                `json:"as_of"`
+	ByCurrency []UnallocatedCurrency `json:"by_currency"` // TWD 在前，其餘依代號排序
+	TotalTWD   decimal.Decimal       `json:"total_twd"`
+	Fx         *market.Quote         `json:"fx"`       // 用於換算的 USDTWD；沒有外幣時為 nil
+	Accounts   []AssetLine           `json:"accounts"` // 現金與信用卡帳戶，含最後更新日期
+	Incomplete bool                  `json:"incomplete"`
+	Excluded   struct {
 		DraftCount int `json:"draft_count"` // as_of 以前淨值與預算餘額未計入的草稿筆數合計
 	} `json:"excluded"`
 }
@@ -74,16 +84,23 @@ func validDate(field, v string) (time.Time, error) {
 	return d, nil
 }
 
-// Unallocated 計算 asOf 當天未分配的錢；現金或信用卡缺匯率時標記 incomplete，該項不計入。
+// Unallocated 計算 asOf 當天未分配的錢；外幣缺匯率時該幣別照算，但不計入 TotalTWD 並標記 incomplete。
 func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (Unallocated, error) {
 	if _, err := validDate("as_of", asOf); err != nil {
 		return Unallocated{}, err
 	}
-	out := Unallocated{AsOf: asOf, Accounts: []AssetLine{}}
+	out := Unallocated{AsOf: asOf, Accounts: []AssetLine{}, ByCurrency: []UnallocatedCurrency{}}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		nw, broken, err := s.netWorth(ctx, tx, asOf)
 		if err != nil {
 			return err
+		}
+		byCur := map[string]*UnallocatedCurrency{}
+		get := func(cur string) *UnallocatedCurrency {
+			if byCur[cur] == nil {
+				byCur[cur] = &UnallocatedCurrency{Currency: cur}
+			}
+			return byCur[cur]
 		}
 		for _, l := range slices.Concat(nw.Assets, nw.Liabilities) {
 			if l.Type != string(accounts.TypeCash) && l.Type != string(accounts.TypeCreditCard) {
@@ -93,13 +110,14 @@ func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (
 			if broken[l.AccountID] {
 				out.Incomplete = true
 			}
-			if l.AmountTWD == nil {
+			if l.Amount == nil {
 				continue
 			}
+			u := get(l.Currency)
 			if l.Type == string(accounts.TypeCash) {
-				out.CashTWD = out.CashTWD.Add(*l.AmountTWD)
+				u.Cash = u.Cash.Add(*l.Amount)
 			} else {
-				out.CreditCardTWD = out.CreditCardTWD.Add(*l.AmountTWD)
+				u.CreditCard = u.CreditCard.Add(*l.Amount)
 			}
 		}
 		mFrom, mTo, err := monthRange(asOf, "")
@@ -111,11 +129,43 @@ func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (
 			return err
 		}
 		for _, b := range bb.Budgets {
-			out.BudgetTotal = out.BudgetTotal.Add(b.Balance)
+			u := get(b.Currency)
+			u.BudgetTotal = u.BudgetTotal.Add(b.Balance)
+		}
+		get("TWD") // TWD 一律列出
+		for _, u := range byCur {
+			u.Amount = u.Cash.Sub(u.CreditCard).Sub(u.BudgetTotal)
+			out.ByCurrency = append(out.ByCurrency, *u)
+		}
+		slices.SortFunc(out.ByCurrency, func(a, b UnallocatedCurrency) int {
+			if (a.Currency == "TWD") != (b.Currency == "TWD") {
+				if a.Currency == "TWD" {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.Currency, b.Currency)
+		})
+		for _, u := range out.ByCurrency {
+			if u.Currency == "TWD" {
+				out.TotalTWD = out.TotalTWD.Add(u.Amount)
+				continue
+			}
+			q, ok, err := prices.RateAsOf(ctx, tx, u.Currency+"TWD", asOf)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				out.Incomplete = true
+				continue
+			}
+			if u.Currency == "USD" {
+				out.Fx = &q
+			}
+			out.TotalTWD = out.TotalTWD.Add(u.Amount.Mul(q.Value))
 		}
 		out.Excluded.DraftCount = nw.Excluded.DraftCount + bb.Excluded.DraftCount
 		return nil
 	})
-	out.Amount = out.CashTWD.Sub(out.CreditCardTWD).Sub(out.BudgetTotal)
 	return out, err
 }

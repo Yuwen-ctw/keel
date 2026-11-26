@@ -181,7 +181,7 @@ func TestBudgetBalances_ReportsExcludedDrafts(t *testing.T) {
 	got, err := f.rep.BudgetBalances(f.ctx, f.uid, "2026-11-30")
 	testdb.Require(t, err == nil, "budgets: %v", err)
 	testdb.Require(t, got.AsOf == "2026-11-30", "as_of %q", got.AsOf)
-	testdb.Require(t, got.Excluded.DraftCount == 2 && got.Excluded.DraftAmount.Equal(decimal.NewFromInt(-499)), "excluded %+v", got.Excluded)
+	testdb.Require(t, got.Excluded.DraftCount == 2 && len(got.Excluded.DraftAmounts) == 1 && got.Excluded.DraftAmounts[0].Currency == "TWD" && got.Excluded.DraftAmounts[0].Amount.Equal(decimal.NewFromInt(-499)), "excluded %+v", got.Excluded)
 	for _, b := range got.Budgets {
 		if b.Name == "生活伙食" {
 			testdb.Require(t, b.Balance.Equal(decimal.NewFromInt(1000)), "balance %s", b.Balance)
@@ -190,7 +190,7 @@ func TestBudgetBalances_ReportsExcludedDrafts(t *testing.T) {
 	raw, _ := json.Marshal(got)
 	var shape map[string]json.RawMessage
 	testdb.Require(t, json.Unmarshal(raw, &shape) == nil && shape["budgets"] != nil && shape["excluded"] != nil && shape["as_of"] != nil, "json %s", raw)
-	testdb.Require(t, strings.Contains(string(shape["excluded"]), `"draft_count":2`) && strings.Contains(string(shape["excluded"]), `"draft_amount":"-499"`), "json %s", raw)
+	testdb.Require(t, strings.Contains(string(shape["excluded"]), `"draft_count":2`) && strings.Contains(string(shape["excluded"]), `"draft_amounts":[{"currency":"TWD","amount":"-499"}]`), "json %s", raw)
 }
 
 func TestLatestAccountBalances_ReportsExcludedDrafts(t *testing.T) {
@@ -212,4 +212,28 @@ func basket(typ accounts.Type) *string {
 	}
 	m := accounts.BasketHoldings
 	return &m
+}
+
+func (f *fixture) usdBudget(name string) uuid.UUID {
+	f.t.Helper()
+	usd := "USD"
+	c, err := f.cat.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindBudget, Name: name, Currency: &usd})
+	testdb.Require(f.t, err == nil, "create usd budget: %v", err)
+	return c.ID
+}
+
+func TestBudgetBalances_Currency(t *testing.T) {
+	f := setup(t)
+	usd := f.usdBudget("美金預算")
+	f.confirmLines("general", "2026-11-05", fmt.Sprintf(`{"budget_entries":[%s]}`, entry(usd, "1000", "allocation")))
+	f.draftLines("2026-11-10", fmt.Sprintf(`{"expenses":[{"amount":"50","currency":"USD","category_id":"%s","budget_override_id":"%s"}]}`, f.food, usd))
+	got, err := f.rep.BudgetBalances(f.ctx, f.uid, "2026-11-30")
+	testdb.Require(t, err == nil, "budgets: %v", err)
+	cur := map[string]string{}
+	for _, b := range got.Budgets {
+		cur[b.Name] = b.Currency + ":" + b.Balance.String()
+	}
+	testdb.Require(t, cur["美金預算"] == "USD:1000" && cur["生活費"] == "TWD:0", "got %v", cur)
+	testdb.Require(t, got.Excluded.DraftCount == 1 && len(got.Excluded.DraftAmounts) == 1 &&
+		got.Excluded.DraftAmounts[0].Currency == "USD" && got.Excluded.DraftAmounts[0].Amount.Equal(decimal.NewFromInt(-50)), "excluded %+v", got.Excluded)
 }

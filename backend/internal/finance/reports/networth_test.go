@@ -247,31 +247,78 @@ func TestNetWorth_InvalidAsOf(t *testing.T) {
 	}
 }
 
-func TestUnallocated(t *testing.T) {
-	f := setup(t)
-	c := f.scenarioC(true)
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	testdb.Require(t, u.AsOf == "2026-11-18" && !u.Incomplete, "u %+v", u)
-	deq(t, "CashTWD", u.CashTWD, "83800")
-	deq(t, "CreditCardTWD", u.CreditCardTWD, "15000")
-	deq(t, "BudgetTotal", u.BudgetTotal, "60000")
-	deq(t, "Amount", u.Amount, "8800")
-	testdb.Require(t, len(u.Accounts) == 3, "accounts %+v", u.Accounts)
-	card := findLine(t, u.Accounts, c.card)
-	testdb.Require(t, card.AsOfDate == "2026-11-01" && card.Type == "credit_card", "card %+v", card)
-	findLine(t, u.Accounts, c.cashTWD)
-	findLine(t, u.Accounts, c.cashUSD)
+func findCur(t *testing.T, u reports.Unallocated, cur string) reports.UnallocatedCurrency {
+	t.Helper()
+	for _, c := range u.ByCurrency {
+		if c.Currency == cur {
+			return c
+		}
+	}
+	t.Fatalf("currency %s not found in %+v", cur, u.ByCurrency)
+	return reports.UnallocatedCurrency{}
 }
 
-func TestUnallocated_MissingFxIncomplete(t *testing.T) {
+// scenarioD：TWD 現金 100000、信用卡 5000、預算 60000；USD 現金 2000、預算 1500。
+func (f *fixture) scenarioD() {
+	f.t.Helper()
+	f.snapshot("2026-11-01", f.acct("台幣活存", "TWD", accounts.TypeCash), "100000")
+	f.snapshot("2026-11-01", f.acct("信用卡", "TWD", accounts.TypeCreditCard), "5000")
+	f.snapshot("2026-11-01", f.acct("美元活存", "USD", accounts.TypeCash), "2000")
+	living := f.category(categories.KindBudget, "生活伙食", nil)
+	f.salary("2026-11-05", "60000", entry(living, "60000", "allocation"))
+	usd := f.usdBudget("美金預算")
+	f.confirmLines("general", "2026-11-05", fmt.Sprintf(`{"budget_entries":[%s]}`, entry(usd, "1500", "allocation")))
+}
+
+func TestUnallocated_ByCurrency(t *testing.T) {
 	f := setup(t)
-	f.scenarioC(false)
+	f.scenarioD()
+	f.rate("2026-11-18", "32")
 	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
 	testdb.Require(t, err == nil, "unallocated: %v", err)
-	testdb.Require(t, u.Incomplete, "u %+v", u)
-	deq(t, "CashTWD", u.CashTWD, "52300")
-	deq(t, "Amount", u.Amount, "-22700")
+	testdb.Require(t, len(u.ByCurrency) == 2 && u.ByCurrency[0].Currency == "TWD" && u.ByCurrency[1].Currency == "USD" && !u.Incomplete, "u %+v", u)
+	twd, usd := findCur(t, u, "TWD"), findCur(t, u, "USD")
+	deq(t, "TWD cash", twd.Cash, "100000")
+	deq(t, "TWD card", twd.CreditCard, "5000")
+	deq(t, "TWD budget", twd.BudgetTotal, "60000")
+	deq(t, "TWD amount", twd.Amount, "35000")
+	deq(t, "USD cash", usd.Cash, "2000")
+	deq(t, "USD budget", usd.BudgetTotal, "1500")
+	deq(t, "USD amount", usd.Amount, "500")
+	deq(t, "TotalTWD", u.TotalTWD, "51000")
+	testdb.Require(t, u.Fx != nil && u.Fx.Value.Equal(decimal.NewFromInt(32)), "fx %+v", u.Fx)
+	testdb.Require(t, len(u.Accounts) == 3, "accounts %+v", u.Accounts)
+}
+
+func TestUnallocated_OnlyTWD(t *testing.T) {
+	f := setup(t)
+	f.snapshot("2026-11-01", f.acct("台幣活存", "TWD", accounts.TypeCash), "1000")
+	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
+	testdb.Require(t, err == nil, "unallocated: %v", err)
+	testdb.Require(t, len(u.ByCurrency) == 1 && u.ByCurrency[0].Currency == "TWD" && u.Fx == nil && !u.Incomplete, "u %+v", u)
+	deq(t, "TotalTWD", u.TotalTWD, "1000")
+}
+
+func TestUnallocated_MissingRate(t *testing.T) {
+	f := setup(t)
+	f.scenarioD()
+	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
+	testdb.Require(t, err == nil, "unallocated: %v", err)
+	testdb.Require(t, u.Incomplete && u.Fx == nil, "u %+v", u)
+	deq(t, "USD amount", findCur(t, u, "USD").Amount, "500")
+	deq(t, "TotalTWD", u.TotalTWD, "35000")
+}
+
+func TestUnallocated_UsesManualRate(t *testing.T) {
+	f := setup(t)
+	f.scenarioD()
+	f.rate("2026-11-18", "32")
+	_, err := f.manualPrices().Set(f.ctx, f.uid, prices.SetInput{Kind: "fx", Symbol: "USDTWD", Value: "33"})
+	testdb.Require(t, err == nil, "manual fx: %v", err)
+	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
+	testdb.Require(t, err == nil, "unallocated: %v", err)
+	deq(t, "TotalTWD", u.TotalTWD, "51500")
+	testdb.Require(t, u.Fx != nil && u.Fx.Source == "manual", "fx %+v", u.Fx)
 }
 
 func TestUnallocated_Handler(t *testing.T) {
@@ -287,7 +334,7 @@ func TestUnallocated_Handler(t *testing.T) {
 	rec := get("/v1/reports/unallocated?as_of=x")
 	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`), "bad = %d %s", rec.Code, rec.Body)
 	rec = get("/v1/reports/unallocated?as_of=2026-11-18")
-	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"budget_total"`) &&
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"by_currency"`) &&
 		strings.Contains(rec.Body.String(), `"excluded":{"draft_count":0}`), "unallocated = %d %s", rec.Code, rec.Body)
 }
 

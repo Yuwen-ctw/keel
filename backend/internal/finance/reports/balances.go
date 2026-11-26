@@ -17,6 +17,7 @@ import (
 type BudgetBalance struct {
 	BudgetID uuid.UUID       `json:"budget_id"`
 	Name     string          `json:"name"`
+	Currency string          `json:"currency"`
 	Balance  decimal.Decimal `json:"balance"`
 	MonthIn  decimal.Decimal `json:"month_in"`  // 該月已入帳 amount>0 合計
 	MonthOut decimal.Decimal `json:"month_out"` // 該月 amount<0 的絕對值合計
@@ -29,21 +30,24 @@ type BudgetBalancesResult struct {
 	Excluded Excluded        `json:"excluded"`
 }
 
-// budgetDraftsSQL 統計 occurred_on <= $1 的草稿事件中、未作廢的預算異動與支出明細。
-// draft_count 為兩者的筆數合計；draft_amount 為確認後對預算餘額的帶正負號影響合計：
-// 預算異動取其 amount，支出取 -amount（支出確認後會從預算扣款；退款為負數，故加回）。
+// budgetDraftsSQL 統計 occurred_on <= $1 的草稿事件中、未作廢的預算異動與支出明細，依幣別分列。
+// draft_count 為兩者的筆數合計；amount 為確認後對預算餘額的帶正負號影響合計：
+// 預算異動取其 amount（幣別為該預算的幣別），支出取 -amount（幣別為支出幣別；支出確認後會從預算扣款，退款為負數，故加回）。
 // 支出是否真的對應到某個預算要到確認時才依規則決定，此處一律視為會扣款。
 const budgetDraftsSQL = `
 WITH d AS (
-    SELECT be.amount AS effect
-    FROM finance.budget_entries be JOIN core.events e ON e.id = be.event_id
+    SELECT c.currency, be.amount AS effect
+    FROM finance.budget_entries be
+    JOIN core.events e ON e.id = be.event_id
+    JOIN finance.categories c ON c.id = be.budget_id
     WHERE be.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on <= $1::date
     UNION ALL
-    SELECT -x.amount
+    SELECT x.currency, -x.amount
     FROM finance.expense_lines x JOIN core.events e ON e.id = x.event_id
     WHERE x.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on <= $1::date
 )
-SELECT count(*), coalesce(sum(effect), 0) FROM d`
+SELECT currency, count(*), sum(effect) FROM d GROUP BY currency
+ORDER BY (currency <> 'TWD'), currency`
 
 // BudgetBalances 加總已確認、未作廢且 occurred_on <= asOf 的預算異動，依合併後的預算歸戶。
 // 列出啟用中的預算，以及餘額不為 0 的已封存預算；已合併的預算併入其目標。
@@ -87,7 +91,7 @@ m AS (
     WHERE be.occurred_on BETWEEN $2::date AND $3::date
     GROUP BY 1
 )
-SELECT c.id, c.name, coalesce(s.total, 0), coalesce(m.m_in, 0), coalesce(m.m_out, 0)
+SELECT c.id, c.name, c.currency, coalesce(s.total, 0), coalesce(m.m_in, 0), coalesce(m.m_out, 0)
 FROM finance.categories c
 LEFT JOIN s ON s.id = c.id
 LEFT JOIN m ON m.id = c.id
@@ -99,15 +103,29 @@ ORDER BY c.name, c.id`, asOf, monthFrom, monthTo)
 	}
 	bs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (BudgetBalance, error) {
 		var b BudgetBalance
-		err := r.Scan(&b.BudgetID, &b.Name, &b.Balance, &b.MonthIn, &b.MonthOut)
+		err := r.Scan(&b.BudgetID, &b.Name, &b.Currency, &b.Balance, &b.MonthIn, &b.MonthOut)
 		return b, err
 	})
 	if err != nil {
 		return out, err
 	}
 	out.Budgets = append(out.Budgets, bs...)
-	err = tx.QueryRow(ctx, budgetDraftsSQL, asOf).Scan(&out.Excluded.DraftCount, &out.Excluded.DraftAmount)
-	return out, err
+	out.Excluded.DraftAmounts = []CurrencyAmount{}
+	drows, err := tx.Query(ctx, budgetDraftsSQL, asOf)
+	if err != nil {
+		return out, err
+	}
+	defer drows.Close()
+	for drows.Next() {
+		var ca CurrencyAmount
+		var n int
+		if err := drows.Scan(&ca.Currency, &n, &ca.Amount); err != nil {
+			return out, err
+		}
+		out.Excluded.DraftCount += n
+		out.Excluded.DraftAmounts = append(out.Excluded.DraftAmounts, ca)
+	}
+	return out, drows.Err()
 }
 
 // AccountBalance 是帳戶最新一筆已確認的餘額快照。
