@@ -504,3 +504,15 @@ func TestDiscardDraft_Settings(t *testing.T) {
 	dis, err := f.toolbox(f.uid, f.conv).DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: res.Event.ID.String()})
 	testdb.Require(t, err == nil && dis.Event.Status == "discarded", "discard %+v %v", dis.Event, err)
 }
+
+func TestCreateDraft_USDExpense(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	fin := map[string]any{"expenses": []any{map[string]any{"amount": "50", "currency": "USD", "category_id": food.String()}}}
+	res, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-11-02", Finance: fin})
+	testdb.Require(t, err == nil, "create draft: %v", err)
+	l := linesOf(t, res.Event)
+	testdb.Require(t, len(l.Expenses) == 1 && l.Expenses[0].Currency == "USD", "lines %s", res.Event.Payload["finance"])
+	got, err := f.ev.Get(f.ctx, f.uid, res.Event.ID)
+	testdb.Require(t, err == nil && linesOf(t, got).Expenses[0].Currency == "USD", "reread %v", err)
+}

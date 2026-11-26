@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/tool/toolconfirmation"
 	"google.golang.org/genai"
@@ -25,6 +26,7 @@ import (
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/reports"
+	"keel/internal/market"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
@@ -206,8 +208,11 @@ func TestToolDescriptions_CarryMovedGuidance(t *testing.T) {
 		desc[tl.Name()] = tl.Description()
 	}
 	check := map[string][]string{
-		"create_draft":              {"possible_duplicates", "網銀", "asset_class", "new_instrument", "發票"},
-		"replace_draft":             {"asset_class"},
+		"create_draft":              {"possible_duplicates", "網銀", "asset_class", "new_instrument", "發票", "currency", "fx_rate", "備註", "同幣別的預算", "兩邊金額"},
+		"replace_draft":             {"asset_class", "fx_rate"},
+		"budget_balances":           {"依幣別分列"},
+		"propose_settings_change":   {"currency"},
+		"fx_rate":                   {"台幣", "最近一筆"},
 		"propose_snapshot_revision": {"source=computed", "確認更新", "先補登", "不代表快照已更新"},
 	}
 	for name, wants := range check {
@@ -223,7 +228,7 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	testdb.Require(t, err == nil, "ADKTools: %v", err)
 	want := []string{"list_categories", "list_accounts", "list_instruments", "list_budget_rules", "list_events",
 		"get_event", "search_records", "pivot", "budget_balances", "account_balances", "investments_summary",
-		"net_worth", "net_worth_change", "unallocated", "list_metrics", "evaluate_metric",
+		"net_worth", "net_worth_change", "unallocated", "fx_rate", "list_metrics", "evaluate_metric",
 		"create_draft", "replace_draft", "discard_draft", "propose_amendment", "propose_settings_change", "propose_snapshot_revision"}
 	byName := map[string]bool{}
 	for _, tl := range ts {
@@ -267,4 +272,27 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	testdb.Require(t, err == nil && res["categories"] != nil, "run list_categories %v %v", res, err)
 	_, err = find("get_event").(runner).Run(fakeCtx{}, map[string]any{"id": uuid.NewString()})
 	wantCode(t, err, "not_found")
+}
+
+func (f *fixture) rates(rs ...market.Rate) {
+	f.t.Helper()
+	_, err := (&market.Store{Pool: f.pool}).UpsertRates(f.ctx, rs)
+	testdb.Require(f.t, err == nil, "upsert rates: %v", err)
+}
+
+func TestFxRate_Latest(t *testing.T) {
+	f := setup(t)
+	f.rates(market.Rate{Pair: "USDTWD", Date: "2026-11-01", Rate: decimal.RequireFromString("31.5"), Source: "test"},
+		market.Rate{Pair: "USDTWD", Date: "2026-11-05", Rate: decimal.RequireFromString("32.1"), Source: "test"})
+	res, err := f.tb.FxRate(f.ctx, tools.FxRateArgs{Currency: "USD", AsOf: "2026-11-10"})
+	testdb.Require(t, err == nil, "fx_rate: %v", err)
+	testdb.Require(t, res.Pair == "USDTWD" && res.Rate.String() == "32.1" && res.Date == "2026-11-05", "res %+v", res)
+}
+
+func TestFxRate_NoRate(t *testing.T) {
+	f := setup(t)
+	_, err := f.tb.FxRate(f.ctx, tools.FxRateArgs{Currency: "USD", AsOf: "2026-11-10"})
+	wantCode(t, err, "not_found")
+	_, err = f.tb.FxRate(f.ctx, tools.FxRateArgs{Currency: "TWD", AsOf: "2026-11-10"})
+	wantCode(t, err, "invalid")
 }

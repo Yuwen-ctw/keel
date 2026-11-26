@@ -2,7 +2,10 @@ package tools
 
 import (
 	"context"
+	"fmt"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/metrics"
@@ -13,8 +16,11 @@ import (
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/finance/investments"
+	"keel/internal/finance/prices"
 	"keel/internal/finance/reports"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
+	"keel/internal/platform/db"
 )
 
 // 工具參數只用字串、數字、布林等 JSON 基本型別（ID 與金額都是字串），
@@ -262,5 +268,44 @@ func (tb *Toolbox) EvaluateMetric(ctx context.Context, args EvaluateMetricArgs) 
 		return metrics.EvalResult{}, err
 	}
 	res, err := tb.Metrics.Evaluate(ctx, tb.UserID, id, metrics.EvalQuery{From: args.From, To: args.To, Period: args.Period})
+	return res, appErr(err)
+}
+
+type FxRateArgs struct {
+	Currency string `json:"currency" jsonschema:"外幣幣別，目前只有 USD；不可為 TWD"`
+	AsOf     string `json:"as_of,omitempty" jsonschema:"查詢日期，格式 YYYY-MM-DD；省略為今天"`
+}
+
+type FxRateResult struct {
+	Pair   string          `json:"pair"`
+	Rate   decimal.Decimal `json:"rate"`
+	Date   string          `json:"date"`
+	Source string          `json:"source"`
+}
+
+// FxRate 查詢外幣對台幣在 as_of 當天或之前最近一筆匯率（自動與手動匯率合併後）。
+func (tb *Toolbox) FxRate(ctx context.Context, args FxRateArgs) (FxRateResult, error) {
+	if args.Currency == "" || args.Currency == "TWD" {
+		return FxRateResult{}, apperr.Invalid("currency", "currency 必須是外幣（例如 USD），台幣不需要匯率")
+	}
+	date := args.AsOf
+	if date == "" {
+		date = clock.TodayTaipei(time.Now())
+	} else if _, err := time.Parse(time.DateOnly, date); err != nil {
+		return FxRateResult{}, apperr.Invalid("as_of", "as_of 格式須為 YYYY-MM-DD")
+	}
+	pair := args.Currency + "TWD"
+	var res FxRateResult
+	err := db.WithUserTx(ctx, tb.Pool, tb.UserID, func(tx pgx.Tx) error {
+		q, ok, err := prices.RateAsOf(ctx, tx, pair, date)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return apperr.NotFound(fmt.Sprintf("%s 在 %s 或之前沒有匯率資料", pair, date))
+		}
+		res = FxRateResult{Pair: pair, Rate: q.Value, Date: q.Date, Source: q.Source}
+		return nil
+	})
 	return res, appErr(err)
 }
