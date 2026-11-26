@@ -69,13 +69,21 @@ describe('PricesSettings', () => {
     expect(w.text()).toContain('目前沒有持有的標的')
   })
 
+  it('匯率分頁無資料時顯示「尚無匯率」', async () => {
+    apiMock.mockImplementation(async () => ({ prices: [], fx: [] }))
+    await mountPage()
+    await w.findAll('.st-tab').find((t) => t.text() === '匯率')!.trigger('click')
+    expect(w.text()).toContain('尚無匯率')
+    expect(w.text()).not.toContain('目前沒有持有的標的')
+  })
+
   it('切到匯率分頁顯示美元匯率（USD/TWD）', async () => {
     setup([tsmc])
     await mountPage()
-    const tabs = w.findAll('[role="tab"]')
-    expect(tabs[0].attributes('aria-selected')).toBe('true')
+    const tabs = w.findAll('.st-tab')
+    expect(tabs[0].attributes('aria-pressed')).toBe('true')
     await tabs.find((t) => t.text() === '匯率')!.trigger('click')
-    expect(w.findAll('[role="tab"]').find((t) => t.text() === '匯率')!.attributes('aria-selected')).toBe('true')
+    expect(w.findAll('.st-tab').find((t) => t.text() === '匯率')!.attributes('aria-pressed')).toBe('true')
     expect(w.text()).toContain('美元匯率（USD/TWD）')
     expect(w.text()).toContain('31.5')
     expect(w.text()).not.toContain('台積電')
@@ -99,9 +107,9 @@ describe('PricesSettings', () => {
   it('匯率送出不帶 market', async () => {
     setup([tsmc])
     await mountPage()
-    await w.findAll('[role="tab"]').find((t) => t.text() === '匯率')!.trigger('click')
+    await w.findAll('.st-tab').find((t) => t.text() === '匯率')!.trigger('click')
     await w.find('[data-testid="quote-row"]').trigger('click')
-    await setVal(field('價格'), '32')
+    await setVal(field('匯率'), '32')
     btn('儲存').click()
     await flushPromises()
     expect(writes()[0]).toEqual(['PUT', '/v1/quotes', { kind: 'fx', symbol: 'USDTWD', value: '32' }])

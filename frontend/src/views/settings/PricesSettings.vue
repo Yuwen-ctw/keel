@@ -65,14 +65,13 @@ async function submit() {
 
 <template>
   <div class="st-page">
-    <div class="st-tabs" role="tablist" aria-label="價格與匯率">
+    <div class="st-tabs" role="group" aria-label="價格與匯率">
       <button
         v-for="t in TABS"
         :key="t.key"
         type="button"
-        role="tab"
         class="st-tab"
-        :aria-selected="tab === t.key"
+        :aria-pressed="tab === t.key"
         @click="tab = t.key"
       >{{ t.label }}</button>
     </div>
@@ -83,14 +82,14 @@ async function submit() {
       <button type="button" class="st-link" @click="quotes.reload()">重試</button>
     </p>
     <p v-else-if="!quotes.data.value" class="st-muted">載入中…</p>
-    <p v-else-if="items.length === 0" class="st-muted">目前沒有持有的標的</p>
+    <p v-else-if="items.length === 0" class="st-muted">{{ tab === 'price' ? '目前沒有持有的標的' : '尚無匯率' }}</p>
     <ul v-else class="st-list">
       <li v-for="q in items" :key="`${q.kind}:${q.market ?? ''}:${q.symbol}`">
         <button type="button" class="st-row quote-row" data-testid="quote-row" @click="open(q)">
-          <div class="st-main">
+          <span class="st-main">
             <span>{{ title(q) }}<template v-if="q.name">　{{ q.name }}</template></span>
             <span v-if="q.value !== null" class="st-sub">{{ q.date }}　{{ sourceLabel(q.source) }}</span>
-          </div>
+          </span>
           <span>{{ q.value !== null ? formatPrice(q.value) : '尚無價格' }}</span>
         </button>
       </li>
@@ -99,8 +98,7 @@ async function submit() {
     <Sheet v-model="show" :title="`修改 ${target ? title(target) : ''}`">
       <form class="st-form" novalidate @submit.prevent="submit">
         <p v-if="form.general.value" class="st-err" role="alert">{{ form.general.value }}</p>
-        <p class="st-muted">修改後以今天的手動值為準；之後抓到更新的資料就會改用自動價格。</p>
-        <FormField label="價格" :error="form.errors.value || form.errors.symbol || form.errors.market || form.errors.kind">
+        <FormField :label="target?.kind === 'fx' ? '匯率' : '價格'" :error="form.errors.value || form.errors.symbol || form.errors.market || form.errors.kind">
           <input v-model="value" type="text" inputmode="decimal" />
         </FormField>
         <Button type="submit" variant="primary" block :disabled="form.busy.value">儲存</Button>
@@ -118,11 +116,5 @@ async function submit() {
   justify-content: space-between;
   color: inherit;
   font: inherit;
-}
-.st-tab[aria-selected='true'] {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent-strong);
-  font-weight: 600;
 }
 </style>

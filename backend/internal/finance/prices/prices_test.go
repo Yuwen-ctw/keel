@@ -245,6 +245,20 @@ func TestSet_WritesTodayAndOverwrites(t *testing.T) {
 	testdb.Require(t, second.After(first), "created_at %v should be after %v", second, first)
 }
 
+func TestSet_FxTwiceSameDayOverwrites(t *testing.T) {
+	_, s, uid := setup(t)
+	mustSet(t, s, uid, setIn("fx", "", "USDTWD", "32"))
+	q := mustSet(t, s, uid, setIn("fx", "", "USDTWD", "33"))
+	testdb.Require(t, q.Value != nil && q.Value.Equal(decimal.NewFromInt(33)) && q.Date == "2026-11-18", "%+v", q)
+	var n int
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT count(*) FROM finance.manual_prices WHERE kind = 'fx'`).Scan(&n)
+	})
+	testdb.Require(t, err == nil, "count: %v", err)
+	testdb.Require(t, n == 1, "fx rows = %d", n)
+	testdb.Require(t, list(t, s, uid).Fx[0].Value.Equal(decimal.NewFromInt(33)), "list fx")
+}
+
 func TestSet_NormalizesSymbol(t *testing.T) {
 	f, s, uid := setup(t)
 	f.hold("US", "VT", "10")
@@ -390,4 +404,13 @@ func TestList_RLS(t *testing.T) {
 	// A 的手動匯率也不影響 B
 	mustSet(t, s, a, setIn("fx", "", "USDTWD", "32"))
 	testdb.Require(t, list(t, s, b).Fx[0].Value == nil, "b sees a's fx")
+}
+
+func TestList_OtherUserHoldingNotListed(t *testing.T) {
+	f, s, a := setup(t)
+	b := testdb.NewUser(t, s.Pool)
+	f.hold("TW", "2330", "100")
+	testdb.Require(t, len(list(t, s, a).Prices) == 1, "a should hold one")
+	pb := list(t, s, b).Prices
+	testdb.Require(t, pb != nil && len(pb) == 0, "b sees %+v", pb)
 }
