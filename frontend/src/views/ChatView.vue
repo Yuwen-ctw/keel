@@ -6,6 +6,8 @@ import ConversationInfo from '../components/ConversationInfo.vue'
 import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
 import Sheet from '../components/Sheet.vue'
+import ComposerMenu from '../components/ComposerMenu.vue'
+import ModelPicker from '../components/ModelPicker.vue'
 import UsagePopover from '../components/UsagePopover.vue'
 import { ApiError, api, upload } from '../lib/api'
 import { discardAttachment } from '../lib/attachments'
@@ -41,6 +43,7 @@ const attachments = ref<{ id: string }[]>([])
 const listOpen = ref(false)
 const scroller = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
+const modelOpen = ref(false)
 const models = ref<ModelList>({ items: [], default: '' })
 const convModel = ref('') // 後端保存的對話模型；可能已不在清單內
 const conversation = ref<Conversation | null>(null) // 資訊卡用的對話內容（建立時間）
@@ -232,17 +235,14 @@ async function refreshAfterReply(id: string) {
   }
 }
 
-async function changeModel(ev: Event) {
+async function changeModel(model: string) {
   const id = convId.value
-  const el = ev.target as HTMLSelectElement
-  const model = el.value
   const prev = convModel.value
   convModel.value = model
   try {
     await api<Conversation>('PATCH', convPath(id), { model })
   } catch (e) {
     if (id === convId.value) convModel.value = prev
-    el.value = selectedModel.value
     showError(e)
   }
 }
@@ -548,18 +548,13 @@ onBeforeUnmount(() => {
         <span v-if="uploading" class="muted">上傳中…</span>
       </div>
       <div class="row">
-        <button
-          type="button"
-          class="icon"
-          aria-label="拍照或選擇圖片"
-          :disabled="sending || attachments.length >= MAX_ATTACHMENTS"
-          @click="fileInput?.click()"
-        >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
-            <circle cx="12" cy="13" r="3.5" />
-          </svg>
-        </button>
+        <ComposerMenu
+          :model="selectedModel"
+          :camera-disabled="sending || attachments.length >= MAX_ATTACHMENTS"
+          :model-disabled="sending || models.items.length === 0"
+          @camera="fileInput?.click()"
+          @model="modelOpen = true"
+        />
         <input
           ref="fileInput"
           class="sr-only"
@@ -570,16 +565,6 @@ onBeforeUnmount(() => {
           tabindex="-1"
           @change="onFiles"
         />
-        <select
-          v-if="models.items.length"
-          class="model"
-          aria-label="模型"
-          :value="selectedModel"
-          :disabled="sending"
-          @change="changeModel"
-        >
-          <option v-for="name in models.items" :key="name" :value="name">{{ name }}</option>
-        </select>
         <textarea
           v-model="input"
           class="input"
@@ -593,6 +578,8 @@ onBeforeUnmount(() => {
     </form>
 
     <ConversationList v-model="listOpen" :current-id="convId" @deleted="(id) => id === convId && goAfterDelete()" />
+
+    <ModelPicker v-model="modelOpen" :models="models.items" :current="selectedModel" @select="changeModel" />
 
     <Sheet v-model="confirmOpen" title="刪除對話">
       <p class="confirm-text">確定要刪除「{{ title }}」？對話與其中的訊息會一併刪除，刪除後無法復原。</p>
@@ -703,21 +690,6 @@ onBeforeUnmount(() => {
 .model-notice {
   margin: 0 calc(var(--gutter) * -1) 8px;
   padding: 0 var(--gutter);
-}
-.model {
-  flex: none;
-  max-width: 120px;
-  min-height: var(--tap);
-  padding: 0 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-input);
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-}
-.model:disabled {
-  background: var(--bg-subtle);
 }
 .link {
   min-height: var(--tap);

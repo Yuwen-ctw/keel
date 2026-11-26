@@ -401,45 +401,77 @@ describe('ChatView', () => {
         return {}
       })
     })
-    const select = (w: Awaited<ReturnType<typeof mountView>>) => w.find('select[aria-label="模型"]')
+    type W = Awaited<ReturnType<typeof mountView>>
+    const plus = (w: W) => w.find('button[aria-label="更多功能"]')
+    const menuItem = (w: W, name: string) => w.findAll('[role="menuitem"]').find((i) => i.text().includes(name))!
+    const openMenu = async (w: W) => {
+      await plus(w).trigger('click')
+    }
+    const modelRow = (w: W) => menuItem(w, '模型')
+    const pickModel = async (name: string) => {
+      const row = Array.from(document.querySelectorAll<HTMLElement>('[role="radio"]')).find((r) => r.textContent?.includes(name))!
+      row.click()
+      await flushPromises()
+    }
 
-    it('模型選單顯示對話目前的模型', async () => {
+    it('原本的模型下拉不存在，選單的模型列顯示對話目前的模型', async () => {
       const w = await mountView()
-      expect((select(w).element as HTMLSelectElement).value).toBe('b')
-      expect(select(w).findAll('option').map((o) => o.text())).toEqual(['a', 'b'])
+      expect(w.find('select').exists()).toBe(false)
+      await openMenu(w)
+      expect(modelRow(w).text()).toContain('b')
       expect(w.text()).not.toContain('已停用')
     })
 
-    it('切換模型時送出 PATCH 更新對話', async () => {
+    it('＋ → 相機／圖片會觸發檔案選擇', async () => {
       const w = await mountView()
-      await select(w).setValue('a')
-      await flushPromises()
-      expect(apiMock).toHaveBeenCalledWith('PATCH', '/v1/conversations/c1', { model: 'a' })
-      expect((select(w).element as HTMLSelectElement).value).toBe('a')
+      const input = w.find('input[type="file"]')
+      const click = vi.spyOn(input.element as HTMLInputElement, 'click')
+      await openMenu(w)
+      await menuItem(w, '相機／圖片').trigger('click')
+      expect(click).toHaveBeenCalled()
     })
 
-    it('PATCH 失敗時選單還原為原模型', async () => {
+    it('＋ → 模型 → 彈窗選擇時送出 PATCH 更新對話', async () => {
+      const w = await mountView()
+      await openMenu(w)
+      await modelRow(w).trigger('click')
+      await flushPromises()
+      expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('選擇模型')
+      await pickModel('a')
+      expect(apiMock).toHaveBeenCalledWith('PATCH', '/v1/conversations/c1', { model: 'a' })
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      await openMenu(w)
+      expect(modelRow(w).text()).toContain('a')
+    })
+
+    it('PATCH 失敗時顯示錯誤，選單小字仍為原模型', async () => {
+      notice.value = null
       const base = apiMock.getMockImplementation()!
       apiMock.mockImplementation(async (method: string, path: string, body?: unknown) => {
         if (method === 'PATCH') throw new ApiError(400, 'invalid', '不支援的模型', 'model')
         return base(method, path, body)
       })
       const w = await mountView()
-      await select(w).setValue('a')
+      await openMenu(w)
+      await modelRow(w).trigger('click')
       await flushPromises()
-      expect((select(w).element as HTMLSelectElement).value).toBe('b')
+      await pickModel('a')
+      expect(notice.value).toBe('不支援的模型')
+      await openMenu(w)
+      expect(modelRow(w).text()).toContain('b')
+      expect(modelRow(w).text()).not.toContain('a')
     })
 
-    it('回覆串流中模型選單停用', async () => {
+    it('回覆串流中模型列停用', async () => {
       let finish!: () => void
       sendMock.mockImplementation(() => new Promise<void>((r) => (finish = r)))
       const w = await mountView()
-      expect(select(w).attributes('disabled')).toBeUndefined()
       await send(w, 'hi')
-      expect(select(w).attributes('disabled')).toBeDefined()
+      await openMenu(w)
+      expect(modelRow(w).attributes('disabled')).toBeDefined()
       finish()
       await flushPromises()
-      expect(select(w).attributes('disabled')).toBeUndefined()
+      expect(modelRow(w).attributes('disabled')).toBeUndefined()
     })
 
     it('對話模型已停用時顯示提示，回覆完成後提示消失', async () => {
@@ -451,13 +483,13 @@ describe('ChatView', () => {
       })
       const w = await mountView()
       expect(w.text()).toContain('原模型 gone 已停用，接下來會使用 a')
-      expect((select(w).element as HTMLSelectElement).value).toBe('a')
+      await openMenu(w)
+      expect(modelRow(w).text()).toContain('a')
       await send(w, 'hi')
       conv.model = 'a' // 後端回覆後把對話模型寫回
       emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
       await flushPromises()
       expect(w.text()).not.toContain('已停用')
-      expect((select(w).element as HTMLSelectElement).value).toBe('a')
     })
 
     it('頁面不再常駐顯示累計 token，進入時也不讀 stats', async () => {
