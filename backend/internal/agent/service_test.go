@@ -249,7 +249,7 @@ func TestReply_HistoryAndInstructionsInRequest(t *testing.T) {
 	testdb.Require(t, roles[0] == "user" && roles[1] == "model" && roles[2] == "user", "roles %q", roles)
 
 	sys := systemText(req)
-	for _, want := range []string{"ACH 扣款是信貸", "2026-11-19", "search_records", "草稿"} {
+	for _, want := range []string{"ACH 扣款是信貸", "2026-11-19", "list_categories", "草稿"} {
 		testdb.Require(t, strings.Contains(sys, want), "system instruction lacks %q:\n%s", want, sys)
 	}
 	names := map[string]bool{}

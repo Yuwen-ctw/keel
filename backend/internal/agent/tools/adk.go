@@ -110,13 +110,13 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "unallocated", "截止日當天未分配的錢：現金存款合計 − 信用卡未繳合計 − 預算餘額合計。"+dateHint, tb.Unallocated)
 	add(b, "list_metrics", "列出指標與報表定義（例如儲蓄率），含 ID、類型與計算方式。", tb.ListMetrics)
 	add(b, "evaluate_metric", "計算一個指標或報表定義在期間內的結果，可依月或年分組；草稿另列於 excluded。"+dateHint, tb.EvaluateMetric)
-	add(b, "create_draft", "建立記帳草稿（不會入帳，使用者在介面確認後才入帳）。finance 為"+financeShape+"。回傳的事件含各明細 id。"+dateHint, tb.CreateDraft)
+	add(b, "create_draft", "建立記帳草稿（不會入帳，使用者在介面確認後才入帳）。finance 為"+financeShape+"。回傳的事件含各明細 id。"+draftCreateGuidance+investmentTradeGuidance+dateHint, tb.CreateDraft)
 	add(b, "replace_draft", "以新內容整份替換一筆本對話中由你建立的草稿；手動建立、週期性排程產生、其他對話建立的草稿會被拒絕，請使用者到介面上自行修改。"+
-		"修改提案與快照修正草稿不能替換；已入帳的紀錄請用 propose_amendment。記帳草稿帶 kind 與 finance（格式同 create_draft）；設定變更草稿只帶 ops（整份取代，格式同 propose_settings_change）；兩種草稿不能互換，要換種類請捨棄後重建。"+dateHint, tb.ReplaceDraft)
+		"修改提案與快照修正草稿不能替換；已入帳的紀錄請用 propose_amendment。記帳草稿帶 kind 與 finance（格式同 create_draft）；"+investmentTradeGuidance+"設定變更草稿只帶 ops（整份取代，格式同 propose_settings_change）；兩種草稿不能互換，要換種類請捨棄後重建。"+dateHint, tb.ReplaceDraft)
 	add(b, "discard_draft", "捨棄一筆本對話中由你建立的草稿；其他草稿（手動建立、週期性排程產生、其他對話建立）會被拒絕，請使用者到介面上自行捨棄。", tb.DiscardDraft)
 	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。回傳的提案含各目標目前的值 current。"+dateHint, tb.ProposeAmendment)
 	add(b, "propose_settings_change", "建立設定變更草稿（分類、預算規則、指標），草稿由使用者在介面確認後才依序套用，不會直接生效；只在使用者要求調整分類、預算規則或指標時使用。"+settingsShape+" 指標 "+metricShape+" 回傳的事件含各 op 與名稱對照；格式錯誤時錯誤訊息會指出 ops[i] 的欄位。"+dateHint, tb.ProposeSettingsChange)
-	add(b, "propose_snapshot_revision", "建立月底淨值快照修正草稿：只指定日期，程式以目前已入帳的資料重算該月底淨值，回傳修正前（before）、修正後（after）、淨值差額（change）與各項目差異（diff），不會改寫快照；由使用者在介面按「確認更新」才改寫。只有排程計算的快照（source=computed）可以修正；重算結果相同或缺價格、匯率時回傳錯誤。"+dateHint, tb.ProposeSnapshotRevision)
+	add(b, "propose_snapshot_revision", "建立月底淨值快照修正草稿：只指定日期，程式以目前已入帳的資料重算該月底淨值，回傳修正前（before）、修正後（after）、淨值差額（change）與各項目差異（diff），不會改寫快照；由使用者在介面按「確認更新」才改寫。只有排程計算的快照（source=computed）可以修正；重算結果相同或缺價格、匯率時回傳錯誤。"+snapshotRevisionGuidance+dateHint, tb.ProposeSnapshotRevision)
 	if b.err != nil {
 		return nil, b.err
 	}

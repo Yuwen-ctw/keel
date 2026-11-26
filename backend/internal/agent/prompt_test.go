@@ -42,8 +42,8 @@ func TestReply_PromptListsCategoriesAndAccounts(t *testing.T) {
 		}
 	}
 	testdb.Require(t, strings.Contains(line, "伙食"), "sub category line lacks parent: %q", line)
-	// 記帳規則：直接用清單 ID、依 create_draft 回傳的 possible_duplicates 提醒，不再要求先查。
-	testdb.Require(t, strings.Contains(sys, "possible_duplicates") && !strings.Contains(sys, "記帳前先用 search_records"), "rules:\n%s", sys)
+	// 跨工具規則：直接用清單 ID；重複檢查說明已搬進 create_draft 描述，系統提示不再要求先查。
+	testdb.Require(t, strings.Contains(sys, "不需要再呼叫 list_categories") && !strings.Contains(sys, "possible_duplicates") && !strings.Contains(sys, "記帳前先用 search_records"), "rules:\n%s", sys)
 }
 
 func TestReply_PromptOmitsMergedCategories(t *testing.T) {

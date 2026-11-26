@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,6 +195,27 @@ func (fakeCtx) Done() <-chan struct{}                                { return ni
 func (fakeCtx) Err() error                                           { return nil }
 func (fakeCtx) Value(any) any                                        { return nil }
 func (fakeCtx) ToolConfirmation() *toolconfirmation.ToolConfirmation { return nil }
+
+// 從系統提示搬進來的工具專屬說明要留在工具描述裡。
+func TestToolDescriptions_CarryMovedGuidance(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	desc := map[string]string{}
+	for _, tl := range ts {
+		desc[tl.Name()] = tl.Description()
+	}
+	check := map[string][]string{
+		"create_draft":              {"possible_duplicates", "網銀", "asset_class", "new_instrument"},
+		"replace_draft":             {"asset_class"},
+		"propose_snapshot_revision": {"source=computed", "確認更新", "先補登"},
+	}
+	for name, wants := range check {
+		for _, w := range wants {
+			testdb.Require(t, strings.Contains(desc[name], w), "%s 描述缺少 %q", name, w)
+		}
+	}
+}
 
 func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	f := setup(t)

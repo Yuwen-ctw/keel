@@ -454,3 +454,17 @@ func (tb *Toolbox) ProposeSnapshotRevision(ctx context.Context, args ProposeSnap
 	tb.touch(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
+
+// draftCreateGuidance 是 create_draft 專屬的使用說明（重複檢查與截圖處理）。
+const draftCreateGuidance = "不要事先用 search_records 查是否重複：create_draft 會一併檢查，回傳 possible_duplicates（前後一天內、金額相同的紀錄）時，告訴使用者可能重複，請他確認或捨棄草稿。" +
+	"網銀截圖只取最新餘額與收入（利息、股息、薪資等）；轉帳、扣款、繳卡費等其他交易不處理。" +
+	"發票或交易紀錄截圖：辨識品項與金額後建立支出草稿。"
+
+// investmentTradeGuidance 是投資交易的共用說明，create_draft 與 replace_draft 共用。
+const investmentTradeGuidance = "投資交易以代號記帳，並一律自行判斷股票（equity）或債券（bond）填入 asset_class（已入帳過的標的會沿用原本的類別）。" +
+	"草稿回傳的交易 new_instrument=true 時是新標的：在回覆中提醒使用者這是新標的，請確認代號與股債類別；類別判斷錯誤時，捨棄草稿並以正確的 asset_class 重建。"
+
+// snapshotRevisionGuidance 是月底淨值快照修正的完整流程，供 propose_snapshot_revision 使用。
+const snapshotRevisionGuidance = "使用者認為某個月底淨值快照不對（例如月底前漏更新餘額、交易晚確認、價格有誤）時才使用。先用 net_worth 查該日：只有 source=computed 的快照可以修正，source=import（Excel 匯入）的沒有明細，不能修正。" +
+	"缺的資料要先補登：先建立餘額或交易草稿，請使用者確認入帳後，再產生快照修正。" +
+	"數字一律以工具回傳為準，不要自行計算。依回傳的 before、after、change、diff 說明淨值與各帳戶的變化，並請使用者在卡片上按「確認更新」；使用者在對話中回覆「OK」不代表快照已更新。"

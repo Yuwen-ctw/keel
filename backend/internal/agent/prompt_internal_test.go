@@ -56,9 +56,21 @@ func TestPromptText(t *testing.T) {
 
 // 系統提示說明草稿意圖綁定：只能替換或捨棄本對話中由模型建立的草稿，其他請使用者到介面處理。
 func TestBasePrompt_DraftRules(t *testing.T) {
-	for _, want := range []string{"只能用在本對話中由你建立的草稿", "待審核清單自行捨棄或修改", "快照修正草稿不能替換", "新標的", "asset_class", "new_instrument"} {
+	for _, want := range []string{"只能用在本對話中由你建立的草稿", "待審核清單自行捨棄或修改", "快照修正草稿不能替換"} {
 		if !strings.Contains(basePrompt, want) {
 			t.Fatalf("basePrompt lacks %q", want)
 		}
+	}
+}
+
+// 系統提示只留權限、資料與指示、計算與跨工具流程；工具專屬說明在工具描述裡。
+func TestBasePrompt_OnlyCrossToolRules(t *testing.T) {
+	for _, bad := range []string{"月底淨值快照修正", "網銀截圖", "asset_class", "possible_duplicates", "propose_metric_definition"} {
+		if strings.Contains(basePrompt, bad) {
+			t.Fatalf("basePrompt should not contain %q", bad)
+		}
+	}
+	if !strings.Contains(basePrompt, "propose_settings_change") {
+		t.Fatal("basePrompt lacks propose_settings_change")
 	}
 }
