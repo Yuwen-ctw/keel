@@ -8,9 +8,10 @@ COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 # 版本資訊由 scripts/push-image.sh 以 --build-arg 傳入；未傳入時為空，畫面顯示「開發版」。
+# ARG 在 RUN 中即為環境變數，vite.config.ts 由 process.env 讀取。
 ARG KEEL_COMMIT=""
 ARG KEEL_BUILT_AT=""
-RUN KEEL_COMMIT="$KEEL_COMMIT" KEEL_BUILT_AT="$KEEL_BUILT_AT" pnpm build
+RUN pnpm build
 
 # 階段 2：建置後端（API、排程工作與 migration）
 FROM golang:1.27 AS server

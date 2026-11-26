@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { currentUser, signOutAll } from '../lib/auth'
 import { currentVersion, fetchLatestVersion } from '../lib/version'
@@ -38,9 +38,17 @@ const current = computed(() => items.find((i) => route.path === i.to || route.pa
 // 當前版本是這個畫面建置時的版本，最新版本是伺服器的版本；兩者不同代表畫面是舊的。
 const appVersion = currentVersion()
 const latestVersion = ref<string | null>(null)
-onMounted(async () => {
-  latestVersion.value = await fetchLatestVersion()
-})
+// 版本區塊只在設定選單顯示：直接進入子頁時不讀取，回到選單時才讀一次。
+let versionRequested = false
+watch(
+  current,
+  async (c) => {
+    if (c || versionRequested) return
+    versionRequested = true
+    latestVersion.value = await fetchLatestVersion()
+  },
+  { immediate: true },
+)
 </script>
 
 <template>

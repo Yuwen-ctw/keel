@@ -12,8 +12,9 @@ vi.mock('../lib/auth', async () => {
 const resetSession = vi.fn()
 vi.mock('../lib/session', () => ({ resetSession: () => resetSession() }))
 const replace = vi.fn()
+const route = { path: '/settings' }
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ path: '/settings' }),
+  useRoute: () => route,
   useRouter: () => ({ replace }),
 }))
 const fetchLatestVersion = vi.fn(async () => '2026.11.28（7b1ef63）')
@@ -48,6 +49,17 @@ describe('SettingsView 帳號區塊', () => {
     await flushPromises()
     const rows = w.get('[data-testid="version"]').findAll('.row').map((r) => r.text())
     expect(rows).toEqual(['當前版本2026.11.27（1234567）', '最新版本2026.11.28（7b1ef63）'])
+  })
+
+  it('直接進入設定子頁時不呼叫版本 API', async () => {
+    route.path = '/settings/accounts'
+    try {
+      mountView()
+      await flushPromises()
+      expect(fetchLatestVersion).not.toHaveBeenCalled()
+    } finally {
+      route.path = '/settings'
+    }
   })
 
   it('最新版本取得失敗時顯示無法取得', async () => {
