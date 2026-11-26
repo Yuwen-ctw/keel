@@ -184,8 +184,8 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
    |---|---|---|
    | `GOOGLE_CLOUD_PROJECT` | GCP 專案 ID，必填才會啟用 AI | 無 |
    | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
-   | `KEEL_GEMINI_MODEL` | Gemini 模型名稱 | `gemini-3.8-flash` |
-   | `KEEL_AI_DAILY_TOKENS` | 每位使用者每天的 AI token 上限，`0` 表示不限制（見下方「用量與費用」） | `1000000` |
+   | `KEEL_GEMINI_MODELS` | 可選的 Gemini 模型，逗號分隔，第一個為預設（標題與摘要也用它），例如 `gemini-3.5-flash-lite,gemini-3.8-flash` | `gemini-3.5-flash-lite` |
+   | `KEEL_AI_DAILY_TOKENS` | 每位使用者每天的 AI token 上限，`0` 表示不限制（見下方「用量與模型」） | `1000000` |
 
 #### 本機使用 AI 對話（與雲端相同的權限）
 
@@ -211,13 +211,15 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
 
 不要下載 service account 金鑰 JSON，也不要建立 Gemini API key。不再需要本機憑證時執行 `gcloud auth application-default revoke`。
 
-#### 用量與費用
+#### 用量與模型
 
 - 每次模型呼叫（回覆、標題、摘要）都寫一筆到 `chat.llm_usage`：輸入、快取命中、輸出、思考 token，以及模型名稱。只存 token，不存金額；回覆失敗時已發生的呼叫也會記錄。
-- 金額由 `backend/internal/chat/pricing.go` 的價格表依呼叫時間換算（美金，Vertex AI Global 區域標準價；思考 token 按輸出價）。`gemini-3.6`～`3.8-flash` 在 2026 年底前為優惠價，2027-01-01 起自動改用正式價。價格表沒有的模型只顯示 token。
-- 訊息列表與串流 `done` 事件的 AI 回覆帶 `usage`（`calls`、`tokens`、`cost_usd`）。前端在 AI 回覆上滑鼠移入（電腦）或點一下（手機）時顯示。
-- 要和 GCP 對帳：Cloud Monitoring 的指標 `aiplatform.googleapis.com/publisher/online_serving/token_count`（依 `type` 分 input、output）是 Vertex AI 端的 token 數；實際金額看帳單報表。
-- 每日上限：`KEEL_AI_DAILY_TOKENS`（預設 1,000,000，約為 `gemini-3.8-flash` 優惠價下 1 美元的典型用量；`0` 表示不限制）。依使用者加總當天（Asia/Taipei 00:00 起）所有呼叫的輸入 + 輸出 + 思考 + 工具提示 token（與 `usage.tokens` 同算法，快取命中已含在輸入內）。送出訊息時若已達上限，在保存訊息與呼叫模型之前回 429 `rate_limited`「今日 AI 用量已達上限，明天 00:00 重置」，`Retry-After` 為到台北隔日 00:00 的秒數；前端在輸入框上方顯示這個訊息並保留輸入內容。檢查發生在每則訊息開始時，同時送出的訊息與進行中的回覆可能讓當天用量略超過上限。設定值不是不小於 0 的整數時，對話端點回 `internal`「AI 用量上限設定錯誤」。
+- 每個對話保存自己使用的模型（`model`），新對話用 `KEEL_GEMINI_MODELS` 的第一個；`PATCH /v1/conversations/{id}` 可更換，不在清單內的模型回 400。對話畫面的輸入框旁可切換模型；選到的模型回 404（例如已下架）時顯示「模型 … 目前無法使用，請改選其他模型」。
+- `GET /v1/models` 回 `{items, default}`，列出可選模型與預設模型。
+- 訊息列表與串流 `done` 事件的 AI 回覆帶 `usage`（`calls`、`tokens`、`model`）。前端在 AI 回覆上滑鼠移入（電腦）或點一下（手機）時顯示。
+- `GET /v1/conversations/{id}/usage` 回 `{tokens, by_model: [{model, calls, tokens}]}`，為該對話的累計用量，前端顯示在對話畫面。
+- 要和 GCP 對帳：Cloud Monitoring 的指標 `aiplatform.googleapis.com/publisher/online_serving/token_count`（依 `type` 分 input、output）是 Vertex AI 端的 token 數；實際費用看帳單報表。
+- 每日上限：`KEEL_AI_DAILY_TOKENS`（預設 1,000,000，`0` 表示不限制）。依使用者加總當天（Asia/Taipei 00:00 起）所有呼叫的輸入 + 輸出 + 思考 + 工具提示 token（與 `usage.tokens` 同算法，快取命中已含在輸入內）。送出訊息時若已達上限，在保存訊息與呼叫模型之前回 429 `rate_limited`「今日 AI 用量已達上限，明天 00:00 重置」，`Retry-After` 為到台北隔日 00:00 的秒數；前端在輸入框上方顯示這個訊息並保留輸入內容。檢查發生在每則訊息開始時，同時送出的訊息與進行中的回覆可能讓當天用量略超過上限。設定值不是不小於 0 的整數時，對話端點回 `internal`「AI 用量上限設定錯誤」。
 
 #### AI 的寫入權限與草稿規則
 
