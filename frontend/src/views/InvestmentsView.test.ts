@@ -79,7 +79,7 @@ describe('InvestmentsView', () => {
     expect(first).toContain('US$110')
     expect(first).toContain('11/18')
     expect(first).toContain('手動')
-    expect(first).toContain('US$1,114')
+    expect(first).toContain('US$1,113.50')
     expect(first).toContain('+9.49%')
     const tw = w.findAll('[data-testid="holding"]')[2].text()
     expect(tw).not.toContain('US$')

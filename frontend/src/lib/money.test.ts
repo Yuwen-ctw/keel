@@ -15,7 +15,11 @@ describe('formatMoney', () => {
     expect(formatMoney('0', { sign: true })).toBe('0')
   })
   it('支援 USD', () => {
-    expect(formatMoney('12.6', { currency: 'USD' })).toBe('US$13')
+    expect(formatMoney('12.5', { currency: 'USD' })).toBe('US$12.50')
+    expect(formatMoney('500', { currency: 'USD' })).toBe('US$500')
+    expect(formatMoney('1234.567', { currency: 'USD' })).toBe('US$1,234.57')
+    expect(formatMoney('-0.005', { currency: 'USD' })).toBe('−US$0.01')
+    expect(formatMoney('12.5')).toBe('13')
     expect(formatMoney('5000', { currency: 'USD' })).toBe('US$5,000')
   })
   it('sign 選項為正數加 +', () => {

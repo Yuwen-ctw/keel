@@ -25,17 +25,28 @@ function group(int: string): string {
 
 export type Currency = 'TWD' | 'USD'
 
-// 金額顯示為整數（四捨五入，half away from zero），不帶 NT$ 前綴；USD 加 US$
+// 台幣顯示為整數（四捨五入，half away from zero），不帶 NT$ 前綴；USD 加 US$ 並顯示到分
 export function formatMoney(
   s: string,
   opts: { sign?: boolean; currency?: Currency } = {},
 ): string {
   const { negative, int, frac } = parse(s)
-  const rounded = frac !== '' && frac[0] >= '5' ? (BigInt(int) + 1n).toString() : int
-  const isZero = rounded === '0'
-  const prefix = opts.currency === 'USD' ? 'US$' : ''
+  const usd = opts.currency === 'USD'
+  let rounded: string
+  let cents = ''
+  if (usd) {
+    // 美元到分：四捨五入到 2 位（half away from zero），.00 省略
+    const total = BigInt(int + (frac + '00').slice(0, 2)) + ((frac[2] ?? '0') >= '5' ? 1n : 0n)
+    rounded = (total / 100n).toString()
+    const c = (total % 100n).toString().padStart(2, '0')
+    cents = c === '00' ? '' : '.' + c
+  } else {
+    rounded = frac !== '' && frac[0] >= '5' ? (BigInt(int) + 1n).toString() : int
+  }
+  const isZero = rounded === '0' && cents === ''
+  const prefix = usd ? 'US$' : ''
   const sign = isZero ? '' : negative ? MINUS : opts.sign ? '+' : ''
-  return `${sign}${prefix}${group(rounded)}`
+  return `${sign}${prefix}${group(rounded)}${cents}`
 }
 
 // 單價顯示：最多 4 位小數並去掉尾端 0；USD 加 US$

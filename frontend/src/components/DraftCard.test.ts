@@ -475,13 +475,13 @@ describe('DraftCard 幣別', () => {
     payload: { finance },
   })
 
-  it('美元支出顯示 US$ 前綴（金額沿用 formatMoney 取整）', async () => {
+  it('美元支出顯示 US$12.50', async () => {
     const ev = withFinance({
       expenses: [{ amount: '12.50', currency: 'USD', merchant: 'AWS', item: '', note: '', category_id: 'cat1', tag_ids: [] }],
     })
     route({ '/v1/events/e1': () => ev })
     const w = await mountCard()
-    expect(w.text()).toContain('US$13')
+    expect(w.text()).toContain('US$12.50')
   })
 
   it('收入依 currency 顯示', async () => {
