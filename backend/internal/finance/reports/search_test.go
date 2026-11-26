@@ -116,3 +116,22 @@ func TestSearch_RangeAndLimitValidation(t *testing.T) {
 	hits := f.search(reports.SearchQuery{From: "2026-05-01", To: "2026-05-31", Limit: 2})
 	testdb.Require(t, len(hits) == 2 && hits[0].OccurredOn == "2026-05-03", "limit hits %+v", hits)
 }
+
+// 支出與收入帶各自的幣別；金額範圍以原幣比對，不換算。
+func TestSearch_ReturnsCurrency(t *testing.T) {
+	f := setup(t)
+	usd := f.acct("美元帳戶", "USD", accounts.TypeCash)
+	inc := f.category("income", "利息", nil)
+	f.confirmLines("general", "2026-06-01", fmt.Sprintf(`{"expenses":[{"amount":"50","merchant":"Amazon","category_id":"%s","currency":"USD"}]}`, f.food))
+	f.confirmLines("general", "2026-06-02", fmt.Sprintf(`{"incomes":[{"amount":"30","category_id":"%s","account_id":"%s"}]}`, inc, usd))
+	f.confirmLines("general", "2026-06-03", expenseLine(f, "全聯", "米", "200"))
+
+	hits := f.search(reports.SearchQuery{From: "2026-06-01", To: "2026-06-30"})
+	testdb.Require(t, len(hits) == 3, "hits %+v", hits)
+	testdb.Require(t, hits[0].Currency == "TWD" && hits[1].Type == "income" && hits[1].Currency == "USD" &&
+		hits[2].Type == "expense" && hits[2].Currency == "USD", "currencies %+v", hits)
+
+	max := decimal.RequireFromString("100")
+	hits = f.search(reports.SearchQuery{From: "2026-06-01", To: "2026-06-30", MaxAmount: &max, Types: []string{"expense"}})
+	testdb.Require(t, len(hits) == 1 && hits[0].Merchant == "Amazon", "max amount hits %+v", hits)
+}

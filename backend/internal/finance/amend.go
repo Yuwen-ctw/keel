@@ -26,8 +26,8 @@ type amendTarget struct {
 }
 
 var amendTargets = map[string]amendTarget{
-	"expense_line":     {"finance.expense_lines", []string{"amount", "merchant", "item", "note", "category_id", "tag_ids", "budget_override_id"}},
-	"income_line":      {"finance.income_lines", []string{"amount", "category_id", "account_id", "note", "basket_account_id"}},
+	"expense_line":     {"finance.expense_lines", []string{"amount", "currency", "merchant", "item", "note", "category_id", "tag_ids", "budget_override_id"}},
+	"income_line":      {"finance.income_lines", []string{"amount", "currency", "category_id", "account_id", "note", "basket_account_id"}},
 	"budget_entry":     {"finance.budget_entries", []string{"amount", "budget_id", "note"}},
 	"transfer":         {"finance.transfers", []string{"amount_from", "amount_to", "fx_rate", "note"}},
 	"balance_snapshot": {"finance.balance_snapshots", []string{"amount"}},
@@ -61,8 +61,8 @@ func loadTarget(ctx context.Context, tx pgx.Tx, target string, id uuid.UUID) (r 
 	switch target {
 	case "expense_line":
 		var x ExpenseInput
-		err = query(`l.amount, l.merchant, l.item, l.note, l.category_id, l.budget_override_id`,
-			&x.Amount, &x.Merchant, &x.Item, &x.Note, &x.CategoryID, &x.BudgetOverrideID)
+		err = query(`l.amount, l.currency, l.merchant, l.item, l.note, l.category_id, l.budget_override_id`,
+			&x.Amount, &x.Currency, &x.Merchant, &x.Item, &x.Note, &x.CategoryID, &x.BudgetOverrideID)
 		if err == nil {
 			var rows pgx.Rows
 			rows, err = tx.Query(ctx, `SELECT tag_id FROM finance.expense_line_tags
@@ -74,8 +74,8 @@ func loadTarget(ctx context.Context, tx pgx.Tx, target string, id uuid.UUID) (r 
 		r.lines.Expenses = []ExpenseInput{x}
 	case "income_line":
 		var x IncomeInput
-		err = query(`l.amount, l.category_id, l.account_id, l.note, l.basket_account_id`,
-			&x.Amount, &x.CategoryID, &x.AccountID, &x.Note, &x.BasketAccountID)
+		err = query(`l.amount, l.currency, l.category_id, l.account_id, l.note, l.basket_account_id`,
+			&x.Amount, &x.Currency, &x.CategoryID, &x.AccountID, &x.Note, &x.BasketAccountID)
 		r.lines.Incomes = []IncomeInput{x}
 	case "budget_entry":
 		var x BudgetEntryInput
@@ -189,6 +189,8 @@ func applySet(target string, cur Lines, set map[string]json.RawMessage, prefix s
 		switch target + "." + k {
 		case "expense_line.amount":
 			err = decodeField(raw, &e.Amount, nullable)
+		case "expense_line.currency":
+			err = decodeField(raw, &e.Currency, nullable)
 		case "expense_line.merchant":
 			err = decodeField(raw, &e.Merchant, nullable)
 		case "expense_line.item":
@@ -203,6 +205,8 @@ func applySet(target string, cur Lines, set map[string]json.RawMessage, prefix s
 			err = decodeField(raw, &e.BudgetOverrideID, nullable)
 		case "income_line.amount":
 			err = decodeField(raw, &in.Amount, nullable)
+		case "income_line.currency":
+			err = decodeField(raw, &in.Currency, nullable)
 		case "income_line.category_id":
 			err = decodeField(raw, &in.CategoryID, nullable)
 		case "income_line.account_id":
@@ -352,8 +356,46 @@ func prepareAmendment(ctx context.Context, tx pgx.Tx, i int, a AmendmentInput, a
 	if err := merged.validateLines(ctx, tx, has); err != nil {
 		return pa, remapField(err, p)
 	}
+	if a.Target == "expense_line" {
+		if err := checkAmendedExpenseCurrency(ctx, tx, a, merged.Expenses[0], row.occurredOn, p); err != nil {
+			return pa, err
+		}
+	}
 	pa.merged = merged
 	return pa, nil
+}
+
+// checkAmendedExpenseCurrency 檢查修改後的支出幣別與扣款預算相同（沿用 updateTarget 決定扣款的方式）：
+// 改了分類或預算指定時，扣款會以原事件的日期重新決定，依新的歸屬檢查；
+// 只改幣別時扣款沿用原本的預算，與該預算比對；原本沒有扣款則不檢查。
+func checkAmendedExpenseCurrency(ctx context.Context, tx pgx.Tx, a AmendmentInput, e ExpenseInput, occurredOn, prefix string) error {
+	_, curChanged := a.Set["currency"]
+	_, catChanged := a.Set["category_id"]
+	_, overrideChanged := a.Set["budget_override_id"]
+	field := prefix + "set.currency"
+	switch {
+	case curChanged:
+	case overrideChanged:
+		field = prefix + "set.budget_override_id"
+	case catChanged:
+		field = prefix + "set.category_id"
+	default:
+		return nil
+	}
+	if catChanged || overrideChanged {
+		return checkExpenseBudgetCurrency(ctx, tx, e, occurredOn, field)
+	}
+	var budgetID uuid.UUID
+	err := tx.QueryRow(ctx,
+		`SELECT budget_id FROM finance.budget_entries
+		 WHERE expense_line_id = $1 AND kind = 'auto_deduction' AND voided_at IS NULL`, a.TargetID).Scan(&budgetID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return checkBudgetCurrency(ctx, tx, budgetID, e.Currency, field)
 }
 
 // lockTargets 依 (資料表, id) 排序後以 FOR UPDATE 鎖住所有修改目標，
@@ -536,8 +578,8 @@ func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInpu
 	case "expense_line":
 		e := m.Expenses[0]
 		_, err = tx.Exec(ctx,
-			`UPDATE finance.expense_lines SET amount=$2, merchant=$3, item=$4, note=$5, category_id=$6, budget_override_id=$7 WHERE id=$1`,
-			a.TargetID, e.Amount, e.Merchant, e.Item, e.Note, e.CategoryID, e.BudgetOverrideID)
+			`UPDATE finance.expense_lines SET amount=$2, merchant=$3, item=$4, note=$5, category_id=$6, budget_override_id=$7, currency=$8 WHERE id=$1`,
+			a.TargetID, e.Amount, e.Merchant, e.Item, e.Note, e.CategoryID, e.BudgetOverrideID, e.Currency)
 		if err == nil {
 			if _, ok := a.Set["tag_ids"]; ok {
 				err = replaceTags(ctx, tx, uid, pa.before.eventID, a.TargetID, e.TagIDs)
@@ -559,8 +601,8 @@ func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInpu
 	case "income_line":
 		in := m.Incomes[0]
 		_, err = tx.Exec(ctx,
-			`UPDATE finance.income_lines SET amount=$2, category_id=$3, account_id=$4, note=$5, basket_account_id=$6 WHERE id=$1`,
-			a.TargetID, in.Amount, in.CategoryID, in.AccountID, in.Note, in.BasketAccountID)
+			`UPDATE finance.income_lines SET amount=$2, category_id=$3, account_id=$4, note=$5, basket_account_id=$6, currency=$7 WHERE id=$1`,
+			a.TargetID, in.Amount, in.CategoryID, in.AccountID, in.Note, in.BasketAccountID, in.Currency)
 	case "budget_entry":
 		b := m.BudgetEntries[0]
 		_, err = tx.Exec(ctx, `UPDATE finance.budget_entries SET amount=$2, budget_id=$3, note=$4 WHERE id=$1`,

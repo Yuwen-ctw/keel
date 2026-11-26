@@ -436,3 +436,79 @@ func TestDecodeLines_LimitsTotalLines(t *testing.T) {
 		t.Fatalf("over limit: want invalid mentioning 200, got %v", err)
 	}
 }
+
+// budgetIn 建立指定幣別的預算分類。
+func (f *fixture) budgetIn(name, currency string) uuid.UUID {
+	f.t.Helper()
+	c, err := f.cat.Create(context.Background(), f.uid, categories.CreateInput{Kind: categories.KindBudget, Name: name, Currency: &currency})
+	testdb.Require(f.t, err == nil, "create budget: %v", err)
+	return c.ID
+}
+
+func TestWriteDraft_ExpenseCurrencyDefaultsTWD(t *testing.T) {
+	f := setup(t)
+	ev, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s"}]}`, f.food))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	l := readLines(t, ev)
+	testdb.Require(t, len(l.Expenses) == 1 && l.Expenses[0].Currency == "TWD", "currency %+v", l.Expenses)
+
+	_, err = f.draft(fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s","currency":"JPY"}]}`, f.food))
+	wantApp(t, err, "invalid", "expenses[0].currency")
+}
+
+func TestWriteDraft_USDExpenseToTWDBudgetRejected(t *testing.T) {
+	f := setup(t)
+	f.rule(f.food, f.fund, "2026-01-01")
+	_, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"50","category_id":"%s","currency":"USD"}]}`, f.food))
+	wantApp(t, err, "invalid", "expenses[0].currency")
+	var ae *apperr.Error
+	errors.As(err, &ae)
+	want := "支出幣別 USD 與預算「生活費」的幣別 TWD 不同；請指定同幣別的預算，或以預算的幣別記錄"
+	testdb.Require(t, ae.Message == want, "message %q", ae.Message)
+}
+
+func TestWriteDraft_USDExpenseWithUSDOverride(t *testing.T) {
+	f := setup(t)
+	usd := f.budgetIn("美元旅遊", "USD")
+	f.rule(f.food, f.fund, "2026-01-01")
+	ev, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"50","category_id":"%s","currency":"USD","budget_override_id":"%s"}]}`, f.food, usd))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	testdb.Require(t, readLines(t, ev).Expenses[0].Currency == "USD", "currency %+v", readLines(t, ev).Expenses)
+	_, err = f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	wantOneDeduction(t, f.deductions(ev.ID), usd, "-50")
+}
+
+func TestWriteDraft_USDExpenseNoBudget(t *testing.T) {
+	f := setup(t)
+	ev, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"50","category_id":"%s","currency":"USD"}]}`, f.food))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	testdb.Require(t, readLines(t, ev).Expenses[0].Currency == "USD", "currency %+v", readLines(t, ev).Expenses)
+	_, err = f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	testdb.Require(t, len(f.deductions(ev.ID)) == 0, "unexpected deductions %+v", f.deductions(ev.ID))
+}
+
+func TestWriteDraft_IncomeCurrencyFromAccount(t *testing.T) {
+	f := setup(t)
+	usdAcct := f.account("美元帳戶", "USD", accounts.TypeCash)
+	ev, err := f.draft(fmt.Sprintf(`{"incomes":[{"amount":"100","category_id":"%s","account_id":"%s"}]}`, f.pay, usdAcct))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	testdb.Require(t, readLines(t, ev).Incomes[0].Currency == "USD", "currency %+v", readLines(t, ev).Incomes)
+
+	_, err = f.draft(fmt.Sprintf(`{"incomes":[{"amount":"100","category_id":"%s","account_id":"%s","currency":"TWD"}]}`, f.pay, usdAcct))
+	wantApp(t, err, "invalid", "incomes[0].currency")
+
+	ev, err = f.draft(fmt.Sprintf(`{"incomes":[{"amount":"100","category_id":"%s"}]}`, f.pay))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	testdb.Require(t, readLines(t, ev).Incomes[0].Currency == "TWD", "currency %+v", readLines(t, ev).Incomes)
+}
+
+func TestReadLines_BudgetEntryCurrencyFromBudget(t *testing.T) {
+	f := setup(t)
+	usd := f.budgetIn("美元旅遊", "USD")
+	ev, err := f.draft(fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"100","kind":"allocation"},{"budget_id":"%s","amount":"30","kind":"allocation"}]}`, f.fund, usd))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	l := readLines(t, ev)
+	testdb.Require(t, len(l.BudgetEntries) == 2 && l.BudgetEntries[0].Currency == "TWD" && l.BudgetEntries[1].Currency == "USD", "entries %+v", l.BudgetEntries)
+}

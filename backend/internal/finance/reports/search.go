@@ -98,20 +98,21 @@ func likePattern(kw string) string {
 }
 
 // 已入帳明細走 finance.posted_* view；$3 為 true 時另併入草稿事件中未作廢的明細。
+// 支出與收入帶各自的幣別；金額範圍以原幣比對，不換算。
 // 分類名稱取合併後的分類。
 const searchSQL = `
 WITH ex AS (
-    SELECT x.id, x.event_id, x.amount, x.merchant, x.item, x.note, x.category_id, x.occurred_on, x.created_at, 'confirmed' AS status
+    SELECT x.id, x.event_id, x.amount, x.currency, x.merchant, x.item, x.note, x.category_id, x.occurred_on, x.created_at, 'confirmed' AS status
     FROM finance.posted_expense_lines x
     UNION ALL
-    SELECT x.id, x.event_id, x.amount, x.merchant, x.item, x.note, x.category_id, e.occurred_on, x.created_at, 'draft'
+    SELECT x.id, x.event_id, x.amount, x.currency, x.merchant, x.item, x.note, x.category_id, e.occurred_on, x.created_at, 'draft'
     FROM finance.expense_lines x JOIN core.events e ON e.id = x.event_id
     WHERE $3::bool AND e.status = 'draft' AND x.voided_at IS NULL
 ), inc AS (
-    SELECT x.id, x.event_id, x.amount, x.note, x.category_id, x.account_id, x.occurred_on, x.created_at, 'confirmed' AS status
+    SELECT x.id, x.event_id, x.amount, x.currency, x.note, x.category_id, x.account_id, x.occurred_on, x.created_at, 'confirmed' AS status
     FROM finance.posted_income_lines x
     UNION ALL
-    SELECT x.id, x.event_id, x.amount, x.note, x.category_id, x.account_id, e.occurred_on, x.created_at, 'draft'
+    SELECT x.id, x.event_id, x.amount, x.currency, x.note, x.category_id, x.account_id, e.occurred_on, x.created_at, 'draft'
     FROM finance.income_lines x JOIN core.events e ON e.id = x.event_id
     WHERE $3::bool AND e.status = 'draft' AND x.voided_at IS NULL
 ), tr AS (
@@ -122,13 +123,13 @@ WITH ex AS (
     FROM finance.transfers x JOIN core.events e ON e.id = x.event_id
     WHERE $3::bool AND e.status = 'draft' AND x.voided_at IS NULL
 ), hits AS (
-    SELECT l.event_id, l.id AS line_id, 'expense' AS type, l.status, l.occurred_on, l.amount, 'TWD' AS currency,
+    SELECT l.event_id, l.id AS line_id, 'expense' AS type, l.status, l.occurred_on, l.amount, l.currency,
            l.merchant, l.item, l.note, coalesce(c.name, '') AS category_name, '' AS account_name, l.created_at
     FROM ex l
     LEFT JOIN finance.categories c ON c.id = finance.resolve_category(l.category_id)
     WHERE 'expense' = ANY($4::text[]) AND l.occurred_on BETWEEN $1::date AND $2::date
     UNION ALL
-    SELECT l.event_id, l.id, 'income', l.status, l.occurred_on, l.amount, coalesce(a.currency, 'TWD'),
+    SELECT l.event_id, l.id, 'income', l.status, l.occurred_on, l.amount, l.currency,
            '', '', l.note, coalesce(c.name, ''), coalesce(a.name, ''), l.created_at
     FROM inc l
     LEFT JOIN finance.categories c ON c.id = finance.resolve_category(l.category_id)

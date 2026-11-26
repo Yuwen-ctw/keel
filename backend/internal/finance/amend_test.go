@@ -622,3 +622,51 @@ func TestAmend_ConfirmedAmendmentOmitsCurrent(t *testing.T) {
 	testdb.Require(t, len(l.Amendments) == 1 && l.Amendments[0].Current == nil, "current on confirmed: %v", l.Amendments[0].Current)
 	testdb.Require(t, !strings.Contains(string(got.Payload["finance"]), `"current"`), "payload %s", got.Payload["finance"])
 }
+
+func TestAmend_IncomeAccountCurrencyMismatch(t *testing.T) {
+	f := setup(t)
+	twd := f.account("台幣帳戶", "TWD", accounts.TypeCash)
+	usd := f.account("美元帳戶", "USD", accounts.TypeCash)
+	inc := f.confirmed("2026-09-01", fmt.Sprintf(`{"incomes":[{"amount":"1000","category_id":"%s","account_id":"%s"}]}`, f.pay, twd))
+	line := f.lineID("income_lines", inc.ID, "")
+	_, err := f.amendDraft("2026-11-15", one("income_line", line, "update", fmt.Sprintf(`{"account_id":"%s"}`, usd)))
+	wantApp(t, err, "invalid", "amendments[0].set.account_id")
+
+	// 帳戶與幣別一起改則可以。
+	am := f.mustAmendDraft("2026-11-15", one("income_line", line, "update", fmt.Sprintf(`{"account_id":"%s","currency":"USD"}`, usd)))
+	_, err = f.ev.Confirm(context.Background(), f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got, err := f.ev.Get(context.Background(), f.uid, inc.ID)
+	testdb.Require(t, err == nil && readLines(t, got).Incomes[0].Currency == "USD", "after amend: %v %+v", err, got.Payload)
+}
+
+func TestAmend_ExpenseCurrency(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	usd := f.budgetIn("美元旅遊", "USD")
+	f.rule(f.food, f.fund, "2026-01-01")
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"50","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+
+	// 扣款預算為台幣，只改幣別為美元不行。
+	_, err := f.amendDraft("2026-11-15", one("expense_line", line, "update", `{"currency":"USD"}`))
+	wantApp(t, err, "invalid", "amendments[0].set.currency")
+
+	// 同時指定美元預算則可以，扣款改到美元預算。
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", line, "update", fmt.Sprintf(`{"currency":"USD","budget_override_id":"%s"}`, usd)))
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	wantOneDeduction(t, f.liveDeductions(line), usd, "-50")
+	got, err := f.ev.Get(ctx, f.uid, exp.ID)
+	testdb.Require(t, err == nil && readLines(t, got).Expenses[0].Currency == "USD", "after amend: %v %+v", err, got.Payload)
+	cs := f.changes(am.ID)
+	testdb.Require(t, len(cs) == 1 && cs[0].before["currency"] == "TWD" && cs[0].after["currency"] == "USD", "changes %+v", cs)
+
+	// 沒有對應預算的支出可以直接改幣別。
+	misc := f.category(categories.KindExpense, "雜項")
+	exp2 := f.confirmed("2026-09-02", fmt.Sprintf(`{"expenses":[{"amount":"20","category_id":"%s"}]}`, misc))
+	line2 := f.lineID("expense_lines", exp2.ID, "")
+	am2 := f.mustAmendDraft("2026-11-15", one("expense_line", line2, "update", `{"currency":"USD"}`))
+	_, err = f.ev.Confirm(ctx, f.uid, am2.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+}

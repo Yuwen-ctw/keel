@@ -41,6 +41,7 @@ type AmendmentInput struct {
 type ExpenseInput struct {
 	ID               *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
 	Amount           decimal.Decimal `json:"amount"`       // 不得為 0；負數為退款、退貨或理賠
+	Currency         string          `json:"currency"`     // TWD|USD，未給為 TWD；有扣款預算時必須與預算同幣別
 	Merchant         string          `json:"merchant"`
 	Item             string          `json:"item"`
 	Note             string          `json:"note"`
@@ -52,6 +53,7 @@ type ExpenseInput struct {
 type IncomeInput struct {
 	ID         *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
 	Amount     decimal.Decimal `json:"amount"`       // > 0
+	Currency   string          `json:"currency"`     // TWD|USD，未給為入帳帳戶的幣別（無帳戶為 TWD）；有帳戶時必須與帳戶同幣別
 	CategoryID uuid.UUID       `json:"category_id"`
 	AccountID  *uuid.UUID      `json:"account_id"`
 	Note       string          `json:"note"`
@@ -65,6 +67,7 @@ type BudgetEntryInput struct {
 	Amount   decimal.Decimal `json:"amount"`
 	Kind     string          `json:"kind"` // allocation|withdrawal|move（auto_deduction 由系統產生）
 	Note     string          `json:"note"`
+	Currency string          `json:"currency"` // 唯讀：讀回時為所屬預算的幣別，輸入時忽略
 }
 
 type TransferInput struct {
@@ -243,6 +246,44 @@ func checkCategory(cats map[uuid.UUID]catInfo, field string, id uuid.UUID, kind 
 	return nil
 }
 
+// validCurrency 回傳幣別是否為支援的幣別。
+func validCurrency(c string) bool { return c == "TWD" || c == "USD" }
+
+const msgBadCurrency = "幣別只能是 TWD 或 USD"
+
+// fillCurrencies 補上未指定的幣別：支出為 TWD；收入為入帳帳戶的幣別，
+// 沒有帳戶（或帳戶不存在，之後的驗證會擋下）時為 TWD。
+func (l *Lines) fillCurrencies(ctx context.Context, tx pgx.Tx) error {
+	for i := range l.Expenses {
+		if l.Expenses[i].Currency == "" {
+			l.Expenses[i].Currency = "TWD"
+		}
+	}
+	var ids []uuid.UUID
+	for _, in := range l.Incomes {
+		if in.Currency == "" && in.AccountID != nil {
+			ids = append(ids, *in.AccountID)
+		}
+	}
+	accts, err := loadAccounts(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range l.Incomes {
+		in := &l.Incomes[i]
+		if in.Currency != "" {
+			continue
+		}
+		in.Currency = "TWD"
+		if in.AccountID != nil {
+			if a, ok := accts[*in.AccountID]; ok {
+				in.Currency = a.currency
+			}
+		}
+	}
+	return nil
+}
+
 func checkAccount(accts map[uuid.UUID]acctInfo, field string, id uuid.UUID) (acctInfo, error) {
 	a, ok := accts[id]
 	if !ok {
@@ -340,6 +381,9 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 				}
 			}
 		}
+		if has("currency") && !validCurrency(e.Currency) {
+			return apperr.Invalid(p+"currency", msgBadCurrency)
+		}
 		if has("budget_override_id") && e.BudgetOverrideID != nil {
 			if err := checkCategory(cats, p+"budget_override_id", *e.BudgetOverrideID, "budget"); err != nil {
 				return err
@@ -374,9 +418,22 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 				return err
 			}
 		}
+		if has("currency") && !validCurrency(in.Currency) {
+			return apperr.Invalid(p+"currency", msgBadCurrency)
+		}
 		if has("account_id") && in.AccountID != nil {
 			if _, err := checkAccount(accts, p+"account_id", *in.AccountID); err != nil {
 				return err
+			}
+		}
+		if (has("currency") || has("account_id")) && in.AccountID != nil {
+			if a, ok := accts[*in.AccountID]; ok && a.currency != in.Currency {
+				// 修改提案只改帳戶時，錯誤標在帳戶欄位。
+				field := p + "currency"
+				if !has("currency") {
+					field = p + "account_id"
+				}
+				return apperr.Invalid(field, fmt.Sprintf("收入幣別 %s 與入帳帳戶的幣別 %s 不同；收入必須以入帳帳戶的幣別記錄", in.Currency, a.currency))
 			}
 		}
 		if has("basket_account_id") && in.BasketAccountID != nil {
@@ -556,9 +613,9 @@ func (l Lines) insert(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) er
 	for i, e := range l.Expenses {
 		var id uuid.UUID
 		err := tx.QueryRow(ctx,
-			`INSERT INTO finance.expense_lines (user_id, event_id, position, amount, merchant, item, note, category_id, budget_override_id)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-			uid, eventID, i, e.Amount, e.Merchant, e.Item, e.Note, e.CategoryID, e.BudgetOverrideID).Scan(&id)
+			`INSERT INTO finance.expense_lines (user_id, event_id, position, amount, merchant, item, note, category_id, budget_override_id, currency)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+			uid, eventID, i, e.Amount, e.Merchant, e.Item, e.Note, e.CategoryID, e.BudgetOverrideID, e.Currency).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -572,9 +629,9 @@ func (l Lines) insert(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) er
 	}
 	for i, in := range l.Incomes {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO finance.income_lines (user_id, event_id, position, amount, category_id, account_id, note, basket_account_id)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-			uid, eventID, i, in.Amount, in.CategoryID, in.AccountID, in.Note, in.BasketAccountID); err != nil {
+			`INSERT INTO finance.income_lines (user_id, event_id, position, amount, category_id, account_id, note, basket_account_id, currency)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+			uid, eventID, i, in.Amount, in.CategoryID, in.AccountID, in.Note, in.BasketAccountID, in.Currency); err != nil {
 			return err
 		}
 	}
@@ -636,11 +693,11 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 		in ExpenseInput
 	}
 	exps, err := collect(ctx, tx,
-		`SELECT id, amount, merchant, item, note, category_id, budget_override_id FROM finance.expense_lines
+		`SELECT id, amount, currency, merchant, item, note, category_id, budget_override_id FROM finance.expense_lines
 		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (expenseRow, error) {
 			var x expenseRow
-			err := r.Scan(&x.id, &x.in.Amount, &x.in.Merchant, &x.in.Item, &x.in.Note, &x.in.CategoryID, &x.in.BudgetOverrideID)
+			err := r.Scan(&x.id, &x.in.Amount, &x.in.Currency, &x.in.Merchant, &x.in.Item, &x.in.Note, &x.in.CategoryID, &x.in.BudgetOverrideID)
 			x.in.TagIDs = []uuid.UUID{}
 			return x, err
 		})
@@ -673,20 +730,21 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 	}
 
 	if l.Incomes, err = collect(ctx, tx,
-		`SELECT id, amount, category_id, account_id, note, basket_account_id FROM finance.income_lines
+		`SELECT id, amount, currency, category_id, account_id, note, basket_account_id FROM finance.income_lines
 		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (IncomeInput, error) {
 			var x IncomeInput
-			return x, r.Scan(&x.ID, &x.Amount, &x.CategoryID, &x.AccountID, &x.Note, &x.BasketAccountID)
+			return x, r.Scan(&x.ID, &x.Amount, &x.Currency, &x.CategoryID, &x.AccountID, &x.Note, &x.BasketAccountID)
 		}); err != nil {
 		return l, err
 	}
 	if l.BudgetEntries, err = collect(ctx, tx,
-		`SELECT id, budget_id, amount, kind, note FROM finance.budget_entries
-		 WHERE event_id=$1 AND voided_at IS NULL AND kind <> 'auto_deduction' ORDER BY position, id`, eventID,
+		`SELECT b.id, b.budget_id, b.amount, b.kind, b.note, coalesce(c.currency, '') FROM finance.budget_entries b
+		 LEFT JOIN finance.categories c ON c.id = b.budget_id
+		 WHERE b.event_id=$1 AND b.voided_at IS NULL AND b.kind <> 'auto_deduction' ORDER BY b.position, b.id`, eventID,
 		func(r pgx.Rows) (BudgetEntryInput, error) {
 			var x BudgetEntryInput
-			return x, r.Scan(&x.ID, &x.BudgetID, &x.Amount, &x.Kind, &x.Note)
+			return x, r.Scan(&x.ID, &x.BudgetID, &x.Amount, &x.Kind, &x.Note, &x.Currency)
 		}); err != nil {
 		return l, err
 	}

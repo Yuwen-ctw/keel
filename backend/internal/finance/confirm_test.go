@@ -337,3 +337,19 @@ func TestHTTP_BudgetRulesAndConfirm(t *testing.T) {
 	rec = do("POST", "/v1/events/not-a-uuid/confirm", "")
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad id = %d %s", rec.Code, rec.Body)
 }
+
+// 草稿時規則指向美元預算；草稿後新增同日生效、指向台幣預算的規則，確認時重新檢查而失敗。
+func TestConfirm_RuleChangedToOtherCurrency(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	usd := f.budgetIn("美元旅遊", "USD")
+	f.rule(f.food, usd, "2026-01-01")
+	ev := f.draftOn("general", "2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"50","category_id":"%s","currency":"USD"}]}`, f.food))
+	f.rule(f.food, f.fund, "2026-09-01")
+	_, err := f.ev.Confirm(ctx, f.uid, ev.ID)
+	wantApp(t, err, "invalid", "expenses[0].currency")
+
+	got, err := f.ev.Get(ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil && got.Status == "draft", "after failed confirm: %v %+v", err, got)
+	testdb.Require(t, len(f.deductions(ev.ID)) == 0, "deductions left behind: %+v", f.deductions(ev.ID))
+}

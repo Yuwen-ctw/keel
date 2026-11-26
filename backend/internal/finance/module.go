@@ -40,8 +40,22 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err := l.resolveInstruments(ctx, tx, uid); err != nil {
 		return err
 	}
+	if err := l.fillCurrencies(ctx, tx); err != nil {
+		return err
+	}
 	if err := l.Validate(ctx, tx, uid); err != nil {
 		return err
+	}
+	if len(l.Expenses) > 0 {
+		var occurredOn string
+		if err := tx.QueryRow(ctx, `SELECT to_char(occurred_on, 'YYYY-MM-DD') FROM core.events WHERE id=$1`, eventID).Scan(&occurredOn); err != nil {
+			return err
+		}
+		for i, e := range l.Expenses {
+			if err := checkExpenseBudgetCurrency(ctx, tx, e, occurredOn, fmt.Sprintf("expenses[%d].currency", i)); err != nil {
+				return err
+			}
+		}
 	}
 	if err := deleteDraftLines(ctx, tx, eventID); err != nil {
 		return err
@@ -147,27 +161,59 @@ func applyAutoDeduction(ctx context.Context, tx pgx.Tx, uid, expenseLineID uuid.
 	var eventID, categoryID uuid.UUID
 	var override *uuid.UUID
 	var amount decimal.Decimal
+	var currency string
 	var position int
 	if err := tx.QueryRow(ctx,
-		`SELECT event_id, category_id, budget_override_id, amount, position FROM finance.expense_lines WHERE id=$1`,
-		expenseLineID).Scan(&eventID, &categoryID, &override, &amount, &position); err != nil {
+		`SELECT event_id, category_id, budget_override_id, amount, currency, position FROM finance.expense_lines WHERE id=$1`,
+		expenseLineID).Scan(&eventID, &categoryID, &override, &amount, &currency, &position); err != nil {
 		return err
 	}
-	budgetID, ruleID := override, (*uuid.UUID)(nil)
-	if budgetID == nil {
-		var err error
-		if budgetID, ruleID, err = budgetrules.Lookup(ctx, tx, categoryID, occurredOn); err != nil {
-			return err
-		}
-		if budgetID == nil {
-			return nil
-		}
+	budgetID, ruleID, err := expenseBudget(ctx, tx, categoryID, override, occurredOn)
+	if err != nil || budgetID == nil {
+		return err
 	}
-	_, err := tx.Exec(ctx,
+	// 規則可能在草稿建立後才變動，插入前再檢查一次幣別。
+	if err := checkBudgetCurrency(ctx, tx, *budgetID, currency, fmt.Sprintf("expenses[%d].currency", position)); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx,
 		`INSERT INTO finance.budget_entries (user_id, event_id, position, budget_id, amount, kind, expense_line_id, rule_id)
 		 VALUES ($1,$2,$3,$4,$5,'auto_deduction',$6,$7)`,
 		uid, eventID, position, *budgetID, amount.Neg(), expenseLineID, ruleID)
 	return err
+}
+
+// expenseBudget 決定支出的扣款預算：budget_override_id 優先（ruleID 為 nil），否則依 occurredOn 查預算規則；
+// 都沒有時回傳 nil。
+func expenseBudget(ctx context.Context, tx pgx.Tx, categoryID uuid.UUID, override *uuid.UUID, occurredOn string) (budgetID, ruleID *uuid.UUID, err error) {
+	if override != nil {
+		return override, nil, nil
+	}
+	return budgetrules.Lookup(ctx, tx, categoryID, occurredOn)
+}
+
+// checkBudgetCurrency 檢查支出幣別與扣款預算的幣別相同，不同時回 field 上的 Invalid。
+func checkBudgetCurrency(ctx context.Context, tx pgx.Tx, budgetID uuid.UUID, currency, field string) error {
+	var name string
+	var budgetCurrency *string
+	if err := tx.QueryRow(ctx, `SELECT name, currency FROM finance.categories WHERE id=$1`, budgetID).Scan(&name, &budgetCurrency); err != nil {
+		return err
+	}
+	if budgetCurrency == nil || *budgetCurrency == currency {
+		return nil
+	}
+	return apperr.Invalid(field, fmt.Sprintf("支出幣別 %s 與預算「%s」的幣別 %s 不同；請指定同幣別的預算，或以預算的幣別記錄",
+		currency, name, *budgetCurrency))
+}
+
+// checkExpenseBudgetCurrency 找出支出的扣款預算（同 applyAutoDeduction 的規則），有預算且幣別不同時回 Invalid；
+// 沒有對應預算時不檢查。草稿寫入、確認與修改提案共用。
+func checkExpenseBudgetCurrency(ctx context.Context, tx pgx.Tx, e ExpenseInput, occurredOn string, field string) error {
+	budgetID, _, err := expenseBudget(ctx, tx, e.CategoryID, e.BudgetOverrideID, occurredOn)
+	if err != nil || budgetID == nil {
+		return err
+	}
+	return checkBudgetCurrency(ctx, tx, *budgetID, e.Currency, field)
 }
 
 // formatAmount 以千分位顯示金額；整數不顯示小數。例如 58815 → "58,815"、-1234.5 → "-1,234.5"。
