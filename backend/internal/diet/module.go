@@ -26,12 +26,14 @@ const (
 	// KindAmendment 是飲食修改提案的事件類型。
 	KindAmendment = "meal_amendment"
 
-	refPrefix   = "ref:"
-	maxEntries  = 50
-	maxNewFoods = 20
-	maxRefLen   = 50
-	maxNoteLen  = 500
-	maxUnitLen  = 20
+	refPrefix  = "ref:"
+	maxEntries = 50
+	// maxAmendments 較高，因為「重新套用」會為每筆引用食物的紀錄各產生一項。
+	maxAmendments = 500
+	maxNewFoods   = 20
+	maxRefLen     = 50
+	maxNoteLen    = 500
+	maxUnitLen    = 20
 )
 
 var mealTags = map[string]bool{"breakfast": true, "lunch": true, "dinner": true, "snack": true}
@@ -106,8 +108,9 @@ type foodJSONInput struct {
 	Units      []unitJSON      `json:"units"`
 }
 
-// storedFood 是 diet.draft_foods.definition 的內容：食物定義，另以底線開頭的鍵記錄
-// 在 new_foods 中的順序與引用它的紀錄位置（meal_entries.position）。
+// storedFood 是 diet.draft_foods.definition 的內容：食物定義，另以底線開頭的內部鍵
+// （_position、_entries）與食物 JSON 存在同一個物件裡，記錄在 new_foods 中的順序
+// 與引用它的紀錄位置（meal_entries.position）；內部鍵不會輸出給呼叫端。
 type storedFood struct {
 	foodJSON
 	Position int   `json:"_position"`
@@ -420,6 +423,9 @@ func deleteDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `DELETE FROM diet.meal_entries WHERE event_id = $1`, eventID); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `DELETE FROM diet.meal_amendments WHERE event_id = $1`, eventID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `DELETE FROM diet.draft_foods WHERE event_id = $1`, eventID)
 	return err
 }
@@ -431,6 +437,15 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err != nil {
 		return err
 	}
+	if kind == KindAmendment {
+		if len(p.Entries) > 0 {
+			return apperr.Invalid("entries", "修改提案不可包含飲食紀錄")
+		}
+		if len(p.NewFoods) > 0 {
+			return apperr.Invalid("new_foods", "修改提案不可包含新食物")
+		}
+		return writeAmendmentDraft(ctx, tx, uid, eventID, p.Amendments)
+	}
 	if kind != KindMeal {
 		if len(p.Entries) > 0 {
 			return apperr.Invalid("entries", "只有飲食紀錄（kind=meal）可以包含飲食紀錄")
@@ -439,7 +454,7 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 			return apperr.Invalid("new_foods", "只有飲食紀錄（kind=meal）可以包含新食物")
 		}
 		if len(p.Amendments) > 0 {
-			return apperr.Invalid("amendments", "尚未支援飲食修改項目")
+			return apperr.Invalid("amendments", "只有飲食修改提案（kind=meal_amendment）可以包含修改項目")
 		}
 		return deleteDraft(ctx, tx, eventID)
 	}
@@ -516,24 +531,37 @@ func readDraftFoods(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]NewFoo
 // ReadDraft 回傳 meal 事件的紀錄（含計算後的營養）與新食物；其他事件回傳 nil。
 // 尚未存入食物庫的新食物，引用它的紀錄以 food_ref 表示。
 func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json.RawMessage, error) {
-	var kind string
-	err := tx.QueryRow(ctx, `SELECT kind FROM core.events WHERE id = $1`, eventID).Scan(&kind)
+	var kind, status string
+	err := tx.QueryRow(ctx, `SELECT kind, status FROM core.events WHERE id = $1`, eventID).Scan(&kind, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil || kind != KindMeal {
-		return nil, err
-	}
-	c := Content{Entries: []Entry{}}
-	newFoods, stored, err := readDraftFoods(ctx, tx, eventID)
 	if err != nil {
 		return nil, err
 	}
-	c.NewFoods = newFoods
+	if kind == KindAmendment {
+		list, err := readAmendments(ctx, tx, eventID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"amendments": list})
+	}
+	if kind != KindMeal {
+		return nil, nil
+	}
+	c := Content{Entries: []Entry{}, NewFoods: []NewFood{}}
 	refAt := map[int]string{}
-	for i, s := range stored {
-		for _, pos := range s.Entries {
-			refAt[pos] = refPrefix + newFoods[i].Ref
+	// 新食物與 food_ref 只在草稿期間輸出；確認後紀錄已指向食物庫（或維持自由輸入）。
+	if status == "draft" {
+		newFoods, stored, err := readDraftFoods(ctx, tx, eventID)
+		if err != nil {
+			return nil, err
+		}
+		c.NewFoods = newFoods
+		for i, s := range stored {
+			for _, pos := range s.Entries {
+				refAt[pos] = refPrefix + newFoods[i].Ref
+			}
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT id, position, eaten_at, meal_tag, name, food_id, quantity, unit,
@@ -567,6 +595,9 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 
 // Validate 在確認前檢查：meal 事件至少要有一筆紀錄。
 func (Module) Validate(ctx context.Context, tx pgx.Tx, _ uuid.UUID, ev events.Event) error {
+	if ev.Kind == KindAmendment {
+		return validateAmendmentEvent(ctx, tx, ev.ID)
+	}
 	if ev.Kind != KindMeal {
 		return nil
 	}
@@ -583,6 +614,9 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, _ uuid.UUID, ev events.Ev
 // OnConfirm 依序處理新食物：勾選儲存的寫入食物庫，並把引用它的紀錄指向新食物；
 // 未勾選的不寫入，引用它的紀錄保留份量、單位與營養，food_id 維持空值。
 func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
+	if ev.Kind == KindAmendment {
+		return applyAmendments(ctx, tx, uid, ev.ID)
+	}
 	if ev.Kind != KindMeal {
 		return nil
 	}

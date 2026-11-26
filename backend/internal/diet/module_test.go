@@ -209,6 +209,8 @@ func TestConfirm_SavesCheckedFoodsOnly(t *testing.T) {
 	m = readMeal(t, got)
 	first, second := m.Entries[0], m.Entries[1]
 	testdb.Require(t, first.FoodID != nil, "first entry food_id nil")
+	testdb.Require(t, first.FoodRef == nil && second.FoodRef == nil && len(m.NewFoods) == 0,
+		"confirmed meal must not carry food_ref/new_foods: %+v %+v %+v", first, second, m.NewFoods)
 	f, err := e.fs.Get(e.ctx, e.uid, uuid.MustParse(*first.FoodID))
 	testdb.Require(t, err == nil && f.Name == "能量棒" && f.Brand == "好食" && len(f.Units) == 1 && f.Status == "active",
 		"food %+v %v", f, err)
