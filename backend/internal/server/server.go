@@ -30,6 +30,7 @@ import (
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/httpx"
 	"keel/internal/platform/ratelimit"
+	"keel/internal/platform/version"
 	"keel/internal/settingsdraft"
 )
 
@@ -212,6 +213,10 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	if o.authConfig != nil {
 		r.Public("GET /v1/auth/config", auth.ConfigHandler(*o.authConfig))
 	}
+	// 版本資訊免登入：設定頁用來比對畫面與伺服器是否同一版。
+	r.Public("GET /v1/version", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, version.Info())
+	}))
 	r.Authed("GET /v1/ping", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		p, _ := auth.FromContext(req.Context())
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"user_id": p.UserID.String()})

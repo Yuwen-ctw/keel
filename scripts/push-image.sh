@@ -60,8 +60,12 @@ IMAGE="${REF}:${TAG}"
 echo "==> 設定 docker 對 ${HOST} 的認證"
 gcloud auth configure-docker "$HOST" --quiet
 
+# 建置日期以台北時間計；TZ 用 POSIX 寫法 UTC-8（即 +08:00），Git Bash 不認得 Asia/Taipei 會靜默改用 UTC。
 echo "==> 建置 ${IMAGE}"
-docker build --platform linux/amd64 -t "$IMAGE" .
+docker build --platform linux/amd64 \
+  --build-arg KEEL_COMMIT="$TAG" \
+  --build-arg KEEL_BUILT_AT="$(TZ=UTC-8 date +%F)" \
+  -t "$IMAGE" .
 
 echo "==> 推送 ${IMAGE}"
 docker push "$IMAGE"

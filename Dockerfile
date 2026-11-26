@@ -7,7 +7,10 @@ RUN corepack enable && corepack prepare pnpm@10.28.0 --activate
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
-RUN pnpm build
+# 版本資訊由 scripts/push-image.sh 以 --build-arg 傳入；未傳入時為空，畫面顯示「開發版」。
+ARG KEEL_COMMIT=""
+ARG KEEL_BUILT_AT=""
+RUN KEEL_COMMIT="$KEEL_COMMIT" KEEL_BUILT_AT="$KEEL_BUILT_AT" pnpm build
 
 # 階段 2：建置後端（API、排程工作與 migration）
 FROM golang:1.27 AS server
@@ -15,9 +18,12 @@ WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/job ./cmd/job \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
+ARG KEEL_COMMIT=""
+ARG KEEL_BUILT_AT=""
+RUN LDFLAGS="-s -w -X keel/internal/platform/version.Commit=${KEEL_COMMIT} -X keel/internal/platform/version.BuiltAt=${KEEL_BUILT_AT}" \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /out/api ./cmd/api \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /out/job ./cmd/job \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /out/migrate ./cmd/migrate
 
 # 階段 3：執行映像（前後端只在此合併）
 FROM gcr.io/distroless/static-debian12:nonroot
