@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -88,12 +89,13 @@ func (f *fixture) inst(sym string) uuid.UUID {
 	f.t.Helper()
 	i, err := (&investments.Service{Pool: f.pool}).Create(f.ctx, f.uid, investments.Instrument{Symbol: sym, Market: "TW", Currency: "TWD", AssetClass: "equity"})
 	testdb.Require(f.t, err == nil, "create instrument: %v", err)
+	instSymbols.Store(i.ID, i.Symbol)
 	return i.ID
 }
 
 func (f *fixture) trade(on string, acct, inst uuid.UUID, qty, price string) {
 	f.t.Helper()
-	f.lines(on, fmt.Sprintf(`{"trades":[{"account_id":"%s","instrument_id":"%s","quantity":"%s","price":"%s","fee":"0","tax":"0"}]}`, acct, inst, qty, price), true)
+	f.lines(on, fmt.Sprintf(`{"trades":[{"account_id":"%s","symbol":"%s","quantity":"%s","price":"%s","fee":"0","tax":"0"}]}`, acct, symbolOf(inst), qty, price), true)
 }
 
 func (f *fixture) price(sym, date, close string) {
@@ -144,4 +146,12 @@ func wantInvalid(t *testing.T, err error, field string) {
 	t.Helper()
 	ae, ok := err.(*apperr.Error)
 	testdb.Require(t, ok && ae.Code == "invalid" && ae.Field == field, "got %v, want invalid %s", err, field)
+}
+
+// instSymbols 記錄測試建立的標的代號；交易草稿以代號指定標的。
+var instSymbols sync.Map
+
+func symbolOf(id uuid.UUID) string {
+	s, _ := instSymbols.Load(id)
+	return s.(string)
 }

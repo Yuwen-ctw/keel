@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -36,6 +37,7 @@ func (f *fixture) inst(sym, mkt, class string) uuid.UUID {
 	cur := map[string]string{"TW": "TWD", "US": "USD"}[mkt]
 	i, err := (&investments.Service{Pool: f.pool}).Create(f.ctx, f.uid, investments.Instrument{Symbol: sym, Market: mkt, Currency: cur, AssetClass: class})
 	testdb.Require(f.t, err == nil, "create instrument: %v", err)
+	instSymbols.Store(i.ID, i.Symbol)
 	return i.ID
 }
 
@@ -52,7 +54,7 @@ func (f *fixture) rate(date, rate string) {
 }
 
 func tradeLines(acct, inst uuid.UUID, qty, price, fee string) string {
-	return fmt.Sprintf(`{"trades":[{"account_id":"%s","instrument_id":"%s","quantity":"%s","price":"%s","fee":"%s","tax":"0"}]}`, acct, inst, qty, price, fee)
+	return fmt.Sprintf(`{"trades":[{"account_id":"%s","symbol":"%s","quantity":"%s","price":"%s","fee":"%s","tax":"0"}]}`, acct, symbolOf(inst), qty, price, fee)
 }
 
 // scenC 是情境 C 的帳戶代號。
@@ -333,4 +335,12 @@ func TestNetWorth_UsesManualPrice(t *testing.T) {
 	testdb.Require(f.t, err == nil, "manual price: %v", err)
 	nw := f.netWorth("2026-11-18")
 	deq(t, "NetWorth", nw.NetWorth, base.Add(decimal.NewFromInt(2000)).String())
+}
+
+// instSymbols 記錄測試建立的標的代號；交易草稿以代號指定標的。
+var instSymbols sync.Map
+
+func symbolOf(id uuid.UUID) string {
+	s, _ := instSymbols.Load(id)
+	return s.(string)
 }

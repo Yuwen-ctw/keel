@@ -103,7 +103,7 @@ func TestTrades_ListIncludesNote(t *testing.T) {
 	etf := f.inst("006208", "TW", "equity")
 	other := f.inst("2330", "TW", "equity")
 	f.confirmed("2026-01-10", tradeJSON(broker, etf, "10", "100", "1"))
-	f.confirmed("2026-02-10", fmt.Sprintf(`{"trades":[{"account_id":"%s","instrument_id":"%s","quantity":"-2","price":"110","fee":"3","tax":"2","note":"持股校正"}]}`, broker, etf))
+	f.confirmed("2026-02-10", fmt.Sprintf(`{"trades":[{"account_id":"%s","symbol":"%s","quantity":"-2","price":"110","fee":"3","tax":"2","note":"持股校正"}]}`, broker, symbolOf(etf)))
 	f.confirmed("2026-02-11", tradeJSON(broker, other, "1", "5", "0"))
 	items, err := f.inv.Trades(context.Background(), f.uid, etf)
 	testdb.Require(t, err == nil && len(items) == 2, "trades %v %+v", err, items)

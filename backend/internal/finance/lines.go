@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"keel/internal/finance/accounts"
+	"keel/internal/finance/investments"
 	"keel/internal/platform/apperr"
 )
 
@@ -82,15 +84,20 @@ type BalanceInput struct {
 }
 
 // TradeInput 是一筆投資交易；幣別為證券帳戶的幣別（TWD 或 USD）。
+// 輸入以 Symbol 指定標的，市場依證券帳戶幣別決定；沒有對應標的時於寫入草稿時自動建立（見 resolveInstruments）。
 type TradeInput struct {
-	ID           *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
-	AccountID    uuid.UUID       `json:"account_id"`
-	InstrumentID uuid.UUID       `json:"instrument_id"`
-	Quantity     decimal.Decimal `json:"quantity"` // 負數為賣出；最多 6 位小數
-	Price        decimal.Decimal `json:"price"`    // > 0；最多 6 位小數
-	Fee          decimal.Decimal `json:"fee"`      // >= 0
-	Tax          decimal.Decimal `json:"tax"`      // >= 0
-	Note         string          `json:"note"`
+	ID            *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
+	AccountID     uuid.UUID       `json:"account_id"`
+	InstrumentID  uuid.UUID       `json:"instrument_id"` // 讀回時一定有值；輸入時忽略，由 Symbol 解析後覆寫
+	Symbol        string          `json:"symbol,omitempty"`
+	AssetClass    string          `json:"asset_class,omitempty"`    // 只在新建標的時使用
+	Name          string          `json:"name,omitempty"`           // 只在新建標的時使用
+	NewInstrument bool            `json:"new_instrument,omitempty"` // 唯讀：這個標的還沒有已入帳交易；輸入時忽略
+	Quantity      decimal.Decimal `json:"quantity"`                 // 負數為賣出；最多 6 位小數
+	Price         decimal.Decimal `json:"price"`                    // > 0；最多 6 位小數
+	Fee           decimal.Decimal `json:"fee"`                      // >= 0
+	Tax           decimal.Decimal `json:"tax"`                      // >= 0
+	Note          string          `json:"note"`
 }
 
 const (
@@ -702,11 +709,15 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 		return l, err
 	}
 	if l.Trades, err = collect(ctx, tx,
-		`SELECT id, account_id, instrument_id, quantity, price, fee, tax, note FROM finance.investment_trades
-		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
+		`SELECT t.id, t.account_id, t.instrument_id, i.symbol, i.asset_class, i.name,
+		        NOT EXISTS (SELECT 1 FROM finance.posted_investment_trades p WHERE p.instrument_id = t.instrument_id),
+		        t.quantity, t.price, t.fee, t.tax, t.note
+		 FROM finance.investment_trades t JOIN finance.instruments i ON i.id = t.instrument_id
+		 WHERE t.event_id=$1 AND t.voided_at IS NULL ORDER BY t.position, t.id`, eventID,
 		func(r pgx.Rows) (TradeInput, error) {
 			var x TradeInput
-			return x, r.Scan(&x.ID, &x.AccountID, &x.InstrumentID, &x.Quantity, &x.Price, &x.Fee, &x.Tax, &x.Note)
+			return x, r.Scan(&x.ID, &x.AccountID, &x.InstrumentID, &x.Symbol, &x.AssetClass, &x.Name, &x.NewInstrument,
+				&x.Quantity, &x.Price, &x.Fee, &x.Tax, &x.Note)
 		}); err != nil {
 		return l, err
 	}
@@ -714,4 +725,39 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 		return l, err
 	}
 	return l, nil
+}
+
+// resolveInstruments 依代號找到或建立每筆交易的標的，寫回 InstrumentID；輸入中的 instrument_id 一律忽略。
+// 市場由證券帳戶的幣別決定；帳戶不存在或不是證券帳戶時回帳戶錯誤，且不建立標的。
+func (l *Lines) resolveInstruments(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
+	if len(l.Trades) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(l.Trades))
+	for i, t := range l.Trades {
+		ids[i] = t.AccountID
+	}
+	accts, err := loadAccounts(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range l.Trades {
+		t := &l.Trades[i]
+		p := fmt.Sprintf("trades[%d].", i)
+		if strings.TrimSpace(t.Symbol) == "" {
+			return apperr.Invalid(p+"symbol", "請指定標的代號")
+		}
+		a, err := checkAccount(accts, p+"account_id", t.AccountID)
+		if err != nil {
+			return err
+		}
+		if a.typ != string(accounts.TypeBrokerage) {
+			return apperr.Invalid(p+"account_id", "交易帳戶必須是證券帳戶")
+		}
+		market := map[string]string{"TWD": "TW", "USD": "US"}[a.currency]
+		if t.InstrumentID, err = investments.EnsureInstrument(ctx, tx, uid, market, t.Symbol, t.AssetClass, t.Name, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }

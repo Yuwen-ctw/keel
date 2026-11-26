@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -69,6 +70,7 @@ func (f *sfx) inst(sym, mkt, class string) uuid.UUID {
 	cur := map[string]string{"TW": "TWD", "US": "USD"}[mkt]
 	i, err := f.inv.Create(context.Background(), f.uid, investments.Instrument{Symbol: sym, Market: mkt, Currency: cur, AssetClass: class})
 	testdb.Require(f.t, err == nil, "create instrument: %v", err)
+	instSymbols.Store(i.ID, i.Symbol)
 	return i.ID
 }
 
@@ -102,7 +104,7 @@ func (f *sfx) rate(date, rate string) {
 }
 
 func tradeJSON(acct, inst uuid.UUID, qty, price, fee string) string {
-	return fmt.Sprintf(`{"trades":[{"account_id":"%s","instrument_id":"%s","quantity":"%s","price":"%s","fee":"%s","tax":"0"}]}`, acct, inst, qty, price, fee)
+	return fmt.Sprintf(`{"trades":[{"account_id":"%s","symbol":"%s","quantity":"%s","price":"%s","fee":"%s","tax":"0"}]}`, acct, symbolOf(inst), qty, price, fee)
 }
 
 // scenarioA：台股 holdings 模式。
@@ -332,7 +334,7 @@ func TestSummary_HoldingsSellIsOutflow(t *testing.T) {
 	broker := f.scenarioA()
 	list, err := f.inv.List(context.Background(), f.uid)
 	testdb.Require(t, err == nil && len(list) == 1, "list %v %v", err, list)
-	f.confirmed("2026-10-01", fmt.Sprintf(`{"trades":[{"account_id":"%s","instrument_id":"%s","quantity":"-50","price":"120","fee":"20","tax":"18"}]}`, broker, list[0].ID))
+	f.confirmed("2026-10-01", fmt.Sprintf(`{"trades":[{"account_id":"%s","symbol":"%s","quantity":"-50","price":"120","fee":"20","tax":"18"}]}`, broker, list[0].Symbol))
 	b := findBasket(t, f.summary("2026-11-18"), broker)
 	eq(t, "Quantity", b.Holdings[0].Quantity, "150")
 	eq(t, "Inflow", b.Inflow, "21040")
@@ -403,4 +405,12 @@ func TestBasketValue_MatchesBasketWithoutReturns(t *testing.T) {
 		})
 		testdb.Require(t, err == nil, "tx: %v", err)
 	}
+}
+
+// instSymbols 記錄測試建立的標的代號；交易草稿以代號指定標的。
+var instSymbols sync.Map
+
+func symbolOf(id uuid.UUID) string {
+	s, _ := instSymbols.Load(id)
+	return s.(string)
 }

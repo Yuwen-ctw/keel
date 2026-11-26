@@ -37,6 +37,9 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err := checkKind(kind, l, false); err != nil {
 		return err
 	}
+	if err := l.resolveInstruments(ctx, tx, uid); err != nil {
+		return err
+	}
 	if err := l.Validate(ctx, tx, uid); err != nil {
 		return err
 	}
