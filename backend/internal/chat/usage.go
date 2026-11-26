@@ -2,10 +2,12 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // LLMCall 是一次模型呼叫的 token 用量。Kind 為 "reply"、"title" 或 "summary"。
@@ -42,20 +44,45 @@ type ConversationUsage struct {
 
 // InsertUsage 寫入一組模型呼叫用量；calls 為空時不做事。
 // userMsgID / assistantMsgID 可為 nil（標題、摘要，或回覆失敗而沒有保存 AI 回覆）。
+// 對話或訊息已刪除時（背景標題、摘要，或與刪除競爭的回覆），對應的 ID 寫為 NULL，用量照常保留並計入每日上限。
 func InsertUsage(ctx context.Context, tx pgx.Tx, uid, convID uuid.UUID, userMsgID, assistantMsgID *uuid.UUID, calls []LLMCall) error {
 	if len(calls) == 0 {
 		return nil
 	}
+	err := insertUsageBatch(ctx, tx, uid, &convID, userMsgID, assistantMsgID, calls)
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23503" {
+		// 子查詢之後、寫入之前對話被並行刪除：三個 ID 全寫 NULL 再試一次。
+		return insertUsageBatch(ctx, tx, uid, nil, nil, nil, calls)
+	}
+	return err
+}
+
+// insertUsageBatch 在 savepoint 內寫入，失敗時只回滾這一段，呼叫端的交易仍可重試。
+// 三個 ID 以子查詢取值，不存在（或看不到）時為 NULL。
+func insertUsageBatch(ctx context.Context, tx pgx.Tx, uid uuid.UUID, convID, userMsgID, assistantMsgID *uuid.UUID, calls []LLMCall) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sp.Rollback(ctx) }()
 	// 表有 RLS，不能用 COPY；以 batch 送出多筆 INSERT。
 	var b pgx.Batch
 	for _, c := range calls {
 		b.Queue(`INSERT INTO chat.llm_usage (user_id, conversation_id, user_message_id, assistant_message_id, kind, model,
 			prompt_tokens, cached_tokens, output_tokens, thinking_tokens, tool_prompt_tokens)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			VALUES ($1,
+				(SELECT id FROM chat.conversations WHERE id = $2::uuid),
+				(SELECT id FROM chat.messages WHERE id = $3::uuid),
+				(SELECT id FROM chat.messages WHERE id = $4::uuid),
+				$5, $6, $7, $8, $9, $10, $11)`,
 			uid, convID, userMsgID, assistantMsgID, c.Kind, c.Model,
 			c.PromptTokens, c.CachedTokens, c.OutputTokens, c.ThinkingTokens, c.ToolPromptTokens)
 	}
-	return tx.SendBatch(ctx, &b).Close()
+	if err := tx.SendBatch(ctx, &b).Close(); err != nil {
+		return err
+	}
+	return sp.Commit(ctx)
 }
 
 // SummarizeUsage 彙總一則回覆的所有呼叫；calls 為空時回傳 nil。

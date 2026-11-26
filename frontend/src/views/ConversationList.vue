@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import ConfirmDeleteSheet from '../components/ConfirmDeleteSheet.vue'
 import Sheet from '../components/Sheet.vue'
 import { api } from '../lib/api'
 import type { Conversation } from '../lib/chatTypes'
 import { formatDate } from '../lib/dates'
 import { showError } from '../lib/notice'
 
-const props = defineProps<{ modelValue: boolean; currentId?: string }>()
+// busyId：正在串流回覆的對話，回覆完成前不允許刪除
+const props = defineProps<{ modelValue: boolean; currentId?: string; busyId?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; deleted: [string] }>()
 
 const router = useRouter()
@@ -50,6 +52,12 @@ function askDelete(c: Conversation) {
 async function confirmDelete() {
   const c = pending.value
   if (!c || deleting.value) return
+  // 確認框開著時開始串流回覆：不刪除
+  if (c.id === props.busyId) {
+    confirmOpen.value = false
+    pending.value = null
+    return
+  }
   deleting.value = true
   try {
     await api('DELETE', `/v1/conversations/${encodeURIComponent(c.id)}`)
@@ -75,18 +83,20 @@ async function confirmDelete() {
           <span class="name">{{ c.title || '新對話' }}</span>
           <span class="when">{{ formatDate(c.last_active_at) }}</span>
         </button>
-        <button type="button" class="delete" :aria-label="`刪除 ${c.title || '新對話'}`" @click="askDelete(c)">刪除</button>
+        <button
+          type="button"
+          class="delete"
+          :aria-label="`刪除 ${c.title || '新對話'}`"
+          :disabled="c.id === busyId"
+          @click="askDelete(c)"
+        >
+          刪除
+        </button>
       </li>
     </ul>
   </Sheet>
 
-  <Sheet v-model="confirmOpen" title="刪除對話">
-    <p class="confirm-text">確定要刪除「{{ pending?.title || '新對話' }}」？對話與其中的訊息會一併刪除，刪除後無法復原。</p>
-    <div class="confirm-actions">
-      <button type="button" class="cancel" @click="confirmOpen = false">取消</button>
-      <button type="button" class="danger" :disabled="deleting" @click="confirmDelete">確認刪除</button>
-    </div>
-  </Sheet>
+  <ConfirmDeleteSheet v-model="confirmOpen" :title="pending?.title || '新對話'" :deleting="deleting" @confirm="confirmDelete" />
 </template>
 
 <style scoped>
@@ -145,33 +155,8 @@ async function confirmDelete() {
   font-size: 13px;
   cursor: pointer;
 }
-.confirm-text {
-  margin: 0 0 16px;
-  line-height: 1.6;
-}
-.confirm-actions {
-  display: flex;
-  gap: 8px;
-}
-.confirm-actions button {
-  flex: 1;
-  min-height: var(--tap);
-  border-radius: var(--radius-input);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.cancel {
-  background: var(--bg);
-  border: 1px solid var(--border-strong);
-  color: var(--text);
-}
-.danger {
-  background: var(--danger);
-  border: 0;
-  color: var(--on-accent);
-}
-.danger:disabled {
+.delete:disabled {
+  color: var(--text-muted);
   opacity: 0.6;
   cursor: not-allowed;
 }

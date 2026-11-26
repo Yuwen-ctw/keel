@@ -177,14 +177,19 @@ func (s *Service) ConversationStats(ctx context.Context, uid, id uuid.UUID) (Con
 			return err
 		}
 		cu, err := ConversationUsageOf(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		out.Tokens, out.ByModel = cu.Tokens, cu.ByModel
-		return err
+		return nil
 	})
 	return out, err
 }
 
 // DeleteConversation 刪除對話與其所有訊息；對話還有未處理的草稿時回 conflict，不刪除任何東西。
 // 事件（含 finance）與用量不在刪除範圍：用量列的對話與訊息 ID 由外鍵清為 NULL，每日 token 上限照常計入。
+// 工具建立草稿時不鎖對話列，計數之後並行的回覆仍可能新增草稿；前端在回覆串流中不允許刪除來避免這種情況。
+// 草稿本身永不刪除，即使對話已刪，仍留在待審清單中可確認或捨棄。
 func (s *Service) DeleteConversation(ctx context.Context, uid, id uuid.UUID) error {
 	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		// 鎖住對話列：AppendMessage 同樣先鎖對話列，同一對話的新訊息須等刪除結束。

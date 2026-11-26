@@ -1,16 +1,35 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 
 defineProps<{ model: string; cameraDisabled: boolean; modelDisabled: boolean }>()
 const emit = defineEmits<{ camera: []; model: [] }>()
 
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
+const card = ref<HTMLElement | null>(null)
+const toggleBtn = ref<HTMLButtonElement | null>(null)
+const cardId = `composer-menu-${useId()}`
+
+// 展開時焦點移到第一個可用的項目；沒有可用項目時留在 ＋
+async function toggle() {
+  open.value = !open.value
+  if (!open.value) return
+  await nextTick()
+  card.value?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus()
+}
 
 function choose(name: 'camera' | 'model') {
   open.value = false
   if (name === 'camera') emit('camera')
   else emit('model')
+}
+
+// Escape 收合，焦點回到 ＋
+function onKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !open.value) return
+  e.stopPropagation()
+  open.value = false
+  toggleBtn.value?.focus()
 }
 
 // 點選單以外的地方就收合
@@ -23,16 +42,16 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
 </script>
 
 <template>
-  <div ref="root" class="composer-menu">
-    <div v-if="open" class="card" role="menu">
-      <button type="button" class="item" role="menuitem" :disabled="cameraDisabled" @click="choose('camera')">
+  <div ref="root" class="composer-menu" @keydown="onKeydown">
+    <div v-if="open" :id="cardId" ref="card" class="card">
+      <button type="button" class="item" :disabled="cameraDisabled" @click="choose('camera')">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
           <circle cx="12" cy="13" r="3.5" />
         </svg>
         <span class="label">相機／圖片</span>
       </button>
-      <button type="button" class="item" role="menuitem" :disabled="modelDisabled" @click="choose('model')">
+      <button type="button" class="item" :disabled="modelDisabled" @click="choose('model')">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />
           <path d="M19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7z" />
@@ -42,11 +61,13 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       </button>
     </div>
     <button
+      ref="toggleBtn"
       type="button"
       class="toggle"
       :aria-label="open ? '收合' : '更多功能'"
       :aria-expanded="open"
-      @click="open = !open"
+      :aria-controls="open ? cardId : undefined"
+      @click="toggle"
     >
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
         <path v-if="open" d="M6 6l12 12M18 6L6 18" />
@@ -108,7 +129,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
   background: var(--bg-subtle);
 }
 .item:disabled {
-  color: var(--border-strong);
+  color: var(--text-muted);
+  opacity: 0.5;
   cursor: not-allowed;
 }
 .label {

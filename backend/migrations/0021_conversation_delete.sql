@@ -27,11 +27,26 @@ ALTER TABLE chat.llm_usage FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE chat.conversations DROP COLUMN archived;
 
+-- 對話刪除後才寫入的用量（背景標題、摘要，或與刪除競爭的回覆）以 NULL 對話 ID 保留，照常計入每日上限；
+-- 有對話 ID 時仍須是自己看得到的對話。
+DROP POLICY llm_usage_isolation ON chat.llm_usage;
+CREATE POLICY llm_usage_isolation ON chat.llm_usage
+    USING (user_id = current_setting('app.user_id')::uuid)
+    WITH CHECK (user_id = current_setting('app.user_id')::uuid
+                AND (conversation_id IS NULL
+                     OR EXISTS (SELECT 1 FROM chat.conversations c WHERE c.id = conversation_id)));
+
 -- 訊息仍不可修改（不授予 UPDATE）；唯一的刪除入口是 DeleteConversation。
 GRANT DELETE ON chat.conversations, chat.messages TO keel_app;
 
 -- +goose Down
 REVOKE DELETE ON chat.conversations, chat.messages FROM keel_app;
+-- 恢復 0019 的政策（對話 ID 必須指向看得到的對話）。
+DROP POLICY llm_usage_isolation ON chat.llm_usage;
+CREATE POLICY llm_usage_isolation ON chat.llm_usage
+    USING (user_id = current_setting('app.user_id')::uuid)
+    WITH CHECK (user_id = current_setting('app.user_id')::uuid
+                AND EXISTS (SELECT 1 FROM chat.conversations c WHERE c.id = conversation_id));
 ALTER TABLE chat.conversations ADD COLUMN archived boolean NOT NULL DEFAULT false;
 
 -- 已被清為 NULL 的用量列（所屬對話已刪除）無法還原，刪除；與重建外鍵的驗證查詢同樣需跨所有使用者，暫時解除 FORCE。

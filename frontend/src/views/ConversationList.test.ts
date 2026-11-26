@@ -87,4 +87,16 @@ describe('ConversationList 刪除', () => {
     expect(document.body.textContent).toContain('第一個')
     expect(w.emitted('deleted')).toBeUndefined()
   })
+
+  it('回覆串流中的對話（busyId）刪除按鈕停用，其他對話仍可刪除', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div/>' } }] })
+    mount(ConversationList, { props: { modelValue: true, busyId: 'c1' }, global: { plugins: [router] }, attachTo: document.body })
+    await flushPromises()
+    const del = (name: string) => document.body.querySelector<HTMLButtonElement>(`button[aria-label="刪除 ${name}"]`)!
+    expect(del('第一個').disabled).toBe(true)
+    expect(del('第二個').disabled).toBe(false)
+    del('第一個').click()
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('刪除後無法復原')
+  })
 })

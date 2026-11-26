@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { infoTimeLabel } from '../lib/chatTime'
 import type { Conversation, ConversationStats } from '../lib/chatTypes'
 import { todayTaipei } from '../lib/dates'
@@ -10,7 +10,14 @@ const props = defineProps<{
   deleting: boolean
   disabled: boolean
 }>()
-defineEmits<{ delete: []; close: [] }>()
+const emit = defineEmits<{ delete: []; close: [] }>()
+
+// 卡片開著時按 Escape 關閉（焦點不一定在卡片內，例如仍在 ⓘ 上）
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') emit('close')
+}
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
 
 const fmt = (n: number) => n.toLocaleString('en-US')
 const created = computed(() => infoTimeLabel(props.conversation.created_at, todayTaipei()))
@@ -45,7 +52,7 @@ const breakdown = computed(() =>
       </li>
     </ul>
     <hr class="sep" />
-    <button type="button" class="delete" :disabled="disabled || deleting" @click="$emit('delete')">
+    <button type="button" class="delete" :disabled="disabled || deleting" @click="emit('delete')">
       {{ deleting ? '刪除中…' : '刪除對話' }}
     </button>
   </div>

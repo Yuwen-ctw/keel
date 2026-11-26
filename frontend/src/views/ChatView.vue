@@ -5,7 +5,7 @@ import AttachmentImg from '../components/AttachmentImg.vue'
 import ConversationInfo from '../components/ConversationInfo.vue'
 import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
-import Sheet from '../components/Sheet.vue'
+import ConfirmDeleteSheet from '../components/ConfirmDeleteSheet.vue'
 import ComposerMenu from '../components/ComposerMenu.vue'
 import ModelPicker from '../components/ModelPicker.vue'
 import UsagePopover from '../components/UsagePopover.vue'
@@ -43,6 +43,7 @@ const attachments = ref<{ id: string }[]>([])
 const listOpen = ref(false)
 const scroller = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
+const infoBtn = ref<HTMLButtonElement | null>(null)
 const modelOpen = ref(false)
 const models = ref<ModelList>({ items: [], default: '' })
 const convModel = ref('') // 後端保存的對話模型；可能已不在清單內
@@ -188,7 +189,16 @@ function refreshStatsIfOpen(id: string) {
 
 function toggleInfo() {
   infoOpen.value = !infoOpen.value
-  if (infoOpen.value && convId.value) void loadStats(convId.value)
+  if (infoOpen.value && convId.value) {
+    stats.value = null // 先清掉舊數字，讀取期間顯示「—」
+    void loadStats(convId.value)
+  }
+}
+
+// 資訊卡按 Escape 關閉，焦點回到 ⓘ
+function closeInfo() {
+  infoOpen.value = false
+  infoBtn.value?.focus()
 }
 
 // 刪除後回到最近的對話，沒有就新建
@@ -204,7 +214,7 @@ async function goAfterDelete() {
 
 async function confirmDelete() {
   const id = convId.value
-  if (!id || deleting.value) return
+  if (!id || deleting.value || sending.value) return // 回覆串流中不刪除
   deleting.value = true
   try {
     await api('DELETE', convPath(id))
@@ -264,6 +274,9 @@ async function loadConversation(id: string) {
   conversation.value = null
   stats.value = null
   infoOpen.value = false
+  // 切換對話時關掉確認框：避免確認後刪到新開的對話
+  confirmOpen.value = false
+  deleting.value = false
   try {
     const [conv, page] = await Promise.all([
       api<Conversation>('GET', convPath(id)),
@@ -457,7 +470,7 @@ onBeforeUnmount(() => {
       </button>
       <div class="title-wrap info-anchor">
         <h1 class="title">{{ title }}</h1>
-        <button type="button" class="icon info-btn" aria-label="對話資訊" :aria-expanded="infoOpen" @click="toggleInfo">
+        <button ref="infoBtn" type="button" class="icon info-btn" aria-label="對話資訊" :aria-expanded="infoOpen" @click="toggleInfo">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9" />
             <path d="M12 11v5M12 8h.01" />
@@ -470,7 +483,7 @@ onBeforeUnmount(() => {
           :deleting="deleting"
           :disabled="sending"
           @delete="askDelete"
-          @close="infoOpen = false"
+          @close="closeInfo"
         />
       </div>
       <button type="button" class="icon" aria-label="新對話" @click="startNew">
@@ -560,7 +573,6 @@ onBeforeUnmount(() => {
           class="sr-only"
           type="file"
           accept="image/jpeg,image/png,image/webp"
-          capture="environment"
           multiple
           tabindex="-1"
           @change="onFiles"
@@ -577,17 +589,16 @@ onBeforeUnmount(() => {
       </div>
     </form>
 
-    <ConversationList v-model="listOpen" :current-id="convId" @deleted="(id) => id === convId && goAfterDelete()" />
+    <ConversationList
+      v-model="listOpen"
+      :current-id="convId"
+      :busy-id="sending ? convId : ''"
+      @deleted="(id) => id === convId && goAfterDelete()"
+    />
 
     <ModelPicker v-model="modelOpen" :models="models.items" :current="selectedModel" @select="changeModel" />
 
-    <Sheet v-model="confirmOpen" title="刪除對話">
-      <p class="confirm-text">確定要刪除「{{ title }}」？對話與其中的訊息會一併刪除，刪除後無法復原。</p>
-      <div class="confirm-actions">
-        <button type="button" class="cancel" @click="confirmOpen = false">取消</button>
-        <button type="button" class="danger" :disabled="deleting" @click="confirmDelete">確認刪除</button>
-      </div>
-    </Sheet>
+    <ConfirmDeleteSheet v-model="confirmOpen" :title="title" :deleting="deleting" @confirm="confirmDelete" />
   </div>
 </template>
 
@@ -615,8 +626,6 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 .info-btn {
-  width: 32px;
-  height: var(--tap);
   color: var(--text-muted);
 }
 .title {
@@ -644,36 +653,6 @@ onBeforeUnmount(() => {
 }
 .icon:disabled {
   color: var(--border-strong);
-  cursor: not-allowed;
-}
-.confirm-text {
-  margin: 0 0 16px;
-  line-height: 1.6;
-}
-.confirm-actions {
-  display: flex;
-  gap: 8px;
-}
-.confirm-actions button {
-  flex: 1;
-  min-height: var(--tap);
-  border-radius: var(--radius-input);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.cancel {
-  background: var(--bg);
-  border: 1px solid var(--border-strong);
-  color: var(--text);
-}
-.danger {
-  background: var(--danger);
-  border: 0;
-  color: var(--on-accent);
-}
-.danger:disabled {
-  opacity: 0.6;
   cursor: not-allowed;
 }
 .draft-notice {

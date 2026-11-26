@@ -83,8 +83,22 @@ func TestLLMUsage_IsolatedPerUser(t *testing.T) {
 	err := insertUsage(t, s, a, c.ID, nil, nil, chat.LLMCall{Kind: "title", Model: "m", PromptTokens: 1})
 	testdb.Require(t, err == nil, "insert: %v", err)
 	testdb.Require(t, len(usageRows(t, s, b)) == 0, "B sees A's usage")
-	// B 寫入 A 的對話：RLS 看不到對話，WITH CHECK 拒絕。
+	// B 以 A 的對話 ID 寫入：RLS 看不到對話，對話 ID 寫為 NULL，只記在 B 名下，A 的對話用量不變。
 	err = insertUsage(t, s, b, c.ID, nil, nil, chat.LLMCall{Kind: "title", Model: "m", PromptTokens: 1})
+	testdb.Require(t, err == nil, "insert: %v", err)
+	testdb.Require(t, conversationUsage(t, s, a, c.ID).Tokens == 1, "A 的對話用量不應增加")
+	testdb.Require(t, len(usageRows(t, s, a)) == 1, "A 不應看到 B 的用量")
+	var conv *uuid.UUID
+	err = db.WithUserTx(context.Background(), s.Pool, b, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT conversation_id FROM chat.llm_usage`).Scan(&conv)
+	})
+	testdb.Require(t, err == nil && conv == nil, "B 的用量列對話 ID 應為 NULL: %v %v", err, conv)
+	// 直接寫入 A 的對話 ID 仍被 WITH CHECK 拒絕。
+	err = db.WithUserTx(context.Background(), s.Pool, b, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(),
+			`INSERT INTO chat.llm_usage (user_id, conversation_id, kind, model) VALUES ($1, $2, 'title', 'm')`, b, c.ID)
+		return err
+	})
 	var pe *pgconn.PgError
 	testdb.Require(t, errors.As(err, &pe) && pe.Code == "42501", "want 42501, got %v", err)
 }
@@ -207,4 +221,41 @@ func TestTokensSince(t *testing.T) {
 	_, err = su.Exec(ctx, `UPDATE chat.llm_usage SET created_at = now() - interval '2 days' WHERE kind = 'title' AND user_id = $1`, a)
 	testdb.Require(t, err == nil, "backdate: %v", err)
 	testdb.Require(t, tokensSince(t, s, a, since) == 1507, "after backdate %d", tokensSince(t, s, a, since))
+}
+
+// 對話刪除後才寫入的用量（背景標題、摘要，或與刪除競爭的回覆）仍保留並計入每日上限，三個 ID 寫為 NULL。
+func TestInsertUsage_AfterConversationDeleted(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
+	u := appendMsg(t, s, uid, c.ID, "user", "午餐 120")
+	a := appendMsg(t, s, uid, c.ID, "assistant", "好的")
+	since := time.Now().Add(-time.Hour)
+	testdb.Require(t, s.DeleteConversation(ctx, uid, c.ID) == nil, "delete")
+
+	err := insertUsage(t, s, uid, c.ID, nil, nil, chat.LLMCall{Kind: "title", Model: "m", PromptTokens: 20, OutputTokens: 2})
+	testdb.Require(t, err == nil, "刪除後寫入標題用量: %v", err)
+	err = insertUsage(t, s, uid, c.ID, &u.ID, &a.ID, chat.LLMCall{Kind: "reply", Model: "m", PromptTokens: 100, OutputTokens: 10})
+	testdb.Require(t, err == nil, "刪除後寫入回覆用量（訊息已刪）: %v", err)
+
+	testdb.Require(t, tokensSince(t, s, uid, since) == 132, "tokens %d", tokensSince(t, s, uid, since))
+	var n int
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM chat.llm_usage
+			WHERE conversation_id IS NULL AND user_message_id IS NULL AND assistant_message_id IS NULL`).Scan(&n)
+	})
+	testdb.Require(t, err == nil && n == 2, "用量列應寫入且 ID 為 NULL: %v %d", err, n)
+}
+
+// 對話仍在、只有訊息不存在時，對話 ID 照常寫入，訊息 ID 寫為 NULL。
+func TestInsertUsage_MissingMessageKeepsConversation(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
+	gone := uuid.New()
+	err := insertUsage(t, s, uid, c.ID, &gone, &gone, chat.LLMCall{Kind: "reply", Model: "m", PromptTokens: 5})
+	testdb.Require(t, err == nil, "insert: %v", err)
+	testdb.Require(t, conversationUsage(t, s, uid, c.ID).Tokens == 5, "應計入對話用量")
+	rows := usageRows(t, s, uid)
+	testdb.Require(t, len(rows) == 1 && rows[0].userMsg == nil && rows[0].asstMsg == nil, "rows %+v", rows)
 }

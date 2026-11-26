@@ -470,13 +470,13 @@ func TestDeleteConversation_KeepsEvents(t *testing.T) {
 
 // 還有草稿（以 event_ids 或 source_ref 連結）時拒絕刪除，不動任何資料；草稿確認後即可刪除。
 func TestDeleteConversation_RejectsDrafts(t *testing.T) {
-	for name, link := range map[string]func(s *chat.Service, uid, cid uuid.UUID) uuid.UUID{
-		"event_ids": func(s *chat.Service, uid, cid uuid.UUID) uuid.UUID {
+	for name, link := range map[string]func(t *testing.T, s *chat.Service, uid, cid uuid.UUID) uuid.UUID{
+		"event_ids": func(t *testing.T, s *chat.Service, uid, cid uuid.UUID) uuid.UUID {
 			d := insertEvent(t, s, uid, "draft", "")
 			appendMsgWithEvents(t, s, uid, cid, d)
 			return d
 		},
-		"source_ref": func(s *chat.Service, uid, cid uuid.UUID) uuid.UUID {
+		"source_ref": func(t *testing.T, s *chat.Service, uid, cid uuid.UUID) uuid.UUID {
 			m := appendMsg(t, s, uid, cid, "user", "午餐 120")
 			return insertEvent(t, s, uid, "draft", m.ID.String())
 		},
@@ -485,7 +485,7 @@ func TestDeleteConversation_RejectsDrafts(t *testing.T) {
 			s, uid, _ := setup(t)
 			ctx := context.Background()
 			c, _ := s.CreateConversation(ctx, uid, "scripted")
-			draft := link(s, uid, c.ID)
+			draft := link(t, s, uid, c.ID)
 			// 同一筆草稿同時以兩種方式連結時只算一筆。
 			appendMsgWithEvents(t, s, uid, c.ID, draft)
 			n := messageCount(t, s, uid, c.ID)

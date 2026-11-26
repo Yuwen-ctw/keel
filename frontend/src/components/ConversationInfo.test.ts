@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ConversationInfo from './ConversationInfo.vue'
 import type { Conversation, ConversationStats } from '../lib/chatTypes'
@@ -59,5 +59,15 @@ describe('ConversationInfo', () => {
     expect(w.emitted('delete')).toHaveLength(1)
     const d = mountInfo(one, { disabled: true })
     expect(d.find('button.delete').attributes('disabled')).toBeDefined()
+  })
+
+  it('按 Escape emit close', () => {
+    const onClose = vi.fn()
+    const w = mountInfo(one, { onClose })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    w.unmount() // 卸載後不再監聽
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

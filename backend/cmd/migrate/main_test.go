@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 	"keel/migrations"
 )
@@ -165,6 +167,50 @@ func TestMigration0021_DeletesArchivedKeepsUsage(t *testing.T) {
 	testdb.Require(t, err == nil, "down to 20 again: %v", err)
 	testdb.Require(t, count(`SELECT count(*) FROM chat.llm_usage WHERE id = $1`, usageID) == 0, "Down 應刪除 NULL 用量列")
 	testdb.Require(t, count(`SELECT count(*) FROM chat.conversations WHERE id = $1 AND NOT archived`, b) == 1, "Down 應加回 archived")
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up again: %v", err)
+}
+
+// 0021 放寬 llm_usage 的 WITH CHECK：keel_app 可寫入 conversation_id 為 NULL 的用量（所屬對話已刪除），
+// 仍拒絕別人的 conversation_id；Down 恢復 0019 的政策。
+func TestMigration0021_UsagePolicyAllowsNullConversation(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	a, b := testdb.NewUser(t, pool), testdb.NewUser(t, pool)
+	insert := func(uid uuid.UUID, conv *uuid.UUID) error {
+		return db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx,
+				`INSERT INTO chat.llm_usage (user_id, conversation_id, kind, model, prompt_tokens) VALUES ($1, $2, 'title', 'm', 1)`, uid, conv)
+			return err
+		})
+	}
+	var conv uuid.UUID
+	err := db.WithUserTx(ctx, pool, a, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO chat.conversations (user_id, model) VALUES ($1, 'm') RETURNING id`, a).Scan(&conv)
+	})
+	testdb.Require(t, err == nil, "insert conversation: %v", err)
+
+	err = insert(a, nil)
+	testdb.Require(t, err == nil, "NULL conversation_id 應可寫入: %v", err)
+	testdb.Require(t, insert(a, &conv) == nil, "自己的對話應可寫入")
+	err = insert(b, &conv)
+	var pgErr *pgconn.PgError
+	testdb.Require(t, errors.As(err, &pgErr) && pgErr.Code == "42501", "別人的對話應被 WITH CHECK 拒絕: %v", err)
+
+	cfg := pool.Config().ConnConfig
+	ownerCfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://keel_owner:keel_owner@%s:%d/%s", cfg.Host, cfg.Port, cfg.Database))
+	testdb.Require(t, err == nil, "parse owner url: %v", err)
+	sqlDB := stdlib.OpenDB(*ownerCfg)
+	defer sqlDB.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	testdb.Require(t, err == nil, "provider: %v", err)
+	_, err = provider.DownTo(ctx, 20)
+	testdb.Require(t, err == nil, "down to 20: %v", err)
+	su := testdb.Superuser(t, pool)
+	defer su.Close(ctx)
+	var check string
+	err = su.QueryRow(ctx, `SELECT with_check FROM pg_policies WHERE schemaname = 'chat' AND tablename = 'llm_usage' AND policyname = 'llm_usage_isolation'`).Scan(&check)
+	testdb.Require(t, err == nil && !strings.Contains(check, "IS NULL") && strings.Contains(check, "EXISTS"), "Down 應恢復 0019 政策: %v %q", err, check)
 	_, err = provider.Up(ctx)
 	testdb.Require(t, err == nil, "up again: %v", err)
 }

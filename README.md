@@ -218,7 +218,7 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
 - `GET /v1/models` 回 `{items, default}`，列出可選模型與預設模型。
 - 訊息列表與串流 `done` 事件的 AI 回覆帶 `usage`（`calls`、`tokens`、`model`）。前端在 AI 回覆上滑鼠移入（電腦）或點一下（手機）時顯示。
 - `GET /v1/conversations/{id}/stats` 回 `{messages, tokens, by_model: [{model, calls, tokens}]}`，為該對話的訊息數與累計用量。前端在標題旁的 ⓘ 資訊卡顯示建立時間、訊息數與 Token，使用過兩個以上模型時另列各模型用量。
-- `DELETE /v1/conversations/{id}` 刪除對話與其訊息，成功回 204。對話的訊息若連到仍是草稿的事件，回 409 `conflict`「這個對話還有 N 筆草稿，請先確認或捨棄」。事件與 `chat.llm_usage` 紀錄會保留（用量紀錄的對話欄位在刪除後設為空），每日上限的計算不受影響；附件變成未被引用，由每日清理工作移除。訊息只會隨對話一併刪除，不會被修改。前端在資訊卡與對話列表都有「刪除」。
+- `DELETE /v1/conversations/{id}` 刪除對話與其訊息，成功回 204。對話的訊息若連到仍是草稿的事件，回 409 `conflict`「這個對話還有 N 筆草稿，請先確認或捨棄」。事件與 `chat.llm_usage` 紀錄會保留（用量紀錄的對話欄位在刪除後設為空），每日上限的計算不受影響；附件變成未被引用，由每日清理工作移除。訊息只會隨對話一併刪除，不會被修改。前端在資訊卡與對話列表都有「刪除」，該對話回覆串流中停用。
 - 要和 GCP 對帳：Cloud Monitoring 的指標 `aiplatform.googleapis.com/publisher/online_serving/token_count`（依 `type` 分 input、output）是 Vertex AI 端的 token 數；實際費用看帳單報表。
 - 每日上限：`KEEL_AI_DAILY_TOKENS`（預設 1,000,000，`0` 表示不限制）。依使用者加總當天（Asia/Taipei 00:00 起）所有呼叫的輸入 + 輸出 + 思考 + 工具提示 token（與 `usage.tokens` 同算法，快取命中已含在輸入內）。送出訊息時若已達上限，在保存訊息與呼叫模型之前回 429 `rate_limited`「今日 AI 用量已達上限，明天 00:00 重置」，`Retry-After` 為到台北隔日 00:00 的秒數；前端在輸入框上方顯示這個訊息並保留輸入內容。檢查發生在每則訊息開始時，同時送出的訊息與進行中的回覆可能讓當天用量略超過上限。設定值不是不小於 0 的整數時，對話端點回 `internal`「AI 用量上限設定錯誤」。
 

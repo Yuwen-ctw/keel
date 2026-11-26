@@ -403,7 +403,7 @@ describe('ChatView', () => {
     })
     type W = Awaited<ReturnType<typeof mountView>>
     const plus = (w: W) => w.find('button[aria-label="更多功能"]')
-    const menuItem = (w: W, name: string) => w.findAll('[role="menuitem"]').find((i) => i.text().includes(name))!
+    const menuItem = (w: W, name: string) => w.findAll('.composer-menu .item').find((i) => i.text().includes(name))!
     const openMenu = async (w: W) => {
       await plus(w).trigger('click')
     }
@@ -429,6 +429,11 @@ describe('ChatView', () => {
       await openMenu(w)
       await menuItem(w, '相機／圖片').trigger('click')
       expect(click).toHaveBeenCalled()
+    })
+
+    it('檔案選擇不指定 capture，手機可選相機或相簿', async () => {
+      const w = await mountView()
+      expect(w.find('input[type="file"]').attributes('capture')).toBeUndefined()
     })
 
     it('＋ → 模型 → 彈窗選擇時送出 PATCH 更新對話', async () => {
@@ -523,6 +528,42 @@ describe('ChatView', () => {
         document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
         await flushPromises()
         expect(w.find('.info').exists()).toBe(false)
+      })
+
+      it('重新打開卡片時先清掉舊數字，讀取完成前顯示「—」', async () => {
+        let resolveStats!: (v: unknown) => void
+        const base = apiMock.getMockImplementation()!
+        const w = await mountView()
+        await openCard(w)
+        expect(w.find('.info').text()).toContain('685')
+        await openCard(w) // 收合
+        apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+          if (path === '/v1/conversations/c1/stats') return new Promise((r) => (resolveStats = r))
+          return base(method, path, b)
+        })
+        await openCard(w)
+        expect(w.find('.info').text()).not.toContain('685')
+        expect(w.find('.info').text()).toContain('—')
+        resolveStats({ messages: 1, tokens: 7, by_model: [] })
+        await flushPromises()
+        expect(w.find('.info').text()).toContain('1 則')
+      })
+
+      it('按 Escape 關閉卡片，焦點回到 ⓘ', async () => {
+        const w = await mountView()
+        await openCard(w)
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await flushPromises()
+        expect(w.find('.info').exists()).toBe(false)
+        expect(document.activeElement?.getAttribute('aria-label')).toBe('對話資訊')
+      })
+
+      it('ⓘ 按鈕與其他圖示按鈕同為 var(--tap) 大小（jsdom 不計算版面，改檢查樣式原始碼）', async () => {
+        const src = await import('./ChatView.vue?raw')
+        const rule = src.default.match(/\.info-btn \{[^}]*\}/)?.[0] ?? ''
+        expect(rule).not.toMatch(/width|height/)
+        await mountView()
+        expect(document.querySelector('button[aria-label="對話資訊"]')?.classList.contains('icon')).toBe(true)
       })
 
       it('再點 ⓘ 會收合卡片', async () => {
@@ -633,6 +674,42 @@ describe('ChatView', () => {
         expect(notice.value).toBe(msg)
         expect(testRouter.currentRoute.value.path).toBe('/chat/c1')
         expect(body().textContent).not.toContain('刪除後無法復原')
+      })
+
+      it('確認框開著時切換對話：確認框關閉，不會刪到新開的對話', async () => {
+        const base = apiMock.getMockImplementation()!
+        apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+          if (path === '/v1/conversations/c2') return { id: 'c2', title: '第二個', model: 'a' }
+          if (path.startsWith('/v1/conversations/c2/messages')) return { items: [], next: '' }
+          return base(method, path, b)
+        })
+        const w = await mountView()
+        await openCard(w)
+        await w.find('button.delete').trigger('click')
+        await flushPromises()
+        expect(body().textContent).toContain('刪除後無法復原')
+        await testRouter.push('/chat/c2')
+        await flushPromises()
+        expect(body().textContent).not.toContain('刪除後無法復原')
+        expect(Array.from(body().querySelectorAll('button')).some((x) => x.textContent?.trim() === '確認刪除')).toBe(false)
+        expect(apiMock).not.toHaveBeenCalledWith('DELETE', '/v1/conversations/c2')
+      })
+
+      it('回覆串流中，對話列表裡目前對話的刪除按鈕停用', async () => {
+        const base = apiMock.getMockImplementation()!
+        apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+          if (method === 'GET' && path === '/v1/conversations')
+            return { items: [{ id: 'c1', title: 't' }, { id: 'c2', title: '第二個' }] }
+          return base(method, path, b)
+        })
+        sendMock.mockImplementation(() => new Promise<void>(() => {}))
+        const w = await mountView()
+        await send(w, 'hi')
+        await w.find('button[aria-label="對話列表"]').trigger('click')
+        await flushPromises()
+        const del = (name: string) => body().querySelector<HTMLButtonElement>(`button[aria-label="刪除 ${name}"]`)!
+        expect(del('t').disabled).toBe(true)
+        expect(del('第二個').disabled).toBe(false)
       })
     })
   })
