@@ -142,6 +142,20 @@ describe('RecordsView', () => {
     expect(heads[1]).toContain('2025/12/30（二）')
   })
 
+  it('美元支出以 US$ 顯示，當日小計依幣別分列，混幣別時不顯示無法相加的總合計', async () => {
+    expenses = () => ({
+      items: [row({ line_id: 'a', amount: '12.5', currency: 'USD' }), row({ line_id: 'b', amount: '120', currency: 'TWD' })],
+      next: '',
+      totals: { count: 2, amount: '132.5' },
+    })
+    const { w } = await mountView()
+    const nums = w.findAll('[data-testid="record"] .num').map((x) => x.text())
+    expect(nums).toEqual(['US$12.50', '120'])
+    expect(w.get('[data-testid="day-head"]').text()).toContain('US$12.50')
+    expect(w.get('[data-testid="day-head"]').text()).toContain('120')
+    expect(w.get('[data-testid="summary"]').text()).toBe('共 2 筆')
+  })
+
   it('空結果提供「上月」「近三個月」捷徑', async () => {
     const { w } = await mountView()
     const box = w.get('[data-testid="empty-state"]')

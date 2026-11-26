@@ -85,6 +85,23 @@ describe('ReportsView', () => {
     expect(call[2]).toMatchObject({ rows: ['category'], cols: ['month'] })
   })
 
+  it('樞紐 incomplete 時顯示缺匯率提示，切到指標後不殘留', async () => {
+    setup({ pivotFn: () => ({ ...pivot, incomplete: true, missing: ['USDTWD'] }) })
+    const w = mount(ReportsView)
+    await flushPromises()
+    expect(w.get('.warn').text()).toContain('部分外幣明細缺匯率，未計入')
+  })
+
+  it('指標 incomplete 時也顯示缺匯率提示', async () => {
+    setup({ evalRes: { definition: def, ratio: [], items: [], unmapped: [], excluded: { draft_count: 0 }, incomplete: true, missing: ['USDTWD'] } })
+    const w = mount(ReportsView)
+    await flushPromises()
+    expect(w.find('.warn').exists()).toBe(false)
+    await w.findAll('button').find((b) => b.text() === '指標')!.trigger('click')
+    await flushPromises()
+    expect(w.get('.warn').text()).toContain('部分外幣明細缺匯率，未計入')
+  })
+
   it('點分類以 category_ids 查子類', async () => {
     setup()
     const w = mount(ReportsView)

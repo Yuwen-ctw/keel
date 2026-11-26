@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { formatDateY, todayTaipei } from '../lib/dates'
-import { formatMoney } from '../lib/money'
+import { formatMoney, type Currency } from '../lib/money'
 import { showError } from '../lib/notice'
 import Button from '../components/Button.vue'
 import Card from '../components/Card.vue'
@@ -15,6 +15,7 @@ interface Item {
   event_id: string
   date: string
   amount: string
+  currency?: Currency
   category_id: string
   category_name: string
   parent_name: string
@@ -247,18 +248,30 @@ function weekday(date: string): string {
   return WEEKDAYS[new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay()]
 }
 const days = computed(() => {
-  const out: { date: string; rows: Item[]; sum: bigint }[] = []
+  const out: { date: string; rows: Item[]; sums: Map<string, bigint> }[] = []
   for (const it of items.value) {
     let g = out[out.length - 1]
     if (!g || g.date !== it.date) {
-      g = { date: it.date, rows: [], sum: 0n }
+      g = { date: it.date, rows: [], sums: new Map() }
       out.push(g)
     }
     g.rows.push(it)
-    g.sum = addMoney(g.sum, it.amount)
+    const c = it.currency ?? 'TWD'
+    g.sums.set(c, addMoney(g.sums.get(c) ?? 0n, it.amount))
   }
-  return out.map((g) => ({ date: g.date, rows: g.rows, subtotal: fromScaled(g.sum) }))
+  // 當日小計依幣別分別加總（台幣在前），不同幣別不相加
+  return out.map((g) => ({
+    date: g.date,
+    rows: g.rows,
+    subtotal: [...g.sums.entries()]
+      .sort(([a], [b]) => (a === 'TWD' ? -1 : b === 'TWD' ? 1 : a.localeCompare(b)))
+      .map(([c, v]) => formatMoney(fromScaled(v), { currency: c as Currency }))
+      .join(' + '),
+  }))
 })
+
+// 已載入的明細含外幣時，後端的總金額無法代表單一幣別，所以不顯示合計
+const mixedCurrency = computed(() => items.value.some((it) => it.currency && it.currency !== 'TWD'))
 
 const catLabel = (it: Item) => (it.parent_name ? `${it.parent_name}／${it.category_name}` : it.category_name)
 // 列表的主標與副標：消費以品項或店家為主；收入以類型為主，副標列帳戶與備註
@@ -352,7 +365,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <p v-if="totals" class="summary" data-testid="summary">共 {{ totals.count }} 筆 · 合計 {{ formatMoney(totals.amount) }}</p>
+    <p v-if="totals" class="summary" data-testid="summary">共 {{ totals.count }} 筆<template v-if="!mixedCurrency"> · 合計 {{ formatMoney(totals.amount) }}</template></p>
 
     <p v-if="failed && items.length === 0" class="empty" role="alert">載入失敗，請稍後再試</p>
 
@@ -366,14 +379,14 @@ onBeforeUnmount(() => {
     <Card v-for="d in days" :key="d.date" class="day">
       <div class="dhead" data-testid="day-head">
         <span>{{ formatDateY(d.date) }}（{{ weekday(d.date) }}）</span>
-        <span class="num">{{ formatMoney(d.subtotal) }}</span>
+        <span class="num">{{ d.subtotal }}</span>
       </div>
       <button v-for="it in d.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
         <span class="main">
           <span class="name">{{ title(it) }}</span>
           <span class="sub">{{ subtitle(it) }}</span>
         </span>
-        <span class="num">{{ formatMoney(it.amount) }}</span>
+        <span class="num">{{ formatMoney(it.amount, { currency: it.currency }) }}</span>
       </button>
     </Card>
 
@@ -387,7 +400,7 @@ onBeforeUnmount(() => {
         <dt>日期</dt>
         <dd>{{ selected.date }}</dd>
         <dt>金額</dt>
-        <dd>{{ formatMoney(selected.amount) }}</dd>
+        <dd>{{ formatMoney(selected.amount, { currency: selected.currency }) }}</dd>
         <dt>{{ kind === 'income' ? '類型' : '分類' }}</dt>
         <dd>{{ catLabel(selected) }}</dd>
         <template v-if="kind === 'income'">

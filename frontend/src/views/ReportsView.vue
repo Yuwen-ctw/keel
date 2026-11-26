@@ -15,6 +15,7 @@ interface Pivot {
   col_totals: Record<string, string>
   total: string
   excluded: { draft_count: number; draft_amount: string }
+  incomplete?: boolean; missing?: string[]
 }
 interface Filter { category_ids?: string[]; tag_ids?: string[]; natures?: string[]; account_ids?: string[] }
 interface Term { sign: number; source: string; filter?: Filter }
@@ -28,6 +29,7 @@ interface Evaluation {
   items: { period: string; item: string; amount: string }[]
   unmapped: { name: string }[]
   excluded: { draft_count: number }
+  incomplete?: boolean; missing?: string[]
 }
 type Segment = 'pivot' | 'metrics'
 const segment = ref<Segment>('pivot')
@@ -37,6 +39,7 @@ const segments: { key: Segment; label: string }[] = [
 ]
 const today = todayTaipei()
 const money = (s: string) => formatMoney(s)
+const FX_MISSING = '部分外幣明細缺匯率，未計入'
 const SEP = '\x1f'
 const KEYSEP = '\u0000'
 
@@ -363,6 +366,7 @@ async function saveEdit() {
       </p>
       <p v-else-if="pivotLoading && !pivot" class="muted">載入中…</p>
       <template v-if="pivot">
+        <p v-if="pivot.incomplete" class="warn">{{ FX_MISSING }}</p>
         <p v-if="pivot.excluded.draft_count > 0" class="muted">已排除 {{ pivot.excluded.draft_count }} 筆草稿</p>
         <p v-if="pivotLoading" class="muted" role="status">更新中…</p>
         <p v-if="rowKeys.length === 0" class="muted">這段期間沒有支出</p>
@@ -451,6 +455,7 @@ async function saveEdit() {
         </p>
         <p v-else-if="evalLoading || !evaluation" class="muted">載入中…</p>
         <template v-else>
+          <p v-if="evaluation.incomplete" class="warn">{{ FX_MISSING }}</p>
           <p v-if="evaluation.excluded.draft_count > 0" class="muted">已排除 {{ evaluation.excluded.draft_count }} 筆草稿</p>
           <template v-if="evaluation.definition.kind === 'ratio'">
             <svg class="chart" :viewBox="`0 0 ${BAR_W} ${BAR_H}`" role="img" :aria-label="chartLabel">

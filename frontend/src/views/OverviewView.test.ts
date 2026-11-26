@@ -84,7 +84,9 @@ function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj
     if (path.startsWith('/v1/reports/net-worth')) return netWorth(o.nw)
     if (path.startsWith('/v1/reports/unallocated'))
       return {
-        as_of: '2026-11-19', cash_twd: '10000', credit_card_twd: '1200', budget_total: '0', amount: '8800',
+        as_of: '2026-11-19',
+        by_currency: [{ currency: 'TWD', cash: '10000', credit_card: '1200', budget_total: '0', amount: '8800' }],
+        total_twd: '8800', fx: null,
         accounts: [
           { account_id: 'a', name: '活存', type: 'cash', currency: 'TWD', amount: '10000', amount_twd: '10000', as_of_date: '2026-11-01' },
           { account_id: 'c', name: '信用卡', type: 'credit_card', currency: 'TWD', amount: '1200', amount_twd: '1200', as_of_date: '2026-11-12' },
@@ -110,7 +112,7 @@ function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj
           { budget_id: 'x', name: '生活伙食', balance: '27365', month_in: '5000', month_out: '3200' },
           { budget_id: 'y', name: '娛樂學習', balance: '-1200', month_in: '0', month_out: '1200' },
         ],
-        excluded: { draft_count: 0, draft_amount: '0' },
+        excluded: { draft_count: 0, draft_amounts: [] },
         ...o.budgets,
       }
     throw new Error('unexpected ' + path)
@@ -135,10 +137,51 @@ describe('OverviewView', () => {
     expect(w.find('svg[role="img"]').exists()).toBe(true)
   })
 
+  it('未分配每個幣別一列，台幣在前，下方顯示台幣約當合計與匯率日期', async () => {
+    setup({
+      unalloc: {
+        by_currency: [
+          { currency: 'TWD', cash: '40000', credit_card: '5000', budget_total: '0', amount: '35000' },
+          { currency: 'USD', cash: '600', credit_card: '0', budget_total: '100', amount: '500' },
+        ],
+        total_twd: '51000',
+        fx: { rate: '32', date: '2026-11-27', source: 'manual' },
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    const rows = w.findAll('[data-testid="un-amount"]').map((x) => x.text())
+    expect(rows).toEqual(['35,000', 'US$500'])
+    expect(w.get('[data-testid="un-total"]').text()).toContain('51,000')
+    expect(w.get('[data-testid="un-total"]').text()).toContain('2026-11-27')
+    await w.findAll('button').find((b) => b.text() === '怎麼算')!.trigger('click')
+    expect(w.get('[data-testid="un-how"]').text()).toContain('US$600')
+  })
+
+  it('只有台幣時不顯示台幣約當合計列', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    expect(w.find('[data-testid="un-total"]').exists()).toBe(false)
+  })
+
+  it('預算列表的美元預算以 US$ 顯示', async () => {
+    setup({
+      budgets: {
+        budgets: [{ budget_id: 'u', name: '旅遊', currency: 'USD', balance: '500', month_in: '100', month_out: '12.5' }],
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    const t = w.text()
+    expect(t).toContain('剩 US$500')
+    expect(t).toContain('花費 US$12.50')
+  })
+
   it('incomplete：顯示缺漏提示，籃子缺價格', async () => {
     setup({
       nw: { incomplete: true, net_worth: '5000', live: live({ incomplete: true, missing: ['VT', 'USDTWD'], net_worth: '5000', total_assets: '6000', total_liabilities: '1000' }) },
-      unalloc: { incomplete: true, amount: '700' },
+      unalloc: { incomplete: true, by_currency: [{ currency: 'TWD', cash: '10000', credit_card: '1200', budget_total: '8100', amount: '700' }] },
       summary: { baskets: [basket], total_value_twd: null, incomplete: true, missing_prices: ['VT'], equity_ratio: null, bond_ratio: null },
     })
     const w = mountView()
@@ -153,7 +196,7 @@ describe('OverviewView', () => {
   })
 
   it('draft_count > 0 顯示草稿未計入', async () => {
-    setup({ budgets: { excluded: { draft_count: 3, draft_amount: '300' } } })
+    setup({ budgets: { excluded: { draft_count: 3, draft_amounts: [{ currency: 'TWD', amount: '300' }] } } })
     const w = mountView()
     await flushPromises()
     expect(w.text()).toContain('另有 3 筆草稿未計入')

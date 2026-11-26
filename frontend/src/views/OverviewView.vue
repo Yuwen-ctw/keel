@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
 import { todayTaipei, formatDate, addDays, monthsAgo } from '../lib/dates'
-import { formatMoney, formatPercent, sumMoney } from '../lib/money'
+import { formatMoney, formatPercent, sumMoney, type Currency } from '../lib/money'
 import Card from '../components/Card.vue'
 import LineChart from '../components/LineChart.vue'
 
@@ -22,7 +22,12 @@ interface Series {
   points: { date: string; net_worth: string; incomplete: boolean; source: Source }[]
   excluded: { draft_count: number }
 }
-interface Unallocated { cash_twd: string; credit_card_twd: string; budget_total: string; amount: string; accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number } }
+// 未分配依幣別分列（台幣在前）；total_twd 為各幣別換算成台幣後的合計，fx 為換算用的美元匯率（只有台幣時為 null）。
+interface UnallocatedRow { currency: Currency; cash: string; credit_card: string; budget_total: string; amount: string }
+interface Unallocated {
+  by_currency: UnallocatedRow[]; total_twd: string; fx: { rate: string; date: string; source: string } | null
+  accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number }
+}
 interface Basket {
   account_id: string; name: string; currency: string
   total_value: string | null; return_rate: string | null; xirr: string | null
@@ -31,7 +36,7 @@ interface Summary {
   baskets: Basket[]; total_value_twd: string | null; equity_ratio: string | null; bond_ratio: string | null
   incomplete: boolean; missing_prices: string[]; missing_fx: boolean; excluded: { draft_count: number }
 }
-interface Budgets { budgets: { budget_id: string; name: string; balance: string; month_in: string; month_out: string }[]; excluded: { draft_count: number } }
+interface Budgets { budgets: { budget_id: string; name: string; currency?: Currency; balance: string; month_in: string; month_out: string }[]; excluded: { draft_count: number } }
 
 const today = todayTaipei()
 // 走勢區間：day 約 30 點、week 約 13 點、month 其餘；後端每點約 40ms，所以不要選太密的組合
@@ -123,6 +128,8 @@ const nwDrafts = computed(
 )
 
 const isOver = (s: string) => s.startsWith('-')
+const showTotal = computed(() => (unallocated.data.value?.by_currency.length ?? 0) > 1)
+const CURRENCY_NAMES: Record<string, string> = { TWD: '台幣', USD: '美元' }
 
 const showHow = ref(false)
 const money = (s: string | null) => (s === null ? '—' : formatMoney(s))
@@ -210,19 +217,25 @@ const ratioText = computed(() => {
         </p>
         <template v-else-if="unallocated.data.value">
           <div class="row">
-            <div class="mid" data-testid="un-amount">{{ formatMoney(unallocated.data.value.amount) }}</div>
+            <div class="amounts">
+              <div v-for="r in unallocated.data.value.by_currency" :key="r.currency" class="mid" data-testid="un-amount">{{ formatMoney(r.amount, { currency: r.currency }) }}</div>
+            </div>
             <ul class="updates">
               <li v-for="a in unallocated.data.value.accounts" :key="a.account_id">
                 {{ a.name }}{{ a.as_of_date ? `更新 ${formatDate(a.as_of_date)}` : '尚未更新' }}
               </li>
             </ul>
           </div>
+          <p v-if="showTotal" class="muted" data-testid="un-total">
+            台幣約當合計 {{ formatMoney(unallocated.data.value.total_twd) }}<template v-if="unallocated.data.value.fx">（美元匯率 {{ unallocated.data.value.fx.date }}）</template>
+          </p>
           <div v-if="showHow" class="how" data-testid="un-how">
-            <p class="formula">
-              現金帳戶合計 {{ formatMoney(unallocated.data.value.cash_twd) }}
-              − 信用卡未繳 {{ formatMoney(unallocated.data.value.credit_card_twd) }}
-              − 預算餘額合計 {{ formatMoney(unallocated.data.value.budget_total) }}
-              = 未分配 {{ formatMoney(unallocated.data.value.amount) }}
+            <p v-for="r in unallocated.data.value.by_currency" :key="r.currency" class="formula">
+              <template v-if="showTotal">{{ CURRENCY_NAMES[r.currency] ?? r.currency }}：</template>
+              現金帳戶合計 {{ formatMoney(r.cash, { currency: r.currency }) }}
+              − 信用卡未繳 {{ formatMoney(r.credit_card, { currency: r.currency }) }}
+              − 預算餘額合計 {{ formatMoney(r.budget_total, { currency: r.currency }) }}
+              = 未分配 {{ formatMoney(r.amount, { currency: r.currency }) }}
             </p>
             <p class="muted">未分配代表還沒被分到任何預算的錢。</p>
           </div>
@@ -276,9 +289,9 @@ const ratioText = computed(() => {
           <RouterLink v-for="b in budgets.data.value.budgets" :key="b.budget_id" :to="`/budgets/${b.budget_id}`" class="budget tap">
             <div class="row">
               <span>{{ b.name }}</span>
-              <span class="num" :class="{ over: isOver(b.balance) }">{{ isOver(b.balance) ? '超支 ' + formatMoney(b.balance.slice(1)) : '剩 ' + formatMoney(b.balance) }}</span>
+              <span class="num" :class="{ over: isOver(b.balance) }">{{ isOver(b.balance) ? '超支 ' + formatMoney(b.balance.slice(1), { currency: b.currency }) : '剩 ' + formatMoney(b.balance, { currency: b.currency }) }}</span>
             </div>
-            <div class="sub">本月 撥入 {{ formatMoney(b.month_in) }} · 花費 {{ formatMoney(b.month_out) }}</div>
+            <div class="sub">本月 撥入 {{ formatMoney(b.month_in, { currency: b.currency }) }} · 花費 {{ formatMoney(b.month_out, { currency: b.currency }) }}</div>
           </RouterLink>
           <p v-if="budgets.data.value.excluded.draft_count > 0" class="muted">
             另有 {{ budgets.data.value.excluded.draft_count }} 筆草稿未計入
@@ -298,6 +311,7 @@ const ratioText = computed(() => {
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .label { font-size: 13px; color: var(--text-muted); }
 .big { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.amounts { display: flex; flex-direction: column; gap: 2px; }
 .mid { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .split { display: flex; gap: 16px; font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; margin-bottom: 6px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

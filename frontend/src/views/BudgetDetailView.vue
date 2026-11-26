@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
 import { formatDateY, todayTaipei } from '../lib/dates'
-import { formatMoney } from '../lib/money'
+import { formatMoney, type Currency } from '../lib/money'
 import Card from '../components/Card.vue'
 
 interface Entry {
@@ -19,7 +19,7 @@ interface Entry {
   expense: { item: string; merchant: string; category_name: string } | null
 }
 interface Result {
-  budget: { id: string; name: string; balance: string }
+  budget: { id: string; name: string; currency?: Currency; balance: string }
   opening: string
   items: Entry[]
 }
@@ -50,6 +50,8 @@ const res = useResource(() => {
 })
 watch([all, ym], () => void res.reload())
 
+const cur = computed(() => res.data.value?.budget.currency)
+
 function describe(e: Entry): string {
   if (e.expense) {
     return [e.expense.item || e.expense.merchant, e.expense.category_name].filter(Boolean).join('・')
@@ -66,7 +68,7 @@ function describe(e: Entry): string {
       <RouterLink to="/overview" class="back tap" aria-label="回總覽">‹</RouterLink>
       <h1 class="title" data-testid="bd-name">{{ res.data.value?.budget.name ?? '預算' }}</h1>
       <span v-if="res.data.value" class="bal" :class="{ over: res.data.value.budget.balance.startsWith('-') }" data-testid="bd-balance">
-        {{ res.data.value.budget.balance.startsWith('-') ? '超支 ' + formatMoney(res.data.value.budget.balance.slice(1)) : formatMoney(res.data.value.budget.balance) }}
+        {{ res.data.value.budget.balance.startsWith('-') ? '超支 ' + formatMoney(res.data.value.budget.balance.slice(1), { currency: cur }) : formatMoney(res.data.value.budget.balance, { currency: cur }) }}
       </span>
     </header>
 
@@ -85,7 +87,7 @@ function describe(e: Entry): string {
         載入失敗 <button class="link tap" type="button" @click="res.reload()">重試</button>
       </p>
       <template v-else-if="res.data.value">
-        <p v-if="!all" class="opening" data-testid="bd-opening">月初餘額 {{ formatMoney(res.data.value.opening) }}</p>
+        <p v-if="!all" class="opening" data-testid="bd-opening">月初餘額 {{ formatMoney(res.data.value.opening, { currency: cur }) }}</p>
         <div v-if="res.data.value.items.length === 0" class="muted" data-testid="bd-empty">
           <template v-if="all">沒有異動</template>
           <template v-else>
@@ -97,8 +99,8 @@ function describe(e: Entry): string {
           <li v-for="e in res.data.value.items" :key="e.entry_id" class="item" data-testid="bd-row">
             <span class="date">{{ formatDateY(e.date, today) }}</span>
             <span class="desc">{{ describe(e) }}</span>
-            <span class="amt" :class="{ neg: e.amount.startsWith('-') }">{{ formatMoney(e.amount, { sign: true }) }}</span>
-            <span class="after" data-testid="bd-after">{{ formatMoney(e.balance_after) }}</span>
+            <span class="amt" :class="{ neg: e.amount.startsWith('-') }">{{ formatMoney(e.amount, { sign: true, currency: cur }) }}</span>
+            <span class="after" data-testid="bd-after">{{ formatMoney(e.balance_after, { currency: cur }) }}</span>
           </li>
         </ul>
       </template>

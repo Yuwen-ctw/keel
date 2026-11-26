@@ -40,11 +40,28 @@ async function mountView() {
   return w
 }
 
+const usdResult = {
+  budget: { id: 'b2', name: '旅遊', currency: 'USD', balance: '500' },
+  opening: '600',
+  items: [
+    { entry_id: 'u1', event_id: 'v1', date: '2026-11-18', kind: 'withdrawal', amount: '-12.5', balance_after: '500', note: '', source_type: '', expense: null },
+  ],
+}
+
 describe('BudgetDetailView', () => {
   beforeEach(() => {
     clock.today = '2026-11-19'
     apiMock.mockReset()
     apiMock.mockResolvedValue(result)
+  })
+
+  it('美元預算的餘額與異動以 US$ 顯示', async () => {
+    apiMock.mockResolvedValue(usdResult)
+    const w = await mountView()
+    expect(w.get('[data-testid="bd-balance"]').text()).toBe('US$500')
+    expect(w.get('[data-testid="bd-opening"]').text()).toContain('US$600')
+    expect(w.text()).toContain('−US$12.50')
+    expect(w.get('[data-testid="bd-after"]').text()).toBe('US$500')
   })
 
   it('顯示名稱、餘額與每列 balance_after、說明', async () => {
