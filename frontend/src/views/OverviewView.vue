@@ -358,6 +358,7 @@ const ratioText = computed(() => {
 .pitem { padding-left: 12px; }
 .pdate { margin-left: 6px; font-size: 12px; color: var(--text-muted); }
 .calc { margin-top: 4px; }
+.calc td { padding-left: 12px; }
 .calc .total th, .calc .total td { font-weight: 700; border-top: 1px solid var(--border); padding-top: 6px; }
 .over { color: var(--danger); }
 .warn { margin: 6px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
