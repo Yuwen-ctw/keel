@@ -133,7 +133,7 @@ func EnsureInstrument(ctx context.Context, tx pgx.Tx, uid uuid.UUID, market, sym
 	return id, err
 }
 
-// Create 建立一個新標的；已有相同市場與代號時回 conflict。供測試與匯入使用，API 不提供新增。
+// Create 建立一個新標的；已有相同市場與代號時回 conflict。供測試使用，API 不提供新增。
 func (s *Service) Create(ctx context.Context, uid uuid.UUID, in Instrument) (Instrument, error) {
 	var out Instrument
 	if _, err := normalizeSymbol("symbol", in.Symbol); err != nil {

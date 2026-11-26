@@ -53,7 +53,7 @@ GRANT EXECUTE ON FUNCTION analytics.snapshot_state(uuid) TO keel_app;
 -- 套用一筆快照修正：App 角色沒有快照的修改與刪除權限，只能經由這個函式改寫。
 -- 只接受屬於目前使用者（app.user_id）、所屬事件仍是草稿（確認流程中）的修正；
 -- 快照必須是排程計算的（computed），且目前內容等於修正前（before），否則以 55000 拒絕。
--- 以擁有者身分執行，仍受 FORCE RLS 約束，只看得到 app.user_id 的資料。
+-- 以擁有者身分執行：可透過 events_owner_read 政策讀到所有使用者的事件，但仍以 app.user_id 比對修正列，只處理目前使用者的修正。
 -- +goose StatementBegin
 CREATE FUNCTION analytics.apply_snapshot_revision(p_revision uuid) RETURNS void
 LANGUAGE plpgsql

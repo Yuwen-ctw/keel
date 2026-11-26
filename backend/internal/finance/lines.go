@@ -728,7 +728,7 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 }
 
 // resolveInstruments 依代號找到或建立每筆交易的標的，寫回 InstrumentID；輸入中的 instrument_id 一律忽略。
-// 市場由證券帳戶的幣別決定；帳戶不存在或不是證券帳戶時回帳戶錯誤，且不建立標的。
+// 市場由證券帳戶的幣別決定；帳戶不存在、不是證券帳戶或已關閉時回帳戶錯誤，且不建立標的。
 func (l *Lines) resolveInstruments(ctx context.Context, tx pgx.Tx, uid uuid.UUID) error {
 	if len(l.Trades) == 0 {
 		return nil
@@ -753,6 +753,9 @@ func (l *Lines) resolveInstruments(ctx context.Context, tx pgx.Tx, uid uuid.UUID
 		}
 		if a.typ != string(accounts.TypeBrokerage) {
 			return apperr.Invalid(p+"account_id", "交易帳戶必須是證券帳戶")
+		}
+		if a.status != "active" {
+			return apperr.Invalid(p+"account_id", "帳戶已關閉")
 		}
 		market := map[string]string{"TWD": "TW", "USD": "US"}[a.currency]
 		if t.InstrumentID, err = investments.EnsureInstrument(ctx, tx, uid, market, t.Symbol, t.AssetClass, t.Name, p); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -267,4 +268,39 @@ func TestTrades_DiscardThenRedraftUsesNewAttributes(t *testing.T) {
 	testdb.Require(t, err == nil, "draft without attrs: %v", err)
 	tr = readLines(t, ev).Trades[0]
 	testdb.Require(t, tr.AssetClass == "bond" && tr.Name == "國際公債", "trade %+v", tr)
+}
+
+// 已關閉的證券帳戶 + 新代號但未給 asset_class：先回報帳戶已關閉，不是 asset_class。
+func TestResolveInstruments_ClosedAccountReportedFirst(t *testing.T) {
+	f := setup(t)
+	usd := f.account("Firstrade", "USD", accounts.TypeBrokerage)
+	closed := "closed"
+	_, err := f.acc.Update(context.Background(), f.uid, usd, nil, nil, &closed)
+	testdb.Require(t, err == nil, "close account: %v", err)
+	_, err = f.draft(trades(tradeSym(usd, "VT", "", "10")))
+	wantApp(t, err, "invalid", "trades[0].account_id")
+}
+
+// 回歸測試：捨棄含某代號交易的草稿後，該代號不再出現在 active_symbols。
+func TestActiveSymbols_DiscardedDraftExcluded(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	usd := f.account("Firstrade", "USD", accounts.TypeBrokerage)
+	ev, err := f.draft(trades(trade(usd, "BWX", "10")))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	symbols := func() []string {
+		rows, err := f.ev.Pool.Query(ctx, `SELECT symbol FROM finance.active_symbols('US')`)
+		testdb.Require(t, err == nil, "query: %v", err)
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var s string
+			testdb.Require(t, rows.Scan(&s) == nil, "scan")
+			out = append(out, s)
+		}
+		return out
+	}
+	testdb.Require(t, slices.Contains(symbols(), "BWX"), "draft symbol should be active: %v", symbols())
+	testdb.Require(t, f.ev.Discard(ctx, f.uid, ev.ID) == nil, "discard")
+	testdb.Require(t, !slices.Contains(symbols(), "BWX"), "discarded symbol still active: %v", symbols())
 }
