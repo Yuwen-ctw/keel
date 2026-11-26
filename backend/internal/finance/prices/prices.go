@@ -253,17 +253,19 @@ WHERE kind = 'price' AND market = $1 AND symbol = $2 AND date <= $3 ORDER BY dat
 	return q, ok, nil
 }
 
-// RateAsOf 合併自動匯率與使用者的手動匯率，規則同 PriceAsOf。
+// RateAsOf 查詢生效匯率 view（已合併自動與手動匯率）：date 當天或之前最近一筆，同日寫入較晚者勝出，完全相同取手動。
+// tx 必須已設定 app.user_id（手動匯率由 RLS 限定使用者）。
 func RateAsOf(ctx context.Context, tx pgx.Tx, pair, date string) (market.Quote, bool, error) {
-	auto, autoOK, err := market.RateAsOf(ctx, tx, pair, date)
+	var v decimal.Decimal
+	var d, w time.Time
+	var src string
+	err := tx.QueryRow(ctx, `SELECT rate, date, written_at, source FROM finance.fx_rates_effective
+WHERE pair = $1 AND date <= $2 ORDER BY date DESC LIMIT 1`, pair, date).Scan(&v, &d, &w, &src)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return market.Quote{}, false, nil
+	}
 	if err != nil {
 		return market.Quote{}, false, err
 	}
-	man, manOK, err := manualAsOf(ctx, tx, `SELECT value, date, created_at FROM finance.manual_prices
-WHERE kind = 'fx' AND symbol = $1 AND date <= $2 ORDER BY date DESC LIMIT 1`, pair, date)
-	if err != nil {
-		return market.Quote{}, false, err
-	}
-	q, ok := merge(auto, autoOK, man, manOK)
-	return q, ok, nil
+	return market.Quote{Value: v, Date: d.Format(time.DateOnly), Source: src, WrittenAt: w}, true, nil
 }

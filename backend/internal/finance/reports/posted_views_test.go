@@ -53,3 +53,32 @@ func TestPostedViews_RespectRLS(t *testing.T) {
 	amounts, _ := postedExpenses(f, other)
 	testdb.Require(t, len(amounts) == 0, "other user sees %v", amounts)
 }
+
+func TestPostedViews_Currency(t *testing.T) {
+	f := setup(t)
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		for _, v := range []string{"posted_expense_lines", "posted_income_lines", "draft_expense_lines", "draft_income_lines"} {
+			rows, err := tx.Query(f.ctx, `SELECT currency FROM finance.`+v)
+			if err != nil {
+				return err
+			}
+			rows.Close()
+		}
+		return nil
+	})
+	testdb.Require(t, err == nil, "view 應有 currency 欄位：%v", err)
+}
+
+func TestCategories_CurrencyCheck(t *testing.T) {
+	f := setup(t)
+	insert := func(kind string, currency any) error {
+		return db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+			_, err := tx.Exec(f.ctx, `INSERT INTO finance.categories (user_id, kind, name, currency) VALUES ($1, $2, 'x', $3)`, f.uid, kind, currency)
+			return err
+		})
+	}
+	testdb.Require(t, insert("expense", "USD") != nil, "非預算分類帶幣別應被擋")
+	testdb.Require(t, insert("budget", nil) != nil, "預算分類無幣別應被擋")
+	testdb.Require(t, insert("budget", "JPY") != nil, "不支援的幣別應被擋")
+	testdb.Require(t, insert("budget", "USD") == nil, "預算分類帶 USD 應可建立")
+}

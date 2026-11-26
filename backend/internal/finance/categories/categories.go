@@ -170,9 +170,15 @@ func (s *Service) CreateTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in Cre
 		n := NatureConsumption
 		nature = &n
 	}
+	// 預算必須有幣別，目前一律為新台幣；其他類型沒有幣別。
+	var currency *string
+	if in.Kind == KindBudget {
+		c := "TWD"
+		currency = &c
+	}
 	c, err := scan(tx.QueryRow(ctx,
-		`INSERT INTO finance.categories (user_id, kind, name, parent_id, nature) VALUES ($1,$2,$3,$4,$5) RETURNING `+cols,
-		uid, in.Kind, name, in.ParentID, nature))
+		`INSERT INTO finance.categories (user_id, kind, name, parent_id, nature, currency) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+cols,
+		uid, in.Kind, name, in.ParentID, nature, currency))
 	if err != nil {
 		return out, mapErr(err)
 	}

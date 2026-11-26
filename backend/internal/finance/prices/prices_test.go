@@ -414,3 +414,28 @@ func TestList_OtherUserHoldingNotListed(t *testing.T) {
 	pb := list(t, s, b).Prices
 	testdb.Require(t, pb != nil && len(pb) == 0, "b sees %+v", pb)
 }
+
+// 同日寫入自動與手動匯率：寫入較晚者勝出，完全相同取手動。
+func TestFxRatesEffective_ManualLaterWins(t *testing.T) {
+	f, s, uid := setup(t)
+	f.autoRate("2026-11-18", "32.0")
+	mustSet(t, s, uid, setIn("fx", "", "USDTWD", "32.5"))
+	q, ok := rateAt(t, s, uid, "2026-11-18")
+	testdb.Require(t, ok && q.Value.Equal(decimal.RequireFromString("32.5")) && q.Source == "manual", "手動較晚：%+v", q)
+
+	// 手動較早寫入，自動後來才抓取。
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE finance.manual_prices SET created_at = now() - interval '1 day' WHERE kind = 'fx'`)
+		return err
+	})
+	testdb.Require(t, err == nil, "調整手動寫入時間：%v", err)
+	q, ok = rateAt(t, s, uid, "2026-11-18")
+	testdb.Require(t, ok && q.Value.Equal(decimal.RequireFromString("32.0")) && q.Source == "yahoo", "手動較早：%+v", q)
+}
+
+func TestFxRatesEffective_ManualOnly(t *testing.T) {
+	_, s, uid := setup(t)
+	mustSet(t, s, uid, setIn("fx", "", "USDTWD", "31.9"))
+	q, ok := rateAt(t, s, uid, "2026-11-18")
+	testdb.Require(t, ok && q.Value.Equal(decimal.RequireFromString("31.9")) && q.Source == "manual", "%+v", q)
+}
