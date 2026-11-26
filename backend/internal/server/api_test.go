@@ -16,6 +16,7 @@ import (
 
 	"keel/internal/auth/authtest"
 	"keel/internal/chat"
+	"keel/internal/finance/investments"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
@@ -51,6 +52,20 @@ func (a *api) create(user, path, body string) string {
 	return v.ID
 }
 
+// instrument 直接以服務建立標的（API 不提供新增）並回傳 id。
+func (a *api) instrument(user, symbol string) string {
+	a.t.Helper()
+	rec := a.do(user, "GET", "/v1/ping", "")
+	var p struct {
+		UserID uuid.UUID `json:"user_id"`
+	}
+	testdb.Require(a.t, rec.Code == http.StatusOK && json.Unmarshal(rec.Body.Bytes(), &p) == nil, "ping = %d %s", rec.Code, rec.Body)
+	i, err := (&investments.Service{Pool: a.pool}).Create(context.Background(), p.UserID,
+		investments.Instrument{Symbol: symbol, Market: "US", Currency: "USD", AssetClass: "equity"})
+	testdb.Require(a.t, err == nil, "create instrument: %v", err)
+	return i.ID.String()
+}
+
 func (a *api) draft(user, catID, amount, occurredOn string) string {
 	a.t.Helper()
 	return a.create(user, "/v1/events", fmt.Sprintf(
@@ -66,7 +81,7 @@ func TestGetByID_OtherUserNotFound(t *testing.T) {
 		{"categories", "/v1/categories", exp},
 		{"budget-rules", "/v1/budget-rules", a.create("alice", "/v1/budget-rules",
 			fmt.Sprintf(`{"expense_category_id":"%s","budget_id":"%s","effective_from":"2026-01-01"}`, exp, bud))},
-		{"instruments", "/v1/instruments", a.create("alice", "/v1/instruments", `{"symbol":"vt","market":"US","currency":"USD","asset_class":"equity"}`)},
+		{"instruments", "/v1/instruments", a.instrument("alice", "VT")},
 		{"metrics", "/v1/metrics", a.create("alice", "/v1/metrics",
 			`{"kind":"ratio","name":"收入比","numerator":[{"sign":1,"source":"income"}],"denominator":[{"sign":1,"source":"income"}]}`)},
 		{"recurring", "/v1/recurring", a.create("alice", "/v1/recurring", fmt.Sprintf(
