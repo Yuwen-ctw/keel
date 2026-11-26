@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -102,32 +103,114 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.
 	if err := checkTradeHoldings(ctx, tx, l.Trades, ev.OccurredOn); err != nil {
 		return err
 	}
-	var income, allocated, moved decimal.Decimal
+	budgetCur, err := budgetCurrencies(ctx, tx, l.BudgetEntries)
+	if err != nil {
+		return err
+	}
+	income, allocated, moved := map[string]decimal.Decimal{}, map[string]decimal.Decimal{}, map[string]decimal.Decimal{}
+	signs := map[string][2]bool{}
 	for _, in := range l.Incomes {
-		income = income.Add(in.Amount)
+		income[in.Currency] = income[in.Currency].Add(in.Amount)
 	}
 	for _, b := range l.BudgetEntries {
+		cur := budgetCur[b.BudgetID]
 		switch b.Kind {
 		case "allocation":
-			allocated = allocated.Add(b.Amount)
+			allocated[cur] = allocated[cur].Add(b.Amount)
 		case "move":
-			moved = moved.Add(b.Amount)
+			moved[cur] = moved[cur].Add(b.Amount)
+			sg := signs[cur]
+			if b.Amount.IsNegative() {
+				sg[0] = true
+			} else if b.Amount.IsPositive() {
+				sg[1] = true
+			}
+			signs[cur] = sg
 		}
 	}
-	return checkTotals("budget_entries", ev.Kind, income, allocated, moved)
+	return checkTotals("budget_entries", ev.Kind, income, allocated, moved, signs)
 }
 
-// checkTotals 核對加總規則：薪資事件的預算分配合計必須等於收入合計；任何事件的預算移轉合計必須為 0。
-// 確認新事件時 field 為 budget_entries；修改提案重新核對原事件時為 amendments。
-func checkTotals(field, kind string, income, allocated, moved decimal.Decimal) error {
-	if kind == "salary" && !allocated.Equal(income) {
-		return apperr.Invalid(field,
-			fmt.Sprintf("預算分配合計 %s 元，不等於收入 %s 元", formatAmount(allocated), formatAmount(income)))
+// budgetCurrencies 查出預算異動所指預算的幣別。
+func budgetCurrencies(ctx context.Context, tx pgx.Tx, entries []BudgetEntryInput) (map[uuid.UUID]string, error) {
+	var ids []uuid.UUID
+	for _, b := range entries {
+		ids = append(ids, b.BudgetID)
 	}
-	if !moved.IsZero() {
-		return apperr.Invalid(field, fmt.Sprintf("預算移轉合計應為 0，目前為 %s 元", formatAmount(moved)))
+	out := map[uuid.UUID]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id, coalesce(currency, 'TWD') FROM finance.categories WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var cur string
+		if err := rows.Scan(&id, &cur); err != nil {
+			return nil, err
+		}
+		out[id] = cur
+	}
+	return out, rows.Err()
+}
+
+// checkTotals 依幣別核對加總規則（各 map 以幣別為鍵；moveSigns[cur] 記錄該幣別有無負、正的移轉）：
+//   - 薪資事件：每種幣別的預算分配合計必須等於該幣別的收入合計。
+//   - 預算移轉：只涉及一種幣別時合計必須為 0；涉及兩種幣別時，每種幣別必須同號，且一種全為移出、另一種全為移入；
+//     涉及三種以上幣別一律拒絕。
+//
+// 確認新事件時 field 為 budget_entries；修改提案重新核對原事件時為 amendments。
+func checkTotals(field, kind string, incomes, allocations, moves map[string]decimal.Decimal, moveSigns map[string][2]bool) error {
+	if kind == "salary" {
+		for _, cur := range sortedCurrencies(incomes, allocations) {
+			if !allocations[cur].Equal(incomes[cur]) {
+				return apperr.Invalid(field, fmt.Sprintf("預算分配合計 %s，不等於收入 %s",
+					amountWithCurrency(allocations[cur], cur), amountWithCurrency(incomes[cur], cur)))
+			}
+		}
+	}
+	curs := sortedCurrencies(moves)
+	switch {
+	case len(curs) == 1:
+		if m := moves[curs[0]]; !m.IsZero() {
+			return apperr.Invalid(field, fmt.Sprintf("預算移轉合計應為 0，目前為 %s", amountWithCurrency(m, curs[0])))
+		}
+	case len(curs) == 2:
+		a, b := moveSigns[curs[0]], moveSigns[curs[1]]
+		if a[0] && a[1] || b[0] && b[1] || a[0] == b[0] || a[1] == b[1] {
+			return apperr.Invalid(field, "跨幣別預算移轉時，每種幣別只能同方向：一種幣別全部移出、另一種幣別全部移入")
+		}
+	case len(curs) > 2:
+		return apperr.Invalid(field, "預算移轉最多只能涉及兩種幣別")
 	}
 	return nil
+}
+
+// sortedCurrencies 回傳各 map 鍵的聯集，依字母排序。
+func sortedCurrencies(ms ...map[string]decimal.Decimal) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range ms {
+		for c := range m {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// amountWithCurrency 以千分位顯示金額；台幣後綴「元」，其他幣別後綴幣別代號。
+func amountWithCurrency(d decimal.Decimal, cur string) string {
+	if cur == "TWD" {
+		return formatAmount(d) + " 元"
+	}
+	return formatAmount(d) + " " + cur
 }
 
 // OnConfirm 為事件中每一筆未作廢的支出產生預算自動扣款，並依序套用修改提案的修改項目。

@@ -516,15 +516,42 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, lis
 // checkEventTotals 以資料庫中未作廢的明細重新核對事件的加總規則。
 func checkEventTotals(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
 	var kind string
-	var income, allocated, moved decimal.Decimal
-	if err := tx.QueryRow(ctx, `SELECT e.kind,
-		  (SELECT coalesce(sum(amount), 0) FROM finance.income_lines WHERE event_id = e.id AND voided_at IS NULL),
-		  (SELECT coalesce(sum(amount), 0) FROM finance.budget_entries WHERE event_id = e.id AND voided_at IS NULL AND kind = 'allocation'),
-		  (SELECT coalesce(sum(amount), 0) FROM finance.budget_entries WHERE event_id = e.id AND voided_at IS NULL AND kind = 'move')
-		FROM core.events e WHERE e.id = $1`, eventID).Scan(&kind, &income, &allocated, &moved); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT kind FROM core.events WHERE id = $1`, eventID).Scan(&kind); err != nil {
 		return err
 	}
-	return checkTotals("amendments", kind, income, allocated, moved)
+	income, allocated, moved := map[string]decimal.Decimal{}, map[string]decimal.Decimal{}, map[string]decimal.Decimal{}
+	signs := map[string][2]bool{}
+	rows, err := tx.Query(ctx, `SELECT 'income', currency, sum(amount), false, false FROM finance.income_lines
+		WHERE event_id = $1 AND voided_at IS NULL GROUP BY currency
+		UNION ALL
+		SELECT b.kind, coalesce(c.currency, 'TWD'), sum(b.amount), bool_or(b.amount < 0), bool_or(b.amount > 0)
+		FROM finance.budget_entries b JOIN finance.categories c ON c.id = b.budget_id
+		WHERE b.event_id = $1 AND b.voided_at IS NULL AND b.kind IN ('allocation', 'move') GROUP BY b.kind, c.currency`, eventID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, cur string
+		var sum decimal.Decimal
+		var neg, pos bool
+		if err := rows.Scan(&k, &cur, &sum, &neg, &pos); err != nil {
+			return err
+		}
+		switch k {
+		case "income":
+			income[cur] = sum
+		case "allocation":
+			allocated[cur] = sum
+		case "move":
+			moved[cur] = sum
+			signs[cur] = [2]bool{neg, pos}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return checkTotals("amendments", kind, income, allocated, moved, signs)
 }
 
 // voidTarget 作廢目標；支出連同標籤與預算自動扣款一起作廢。

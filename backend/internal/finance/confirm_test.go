@@ -16,6 +16,7 @@ import (
 
 	"keel/internal/auth/authtest"
 	"keel/internal/core/events"
+	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
@@ -352,4 +353,74 @@ func TestConfirm_RuleChangedToOtherCurrency(t *testing.T) {
 	got, err := f.ev.Get(ctx, f.uid, ev.ID)
 	testdb.Require(t, err == nil && got.Status == "draft", "after failed confirm: %v %+v", err, got)
 	testdb.Require(t, len(f.deductions(ev.ID)) == 0, "deductions left behind: %+v", f.deductions(ev.ID))
+}
+
+func (f *fixture) moveDraft(legs ...[2]string) events.Event {
+	f.t.Helper()
+	var parts []string
+	for _, l := range legs {
+		parts = append(parts, fmt.Sprintf(`{"budget_id":"%s","amount":"%s","kind":"move"}`, l[0], l[1]))
+	}
+	return f.draftOn("general", "2026-11-05", `{"budget_entries":[`+strings.Join(parts, ",")+`]}`)
+}
+
+func (f *fixture) budgetSum(budget uuid.UUID) decimal.Decimal {
+	f.t.Helper()
+	var sum decimal.Decimal
+	err := db.WithUserTx(context.Background(), f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(),
+			`SELECT coalesce(sum(amount), 0) FROM finance.budget_entries WHERE budget_id=$1 AND voided_at IS NULL`, budget).Scan(&sum)
+	})
+	testdb.Require(f.t, err == nil, "budget sum: %v", err)
+	return sum
+}
+
+func TestConfirm_MoveSingleCurrencyMustZero(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindBudget, "甲")
+	b := f.category(categories.KindBudget, "乙")
+	ev := f.moveDraft([2]string{a.String(), "-1000"}, [2]string{b.String(), "900"})
+	_, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	wantApp(t, err, "invalid", "budget_entries")
+	testdb.Require(t, contains(err, "預算移轉合計應為 0，目前為 -100 元"), "message %v", err)
+}
+
+func TestConfirm_MoveTWDToUSD(t *testing.T) {
+	f := setup(t)
+	twd := f.category(categories.KindBudget, "台幣預算")
+	usd := f.budgetIn("美元預算", "USD")
+	ev := f.moveDraft([2]string{twd.String(), "-32000"}, [2]string{usd.String(), "1000"})
+	_, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm fx move: %v", err)
+	testdb.Require(t, f.budgetSum(twd).Equal(decimal.NewFromInt(-32000)) && f.budgetSum(usd).Equal(decimal.NewFromInt(1000)),
+		"balances twd=%s usd=%s", f.budgetSum(twd), f.budgetSum(usd))
+}
+
+func TestConfirm_MoveMixedSigns(t *testing.T) {
+	f := setup(t)
+	twd := f.category(categories.KindBudget, "台幣預算")
+	usd := f.budgetIn("美元預算", "USD")
+	ev := f.moveDraft([2]string{twd.String(), "-32000"}, [2]string{usd.String(), "1000"}, [2]string{usd.String(), "-10"})
+	_, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	wantApp(t, err, "invalid", "budget_entries")
+	testdb.Require(t, contains(err, "只能同方向"), "message %v", err)
+}
+
+func TestConfirm_SalaryPerCurrency(t *testing.T) {
+	f := setup(t)
+	usdAcct := f.account("美元帳戶", "USD", accounts.TypeCash)
+	usdBudget := f.budgetIn("美元預算", "USD")
+	lines := func(usdAlloc string) string {
+		return fmt.Sprintf(`{"incomes":[{"amount":"50000","category_id":"%s"},{"amount":"100","category_id":"%s","account_id":"%s"}],
+			"budget_entries":[{"budget_id":"%s","amount":"50000","kind":"allocation"},{"budget_id":"%s","amount":"%s","kind":"allocation"}]}`,
+			f.pay, f.pay, usdAcct, f.fund, usdBudget, usdAlloc)
+	}
+	ok := f.draftOn("salary", "2026-11-05", lines("100"))
+	_, err := f.ev.Confirm(context.Background(), f.uid, ok.ID)
+	testdb.Require(t, err == nil, "confirm per-currency salary: %v", err)
+
+	bad := f.draftOn("salary", "2026-11-05", lines("90"))
+	_, err = f.ev.Confirm(context.Background(), f.uid, bad.ID)
+	wantApp(t, err, "invalid", "budget_entries")
+	testdb.Require(t, contains(err, "90 USD"), "message %v", err)
 }

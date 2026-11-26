@@ -687,3 +687,22 @@ func TestAmend_DividendCurrencyMustBeTWD(t *testing.T) {
 	_, err := f.amendDraft("2026-11-15", one("income_line", line, "update", `{"currency":"USD"}`))
 	wantApp(t, err, "invalid", "amendments[0].set.currency")
 }
+
+func TestAmend_VoidOneSideOfFxMove(t *testing.T) {
+	f := setup(t)
+	twd := f.category(categories.KindBudget, "台幣預算")
+	usd := f.budgetIn("美元預算", "USD")
+	mv := f.confirmed("2026-09-01", fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"-32000","kind":"move"},{"budget_id":"%s","amount":"1000","kind":"move"}]}`, twd, usd))
+	legs := readLines(t, mv).BudgetEntries
+	testdb.Require(t, len(legs) == 2 && legs[0].ID != nil && legs[1].ID != nil, "legs %+v", legs)
+	var usdLeg uuid.UUID
+	for _, l := range legs {
+		if l.BudgetID == usd {
+			usdLeg = *l.ID
+		}
+	}
+	am := f.mustAmendDraft("2026-11-15", one("budget_entry", usdLeg, "void", ""))
+	_, err := f.ev.Confirm(context.Background(), f.uid, am.ID)
+	wantApp(t, err, "invalid", "amendments")
+	testdb.Require(t, contains(err, "32,000"), "message %v", err)
+}
