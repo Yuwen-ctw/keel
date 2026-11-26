@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { currentUser, signOutAll } from '../lib/auth'
+import { currentVersion, fetchLatestVersion } from '../lib/version'
 import { resetSession } from '../lib/session'
 import { showNotice } from '../lib/notice'
 import Button from '../components/Button.vue'
@@ -33,6 +34,13 @@ const items = [
   { to: '/settings/instructions', label: '分析指示', hint: 'AI 分析時遵守的規則' },
 ]
 const current = computed(() => items.find((i) => route.path === i.to || route.path.startsWith(i.to + '/')))
+
+// 當前版本是這個畫面建置時的版本，最新版本是伺服器的版本；兩者不同代表畫面是舊的。
+const appVersion = currentVersion()
+const latestVersion = ref<string | null>(null)
+onMounted(async () => {
+  latestVersion.value = await fetchLatestVersion()
+})
 </script>
 
 <template>
@@ -68,9 +76,20 @@ const current = computed(() => items.find((i) => route.path === i.to || route.pa
           <code class="uid">{{ currentUser.uid }}</code>
           <Button variant="secondary" @click="copyUid">複製</Button>
         </span>
-        <span class="hint">匯入歷史資料時填入此 ID</span>
       </div>
       <Button variant="secondary" block @click="logout">登出</Button>
+    </section>
+
+    <section v-if="!current" class="account" aria-label="版本" data-testid="version">
+      <h2 class="account-title">版本</h2>
+      <div class="row">
+        <span class="label">當前版本</span>
+        <span class="value">{{ appVersion }}</span>
+      </div>
+      <div class="row">
+        <span class="label">最新版本</span>
+        <span class="value">{{ latestVersion ?? '讀取中…' }}</span>
+      </div>
     </section>
   </section>
 </template>

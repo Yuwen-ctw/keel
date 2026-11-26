@@ -3,6 +3,11 @@ import { defineConfig } from 'vitest/config'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  // 版本資訊：Docker 建置時由 KEEL_COMMIT、KEEL_BUILT_AT 傳入（見 Dockerfile），本機開發為空字串。
+  define: {
+    __APP_COMMIT__: JSON.stringify(process.env.KEEL_COMMIT ?? ''),
+    __APP_BUILT_AT__: JSON.stringify(process.env.KEEL_BUILT_AT ?? ''),
+  },
   plugins: [
     vue(),
     VitePWA({
