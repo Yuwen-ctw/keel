@@ -71,10 +71,13 @@ const modelNotice = computed(() =>
 const noticeText = computed(() => {
   const s = draftSummary.value
   if (!s || s.count <= 0) return ''
-  // 只有收入等非支出草稿時支出合計為 0，不顯示「共 NT$0」
-  return isZeroMoney(s.expense_total)
+  // 依幣別分列並以 + 串接；合計為 0 的幣別不列，全部為 0（例如只有收入草稿）時不顯示「共 0」
+  const parts = s.expense_totals
+    .filter((t) => !isZeroMoney(t.amount))
+    .map((t) => formatMoney(t.amount, { currency: t.currency }))
+  return parts.length === 0
     ? `另有 ${s.count} 筆草稿尚未確認`
-    : `另有 ${s.count} 筆、共 ${formatMoney(s.expense_total)} 尚未確認`
+    : `另有 ${s.count} 筆、共 ${parts.join(' + ')} 尚未確認`
 })
 
 // 日期分隔線：第一則或與前一則不同天（台北時區）時顯示

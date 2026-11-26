@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -91,15 +92,22 @@ func ParseCursor(s string) (*Cursor, error) {
 	return &Cursor{CreatedAt: t, ID: u}, nil
 }
 
-// DraftSummarizer 是 Module 的選用介面：回報該使用者所有草稿事件的支出合計（含退款的有號合計）。
-type DraftSummarizer interface {
-	DraftExpenseTotal(ctx context.Context, tx pgx.Tx) (decimal.Decimal, error)
+// CurrencyAmount 是單一幣別的金額。
+type CurrencyAmount struct {
+	Currency string          `json:"currency"`
+	Amount   decimal.Decimal `json:"amount"`
 }
 
-// DraftSummary 是尚未入帳的草稿摘要。
+// DraftSummarizer 是 Module 的選用介面：回報該使用者所有草稿事件依幣別分列的支出合計（含退款的有號合計），
+// 不做匯率換算。
+type DraftSummarizer interface {
+	DraftExpenseTotals(ctx context.Context, tx pgx.Tx) ([]CurrencyAmount, error)
+}
+
+// DraftSummary 是尚未入帳的草稿摘要；ExpenseTotals 依幣別分列（台幣在前、其餘依代號排序），不跨幣別相加。
 type DraftSummary struct {
-	Count        int             `json:"count"`
-	ExpenseTotal decimal.Decimal `json:"expense_total"`
+	Count         int              `json:"count"`
+	ExpenseTotals []CurrencyAmount `json:"expense_totals"`
 }
 
 type Service struct {
@@ -436,23 +444,38 @@ func EffectiveLimit(limit int) int {
 	return min(limit, maxLimit)
 }
 
-// DraftSummary 回傳該使用者草稿事件的筆數，與各模組回報的草稿支出合計。
+// DraftSummary 回傳該使用者草稿事件的筆數，與各模組回報、依幣別合併的草稿支出合計。
 func (s *Service) DraftSummary(ctx context.Context, uid uuid.UUID) (DraftSummary, error) {
-	out := DraftSummary{ExpenseTotal: decimal.Zero}
+	out := DraftSummary{ExpenseTotals: []CurrencyAmount{}}
+	sums := map[string]decimal.Decimal{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM core.events WHERE status = 'draft'`).Scan(&out.Count); err != nil {
 			return err
 		}
 		for _, m := range s.Modules {
 			if ds, ok := m.(DraftSummarizer); ok {
-				t, err := ds.DraftExpenseTotal(ctx, tx)
+				ts, err := ds.DraftExpenseTotals(ctx, tx)
 				if err != nil {
 					return err
 				}
-				out.ExpenseTotal = out.ExpenseTotal.Add(t)
+				for _, t := range ts {
+					sums[t.Currency] = sums[t.Currency].Add(t.Amount)
+				}
 			}
 		}
 		return nil
+	})
+	for cur, amt := range sums {
+		out.ExpenseTotals = append(out.ExpenseTotals, CurrencyAmount{Currency: cur, Amount: amt})
+	}
+	slices.SortFunc(out.ExpenseTotals, func(a, b CurrencyAmount) int {
+		if (a.Currency == "TWD") != (b.Currency == "TWD") {
+			if a.Currency == "TWD" {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Currency, b.Currency)
 	})
 	return out, err
 }

@@ -4,7 +4,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 
 vi.mock('../lib/api', async (orig) => ({
   ...(await orig<typeof import('../lib/api')>()),
-  api: vi.fn().mockResolvedValue({ count: 0, expense_total: '0' }),
+  api: vi.fn().mockResolvedValue({ count: 0, expense_totals: [] }),
 }))
 
 import AppShell from './AppShell.vue'

@@ -230,9 +230,12 @@ func TestRecordsAndBudgetEntries_Currency(t *testing.T) {
 		be.Budget.Currency == "USD" && be.Budget.Balance == "-12.5" && len(be.Items) == 1, "entries = %d %s", rec.Code, rec.Body)
 }
 
-func TestEventsSummary_DraftExpenseTotal(t *testing.T) {
+func TestEventsSummary_DraftExpenseTotals(t *testing.T) {
 	a := newAPI(t)
 	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)
+	// 美元草稿支出另列，不與台幣相加
+	a.create("alice", "/v1/events", fmt.Sprintf(
+		`{"kind":"general","occurred_on":"2026-11-05","payload":{"finance":{"expenses":[{"amount":"12.5","currency":"USD","category_id":"%s"}]}}}`, exp))
 	a.draft("alice", exp, "350", "2026-11-01")
 	a.draft("alice", exp, "-100", "2026-11-02")
 	discarded := a.draft("alice", exp, "999", "2026-11-03")
@@ -242,14 +245,19 @@ func TestEventsSummary_DraftExpenseTotal(t *testing.T) {
 
 	rec := a.do("alice", "GET", "/v1/events/summary?status=draft", "")
 	testdb.Require(t, rec.Code == http.StatusOK, "summary = %d %s", rec.Code, rec.Body)
-	var got struct {
-		Count        int    `json:"count"`
-		ExpenseTotal string `json:"expense_total"`
+	type money struct {
+		Currency string `json:"currency"`
+		Amount   string `json:"amount"`
 	}
-	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &got) == nil && got.Count == 2 && got.ExpenseTotal == "250", "summary = %s", rec.Body)
+	var got struct {
+		Count         int     `json:"count"`
+		ExpenseTotals []money `json:"expense_totals"`
+	}
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &got) == nil && got.Count == 3 && len(got.ExpenseTotals) == 2 &&
+		got.ExpenseTotals[0] == money{"TWD", "250"} && got.ExpenseTotals[1] == money{"USD", "12.5"}, "summary = %s", rec.Body)
 
 	rec = a.do("bob", "GET", "/v1/events/summary?status=draft", "")
-	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"count":0`) && strings.Contains(rec.Body.String(), `"expense_total":"0"`), "bob = %d %s", rec.Code, rec.Body)
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"count":0`) && strings.Contains(rec.Body.String(), `"expense_totals":[]`), "bob = %d %s", rec.Code, rec.Body)
 
 	for _, q := range []string{"", "?status=confirmed", "?status=bogus"} {
 		rec = a.do("alice", "GET", "/v1/events/summary"+q, "")

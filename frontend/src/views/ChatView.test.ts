@@ -67,7 +67,7 @@ describe('ChatView', () => {
       if (path === '/v1/conversations/c2') return { id: 'c2', title: '第二個' }
       if (path.startsWith('/v1/conversations/c2/messages')) return { items: [], next: '' }
       if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
-      if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+      if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
       if (path.startsWith('/v1/events/'))
         return { id: path.split('/').pop(), status: 'draft', occurred_on: '2026-11-19', note: '午餐', kind: 'general' }
       return {}
@@ -127,7 +127,7 @@ describe('ChatView', () => {
 
   it('有草稿時顯示尚未確認提示列', async () => {
     apiMock.mockImplementation(async (_m: string, path: string) => {
-      if (path.startsWith('/v1/events/summary')) return { count: 3, expense_total: '450' }
+      if (path.startsWith('/v1/events/summary')) return { count: 3, expense_totals: [{ currency: 'TWD', amount: '450' }] }
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
       return { id: 'c1', title: 't' }
     })
@@ -138,7 +138,7 @@ describe('ChatView', () => {
 
   it('只有非支出草稿（支出合計 0）時不顯示「共 0」', async () => {
     apiMock.mockImplementation(async (_m: string, path: string) => {
-      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_total: '0.00' }
+      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_totals: [{ currency: 'TWD', amount: '0.00' }] }
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
       return { id: 'c1', title: 't' }
     })
@@ -146,6 +146,34 @@ describe('ChatView', () => {
     const w = await mountView()
     expect(w.text()).toContain('另有 1 筆草稿尚未確認')
     expect(w.text()).not.toContain('共 0')
+  })
+
+  it('草稿含美元支出時依幣別分列，不跨幣別相加；合計為 0 的幣別不列', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/events/summary'))
+        return {
+          count: 4,
+          expense_totals: [
+            { currency: 'TWD', amount: '3000' },
+            { currency: 'USD', amount: '100' },
+          ],
+        }
+      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
+      return { id: 'c1', title: 't' }
+    })
+    await refreshDraftSummary()
+    const w = await mountView()
+    expect(w.text()).toContain('另有 4 筆、共 3,000 + US$100 尚未確認')
+
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/events/summary'))
+        return { count: 1, expense_totals: [{ currency: 'TWD', amount: '0' }, { currency: 'USD', amount: '12.5' }] }
+      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
+      return { id: 'c1', title: 't' }
+    })
+    await refreshDraftSummary()
+    await flushPromises()
+    expect(w.text()).toContain('另有 1 筆、共 US$12.50 尚未確認')
   })
 
   it('AI 取代或捨棄草稿後，較早訊息中同一事件的卡片重新讀取', async () => {
@@ -167,7 +195,7 @@ describe('ChatView', () => {
       if (path.startsWith('/v1/conversations/c1/messages'))
         return { items: [m('m1', 'assistant', '已記錄午餐', ['e1'])], next: '' }
       if (path === '/v1/conversations/c1') return { id: 'c1', title: 't' }
-      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_total: amount }
+      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_totals: [{ currency: 'TWD', amount }] }
       if (path === '/v1/events/e1') return event('e1')
       return { items: [] }
     })
@@ -202,7 +230,7 @@ describe('ChatView', () => {
       if (path === '/v1/conversations') return { items: [{ id: 'c1', title: '午餐' }] }
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [m('m1', 'user', '午餐 120')], next: '' }
       if (path === '/v1/conversations/c1') return { id: 'c1', title: '午餐' }
-      return { count: 0, expense_total: '0' }
+      return { count: 0, expense_totals: [] }
     })
     notice.value = null
     const w = await mountView('/chat/bad')
@@ -269,7 +297,7 @@ describe('ChatView', () => {
       const w = await mountView()
       await send(w, 'hi')
       apiMock.mockImplementation(async (_m: string, path: string) =>
-        path === '/v1/conversations/c1' ? { id: 'c1', title: '午餐記錄' } : { count: 0, expense_total: '0' },
+        path === '/v1/conversations/c1' ? { id: 'c1', title: '午餐記錄' } : { count: 0, expense_totals: [] },
       )
       expect(w.find('h1').text()).toBe('新對話')
       await vi.advanceTimersByTimeAsync(2100)
@@ -301,7 +329,7 @@ describe('ChatView', () => {
             next: '',
           }
         if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
-        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
         return {}
       })
       const w = await mountView()
@@ -318,7 +346,7 @@ describe('ChatView', () => {
       apiMock.mockImplementation(async (_method: string, path: string) => {
         if (path.startsWith('/v1/conversations/c1/messages')) return { items: [...items].reverse(), next: '' }
         if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
-        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
         return {}
       })
     }
@@ -397,7 +425,7 @@ describe('ChatView', () => {
         }
         if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
         if (path === '/v1/conversations/c1') return { ...conv }
-        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
         return {}
       })
     })

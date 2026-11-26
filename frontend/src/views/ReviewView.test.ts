@@ -36,7 +36,7 @@ describe('ReviewView', () => {
       if (path.startsWith('/v1/events?status=draft')) return { items: [ev('a'), ev('b')], next: '' }
       if (path.startsWith('/v1/categories')) return { items: [{ id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null }] }
       if (path.startsWith('/v1/accounts')) return { items: [] }
-      if (path.startsWith('/v1/events/summary')) return { count: 2, expense_total: '200' }
+      if (path.startsWith('/v1/events/summary')) return { count: 2, expense_totals: [{ currency: 'TWD', amount: '200' }] }
       if (method === 'POST' && path === '/v1/events/b/confirm') throw new ApiError(409, 'conflict', '修改目標已被作廢，請重新提出修改')
       const m = /^\/v1\/events\/(\w+)$/.exec(path)
       if (m) return ev(m[1])
@@ -62,7 +62,7 @@ describe('ReviewView', () => {
       if (path.startsWith('/v1/events?status=draft')) return { items: [ev('a'), ev('b'), ev('c')], next: '' }
       if (path.startsWith('/v1/categories')) return { items: [] }
       if (path.startsWith('/v1/accounts')) return { items: [] }
-      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_total: '100' }
+      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_totals: [{ currency: 'TWD', amount: '100' }] }
       if (method === 'POST' && path.endsWith('/confirm')) {
         confirms.push(path)
         if (path.includes('/b/')) throw new ApiError(400, 'invalid', '預算已超出')
@@ -99,7 +99,7 @@ describe('ReviewView', () => {
         return { items: [] }
       }
       if (path.startsWith('/v1/accounts')) return { items: [] }
-      if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+      if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
       if (method === 'POST' && path.endsWith('/confirm')) return undefined
       const m = /^\/v1\/events\/(\w+)$/.exec(path)
       if (m) return ev(m[1])

@@ -73,13 +73,20 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 	return json.Marshal(l)
 }
 
-// DraftExpenseTotal 回傳所有草稿事件中未作廢支出明細的有號合計（退款為負）。
-func (Module) DraftExpenseTotal(ctx context.Context, tx pgx.Tx) (decimal.Decimal, error) {
-	var total decimal.Decimal
-	err := tx.QueryRow(ctx, `SELECT coalesce(sum(l.amount), 0) FROM finance.expense_lines l
+// DraftExpenseTotals 回傳所有草稿事件中未作廢支出明細依幣別分列的有號合計（退款為負），不做換算。
+func (Module) DraftExpenseTotals(ctx context.Context, tx pgx.Tx) ([]events.CurrencyAmount, error) {
+	rows, err := tx.Query(ctx, `SELECT l.currency, sum(l.amount) FROM finance.expense_lines l
 		JOIN core.events e ON e.id = l.event_id
-		WHERE e.status = 'draft' AND l.voided_at IS NULL`).Scan(&total)
-	return total, err
+		WHERE e.status = 'draft' AND l.voided_at IS NULL
+		GROUP BY l.currency`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (events.CurrencyAmount, error) {
+		var ca events.CurrencyAmount
+		err := r.Scan(&ca.Currency, &ca.Amount)
+		return ca, err
+	})
 }
 
 // Validate 在確認前重新驗證明細（分類可能已在草稿建立後封存），並核對加總：

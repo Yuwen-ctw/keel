@@ -64,7 +64,7 @@ function route(overrides: Record<string, Handler> = {}) {
           { id: 'acc-twd', name: '玉山', currency: 'TWD', status: 'active' },
         ],
       }
-    if (path.startsWith('/v1/events/summary')) return { count: 0, expense_total: '0' }
+    if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
     throw new Error('unexpected ' + method + ' ' + path)
   })
 }

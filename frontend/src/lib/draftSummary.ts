@@ -1,9 +1,11 @@
 import { ref } from 'vue'
 import { api } from './api'
+import type { Currency } from './money'
 
 export interface DraftSummary {
   count: number
-  expense_total: string
+  // 草稿支出依幣別分列（台幣在前），不換算、不跨幣別相加
+  expense_totals: { currency: Currency; amount: string }[]
 }
 
 // 草稿摘要（待審核徽章、對話頁「尚未確認」提示共用）

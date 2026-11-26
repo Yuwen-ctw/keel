@@ -205,7 +205,7 @@ describe('api', () => {
     setUnauthorizedHandler(vi.fn())
     fetchMock.mockImplementation(async () => jsonResponse(200, { items: [] }))
     const before = useCatalog()
-    draftSummary.value = { count: 2, expense_total: '300' }
+    draftSummary.value = { count: 2, expense_totals: [{ currency: 'TWD', amount: '300' }] }
     showNotice('舊的錯誤')
     fetchMock.mockImplementation(async () => jsonResponse(401, { error: { code: 'unauthorized', message: '請先登入' } }))
     await api('GET', '/v1/ping').catch(() => undefined)
