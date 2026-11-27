@@ -15,6 +15,7 @@ export interface Account {
   name: string
   currency: string
   status: string
+  type: string
 }
 
 // App 層快取：第一次使用時才載入，之後共用同一份

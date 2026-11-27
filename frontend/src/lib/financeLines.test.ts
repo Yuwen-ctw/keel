@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest'
+import {
+  canSaveAsTemplate,
+  defaultTemplateName,
+  editableLines,
+  hasFixedLines,
+  nextPeriod,
+  type Finance,
+} from './financeLines'
+
+const exp = { amount: '1', merchant: '', item: '', note: '', category_id: 'c', tag_ids: [] }
+
+describe('editableLines', () => {
+  it('依固定順序列出可編輯明細並排除 balances', () => {
+    const f = { expenses: [exp, exp], trades: [{}], balances: [{}] } as unknown as Finance
+    expect(editableLines(f)).toEqual([
+      { kind: 'expenses', index: 0 },
+      { kind: 'expenses', index: 1 },
+      { kind: 'trades', index: 0 },
+    ])
+  })
+})
+
+describe('hasFixedLines', () => {
+  it('有 balances 或 amendments 才為真', () => {
+    expect(hasFixedLines({ balances: [{ account_id: 'a', amount: '1' }] })).toBe(true)
+    expect(hasFixedLines({ amendments: [{}] })).toBe(true)
+    expect(hasFixedLines({ expenses: [exp] })).toBe(false)
+  })
+})
+
+describe('canSaveAsTemplate', () => {
+  const ev = (over: Record<string, unknown> = {}, finance: unknown = { expenses: [exp] }) => ({
+    kind: 'general',
+    status: 'draft',
+    payload: { finance },
+    ...over,
+  })
+  it('一般草稿只有支出可存', () => expect(canSaveAsTemplate(ev())).toBe(true))
+  it('薪資草稿可存', () => expect(canSaveAsTemplate(ev({ kind: 'salary' }))).toBe(true))
+  it('已確認不可存', () => expect(canSaveAsTemplate(ev({ status: 'confirmed' }))).toBe(false))
+  it('餐點不可存', () => expect(canSaveAsTemplate(ev({ kind: 'meal' }))).toBe(false))
+  it('含 balances 不可存', () =>
+    expect(canSaveAsTemplate(ev({}, { expenses: [exp], balances: [{}] }))).toBe(false))
+  it('含 amendments 不可存', () =>
+    expect(canSaveAsTemplate(ev({}, { expenses: [exp], amendments: [{}] }))).toBe(false))
+  it('沒有任何明細不可存', () => expect(canSaveAsTemplate(ev({}, {}))).toBe(false))
+  it('payload 有 finance 以外的鍵不可存', () =>
+    expect(
+      canSaveAsTemplate({
+        kind: 'general',
+        status: 'draft',
+        payload: { finance: { expenses: [exp] }, diet: {} },
+      }),
+    ).toBe(false))
+  it('沒有 payload 不可存', () =>
+    expect(canSaveAsTemplate({ kind: 'general', status: 'draft' })).toBe(false))
+})
+
+describe('nextPeriod', () => {
+  it('每月', () => expect(nextPeriod(5, 1, '2026-11-05')).toBe('2026-12-05'))
+  it('月底截斷', () => expect(nextPeriod(31, 1, '2026-01-31')).toBe('2026-02-28'))
+  it('每三個月跨年', () => expect(nextPeriod(31, 3, '2026-11-30')).toBe('2027-02-28'))
+  it('閏年回到 29 日', () => expect(nextPeriod(29, 12, '2027-02-28')).toBe('2028-02-29'))
+})
+
+describe('defaultTemplateName', () => {
+  const f = { expenses: [exp] }
+  const labels = () => '房租'
+  it('備註非空用備註', () => expect(defaultTemplateName('月費', f, labels)).toBe('月費'))
+  it('備註空用第一筆標籤', () => expect(defaultTemplateName('  ', f, labels)).toBe('房租'))
+  it('超過 50 字截成 50 字', () => {
+    const long = '字'.repeat(60)
+    expect(Array.from(defaultTemplateName(long, f, labels))).toHaveLength(50)
+  })
+  it('以字元計數不切壞代理對', () => {
+    const long = '😀'.repeat(60)
+    expect(Array.from(defaultTemplateName(long, f, labels))).toHaveLength(50)
+  })
+})
