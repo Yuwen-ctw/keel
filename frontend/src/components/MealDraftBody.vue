@@ -19,6 +19,14 @@ function quantityText(e: { quantity?: string | null; unit?: string | null }): st
   return `${e.quantity}${e.unit ? ' ' + e.unit : ''}`
 }
 
+// takeChecked 取出使用者要的勾選值，並先把勾選框還原：畫面只跟著資料變，儲存失敗時不會停在錯的狀態。
+function takeChecked(ev: Event): boolean {
+  const el = ev.target as HTMLInputElement
+  const want = el.checked
+  el.checked = !want
+  return want
+}
+
 function toggleSave(i: number, save: boolean) {
   const list = newFoods.value.map((f, j) => (j === i ? { ...f, save } : f))
   emit('update', { ...props.event.payload, diet: { ...diet.value, new_foods: list } })
@@ -138,7 +146,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
             type="checkbox"
             :checked="!!e.food_id"
             :disabled="!editable"
-            @change="toggleRef(i, ($event.target as HTMLInputElement).checked)"
+            @change="toggleRef(i, takeChecked($event))"
           />
           <span>引用：食品資料庫／{{ refName(e, i) }}</span>
         </label>
@@ -152,7 +160,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
           type="checkbox"
           :checked="f.save"
           :disabled="!editable"
-          @change="toggleSave(i, ($event.target as HTMLInputElement).checked)"
+          @change="toggleSave(i, takeChecked($event))"
         />
         <span>{{ f.food.name }}<template v-if="f.food.brand"> · {{ f.food.brand }}</template></span>
       </label>

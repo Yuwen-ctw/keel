@@ -220,3 +220,22 @@ describe('MealDraftBody 取消引用的記憶', () => {
     expect(w.find('[data-testid="food-ref"]').exists()).toBe(false)
   })
 })
+
+describe('MealDraftBody 勾選框跟隨資料', () => {
+  it('送出後資料沒變（例如儲存失敗）：引用勾選框維持勾選', async () => {
+    const w = mount(MealDraftBody, { props: { event: mealEvent(), editable: true } })
+    await w.findAll('[data-testid="meal-row"] button')[1].trigger('click')
+    const box = w.find('[data-testid="food-ref"] input')
+    await box.setValue(false)
+    expect(w.emitted('update')).toHaveLength(1)
+    expect((box.element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('送出後資料沒變：加入食品資料庫勾選框維持原值', async () => {
+    const w = mount(MealDraftBody, { props: { event: mealEvent(), editable: true } })
+    const box = w.findAll('input[type="checkbox"]')[0]
+    await box.setValue(false)
+    expect(w.emitted('update')).toHaveLength(1)
+    expect((box.element as HTMLInputElement).checked).toBe(true)
+  })
+})
