@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -429,4 +430,84 @@ func TestAmend_ProportionalRoundsTo4(t *testing.T) {
 	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"1"}}]`, es[0].ID))
 	r, ok := e.posted(es[0].ID)
 	testdb.Require(t, ok && dec(r.energy).Equal(dec("3.3333")), "energy %s", r.energy)
+}
+
+// 多項修改中第 2 項的目標不存在：錯誤指向 amendments[1]。
+func TestAmend_MissingTargetKeepsIndex(t *testing.T) {
+	e := newMealEnv(t)
+	_, en := spaghettiMeal(t, e)
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"name":"a"}},{"target_id":%q,"set":{"name":"b"}},{"target_id":%q,"set":{"name":"c"}}]`,
+		en.ID, uuid.New(), en.ID))
+	invalidField(t, err, "amendments[1].target_id")
+}
+
+// 同一提案先作廢、再修改同一筆：確認時回 conflict，且整個提案不生效。
+func TestAmend_VoidThenUpdateSameEntryConflicts(t *testing.T) {
+	e := newMealEnv(t)
+	_, en := spaghettiMeal(t, e)
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"void":true},{"target_id":%q,"set":{"name":"改名"}}]`, en.ID, en.ID))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, isConflict(err), "want conflict, got %v", err)
+	_, ok := e.posted(en.ID)
+	testdb.Require(t, ok, "void should be rolled back")
+}
+
+// 同一提案修改同一筆兩次：第二次以第一次的結果為基礎。
+func TestAmend_TwiceSameEntryChains(t *testing.T) {
+	e := newMealEnv(t)
+	es := e.confirmedMeal(`{"entries":[` + entry(`"name":"麵","quantity":"1","unit":"碗","nutrients":{"energy":"600"}`) + `]}`)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"2"}},{"target_id":%q,"set":{"quantity":"3"}}]`, es[0].ID, es[0].ID))
+	r, ok := e.posted(es[0].ID)
+	testdb.Require(t, ok && dec(r.energy).Equal(dec("1800")) && *r.quantity == "3", "row %+v", r)
+}
+
+// 3,000 筆紀錄的重新套用：結果正確，並記錄建立、讀取、確認的耗時。
+func TestReapply_ThousandsOfEntries(t *testing.T) {
+	if testing.Short() {
+		t.Skip("略過大量資料測試")
+	}
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	one := entry(fmt.Sprintf(`"name":"麵線","food_id":%q,"quantity":"1","unit":"把"`, nd.ID))
+	batch := strings.TrimSuffix(strings.Repeat(one+",", 50), ",")
+	for i := 0; i < 60; i++ {
+		e.confirmedMeal(`{"entries":[` + batch + `]}`)
+	}
+	in := noodle()
+	in.Nutrients = diet.Nutrients{Energy: dec("400")}
+	_, err := e.fs.Update(e.ctx, e.uid, nd.ID, in)
+	testdb.Require(t, err == nil, "update food: %v", err)
+
+	start := time.Now()
+	var ci events.CreateInput
+	err = db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		var err error
+		ci, err = diet.ReapplyInput(e.ctx, tx, nd.ID, time.Now())
+		return err
+	})
+	testdb.Require(t, err == nil, "reapply input: %v", err)
+	ev, err := e.ev.CreateDraft(e.ctx, e.uid, ci)
+	testdb.Require(t, err == nil, "create: %v", err)
+	created := time.Since(start)
+
+	start = time.Now()
+	_, err = e.ev.Get(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	read := time.Since(start)
+
+	start = time.Now()
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	confirmed := time.Since(start)
+	t.Logf("3000 筆：建立 %s、讀取 %s、確認 %s", created.Round(time.Millisecond), read.Round(time.Millisecond), confirmed.Round(time.Millisecond))
+
+	var n, changes int
+	err = db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(e.ctx, `SELECT count(*) FROM diet.posted_meal_entries WHERE food_id = $1 AND energy = 360`, nd.ID).Scan(&n); err != nil {
+			return err
+		}
+		return tx.QueryRow(e.ctx, `SELECT count(*) FROM core.record_changes WHERE event_id = $1`, ev.ID).Scan(&changes)
+	})
+	testdb.Require(t, err == nil && n == 3000 && changes == 3000, "updated %d changes %d %v", n, changes, err)
 }

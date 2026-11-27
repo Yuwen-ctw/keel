@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -156,23 +155,34 @@ type mealRow struct {
 	note        *string
 }
 
-// loadMealRow 讀取修改目標；找不到（含他人資料，RLS 擋掉）時 found 為 false。lock 為 true 時鎖定該列。
-func loadMealRow(ctx context.Context, tx pgx.Tx, id uuid.UUID, lock bool) (r mealRow, found bool, err error) {
-	q := `SELECT e.status, e.kind, m.voided_at, m.eaten_at, m.meal_tag, m.name, m.food_id, m.quantity, m.unit,
+// loadMealRows 以一次查詢讀取修改目標（重新套用可能多達數千項）；找不到（含他人資料，RLS 擋掉）的 id 不在結果中。
+// lock 為 true 時依 id 排序鎖定這些列，固定的鎖定順序避免兩個提案以相反順序鎖同一批紀錄而死結。
+func loadMealRows(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, lock bool) (map[uuid.UUID]mealRow, error) {
+	q := `SELECT m.id, e.status, e.kind, m.voided_at, m.eaten_at, m.meal_tag, m.name, m.food_id, m.quantity, m.unit,
 		m.energy, m.protein, m.fat, m.saturated_fat, m.trans_fat, m.carbohydrate, m.sugar, m.sodium, m.fiber,
 		m.source, m.note
-		FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id WHERE m.id = $1`
+		FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id WHERE m.id = ANY($1) ORDER BY m.id`
 	if lock {
 		q += ` FOR UPDATE OF m`
 	}
-	dst := append([]any{&r.eventStatus, &r.eventKind, &r.voidedAt, &r.eatenAt, &r.mealTag, &r.name, &r.foodID, &r.quantity, &r.unit},
-		nutrientDests(&r.nutrients)...)
-	dst = append(dst, &r.source, &r.note)
-	err = tx.QueryRow(ctx, q, id).Scan(dst...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return r, false, nil
+	rows, err := tx.Query(ctx, q, ids)
+	if err != nil {
+		return nil, err
 	}
-	return r, err == nil, err
+	defer rows.Close()
+	out := make(map[uuid.UUID]mealRow, len(ids))
+	for rows.Next() {
+		var id uuid.UUID
+		var r mealRow
+		dst := append([]any{&id, &r.eventStatus, &r.eventKind, &r.voidedAt, &r.eatenAt, &r.mealTag, &r.name, &r.foodID, &r.quantity, &r.unit},
+			nutrientDests(&r.nutrients)...)
+		dst = append(dst, &r.source, &r.note)
+		if err := rows.Scan(dst...); err != nil {
+			return nil, err
+		}
+		out[id] = r
+	}
+	return out, rows.Err()
 }
 
 // snapshot 是修改紀錄用的內容：白名單欄位加上 food_id、source、voided_at（營養素與份量為字串）。
@@ -313,13 +323,18 @@ func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err != nil {
 		return err
 	}
+	targets := make([]uuid.UUID, len(list))
+	for i, a := range list {
+		targets[i] = a.TargetID
+	}
+	loaded, err := loadMealRows(ctx, tx, targets, false)
+	if err != nil {
+		return err
+	}
 	foods := foodCache{}
 	for i, a := range list {
 		field := "amendments[" + itoa(i) + "]"
-		r, found, err := loadMealRow(ctx, tx, a.TargetID, false)
-		if err != nil {
-			return err
-		}
+		r, found := loaded[a.TargetID]
 		if err := checkTarget(r, found, field); err != nil {
 			return err
 		}
@@ -415,13 +430,18 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 	if status != "draft" {
 		return out, nil
 	}
+	targets := make([]uuid.UUID, len(out))
+	for i, a := range out {
+		targets[i] = a.TargetID
+	}
+	loaded, err := loadMealRows(ctx, tx, targets, false)
+	if err != nil {
+		return nil, err
+	}
 	foods := foodCache{}
 	for i := range out {
 		a := &out[i]
-		r, found, err := loadMealRow(ctx, tx, a.TargetID, false)
-		if err != nil {
-			return nil, err
-		}
+		r, found := loaded[a.TargetID]
 		if checkTarget(r, found, "") != nil {
 			continue
 		}
@@ -467,7 +487,7 @@ const entryUpdateSQL = `UPDATE diet.meal_entries SET eaten_at=$2, meal_tag=$3, n
 	energy=$8, protein=$9, fat=$10, saturated_fat=$11, trans_fat=$12, carbohydrate=$13, sugar=$14, sodium=$15, fiber=$16,
 	source=$17, note=$18 WHERE id=$1`
 
-// applyAmendments 依序套用修改：先依 id 排序鎖住所有目標列，再逐項重新驗證 → 更新或作廢 →
+// applyAmendments 依序套用修改：先依 id 排序鎖住並讀取所有目標列，再逐項重新驗證 → 更新或作廢 →
 // 寫入 core.record_changes 與提案列（前後快照）。同一提案中先作廢、再修改同一筆時，後者回 conflict。
 func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) error {
 	rows, err := tx.Query(ctx, `SELECT id, target_id, set, void FROM diet.meal_amendments WHERE event_id = $1 ORDER BY position, id`, eventID)
@@ -492,31 +512,32 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	// 固定的鎖定順序，避免兩個提案以相反順序鎖同一批紀錄而死結。
 	ids := make([]uuid.UUID, len(list))
 	for i, s := range list {
 		ids[i] = s.target
 	}
-	slices.SortFunc(ids, func(x, y uuid.UUID) int { return bytes.Compare(x[:], y[:]) })
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM (SELECT id FROM diet.meal_entries WHERE id = ANY($1) ORDER BY id FOR UPDATE) l`, ids); err != nil {
+	// 一次鎖定並讀取所有目標（依 id 排序鎖定）。state 保存套用中的最新狀態：
+	// 同一提案多次指向同一筆時，後面的項目以前面的結果為基礎（先作廢再修改會在 checkTarget 回 conflict）。
+	state, err := loadMealRows(ctx, tx, ids, true)
+	if err != nil {
+		return err
+	}
+	var now time.Time // 交易時間，與 SQL now() 相同
+	if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
 		return err
 	}
 	foods := foodCache{}
+	batch := &pgx.Batch{}
 	for i, s := range list {
 		field := "amendments[" + itoa(i) + "]"
-		r, found, err := loadMealRow(ctx, tx, s.target, true)
-		if err != nil {
-			return err
-		}
+		r, found := state[s.target]
 		if err := checkTarget(r, found, field); err != nil {
 			return err
 		}
 		after := r
 		if s.void {
-			if err := tx.QueryRow(ctx, `UPDATE diet.meal_entries SET voided_at = now() WHERE id = $1 RETURNING voided_at`,
-				s.target).Scan(&after.voidedAt); err != nil {
-				return err
-			}
+			after.voidedAt = &now
+			batch.Queue(`UPDATE diet.meal_entries SET voided_at = $2 WHERE id = $1`, s.target, now)
 		} else {
 			var set map[string]json.RawMessage
 			if err := json.Unmarshal(s.set, &set); err != nil {
@@ -533,23 +554,19 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 			args := append([]any{s.target, after.eatenAt, after.mealTag, after.name, after.foodID, after.quantity, after.unit},
 				nutrientValues(after.nutrients)...)
 			args = append(args, after.source, after.note)
-			if _, err := tx.Exec(ctx, entryUpdateSQL, args...); err != nil {
-				return err
-			}
+			batch.Queue(entryUpdateSQL, args...)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO core.record_changes (user_id, event_id, target_table, target_id, before, after)
-			VALUES ($1, $2, 'diet.meal_entries', $3, $4, $5)`, uid, eventID, s.target, r.snapshot(), after.snapshot()); err != nil {
-			return err
-		}
+		state[s.target] = after
+		batch.Queue(`INSERT INTO core.record_changes (user_id, event_id, target_table, target_id, before, after)
+			VALUES ($1, $2, 'diet.meal_entries', $3, $4, $5)`, uid, eventID, s.target, r.snapshot(), after.snapshot())
 		applied, err := json.Marshal(map[string]any{"before": r.snapshot(), "after": after.snapshot()})
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE diet.meal_amendments SET before = $2 WHERE id = $1`, s.id, applied); err != nil {
-			return err
-		}
+		batch.Queue(`UPDATE diet.meal_amendments SET before = $2 WHERE id = $1`, s.id, applied)
 	}
-	return nil
+	// 所有項目驗證通過後一次送出更新。
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 // EntriesUsing 回傳引用此食物、已入帳且未作廢的紀錄數。
