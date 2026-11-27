@@ -18,7 +18,7 @@ import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
 import Button from '../../components/Button.vue'
 import FormField from '../../components/FormField.vue'
-import ReapplyPrompt from '../../components/ReapplyPrompt.vue'
+import { requestReapply } from '../../lib/reapplyQueue'
 import Sheet from '../../components/Sheet.vue'
 import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
 
@@ -130,9 +130,6 @@ const removeIngredient = (i: number) => form.ingredients.splice(i, 1)
 
 const fe = useFormErrors(['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', 'ingredients'])
 
-// 儲存後詢問是否把新的營養數值套用到過去的紀錄；處理完回列表
-const reapplyIds = ref<string[]>([])
-
 async function submit() {
   const nutrients = isRecipe.value
     ? zero()
@@ -154,10 +151,8 @@ async function submit() {
   }
   const ok = await fe.run(() => saveFood(props.id ?? null, input))
   if (!ok) return
-  if (props.id) {
-    reapplyIds.value = [props.id]
-    return
-  }
+  // 修改既有食品：有紀錄使用時詢問是否套用到過去紀錄，處理完才返回
+  if (props.id) await requestReapply([props.id])
   await back()
 }
 
@@ -274,8 +269,6 @@ async function unarchive() {
       <Button v-else-if="props.id" type="button" variant="secondary" block :disabled="fe.busy.value" data-testid="archive-open" @click="confirmArchive = true">封存</Button>
       <Button v-if="props.id" type="button" variant="danger" block :disabled="fe.busy.value" @click="openDelete">刪除</Button>
     </form>
-
-    <ReapplyPrompt :food-ids="reapplyIds" @done="back" />
 
     <Sheet v-model="confirmDelete" title="刪除食物">
       <p class="fe-ask">確定要刪除「{{ loaded.data.value?.name ?? form.name }}」？</p>

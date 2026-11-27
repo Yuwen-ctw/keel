@@ -61,14 +61,23 @@ func TestNutrients_MarshalAllKeys(t *testing.T) {
 	}
 }
 
-func TestNutrients_Scale(t *testing.T) {
-	n := diet.Nutrients{Energy: decimal.NewFromInt(650), Protein: decimal.NewFromInt(30)}
-	got := n.Scale(decimal.RequireFromString("1.5"))
-	if !got.Energy.Equal(decimal.NewFromInt(975)) || !got.Protein.Equal(decimal.NewFromInt(45)) {
-		t.Fatalf("got %+v", got)
+// ScaleRatio：先乘後除，四捨五入到小數 4 位（剛好一半時遠離零），與前端 scaleDecimal 相同。
+func TestNutrients_ScaleRatioRoundsTo4(t *testing.T) {
+	d := decimal.RequireFromString
+	cases := []struct{ v, num, den, want string }{
+		{"650", "1", "3", "216.6667"},
+		{"10", "1", "3", "3.3333"},
+		{"0.00005", "1", "1", "0.0001"},
+		{"650", "1.5", "1", "975"},
+		{"30", "1.5", "1", "45"},
+	}
+	for _, c := range cases {
+		got := diet.Nutrients{Energy: d(c.v)}.ScaleRatio(d(c.num), d(c.den))
+		if !got.Energy.Equal(d(c.want)) {
+			t.Errorf("%s×%s÷%s = %s, want %s", c.v, c.num, c.den, got.Energy, c.want)
+		}
 	}
 }
-
 func TestNutrients_AddAndGet(t *testing.T) {
 	a := diet.Nutrients{Sodium: decimal.NewFromInt(100)}
 	got := a.Add(diet.Nutrients{Sodium: decimal.NewFromInt(50), Fiber: decimal.NewFromInt(2)})

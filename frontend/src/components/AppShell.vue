@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
 import { clearNotice } from '../lib/notice'
 import NoticeBar from './NoticeBar.vue'
+import ReapplyPrompt from './ReapplyPrompt.vue'
 import TabBar from './TabBar.vue'
 
 const route = useRoute()
@@ -29,6 +30,7 @@ watch(
       <slot />
     </main>
     <TabBar :draft-count="draftCount" />
+    <ReapplyPrompt />
   </div>
 </template>
 

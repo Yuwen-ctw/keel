@@ -4,6 +4,8 @@ import { api, ApiError } from '../lib/api'
 import { reloadCatalog } from '../lib/catalog'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { errorMessage, showError } from '../lib/notice'
+import { requestReapply } from '../lib/reapplyQueue'
+import { foodUpdateIds, type SettingsPayload } from '../lib/settingsOps'
 import Button from '../components/Button.vue'
 import DraftCard from '../components/DraftCard.vue'
 
@@ -53,9 +55,12 @@ async function batchConfirm() {
   running.value = true
   failures.value = {}
   const ids = [...selected.value]
+  const foods: string[] = []
   for (const id of ids) {
     try {
-      await api('POST', `/v1/events/${id}/confirm`)
+      // 確認回傳事件內容；設定變更草稿修改了食品時收集起來，全部跑完後一次排入「套用到過去紀錄」的詢問
+      const ev = await api<{ payload?: { settings?: SettingsPayload } } | undefined>('POST', `/v1/events/${id}/confirm`)
+      foods.push(...foodUpdateIds(ev?.payload?.settings))
       remove(id)
     } catch (e) {
       if (e instanceof ApiError && e.code === 'conflict') {
@@ -72,6 +77,7 @@ async function batchConfirm() {
     }
   }
   running.value = false
+  if (foods.length > 0) void requestReapply([...new Set(foods)])
   // 確認的設定變更草稿可能改了分類，無條件重新載入分類快取
   reloadCatalog()
   await refreshDraftSummary()

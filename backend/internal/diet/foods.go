@@ -100,7 +100,7 @@ func NutrientsFor(f Food, qty decimal.Decimal, unit string) (Nutrients, error) {
 	if err != nil {
 		return Nutrients{}, err
 	}
-	return f.Nutrients.Scale(base.Div(f.BaseAmount)), nil
+	return f.Nutrients.ScaleRatio(base, f.BaseAmount), nil
 }
 
 var (

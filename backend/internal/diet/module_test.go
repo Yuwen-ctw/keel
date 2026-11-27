@@ -283,3 +283,13 @@ func TestWriteDraft_IgnoresFoodName(t *testing.T) {
 	m := readMeal(t, ev)
 	testdb.Require(t, m.Entries[0].FoodName != nil && *m.Entries[0].FoodName == "麵線", "entries %+v", m.Entries)
 }
+
+// 引用食品時依份量換算的營養四捨五入到小數 4 位。
+func TestWriteDraft_FoodNutrientsRounded(t *testing.T) {
+	e := newMealEnv(t)
+	f := mustCreate(t, e.fs, e.ctx, e.uid, diet.FoodInput{Kind: "packaged", Name: "糖果", BaseAmount: dec("3"), BaseUnit: "g",
+		Nutrients: diet.Nutrients{Energy: dec("10")}, Source: "label"})
+	ev := e.draft("meal", fmt.Sprintf(`{"entries":[%s]}`, entry(fmt.Sprintf(`"name":"糖果","food_id":%q,"quantity":"1","unit":"g"`, f.ID))))
+	got := readMeal(t, ev).Entries[0].Nutrients["energy"]
+	testdb.Require(t, dec(got).Equal(dec("3.3333")), "energy %s", got)
+}

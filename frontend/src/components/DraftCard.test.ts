@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const apiMock = vi.fn()
@@ -8,6 +8,8 @@ vi.mock('../lib/api', async (orig) => ({
 }))
 
 import DraftCard from './DraftCard.vue'
+import ReapplyPrompt from './ReapplyPrompt.vue'
+import { resetReapplyQueue } from '../lib/reapplyQueue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
 import { formatMoney } from '../lib/money'
@@ -69,6 +71,9 @@ function route(overrides: Record<string, Handler> = {}) {
     throw new Error('unexpected ' + method + ' ' + path)
   })
 }
+
+// 全域詢問佇列在測試之間清空
+beforeEach(() => resetReapplyQueue())
 
 const mountCard = async (id = 'e1') => {
   const w = mount(DraftCard, { props: { eventId: id }, attachTo: document.body })
@@ -783,6 +788,8 @@ describe('DraftCard 設定變更', () => {
         payload: { diet: { amendments: [{ target_id: 'a', set: {}, current: { name: '蛋餅', nutrients: nut }, preview: { name: '蛋餅', nutrients: nut } }] } },
       }),
     })
+    const prompt = mount(ReapplyPrompt, { attachTo: document.body }) // 全域詢問視窗（正式環境在 AppShell）
+    onTestFinished(() => prompt.unmount())
     const w = await mountCard('e5')
     expect(document.body.textContent).not.toContain('是否以新的營養數值更新')
     await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
@@ -815,6 +822,8 @@ describe('DraftCard 設定變更', () => {
       '/v1/events/e6': () => foodEvent(),
       '/v1/diet/foods/f1/usage': () => ({ entries: 0 }),
     })
+    const prompt = mount(ReapplyPrompt, { attachTo: document.body }) // 全域詢問視窗（正式環境在 AppShell）
+    onTestFinished(() => prompt.unmount())
     const w = await mountCard('e6')
     await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
     await flushPromises()

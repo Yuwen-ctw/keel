@@ -1,64 +1,59 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { foodUsage, reapplyFood } from '../lib/diet'
 import { showError } from '../lib/notice'
+import { finishCurrent, reapplyState, resetReapplyQueue, takeNext } from '../lib/reapplyQueue'
 import Button from './Button.vue'
 import DraftCard from './DraftCard.vue'
 import Sheet from './Sheet.vue'
 
-// 食物修改後詢問是否把新的營養數值套用到過去的紀錄。
-// foodIds 換成新的清單時，依序查詢每個食物的使用筆數；有使用的逐一詢問，選「更新」時建立修改提案草稿並顯示。
-// 全部處理完（含沒有任何使用的情況）時 emit done。
-const props = defineProps<{ foodIds: string[] }>()
-const emit = defineEmits<{ done: [] }>()
-
+// 食物修改後詢問是否把新的營養數值套用到過去的紀錄（全域佇列，在 AppShell 掛載一次）。
+// 依序查詢每個食物的使用筆數；有使用的逐一詢問，選「更新」時建立修改提案草稿並顯示；
+// 沒有使用或查詢失敗的直接略過。關閉視窗即處理完目前的食物。
 const open = ref(false)
 const usage = ref(0)
 const applying = ref(false)
 const draftId = ref<string | null>(null)
-let queue: string[] = []
-let current: string | null = null
 
-async function next() {
-  while (queue.length > 0) {
-    const id = queue.shift()!
-    let n = 0
-    try {
-      n = await foodUsage(id)
-    } catch {
-      n = 0
-    }
-    if (n > 0) {
-      current = id
-      usage.value = n
-      draftId.value = null
-      open.value = true
-      return
-    }
+async function ask(id: string) {
+  let n = 0
+  try {
+    n = await foodUsage(id)
+  } catch {
+    n = 0
   }
-  current = null
-  emit('done')
+  if (reapplyState.current !== id) return
+  if (n === 0) {
+    finishCurrent()
+    return
+  }
+  usage.value = n
+  draftId.value = null
+  open.value = true
 }
 
 watch(
-  () => props.foodIds,
-  (ids) => {
-    if (ids.length === 0) return
-    queue = [...ids]
-    void next()
+  () => [reapplyState.current, reapplyState.queue.length] as const,
+  ([current, pending]) => {
+    if (current !== null || pending === 0) return
+    const id = takeNext()
+    if (id) void ask(id)
   },
   { immediate: true },
 )
 
 watch(open, (v) => {
-  if (!v && current) {
-    current = null
-    void next()
-  }
+  if (!v && reapplyState.current) finishCurrent()
+})
+
+// 卸載（例如登入失效導向登入頁）時清空佇列：否則目前的食品停在詢問中，之後的請求永遠不會被處理。
+onBeforeUnmount(() => {
+  open.value = false
+  resetReapplyQueue()
 })
 
 async function reapply() {
-  const id = current
+  const id = reapplyState.current
   if (!id || applying.value) return
   applying.value = true
   try {
