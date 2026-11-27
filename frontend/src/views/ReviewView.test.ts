@@ -173,3 +173,32 @@ describe('ReviewView 套用到過去紀錄的詢問', () => {
     w.unmount()
   })
 })
+
+describe('ReviewView 批次確認的請求數', () => {
+  it('以確認的回應取得內容，不另外讀取事件', async () => {
+    apiMock.mockReset()
+    requestReapply.mockClear()
+    resetCatalog()
+    const settings = { ops: [{ op: 'food_update', id: 'f1', food: { name: 'f1' } }] }
+    const doc = (status: string) => ({ id: 's1', kind: 'settings_change', status, occurred_on: '2026-11-27', note: '', source: { type: 'chat', ref: 'c' }, payload: { settings } })
+    apiMock.mockImplementation(async (method: string, path: string) => {
+      if (path.startsWith('/v1/events?status=draft')) return { items: [{ id: 's1' }], next: '' }
+      if (path.startsWith('/v1/categories') || path.startsWith('/v1/accounts')) return { items: [] }
+      if (path.startsWith('/v1/diet/foods')) return { foods: [] }
+      if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
+      if (method === 'POST' && path === '/v1/events/s1/confirm') return doc('confirmed')
+      if (path === '/v1/events/s1') return doc('draft')
+      return {}
+    })
+    const w = mount(ReviewView, { attachTo: document.body })
+    await flushPromises()
+    const gets = () => apiMock.mock.calls.filter((c) => c[0] === 'GET' && c[1] === '/v1/events/s1').length
+    const before = gets()
+    await w.find('input[data-select]').setValue(true)
+    await w.findAll('button').find((b) => b.text().includes('批次確認'))!.trigger('click')
+    await flushPromises()
+    expect(gets()).toBe(before)
+    expect(requestReapply).toHaveBeenCalledWith(['f1'])
+    w.unmount()
+  })
+})

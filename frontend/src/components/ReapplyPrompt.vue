@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { foodUsage, reapplyFood } from '../lib/diet'
 import { showError } from '../lib/notice'
-import { finishCurrent, reapplyState, takeNext } from '../lib/reapplyQueue'
+import { finishCurrent, reapplyState, resetReapplyQueue, takeNext } from '../lib/reapplyQueue'
 import Button from './Button.vue'
 import DraftCard from './DraftCard.vue'
 import Sheet from './Sheet.vue'
@@ -44,6 +44,12 @@ watch(
 
 watch(open, (v) => {
   if (!v && reapplyState.current) finishCurrent()
+})
+
+// 卸載（例如登入失效導向登入頁）時清空佇列：否則目前的食品停在詢問中，之後的請求永遠不會被處理。
+onBeforeUnmount(() => {
+  open.value = false
+  resetReapplyQueue()
 })
 
 async function reapply() {

@@ -58,14 +58,9 @@ async function batchConfirm() {
   const foods: string[] = []
   for (const id of ids) {
     try {
-      await api('POST', `/v1/events/${id}/confirm`)
-      // 設定變更草稿修改了食品時，收集起來，全部跑完後一次排入「套用到過去紀錄」的詢問
-      try {
-        const ev = await api<{ payload?: { settings?: SettingsPayload } }>('GET', `/v1/events/${id}`)
-        foods.push(...foodUpdateIds(ev.payload?.settings))
-      } catch {
-        // 讀不到就不詢問這筆的食品
-      }
+      // 確認回傳事件內容；設定變更草稿修改了食品時收集起來，全部跑完後一次排入「套用到過去紀錄」的詢問
+      const ev = await api<{ payload?: { settings?: SettingsPayload } } | undefined>('POST', `/v1/events/${id}/confirm`)
+      foods.push(...foodUpdateIds(ev?.payload?.settings))
       remove(id)
     } catch (e) {
       if (e instanceof ApiError && e.code === 'conflict') {

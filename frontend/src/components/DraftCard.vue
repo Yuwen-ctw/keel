@@ -409,7 +409,6 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       </div>
     </template>
 
-
     <Sheet v-model="confirmDiscard" title="捨棄這筆草稿？">
       <p class="muted">捨棄後不會入帳，也無法復原。</p>
       <div class="sheet-actions">
