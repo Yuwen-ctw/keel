@@ -48,6 +48,11 @@ function validate(): boolean {
   errors.value = {}
   if (form.name.trim() === '') errors.value.name = '請輸入品名'
   if (form.eaten_at === '') errors.value.eaten_at = '請選擇時間'
+  // 已入帳紀錄的修改不能把份量或單位清空（後端只允許清空餐別與備註）
+  if (props.mode === 'posted') {
+    if (base.quantity && form.quantity.trim() === '') errors.value.quantity = '請輸入數量'
+    if (base.unit && form.unit.trim() === '') errors.value.unit = '請輸入單位'
+  }
   return Object.keys(errors.value).length === 0
 }
 
@@ -91,6 +96,9 @@ async function saveDraft() {
   })
 }
 
+// 已建立但尚未確認成功的修改提案草稿；重試時沿用，避免產生多個草稿
+let pending: { id: string; set: string } | null = null
+
 async function savePosted() {
   if (!props.entry?.id) return
   const set: Record<string, unknown> = {}
@@ -102,14 +110,34 @@ async function savePosted() {
   if ((form.unit.trim() || null) !== base.unit) set.unit = form.unit.trim() || null
   if (form.note !== (base.note ?? '')) set.note = form.note
   if (!locked.value && (custom.value || nutrientsChanged())) set.nutrients = trimmedNutrients()
-  if (Object.keys(set).length === 0) return
-  const created = await api<{ id: string }>('POST', '/v1/events', {
-    kind: 'meal_amendment',
-    occurred_on: todayTaipei(),
-    note: '',
-    payload: { diet: { amendments: [{ target_id: props.entry.id, set }] } },
-  })
-  await api('POST', `/v1/events/${created.id}/confirm`)
+  const payload = { diet: { amendments: [{ target_id: props.entry.id, set }] } }
+  const key = JSON.stringify(set)
+  if (Object.keys(set).length === 0) {
+    if (pending) {
+      await api('POST', `/v1/events/${pending.id}/discard`)
+      pending = null
+    }
+    return
+  }
+  if (!pending) {
+    const created = await api<{ id: string }>('POST', '/v1/events', {
+      kind: 'meal_amendment',
+      occurred_on: todayTaipei(),
+      note: '',
+      payload,
+    })
+    pending = { id: created.id, set: key }
+  } else if (pending.set !== key) {
+    await api('PUT', `/v1/events/${pending.id}`, {
+      kind: 'meal_amendment',
+      occurred_on: todayTaipei(),
+      note: '',
+      payload,
+    })
+    pending.set = key
+  }
+  await api('POST', `/v1/events/${pending.id}/confirm`)
+  pending = null
 }
 
 async function submit() {

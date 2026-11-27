@@ -93,4 +93,65 @@ describe('MealForm', () => {
     expect(body.payload.diet.entries[1].name).toBe('豆漿')
     expect(w.emitted('saved')).toBeTruthy()
   })
+
+  it('posted：清空原本有的數量或單位，顯示欄位錯誤、不呼叫 API', async () => {
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
+    await field(w, 'quantity').setValue('')
+    await field(w, 'unit').setValue('')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(apiMock).not.toHaveBeenCalled()
+    expect(w.findAll('[role="alert"]').map((a) => a.text()).join()).toContain('請輸入數量')
+    expect(w.text()).toContain('請輸入單位')
+    expect(w.emitted('saved')).toBeFalsy()
+  })
+
+  it('posted：沒有變更時不呼叫 API，直接 saved', async () => {
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(apiMock).not.toHaveBeenCalled()
+    expect(w.emitted('saved')).toHaveLength(1)
+  })
+
+  it('posted：confirm 失敗後重試只確認同一個草稿（只有一次 POST）', async () => {
+    apiMock
+      .mockResolvedValueOnce({ id: 'ev9' })
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '修改目標已被作廢'))
+      .mockResolvedValueOnce({})
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
+    await field(w, 'name').setValue('雞肉麵')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.mock.calls.map((c) => `${c[0]} ${c[1]}`)).toEqual([
+      'POST /v1/events',
+      'POST /v1/events/ev9/confirm',
+      'POST /v1/events/ev9/confirm',
+    ])
+    expect(w.emitted('saved')).toHaveLength(1)
+  })
+
+  it('posted：失敗後改了欄位再重試，先 PUT 新內容到同一草稿再確認', async () => {
+    apiMock
+      .mockResolvedValueOnce({ id: 'ev9' })
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', 'x'))
+      .mockResolvedValue({})
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
+    await field(w, 'name').setValue('雞肉麵')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    await field(w, 'name').setValue('魚肉麵')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const calls = apiMock.mock.calls
+    expect(calls.map((c) => `${c[0]} ${c[1]}`)).toEqual([
+      'POST /v1/events',
+      'POST /v1/events/ev9/confirm',
+      'PUT /v1/events/ev9',
+      'POST /v1/events/ev9/confirm',
+    ])
+    expect(calls[2][2].payload.diet.amendments[0].set).toEqual({ name: '魚肉麵' })
+  })
 })
