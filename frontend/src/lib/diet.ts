@@ -1,5 +1,6 @@
 import { api } from './api'
 import { formatMoney } from './money'
+import type { EventDoc } from './events'
 
 export type NutrientKey =
   | 'energy'
@@ -166,7 +167,7 @@ export async function foodUsage(id: string): Promise<number> {
   return (await api<{ entries: number }>('GET', `/v1/diet/foods/${id}/usage`)).entries
 }
 
-export function reapplyFood(id: string): Promise<unknown> {
+export function reapplyFood(id: string): Promise<EventDoc> {
   return api('POST', `/v1/diet/foods/${id}/reapply`)
 }
 

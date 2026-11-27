@@ -1,0 +1,361 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import {
+  NUTRIENTS,
+  archiveFood,
+  formatNutrient,
+  foodUsage,
+  getFood,
+  listFoods,
+  reapplyFood,
+  saveFood,
+  type Food,
+  type FoodInput,
+  type NutrientKey,
+} from '../../lib/diet'
+import { showError } from '../../lib/notice'
+import { useFormErrors } from '../../lib/formErrors'
+import { useResource } from '../../lib/useResource'
+import Button from '../../components/Button.vue'
+import DraftCard from '../../components/DraftCard.vue'
+import FormField from '../../components/FormField.vue'
+import Sheet from '../../components/Sheet.vue'
+import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
+
+const props = defineProps<{ id?: string }>()
+const router = useRouter()
+const back = () => router.push('/settings/foods')
+
+interface IngRow {
+  food_id: string
+  name: string
+  quantity: string
+  unit: string
+}
+
+const zero = (): Record<NutrientKey, string> =>
+  Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Record<NutrientKey, string>
+
+const form = reactive({
+  kind: 'packaged',
+  name: '',
+  brand: '',
+  base_amount: '100',
+  base_unit: 'g',
+  nutrients: zero(),
+  source: 'user',
+  source_urls: [] as string[],
+  looked_up_at: null as string | null,
+  units: [] as { name: string; amount: string }[],
+  ingredients: [] as IngRow[],
+})
+// 食材的食物資料（營養與單位），供單位下拉與即時計算
+const ingFoods = reactive<Record<string, Food>>({})
+const isRecipe = computed(() => form.kind === 'recipe')
+
+const loaded = useResource(async () => {
+  if (!props.id) return null
+  const f = await getFood(props.id)
+  Object.assign(form, {
+    kind: f.kind,
+    name: f.name,
+    brand: f.brand,
+    base_amount: f.base_amount,
+    base_unit: f.base_unit,
+    nutrients: { ...f.nutrients },
+    source: f.source,
+    source_urls: f.source_urls,
+    looked_up_at: f.looked_up_at,
+    units: f.units.map((u) => ({ ...u })),
+    ingredients: f.ingredients.map((i) => ({ food_id: i.food_id, name: i.name, quantity: i.quantity, unit: i.unit })),
+  })
+  await Promise.all(
+    f.ingredients.map(async (i) => {
+      ingFoods[i.food_id] = await getFood(i.food_id)
+    }),
+  )
+  return f
+})
+const ready = computed(() => !props.id || !!loaded.data.value)
+
+function unitOptions(foodId: string): string[] {
+  const f = ingFoods[foodId]
+  return f ? [f.base_unit, ...f.units.map((u) => u.name)] : []
+}
+
+// 料理營養 = 食材加總（與後端相同：換算成食材基準單位後依基準份量比例）
+const computed9 = computed(() => {
+  const out = Object.fromEntries(NUTRIENTS.map((n) => [n.key, 0])) as Record<NutrientKey, number>
+  for (const i of form.ingredients) {
+    const f = ingFoods[i.food_id]
+    if (!f) continue
+    const q = Number(i.quantity)
+    const per = i.unit === f.base_unit ? 1 : Number(f.units.find((u) => u.name === i.unit)?.amount)
+    const base = Number(f.base_amount)
+    if (!Number.isFinite(q) || !Number.isFinite(per) || !base) continue
+    for (const n of NUTRIENTS) out[n.key] += (Number(f.nutrients[n.key]) * q * per) / base
+  }
+  return out
+})
+
+function addUnit() {
+  form.units.push({ name: '', amount: '' })
+}
+
+// 食材搜尋
+const q = ref('')
+const results = ref<Food[]>([])
+let timer: ReturnType<typeof setTimeout> | undefined
+watch(q, (v) => {
+  clearTimeout(timer)
+  if (!v.trim()) {
+    results.value = []
+    return
+  }
+  timer = setTimeout(async () => {
+    try {
+      results.value = (await listFoods(v.trim(), 8)).filter((f) => f.id !== props.id)
+    } catch {
+      results.value = []
+    }
+  }, 250)
+})
+function addIngredient(f: Food) {
+  ingFoods[f.id] = f
+  form.ingredients.push({ food_id: f.id, name: f.name, quantity: '1', unit: f.base_unit })
+  q.value = ''
+  results.value = []
+}
+const removeIngredient = (i: number) => form.ingredients.splice(i, 1)
+
+const fe = useFormErrors(['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', 'ingredients'])
+
+// 儲存後詢問是否把新的營養數值套用到過去的紀錄
+const ask = ref(false)
+const usage = ref(0)
+const applying = ref(false)
+const draftId = ref<string | null>(null)
+watch(ask, (open) => {
+  if (!open) void back()
+})
+
+async function submit() {
+  const nutrients = isRecipe.value
+    ? zero()
+    : (Object.fromEntries(NUTRIENTS.map((n) => [n.key, form.nutrients[n.key].trim() || '0'])) as Record<NutrientKey, string>)
+  const input: FoodInput = {
+    kind: form.kind,
+    name: form.name.trim(),
+    brand: form.brand.trim(),
+    base_amount: form.base_amount.trim(),
+    base_unit: form.base_unit.trim(),
+    nutrients,
+    source: form.source,
+    source_urls: form.source_urls,
+    looked_up_at: form.looked_up_at,
+    units: form.units.map((u) => ({ name: u.name.trim(), amount: u.amount.trim() })),
+  }
+  if (isRecipe.value) {
+    input.ingredients = form.ingredients.map((i) => ({ food_id: i.food_id, quantity: i.quantity.trim(), unit: i.unit }))
+  }
+  const ok = await fe.run(() => saveFood(props.id ?? null, input))
+  if (!ok) return
+  if (props.id) {
+    try {
+      usage.value = await foodUsage(props.id)
+    } catch {
+      usage.value = 0
+    }
+    if (usage.value > 0) {
+      draftId.value = null
+      ask.value = true
+      return
+    }
+  }
+  await back()
+}
+
+async function reapply() {
+  if (!props.id) return
+  applying.value = true
+  try {
+    draftId.value = (await reapplyFood(props.id)).id
+  } catch (e) {
+    showError(e)
+    ask.value = false
+  } finally {
+    applying.value = false
+  }
+}
+
+async function archive() {
+  if (!props.id) return
+  const id = props.id
+  if (await fe.run(() => archiveFood(id))) await back()
+}
+</script>
+
+<template>
+  <div class="st-page">
+    <p v-if="loaded.error.value" class="st-err" role="alert">
+      {{ loaded.error.value.message }}
+      <button type="button" class="st-link" @click="loaded.reload()">重試</button>
+    </p>
+    <p v-else-if="!ready" class="st-muted">載入中…</p>
+    <form v-else class="st-form" novalidate @submit.prevent="submit">
+      <p v-if="fe.general.value" class="st-err" role="alert">{{ fe.general.value }}</p>
+
+      <FormField label="種類" :error="fe.errors.kind">
+        <select v-model="form.kind">
+          <option v-for="k in FOOD_KINDS" :key="k.key" :value="k.key">{{ k.label }}</option>
+        </select>
+      </FormField>
+      <FormField label="名稱" :error="fe.errors.name"><input v-model="form.name" type="text" /></FormField>
+      <FormField label="品牌" :error="fe.errors.brand"><input v-model="form.brand" type="text" /></FormField>
+      <div class="fe-pair">
+        <FormField label="基準量" :error="fe.errors.base_amount">
+          <input v-model="form.base_amount" type="text" inputmode="decimal" />
+        </FormField>
+        <FormField label="基準單位" :error="fe.errors.base_unit"><input v-model="form.base_unit" type="text" /></FormField>
+      </div>
+      <p v-if="props.id" class="st-sub">{{ SOURCE_LABEL[form.source] ?? form.source }}</p>
+
+      <section class="st-section" aria-label="營養素">
+        <h2 class="fe-title">營養素（每 {{ form.base_amount }} {{ form.base_unit }}）</h2>
+        <div v-for="n in NUTRIENTS" :key="n.key" class="fe-nut">
+          <template v-if="isRecipe">
+            <span>{{ n.label }}</span>
+            <span :data-testid="`nutrient-${n.key}`">{{ formatNutrient(String(computed9[n.key])) }} {{ n.unit }}</span>
+          </template>
+          <label v-else class="fe-nut-in">
+            <span>{{ n.label }}（{{ n.unit }}）</span>
+            <input v-model="form.nutrients[n.key]" type="text" inputmode="decimal" :aria-label="n.label" />
+          </label>
+        </div>
+      </section>
+
+      <section class="st-section" aria-label="換算單位">
+        <h2 class="fe-title">換算單位</h2>
+        <p v-if="fe.errors.units" class="st-err" role="alert">{{ fe.errors.units }}</p>
+        <div v-for="(u, i) in form.units" :key="i" class="fe-line">
+          <input v-model="u.name" type="text" placeholder="單位名稱" :aria-label="`換算單位 ${i + 1} 名稱`" />
+          <span>＝</span>
+          <input v-model="u.amount" type="text" inputmode="decimal" :aria-label="`換算單位 ${i + 1} 數量`" />
+          <span>{{ form.base_unit }}</span>
+          <button type="button" class="st-link danger" @click="form.units.splice(i, 1)">移除</button>
+        </div>
+        <Button type="button" variant="secondary" @click="addUnit">新增單位</Button>
+      </section>
+
+      <section v-if="isRecipe" class="st-section" aria-label="食材">
+        <h2 class="fe-title">食材</h2>
+        <p v-if="fe.errors.ingredients" class="st-err" role="alert">{{ fe.errors.ingredients }}</p>
+        <div v-for="(i, idx) in form.ingredients" :key="i.food_id + idx" class="fe-line">
+          <span class="fe-ing-name">{{ i.name }}</span>
+          <input v-model="i.quantity" type="text" inputmode="decimal" :aria-label="`${i.name} 數量`" />
+          <select v-model="i.unit" data-testid="ing-unit" :aria-label="`${i.name} 單位`">
+            <option v-for="u in unitOptions(i.food_id)" :key="u" :value="u">{{ u }}</option>
+          </select>
+          <button type="button" class="st-link danger" @click="removeIngredient(idx)">移除</button>
+        </div>
+        <input v-model="q" type="search" placeholder="搜尋食物" aria-label="搜尋食材" />
+        <ul v-if="results.length" class="st-list">
+          <li v-for="f in results" :key="f.id">
+            <button type="button" class="st-row fe-pick" @click="addIngredient(f)">
+              {{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <Button type="submit" variant="primary" block :disabled="fe.busy.value">儲存</Button>
+      <Button v-if="props.id" type="button" variant="secondary" block :disabled="fe.busy.value" @click="archive">封存</Button>
+    </form>
+
+    <Sheet v-model="ask" title="更新過去的紀錄">
+      <DraftCard v-if="draftId" :event-id="draftId" />
+      <template v-else>
+        <p class="fe-ask">共有 {{ usage }} 筆紀錄使用此食物，是否以新的營養數值更新？</p>
+        <div class="fe-ask-actions">
+          <Button type="button" variant="secondary" @click="ask = false">不更新</Button>
+          <Button type="button" variant="primary" :disabled="applying" @click="reapply">更新</Button>
+        </div>
+      </template>
+    </Sheet>
+  </div>
+</template>
+
+<style scoped>
+.fe-pair,
+.fe-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fe-pair > * {
+  flex: 1;
+  min-width: 120px;
+}
+.fe-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+.fe-nut {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.fe-nut-in {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.fe-nut-in input {
+  width: 120px;
+}
+.fe-line input,
+.fe-line select,
+.fe-nut-in input,
+.st-form select,
+.st-form input[type='text'],
+.st-form input[type='search'] {
+  min-height: var(--tap);
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  min-width: 0;
+}
+.fe-line input {
+  width: 96px;
+}
+.fe-ing-name {
+  flex: 1;
+  min-width: 100px;
+}
+.fe-pick {
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.fe-ask {
+  margin: 0 0 16px;
+  line-height: 1.6;
+}
+.fe-ask-actions {
+  display: flex;
+  gap: 8px;
+}
+.fe-ask-actions > * {
+  flex: 1;
+}
+</style>
