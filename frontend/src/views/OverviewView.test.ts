@@ -198,6 +198,42 @@ describe('OverviewView', () => {
     expect(w.text()).not.toContain('資料不完整不含缺漏項目')
   })
 
+  it('同時有無餘額帳戶與缺匯率：兩個提示都顯示，不顯示資料不完整', async () => {
+    setup({
+      unalloc: {
+        by_currency: [
+          { currency: 'TWD', cash: '10000', credit_card: '0', budget_total: '0', amount: '10000' },
+          { currency: 'USD', cash: '600', credit_card: '0', budget_total: '0', amount: '600' },
+        ],
+        accounts: [
+          { account_id: 'a', name: '活存', type: 'cash', currency: 'TWD', amount: null, amount_twd: null, as_of_date: '' },
+        ],
+        incomplete: true,
+        missing_fx: true,
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    expect(w.text()).toContain('部分帳戶無餘額')
+    expect(w.text()).toContain('缺少匯率，部分外幣未換算')
+    expect(w.text()).not.toContain('資料不完整')
+  })
+
+  it('只有缺匯率：只顯示缺匯率提示', async () => {
+    setup({
+      unalloc: {
+        by_currency: [{ currency: 'USD', cash: '600', credit_card: '0', budget_total: '0', amount: '600' }],
+        incomplete: true,
+        missing_fx: true,
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    expect(w.text()).toContain('缺少匯率，部分外幣未換算')
+    expect(w.text()).not.toContain('部分帳戶無餘額')
+    expect(w.text()).not.toContain('資料不完整')
+  })
+
   it('帳戶都有餘額但資料不完整（缺匯率）時顯示原本的提示', async () => {
     setup({
       unalloc: {

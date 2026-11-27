@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import Button from './Button.vue'
+import FormActions from './FormActions.vue'
 import type { Currency } from '../lib/money'
 import { categoryLabel, type Category } from '../lib/catalog'
 
@@ -22,10 +22,12 @@ const props = withDefaults(
     categories: Category[]
     tags: Category[]
     budgets?: Category[]
+    // 預算清單是否已載入；載入前不依清單清除已指定的預算
+    budgetsLoaded?: boolean
     saving?: boolean
     errors?: Record<string, string>
   }>(),
-  { budgets: () => [] },
+  { budgets: () => [], budgetsLoaded: true },
 )
 const emit = defineEmits<{
   submit: [line: ExpenseLine]
@@ -55,9 +57,11 @@ const budgetOptions = computed(() =>
       ((b.status === 'active' && !b.merged_into) || b.id === originalBudget),
   ),
 )
+// 幣別改變或預算清單載入完成時，已指定但不在可選清單內的預算才清除
 watch(
-  () => form.currency,
+  () => [form.currency, props.budgetsLoaded] as const,
   () => {
+    if (!props.budgetsLoaded) return
     if (form.budget_override_id && !budgetOptions.value.some((b) => b.id === form.budget_override_id))
       form.budget_override_id = ''
   },
@@ -138,11 +142,9 @@ function submit() {
       </label>
       <span v-if="err('tag_ids')" class="err" role="alert">{{ err('tag_ids') }}</span>
     </fieldset>
-    <p v-if="err('')" class="err" role="alert">{{ err('') }}</p>
-    <div class="actions">
-      <Button variant="secondary" @click="emit('cancel')">取消</Button>
-      <Button type="submit" :disabled="saving">儲存</Button>
-    </div>
+    <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')">
+      <template #extra><slot name="extra" /></template>
+    </FormActions>
   </form>
 </template>
 

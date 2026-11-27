@@ -71,6 +71,7 @@ type Unallocated struct {
 	Fx         *market.Quote         `json:"fx"`       // 用於換算的 USDTWD；沒有外幣時為 nil
 	Accounts   []AssetLine           `json:"accounts"` // 現金與信用卡帳戶，含最後更新日期
 	Incomplete bool                  `json:"incomplete"`
+	MissingFx  bool                  `json:"missing_fx"` // 有外幣因缺匯率而沒有換算成台幣
 	Excluded   struct {
 		DraftCount int `json:"draft_count"` // as_of 以前淨值與預算餘額未計入的草稿筆數合計
 	} `json:"excluded"`
@@ -170,6 +171,7 @@ func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (
 			}
 			if !ok {
 				out.Incomplete = true
+				out.MissingFx = true
 				continue
 			}
 			if u.Currency == "USD" {

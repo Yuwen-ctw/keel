@@ -163,6 +163,27 @@ describe('RecurringSettings', () => {
     await flushPromises()
     expect(putBody()).toMatchObject({ status: 'paused', name: '房租' })
   })
+  it('暫停請求中：按鈕停用並顯示「處理中…」，其他操作也停用；失敗後恢復並顯示錯誤', async () => {
+    let reject!: (e: unknown) => void
+    items = [tpl]
+    apiMock.mockImplementation(async (m: string, path: string) => {
+      if (m === 'GET' && path === '/v1/recurring') return { items }
+      if (m === 'PUT') return new Promise((_, rej) => (reject = rej))
+      return {}
+    })
+    w = mount(RecurringSettings, { attachTo: document.body })
+    await openRow()
+    btn('暫停').click()
+    await flushPromises()
+    expect(btn('處理中…').disabled).toBe(true)
+    expect(btn('修改設定').disabled).toBe(true)
+    expect(btn('刪除').disabled).toBe(true)
+    reject(new ApiError(500, 'internal', '伺服器錯誤'))
+    await flushPromises()
+    expect(btn('暫停').disabled).toBe(false)
+    expect(btn('修改設定').disabled).toBe(false)
+    expect(document.body.textContent).toContain('伺服器錯誤')
+  })
   it('刪除：確認後呼叫 DELETE 並重新載入', async () => {
     setup()
     await openRow()

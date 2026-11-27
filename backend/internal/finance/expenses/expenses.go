@@ -117,14 +117,16 @@ type Item struct {
 	Amount   decimal.Decimal `json:"amount"`
 	Currency string          `json:"currency"`
 	// AmountTWD 為以當天（或之前最近一天）匯率換算的台幣金額；外幣缺匯率時為 null。
-	AmountTWD    *decimal.Decimal `json:"amount_twd"`
-	CategoryID   uuid.UUID        `json:"category_id"`
-	CategoryName string           `json:"category_name"`
-	ParentName   string           `json:"parent_name"`
-	Item         string           `json:"item"`
-	Merchant     string           `json:"merchant"`
-	Note         string           `json:"note"`
-	SourceType   string           `json:"source_type"`
+	AmountTWD        *decimal.Decimal `json:"amount_twd"`
+	CategoryID       uuid.UUID        `json:"category_id"`
+	CategoryName     string           `json:"category_name"`
+	ParentName       string           `json:"parent_name"`
+	Item             string           `json:"item"`
+	Merchant         string           `json:"merchant"`
+	Note             string           `json:"note"`
+	SourceType       string           `json:"source_type"`
+	TagIDs           []uuid.UUID      `json:"tag_ids"`            // 沒有標籤時為空陣列
+	BudgetOverrideID *uuid.UUID       `json:"budget_override_id"` // 指定扣款的預算；沒有時為 null
 }
 
 // CurrencyAmount 是單一幣別的合計。
@@ -171,7 +173,7 @@ var baseSQL = `
 WITH f AS (
     SELECT finance.resolve_category(x) AS id FROM unnest($3::uuid[]) x
 ), l AS (
-    SELECT el.id, el.event_id, el.amount, el.currency, el.item, el.merchant, el.note, el.occurred_on,
+    SELECT el.id, el.event_id, el.amount, el.currency, el.item, el.merchant, el.note, el.occurred_on, el.budget_override_id,
            finance.resolve_category(el.category_id) AS rc, ` + twdAmount + ` AS twd
     FROM finance.posted_expense_lines el
     ` + fxJoin + `
@@ -193,7 +195,9 @@ ORDER BY currency <> 'TWD', currency`
 
 const listCols = `
 SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.currency, m.twd, m.rc, m.category_name,
-       coalesce(m.parent_name, ''), m.item, m.merchant, m.note, coalesce(e.source_type, '')
+       coalesce(m.parent_name, ''), m.item, m.merchant, m.note, coalesce(e.source_type, ''),
+       m.budget_override_id,
+       coalesce((SELECT array_agg(t.tag_id ORDER BY t.position) FROM finance.posted_expense_line_tags t WHERE t.expense_line_id = m.id), '{}'::uuid[])
 FROM m
 JOIN core.events e ON e.id = m.event_id`
 
@@ -269,7 +273,7 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, err
 		for rows.Next() {
 			var it Item
 			if err := rows.Scan(&it.LineID, &it.EventID, &it.Date, &it.Amount, &it.Currency, &it.AmountTWD, &it.CategoryID, &it.CategoryName,
-				&it.ParentName, &it.Item, &it.Merchant, &it.Note, &it.SourceType); err != nil {
+				&it.ParentName, &it.Item, &it.Merchant, &it.Note, &it.SourceType, &it.BudgetOverrideID, &it.TagIDs); err != nil {
 				return err
 			}
 			res.Items = append(res.Items, it)

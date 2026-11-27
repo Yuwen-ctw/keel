@@ -76,6 +76,8 @@ type Item struct {
 	BasketAccountName string          `json:"basket_account_name"`
 	Note              string          `json:"note"`
 	SourceType        string          `json:"source_type"`
+	AccountID         *uuid.UUID      `json:"account_id"`        // 入帳帳戶；沒有時為 null
+	BasketAccountID   *uuid.UUID      `json:"basket_account_id"` // 配息來源的證券帳戶；沒有時為 null
 }
 
 // CurrencyAmount 是單一幣別的合計。
@@ -140,7 +142,8 @@ ORDER BY currency <> 'TWD', currency`
 
 const listSQL = baseSQL + `
 SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.currency, m.rc, m.category_name,
-       coalesce(m.parent_name, ''), coalesce(a.name, ''), coalesce(b.name, ''), m.note, coalesce(e.source_type, '')
+       coalesce(m.parent_name, ''), coalesce(a.name, ''), coalesce(b.name, ''), m.note, coalesce(e.source_type, ''),
+       m.account_id, m.basket_account_id
 FROM m
 JOIN core.events e ON e.id = m.event_id
 LEFT JOIN finance.accounts a ON a.id = m.account_id
@@ -192,7 +195,7 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, err
 		for rows.Next() {
 			var it Item
 			if err := rows.Scan(&it.LineID, &it.EventID, &it.Date, &it.Amount, &it.Currency, &it.CategoryID, &it.CategoryName,
-				&it.ParentName, &it.AccountName, &it.BasketAccountName, &it.Note, &it.SourceType); err != nil {
+				&it.ParentName, &it.AccountName, &it.BasketAccountName, &it.Note, &it.SourceType, &it.AccountID, &it.BasketAccountID); err != nil {
 				return err
 			}
 			res.Items = append(res.Items, it)

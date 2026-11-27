@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { api, ApiError } from '../lib/api'
-import { fromTaipeiLocal, todayTaipei, toTaipeiLocal } from '../lib/dates'
+import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
+import { fromTaipeiLocal, toTaipeiLocal } from '../lib/dates'
 import { MEAL_TAG_LABEL, NUTRIENTS, scaleDecimal, type Nutrients } from '../lib/diet'
 import type { DietEntry, EventDoc } from '../lib/events'
-import { showError } from '../lib/notice'
+import { showError, showNotice } from '../lib/notice'
 import Button from './Button.vue'
 import FormField from './FormField.vue'
 import Sheet from './Sheet.vue'
@@ -62,6 +63,12 @@ function trimmedNutrients(): Nutrients {
 }
 
 function fail(e: unknown) {
+  if (e instanceof AmendmentAlreadyApplied) {
+    // 上一次的修改其實已生效：提示並關閉，讓列表重新載入目前的值
+    showNotice(e.message)
+    emit('saved')
+    return
+  }
   if (e instanceof ApiError) errors.value = { ...errors.value, [e.field?.split('.').pop() ?? '']: e.message }
   else showError(e)
 }
@@ -113,7 +120,7 @@ async function saveDraft() {
 }
 
 // 已建立但尚未確認成功的修改提案草稿；重試時沿用，避免產生多個草稿
-let pending: { id: string; set: string } | null = null
+const amendment = useAmendmentCommit()
 
 async function savePosted() {
   if (!props.entry?.id) return
@@ -127,29 +134,13 @@ async function savePosted() {
   if (form.note !== (base.note ?? '')) set.note = form.note
   if (!locked.value && (custom.value || nutrientsChanged())) set.nutrients = trimmedNutrients()
   if (Object.keys(set).length === 0) {
-    if (pending) {
-      await api('POST', `/v1/events/${pending.id}/discard`)
-      pending = null
-    }
+    await amendment.abandon()
     return
   }
   await commitAmendment({ diet: { amendments: [{ target_id: props.entry.id, set }] } })
 }
 
-// 建立（或沿用）修改提案草稿並立即確認；確認失敗時保留草稿，重試不會產生多個
-async function commitAmendment(payload: unknown) {
-  const key = JSON.stringify(payload)
-  const body = { kind: 'meal_amendment', occurred_on: todayTaipei(), note: '', payload }
-  if (!pending) {
-    const created = await api<{ id: string }>('POST', '/v1/events', body)
-    pending = { id: created.id, set: key }
-  } else if (pending.set !== key) {
-    await api('PUT', `/v1/events/${pending.id}`, body)
-    pending.set = key
-  }
-  await api('POST', `/v1/events/${pending.id}/confirm`)
-  pending = null
-}
+const commitAmendment = (payload: unknown) => amendment.commit('meal_amendment', payload)
 
 const confirmVoid = ref(false)
 async function voidEntry() {

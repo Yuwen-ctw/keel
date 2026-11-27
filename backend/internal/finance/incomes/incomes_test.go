@@ -231,3 +231,20 @@ func TestHandler(t *testing.T) {
 		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`), "%s = %d %s", p, rec.Code, rec.Body)
 	}
 }
+
+func TestList_AccountIDs(t *testing.T) {
+	f := setup(t)
+	bank := f.account("國泰銀行", accounts.TypeCash)
+	broker := f.account("台股證券", accounts.TypeBrokerage)
+	div := f.category("股利")
+	f.earn("2026-10-05", f.salary, "100", fmt.Sprintf(`,"account_id":%q`, bank), true)
+	f.earn("2026-10-06", div, "50", fmt.Sprintf(`,"basket_account_id":%q`, broker), true)
+	res := f.list(incomes.Query{})
+	byAmt := map[string]incomes.Item{}
+	for _, it := range res.Items {
+		byAmt[it.Amount.String()] = it
+	}
+	s, d := byAmt["100"], byAmt["50"]
+	testdb.Require(t, s.AccountID != nil && *s.AccountID == bank && s.BasketAccountID == nil, "salary %+v", s)
+	testdb.Require(t, d.BasketAccountID != nil && *d.BasketAccountID == broker && d.AccountID == nil, "dividend %+v", d)
+}

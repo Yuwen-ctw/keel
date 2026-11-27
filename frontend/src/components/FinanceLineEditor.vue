@@ -94,6 +94,7 @@ function submit(line: unknown) {
       :categories="expenseCats"
       :tags="tagCats"
       :budgets="budgetCats"
+      :budgets-loaded="catalog.budget.data.value !== null"
       :saving="saving"
       :errors="formErrors"
       @submit="submit"

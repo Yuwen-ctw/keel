@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import Button from './Button.vue'
+import FormActions from './FormActions.vue'
 import type { Currency } from '../lib/money'
 import { categoryLabel, type Account, type Category } from '../lib/catalog'
 import type { IncomeLine } from '../lib/financeLines'
@@ -91,11 +91,9 @@ function submit() {
       <input v-model="form.note" type="text" name="note" :aria-invalid="!!err('note')" />
       <span v-if="err('note')" class="err" role="alert">{{ err('note') }}</span>
     </label>
-    <p v-if="err('')" class="err" role="alert">{{ err('') }}</p>
-    <div class="actions">
-      <Button variant="secondary" @click="emit('cancel')">取消</Button>
-      <Button type="submit" :disabled="saving">儲存</Button>
-    </div>
+    <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')">
+      <template #extra><slot name="extra" /></template>
+    </FormActions>
   </form>
 </template>
 

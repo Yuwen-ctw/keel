@@ -305,6 +305,7 @@ func TestUnallocated_MissingRate(t *testing.T) {
 	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
 	testdb.Require(t, err == nil, "unallocated: %v", err)
 	testdb.Require(t, u.Incomplete && u.Fx == nil, "u %+v", u)
+	testdb.Require(t, u.MissingFx, "missing_fx should be true")
 	deq(t, "USD amount", findCur(t, u, "USD").Amount, "500")
 	deq(t, "TotalTWD", u.TotalTWD, "35000")
 }
@@ -408,6 +409,7 @@ func TestUnallocated_ForeignAccountWithoutSnapshot(t *testing.T) {
 	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
 	testdb.Require(t, err == nil, "unallocated: %v", err)
 	testdb.Require(t, len(u.ByCurrency) == 2 && u.Incomplete, "u %+v", u)
+	testdb.Require(t, !u.MissingFx, "missing_fx should be false")
 	deq(t, "USD amount", findCur(t, u, "USD").Amount, "0")
 	deq(t, "TotalTWD", u.TotalTWD, "1000")
 }
@@ -418,6 +420,7 @@ func TestUnallocated_TWDAccountWithoutSnapshot(t *testing.T) {
 	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
 	testdb.Require(t, err == nil, "unallocated: %v", err)
 	testdb.Require(t, len(u.ByCurrency) == 1 && u.ByCurrency[0].Currency == "TWD" && u.Incomplete, "u %+v", u)
+	testdb.Require(t, !u.MissingFx, "missing_fx should be false")
 }
 
 // 已關閉、截止日前沒有餘額的帳戶不影響未分配：不列出幣別、不標記 incomplete、不列在帳戶中。

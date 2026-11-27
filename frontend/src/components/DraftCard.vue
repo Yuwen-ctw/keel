@@ -30,6 +30,8 @@ interface Amendment {
   action: 'update' | 'void' | string
   set?: Record<string, unknown>
   current?: Record<string, unknown>
+  // 已確認時才有：修改紀錄中的修改前內容
+  before?: Record<string, unknown>
 }
 interface RevisionItemDiff {
   label: string
@@ -173,10 +175,12 @@ interface AmendRow {
   voided: boolean
   changes: string[]
 }
+// 修改前內容：草稿為目標目前的值（current），已確認為修改紀錄中的值（before）
+const priorOf = (a: Amendment): Record<string, unknown> => a.current ?? a.before ?? {}
 // 修改提案金額的幣別：支出、收入看明細的 currency，預算異動看預算的幣別。
-// vals 為要看的那一側（修改前為 current，修改後為 set，沒改的欄位沿用 current）。
+// vals 為要看的那一側（修改前為 priorOf，修改後為 set，沒改的欄位沿用 priorOf）。
 function amendCurrency(a: Amendment, vals: Record<string, unknown>): Currency {
-  const pick = (k: string) => vals[k] ?? a.current?.[k]
+  const pick = (k: string) => vals[k] ?? priorOf(a)[k]
   if (a.target === 'budget_entry')
     return budgetCats.value.find((c) => c.id === String(pick('budget_id') ?? ''))?.currency === 'USD' ? 'USD' : 'TWD'
   return pick('currency') === 'USD' ? 'USD' : 'TWD'
@@ -184,7 +188,7 @@ function amendCurrency(a: Amendment, vals: Record<string, unknown>): Currency {
 const amendRows = computed<AmendRow[]>(() =>
   ((finance.value.amendments ?? []) as Amendment[]).map((a, i) => {
     const label = TARGET_LABEL[a.target] ?? a.target
-    const before = a.current ?? {}
+    const before = priorOf(a)
     if (a.action === 'void') {
       const parts = [before.merchant, before.item].filter(Boolean).map(String)
       const amt = before.amount !== undefined ? fmtValue(a.target, 'amount', before.amount, '', amendCurrency(a, before)) : ''
