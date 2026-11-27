@@ -181,3 +181,14 @@ describe('MealDraftBody 食品資料庫引用', () => {
     expect(p.diet.entries[2].food_id).toBe('f1')
   })
 })
+
+describe('MealDraftBody 已確認的飲食紀錄', () => {
+  it('顯示引用狀態，勾選框停用', async () => {
+    const ev = mealEvent()
+    ev.status = 'confirmed'
+    const w = mount(MealDraftBody, { props: { event: ev, editable: false } })
+    await w.findAll('[data-testid="meal-row"] button')[1].trigger('click')
+    expect(w.find('[data-testid="food-ref"]').text()).toContain('統一豆漿')
+    expect(w.find('[data-testid="food-ref"] input').attributes('disabled')).toBeDefined()
+  })
+})

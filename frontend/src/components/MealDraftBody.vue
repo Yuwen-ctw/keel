@@ -118,7 +118,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
             <dd>{{ nutrientText(e, n.key) }} {{ n.unit }}</dd>
           </template>
         </dl>
-        <label v-if="open[i] && isDraft && refName(e, i) !== null" class="food" data-testid="food-ref">
+        <label v-if="open[i] && refName(e, i) !== null" class="food" data-testid="food-ref">
           <input
             type="checkbox"
             :checked="!!e.food_id"
