@@ -23,3 +23,10 @@ describe('FormActions', () => {
     expect(w.emitted('cancel')).toHaveLength(1)
   })
 })
+
+describe('FormActions 儲存中', () => {
+  it('取消按鈕停用', () => {
+    const w = mount(FormActions, { props: { saving: true } })
+    expect(w.findAll('button').find((b) => b.text() === '取消')!.attributes('disabled')).toBeDefined()
+  })
+})

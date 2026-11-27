@@ -126,6 +126,7 @@ describe('財務紀錄頁修改已入帳的紀錄', () => {
 
   it('金額 120.00、標籤順序不同視為沒有變更：不建立修改提案', async () => {
     const w = await mountView()
+    const before = listCalls()
     await setField('amount', '120.00')
     const t1 = dialog()!.querySelector('input[type="checkbox"][value="t1"]') as HTMLInputElement
     t1.click()
@@ -135,6 +136,7 @@ describe('財務紀錄頁修改已入帳的紀錄', () => {
     await submit()
     expect(posts()).toHaveLength(0)
     expect(dialog()).toBeNull()
+    expect(listCalls()).toBe(before)
     w.unmount()
   })
 
@@ -193,6 +195,23 @@ describe('財務紀錄頁修改已入帳的紀錄', () => {
     expect(posts()[0][2].payload.finance.amendments[0]).toEqual({ target: 'expense_line', target_id: 'l1', action: 'void' })
     expect(dialogs()).toHaveLength(0)
     expect(listCalls()).toBe(before + 1)
+    w.unmount()
+  })
+
+  it('儲存途中關閉：確認成功後仍重新載入列表', async () => {
+    let resolveConfirm!: (v: unknown) => void
+    confirm = () => new Promise((r) => (resolveConfirm = r))
+    const w = await mountView()
+    const before = listCalls()
+    await setField('amount', '150')
+    await submit()
+    ;(dialog()!.querySelector('[aria-label="關閉"]') as HTMLElement).click()
+    await flushPromises()
+    expect(dialog()).toBeNull()
+    resolveConfirm({})
+    await flushPromises()
+    expect(listCalls()).toBe(before + 1)
+    expect(callsTo('/v1/events/am1/discard')).toHaveLength(0)
     w.unmount()
   })
 })

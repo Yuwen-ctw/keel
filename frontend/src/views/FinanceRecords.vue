@@ -421,6 +421,7 @@ onBeforeUnmount(() => {
         :line="selected"
         :source-label="SOURCES[selected.source_type] ?? selected.source_type"
         :summary="title(selected)"
+        :refresh="load"
         @saved="saved"
         @cancel="selected = null"
       />

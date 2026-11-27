@@ -10,7 +10,7 @@ const emit = defineEmits<{ cancel: [] }>()
   <p v-if="error" class="err" role="alert">{{ error }}</p>
   <div class="actions">
     <div class="extra"><slot name="extra" /></div>
-    <Button variant="secondary" @click="emit('cancel')">取消</Button>
+    <Button variant="secondary" :disabled="saving" @click="emit('cancel')">取消</Button>
     <Button type="submit" :disabled="saving">{{ saving ? '儲存中…' : '儲存' }}</Button>
   </div>
 </template>

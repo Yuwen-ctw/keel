@@ -56,4 +56,41 @@ describe('useAmendmentCommit', () => {
     await useAmendmentCommit().abandon()
     expect(apiMock).not.toHaveBeenCalled()
   })
+
+  it('建立草稿途中放棄：草稿建立後立即捨棄，不確認', async () => {
+    let resolvePost!: (v: unknown) => void
+    apiMock.mockImplementationOnce(() => new Promise((r) => (resolvePost = r)))
+    const c = useAmendmentCommit()
+    const p = c.commit('amendment', payload('150'))
+    await c.abandon()
+    resolvePost({ id: 'e1' })
+    await expect(p).rejects.toThrow('已取消')
+    expect(calls()).toEqual(['POST /v1/events', 'POST /v1/events/e1/discard'])
+  })
+
+  it('確認途中放棄且確認失敗：捨棄草稿', async () => {
+    let rejectConfirm!: (e: unknown) => void
+    apiMock.mockImplementationOnce(async () => ({ id: 'e1' })).mockImplementationOnce(() => new Promise((_, rej) => (rejectConfirm = rej)))
+    const c = useAmendmentCommit()
+    const p = c.commit('amendment', payload('150'))
+    await Promise.resolve()
+    await Promise.resolve()
+    await c.abandon()
+    rejectConfirm(new Error('x'))
+    await expect(p).rejects.toThrow('x')
+    expect(calls()).toEqual(['POST /v1/events', 'POST /v1/events/e1/confirm', 'POST /v1/events/e1/discard'])
+  })
+
+  it('確認途中放棄但確認成功：照常完成，不捨棄', async () => {
+    let resolveConfirm!: (v: unknown) => void
+    apiMock.mockImplementationOnce(async () => ({ id: 'e1' })).mockImplementationOnce(() => new Promise((r) => (resolveConfirm = r)))
+    const c = useAmendmentCommit()
+    const p = c.commit('amendment', payload('150'))
+    await Promise.resolve()
+    await Promise.resolve()
+    await c.abandon()
+    resolveConfirm({})
+    await expect(p).resolves.toBeUndefined()
+    expect(calls()).toEqual(['POST /v1/events', 'POST /v1/events/e1/confirm'])
+  })
 })

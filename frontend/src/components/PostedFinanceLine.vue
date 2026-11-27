@@ -29,13 +29,28 @@ export interface PostedLine {
 }
 
 // summary：作廢確認時顯示的品項或分類
-const props = defineProps<{ kind: 'expense' | 'income'; line: PostedLine; sourceLabel: string; summary: string }>()
+// refresh：表單已關閉（儲存途中被關掉）後確認才成功時呼叫，讓頁面重新載入；此時元件已卸載，事件送不出去
+const props = defineProps<{
+  kind: 'expense' | 'income'
+  line: PostedLine
+  sourceLabel: string
+  summary: string
+  refresh?: () => void
+}>()
 const emit = defineEmits<{ saved: []; cancel: [] }>()
 
 const catalog = useCatalog()
 const amendment = useAmendmentCommit()
 // 表單關閉（取消、點背景、換一筆）時，捨棄確認失敗而保留的草稿
-onBeforeUnmount(() => void amendment.abandon().catch(() => {}))
+let closed = false
+onBeforeUnmount(() => {
+  closed = true
+  void amendment.abandon().catch(() => {})
+})
+function done() {
+  if (closed) props.refresh?.()
+  else emit('saved')
+}
 
 const target = computed(() => (props.kind === 'income' ? 'income_line' : 'expense_line'))
 const saving = ref(false)
@@ -108,12 +123,12 @@ async function submit(next: ExpenseLine | IncomeLine) {
       ? changes(next, incomeLine, ['amount', 'currency', 'category_id', 'account_id', 'note'])
       : changes(next, expenseLine, ['amount', 'currency', 'merchant', 'item', 'note', 'category_id', 'tag_ids', 'budget_override_id'])
   if (Object.keys(set).length === 0) {
-    await amendment.abandon().catch(() => {})
-    emit('saved')
+    // 沒有變更：只關閉，不重新載入列表（卸載時會捨棄保留的草稿）
+    emit('cancel')
     return
   }
   const payload = { finance: { amendments: [{ target: target.value, target_id: props.line.line_id, action: 'update', set }] } }
-  if (await run(payload)) emit('saved')
+  if (await run(payload)) done()
 }
 
 const confirmVoid = ref(false)
@@ -122,7 +137,7 @@ async function voidLine() {
   const payload = { finance: { amendments: [{ target: target.value, target_id: props.line.line_id, action: 'void' }] } }
   const ok = await run(payload)
   confirmVoid.value = false
-  if (ok) emit('saved')
+  if (ok) done()
 }
 </script>
 
