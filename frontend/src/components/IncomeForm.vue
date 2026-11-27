@@ -91,7 +91,9 @@ function submit() {
       <input v-model="form.note" type="text" name="note" :aria-invalid="!!err('note')" />
       <span v-if="err('note')" class="err" role="alert">{{ err('note') }}</span>
     </label>
-    <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')" />
+    <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')">
+      <template #extra><slot name="extra" /></template>
+    </FormActions>
   </form>
 </template>
 

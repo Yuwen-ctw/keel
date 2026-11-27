@@ -229,14 +229,14 @@ describe('RecordsView', () => {
     expect(w.findAll('button').some((b) => b.text() === '載入更多')).toBe(false)
   })
 
-  it('點一列會打開明細', async () => {
+  it('點一列會打開修改表單', async () => {
     expenses = () => ({ items: [row()], next: '', totals: { count: 1, by_currency: [{ currency: 'TWD', amount: '120' }] } })
     const { w } = await mountView()
     await w.get('[data-testid="record"]').trigger('click')
     const dlg = document.body.querySelector('[role="dialog"]')!
     expect(dlg.textContent).toContain('2026-11-22')
-    expect(dlg.textContent).toContain('好吃店')
-    expect(dlg.textContent).toContain('加辣')
+    expect((dlg.querySelector('[name="merchant"]') as HTMLInputElement).value).toBe('好吃店')
+    expect((dlg.querySelector('[name="note"]') as HTMLInputElement).value).toBe('加辣')
     expect(dlg.textContent).toContain('對話')
     w.unmount()
   })
@@ -282,7 +282,7 @@ describe('RecordsView 收入', () => {
     w.unmount()
   })
 
-  it('收入列表顯示類型與帳戶，點開明細列出入帳帳戶與配息來源', async () => {
+  it('收入列表顯示類型與帳戶，點開修改表單列出入帳帳戶與配息來源', async () => {
     incomes = () => ({
       items: [incomeRow(), incomeRow({ line_id: 'i2', date: '2026-11-04', amount: '3200', category_id: 'div', category_name: '股利', account_name: '', basket_account_name: '台股證券', note: '' })],
       next: '', totals: { count: 2, by_currency: [{ currency: 'TWD', amount: '75200' }] },
@@ -295,7 +295,7 @@ describe('RecordsView 收入', () => {
     expect(recs[1].text()).toContain('台股證券')
     await recs[1].trigger('click')
     const dlg = document.body.querySelector('[role="dialog"]')!
-    expect(dlg.textContent).toContain('收入明細')
+    expect(dlg.textContent).toContain('修改收入')
     expect(dlg.textContent).toContain('配息來源')
     expect(dlg.textContent).toContain('台股證券')
     expect(dlg.textContent).toContain('入帳帳戶')

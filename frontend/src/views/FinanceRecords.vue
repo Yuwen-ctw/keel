@@ -9,6 +9,7 @@ import { showError } from '../lib/notice'
 import Button from '../components/Button.vue'
 import Card from '../components/Card.vue'
 import Sheet from '../components/Sheet.vue'
+import PostedFinanceLine from '../components/PostedFinanceLine.vue'
 
 interface Item {
   line_id: string
@@ -23,6 +24,12 @@ interface Item {
   merchant: string
   note: string
   source_type: string
+  // 支出才有：標籤與指定扣款的預算
+  tag_ids?: string[]
+  budget_override_id?: string | null
+  // 收入才有：入帳帳戶與配息來源的 ID，沒有時為 null
+  account_id?: string | null
+  basket_account_id?: string | null
   // 收入才有：入帳帳戶與配息來源的證券帳戶，沒有時為空字串
   account_name?: string
   basket_account_name?: string
@@ -96,8 +103,8 @@ const qs = (k: string) => (typeof route.query[k] === 'string' ? (route.query[k] 
 type Kind = 'expense' | 'income'
 const kind = ref<Kind>(qs('k') === 'income' ? 'income' : 'expense')
 const KIND_TEXT: Record<Kind, { label: string; endpoint: string; empty: string; search: string; detail: string }> = {
-  expense: { label: '消費', endpoint: '/v1/expenses', empty: '這段期間沒有消費紀錄', search: '搜尋品項、店家、備註', detail: '消費明細' },
-  income: { label: '收入', endpoint: '/v1/incomes', empty: '這段期間沒有收入紀錄', search: '搜尋備註', detail: '收入明細' },
+  expense: { label: '消費', endpoint: '/v1/expenses', empty: '這段期間沒有消費紀錄', search: '搜尋品項、店家、備註', detail: '修改支出' },
+  income: { label: '收入', endpoint: '/v1/incomes', empty: '這段期間沒有收入紀錄', search: '搜尋備註', detail: '修改收入' },
 }
 const kindText = computed(() => KIND_TEXT[kind.value])
 function pickKind(k: Kind) {
@@ -296,6 +303,10 @@ const showDetail = computed({
     if (!v) selected.value = null
   },
 })
+function saved() {
+  selected.value = null
+  void load()
+}
 
 // 捲到底自動載入更多
 const sentinel = ref<HTMLElement | null>(null)
@@ -403,30 +414,16 @@ onBeforeUnmount(() => {
     </div>
 
     <Sheet v-model="showDetail" :title="kindText.detail">
-      <dl v-if="selected" class="detail">
-        <dt>日期</dt>
-        <dd>{{ selected.date }}</dd>
-        <dt>金額</dt>
-        <dd>{{ formatMoney(selected.amount, { currency: selected.currency }) }}</dd>
-        <dt>{{ kind === 'income' ? '類型' : '分類' }}</dt>
-        <dd>{{ catLabel(selected) }}</dd>
-        <template v-if="kind === 'income'">
-          <dt>入帳帳戶</dt>
-          <dd>{{ selected.account_name || '—' }}</dd>
-          <dt>配息來源</dt>
-          <dd>{{ selected.basket_account_name || '—' }}</dd>
-        </template>
-        <template v-else>
-          <dt>品項</dt>
-          <dd>{{ selected.item || '—' }}</dd>
-          <dt>店家</dt>
-          <dd>{{ selected.merchant || '—' }}</dd>
-        </template>
-        <dt>備註</dt>
-        <dd>{{ selected.note || '—' }}</dd>
-        <dt>來源</dt>
-        <dd>{{ SOURCES[selected.source_type] ?? selected.source_type }}</dd>
-      </dl>
+      <PostedFinanceLine
+        v-if="selected"
+        :key="selected.line_id"
+        :kind="kind"
+        :line="selected"
+        :source-label="SOURCES[selected.source_type] ?? selected.source_type"
+        :summary="title(selected)"
+        @saved="saved"
+        @cancel="selected = null"
+      />
     </Sheet>
   </section>
 </template>
@@ -567,17 +564,5 @@ onBeforeUnmount(() => {
 }
 .sentinel {
   height: 1px;
-}
-.detail {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 10px 16px;
-}
-.detail dt {
-  color: var(--text-muted);
-}
-.detail dd {
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 </style>
