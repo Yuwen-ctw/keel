@@ -119,8 +119,9 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 	}
 	foods := make([]any, len(newFoods))
 	for i, f := range newFoods {
-		foods[i] = f
+		foods[i] = normalizeNewFood(f)
 	}
+	normalizeEntryRefs(list, newFoods)
 	clean, err := decimalStrings("diet", map[string]any{"entries": list, "new_foods": foods})
 	if err != nil {
 		return events.CreateInput{}, err
@@ -131,6 +132,87 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 	}
 	return events.CreateInput{Kind: diet.KindMeal, OccurredOn: clock.TodayTaipei(t), Note: note, Source: tb.source(),
 		Payload: map[string]json.RawMessage{diet.ModuleName: raw}}, nil
+}
+
+// normalizeNewFood 修正模型常見但無害的新食物寫法：換算單位與基準單位同名或彼此重複時略過
+// （基準單位本來就能直接用）、沒給 source 時視為推估。其餘仍交給飲食模組嚴格驗證。
+func normalizeNewFood(nf map[string]any) map[string]any {
+	out := make(map[string]any, len(nf))
+	f := map[string]any{}
+	if food, ok := nf["food"].(map[string]any); ok {
+		for k, v := range food {
+			f[k] = v
+		}
+	}
+	// 模型常把 base_amount、base_unit、brand 等食物欄位寫在 new_foods 項目的最外層，移進 food（food 內已有的優先）。
+	for k, v := range nf {
+		switch k {
+		case "ref", "save", "food":
+			out[k] = v
+		default:
+			if _, has := f[k]; !has {
+				f[k] = v
+			}
+		}
+	}
+	if _, ok := out["food"]; !ok && len(f) == 0 {
+		return out
+	}
+	if s, _ := f["source"].(string); strings.TrimSpace(s) == "" {
+		f["source"] = "estimate"
+	}
+	if units, ok := f["units"].([]any); ok {
+		base, _ := f["base_unit"].(string)
+		seen := map[string]bool{strings.TrimSpace(base): true}
+		kept := make([]any, 0, len(units))
+		for _, u := range units {
+			m, ok := u.(map[string]any)
+			name, _ := m["name"].(string)
+			name = strings.TrimSpace(name)
+			if ok && name != "" && seen[name] {
+				continue
+			}
+			if ok && name != "" {
+				seen[name] = true
+			}
+			kept = append(kept, u)
+		}
+		f["units"] = kept
+	}
+	out["food"] = f
+	return out
+}
+
+// normalizeEntryRefs 就地修正紀錄：food_ref 少了 ref: 前綴但對得上 new_foods 的 ref 時補上；
+// 沒引用食物、沒給 source 卻直接給營養的紀錄，來源視為推估。
+func normalizeEntryRefs(entries []any, newFoods []map[string]any) {
+	refs := map[string]bool{}
+	for _, nf := range newFoods {
+		if r, _ := nf["ref"].(string); strings.TrimSpace(r) != "" {
+			refs[strings.TrimSpace(r)] = true
+		}
+	}
+	for _, e := range entries {
+		m, _ := e.(map[string]any)
+		if m == nil {
+			continue
+		}
+		ref, _ := m["food_ref"].(string)
+		ref = strings.TrimSpace(ref)
+		if ref != "" && !strings.HasPrefix(ref, "ref:") && refs[ref] {
+			m["food_ref"] = "ref:" + ref
+		}
+		// 只有一個新食物、紀錄有份量與單位卻沒引用也沒給營養：視為引用那個新食物。
+		if ref == "" && m["food_id"] == nil && m["nutrients"] == nil && len(refs) == 1 && m["quantity"] != nil && m["unit"] != nil {
+			for r := range refs {
+				ref = r
+				m["food_ref"] = "ref:" + r
+			}
+		}
+		if s, _ := m["source"].(string); strings.TrimSpace(s) == "" && ref == "" && m["food_id"] == nil && m["nutrients"] != nil {
+			m["source"] = "estimate"
+		}
+	}
 }
 
 // CreateMealDraft 建立 kind=meal 的飲食草稿，來源為觸發這次回覆的訊息。

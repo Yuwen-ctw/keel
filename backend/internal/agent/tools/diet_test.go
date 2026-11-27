@@ -55,6 +55,42 @@ func TestTools_CreateMealDraftOccurredOn(t *testing.T) {
 	testdb.Require(t, f.eventCount() == 1, "events %d", f.eventCount())
 }
 
+// 模型常見但無害的寫法：換算單位與基準單位同名或重複、沒給 source、food_ref 少了 ref: 前綴，工具層容忍。
+func TestTools_CreateMealDraftToleratesHarmlessVariants(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{
+		Entries: []map[string]any{
+			{"eaten_at": "2026-11-26T12:30:00+08:00", "meal_tag": "lunch", "name": "肉醬麵", "food_ref": "noodle", "quantity": "1.5", "unit": "碗"},
+			{"eaten_at": "2026-11-26T12:30:00+08:00", "name": "豆漿", "nutrients": map[string]any{"energy": 100}},
+		},
+		NewFoods: []map[string]any{{"ref": "noodle", "save": false, "food": map[string]any{
+			"kind": "dish", "name": "肉醬麵", "base_amount": "1", "base_unit": "碗",
+			"nutrients": map[string]any{"energy": "500"},
+			"units":     []any{map[string]any{"name": "碗", "amount": "1"}, map[string]any{"name": "盤", "amount": "1.2"}, map[string]any{"name": "盤", "amount": "1.2"}},
+		}}},
+	})
+	testdb.Require(t, err == nil, "create: %v", err)
+	c := dietOf(t, res.Event)
+	testdb.Require(t, len(c.Entries) == 2 && c.Entries[0].Nutrients.Energy.String() == "750" && c.Entries[1].Source == "estimate", "entries %s", res.Event.Payload[diet.ModuleName])
+
+	// base_amount、base_unit、brand 寫在 new_foods 項目最外層，且紀錄沒寫 food_ref 只有份量與單位：移進 food 並自動引用。
+	res, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{
+		Entries: []map[string]any{{"eaten_at": "2026-11-26T12:30:00+08:00", "name": "飲料", "quantity": "2", "unit": "罐"}},
+		NewFoods: []map[string]any{{"ref": "drink", "save": true, "base_amount": "250", "base_unit": "ml", "brand": "某牌",
+			"food": map[string]any{"kind": "packaged", "name": "飲料", "source": "label", "nutrients": map[string]any{"energy": "100"},
+				"units": []any{map[string]any{"name": "罐", "amount": "250"}}}}},
+	})
+	testdb.Require(t, err == nil, "hoist: %v", err)
+	c = dietOf(t, res.Event)
+	testdb.Require(t, len(c.Entries) == 1 && c.Entries[0].Nutrients.Energy.String() == "200", "hoist entries %s", res.Event.Payload[diet.ModuleName])
+
+	// 真正的錯誤仍然擋下：未知 ref。
+	_, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{
+		Entries: []map[string]any{{"eaten_at": "2026-11-26T12:30:00+08:00", "name": "x", "food_ref": "ref:none", "quantity": "1", "unit": "碗"}},
+	})
+	wantCode(t, err, "invalid")
+}
+
 // 沒給 eaten_at（使用者說「剛剛」）時由工具填入現在時間。
 func TestTools_CreateMealDraftDefaultsToNow(t *testing.T) {
 	f := setup(t)

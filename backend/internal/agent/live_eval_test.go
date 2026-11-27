@@ -66,18 +66,64 @@ type toolRecorder struct {
 	inner model.LLM
 	mu    sync.Mutex
 	calls []string
+	// failures 記錄工具回傳錯誤的詳細內容（錯誤訊息與模型送出的參數），供診斷。
+	failures []string
+	lastArgs map[string]string
+}
+
+// noteFailures 檢查送回模型的工具結果，若是錯誤就記下訊息；create_meal_draft 另附模型送出的參數（截斷）。
+func (r *toolRecorder) noteFailures(req *model.LLMRequest) {
+	if req == nil || len(req.Contents) == 0 {
+		return
+	}
+	last := req.Contents[len(req.Contents)-1]
+	for _, p := range last.Parts {
+		fr := p.FunctionResponse
+		if fr == nil {
+			continue
+		}
+		b, _ := json.Marshal(fr.Response)
+		if !strings.Contains(string(b), "rror") {
+			continue
+		}
+		r.mu.Lock()
+		msg := fmt.Sprintf("工具 %s 失敗：%s", fr.Name, b)
+		if fr.Name == "create_meal_draft" || fr.Name == "replace_draft" {
+			a := r.lastArgs[fr.Name]
+			if len(a) > 1500 {
+				a = a[:1500] + "…"
+			}
+			msg += "\n  參數：" + a
+		}
+		r.failures = append(r.failures, msg)
+		r.mu.Unlock()
+	}
+}
+
+func (r *toolRecorder) takeFailures() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.failures
+	r.failures = nil
+	return out
 }
 
 func (r *toolRecorder) Name() string { return r.inner.Name() }
 
 func (r *toolRecorder) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
+		r.noteFailures(req)
 		for resp, err := range r.inner.GenerateContent(ctx, req, stream) {
 			if resp != nil && resp.Content != nil && !resp.Partial {
 				for _, p := range resp.Content.Parts {
 					if p.FunctionCall != nil {
 						r.mu.Lock()
 						r.calls = append(r.calls, p.FunctionCall.Name)
+						if r.lastArgs == nil {
+							r.lastArgs = map[string]string{}
+						}
+						b, _ := json.Marshal(p.FunctionCall.Args)
+						r.lastArgs[p.FunctionCall.Name] = string(b)
 						r.mu.Unlock()
 					}
 				}
@@ -219,8 +265,12 @@ func TestLiveEval(t *testing.T) {
 			conv, err := svc.Chat.CreateConversation(ctx, uid, models.Default())
 			testdb.Require(t, err == nil, "conversation: %v", err)
 			rec.take()
+			rec.takeFailures()
 			res, err := svc.Reply(ctx, uid, conv.ID, c.Text, nil, func(agent.Delta) {})
 			r := evalRun{tools: rec.take(), err: err}
+			for _, f := range rec.takeFailures() {
+				t.Logf("[%s #%d] %s", c.Name, i+1, f)
+			}
 			if err == nil {
 				r.tokens = sumTokens(ctx, t, pool, uid, conv.ID)
 				t.Logf("[%s #%d] 工具=%v token=%d 回覆=%s", c.Name, i+1, r.tools, r.tokens,
