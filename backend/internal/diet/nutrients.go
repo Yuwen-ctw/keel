@@ -53,12 +53,15 @@ func (n Nutrients) Add(o Nutrients) Nutrients {
 	return out
 }
 
-// Scale 逐項乘上係數。
-func (n Nutrients) Scale(f decimal.Decimal) Nutrients {
+// nutrientPlaces 是換算後營養保留的小數位數，與前端 scaleDecimal 相同。
+const nutrientPlaces = 4
+
+// ScaleRatio 逐項計算 營養 × num ÷ den：先乘後除，四捨五入到小數 4 位（剛好一半時遠離零）。
+func (n Nutrients) ScaleRatio(num, den decimal.Decimal) Nutrients {
 	var out Nutrients
 	a, c := n.fields(), out.fields()
 	for i := range c {
-		*c[i] = a[i].Mul(f)
+		*c[i] = a[i].Mul(num).DivRound(den, nutrientPlaces)
 	}
 	return out
 }

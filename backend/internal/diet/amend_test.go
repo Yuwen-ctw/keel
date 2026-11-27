@@ -421,3 +421,12 @@ func TestFood_UpdateRejectsUnitInUseByMeals(t *testing.T) {
 	var ae2 *apperr.Error
 	testdb.Require(t, errors.As(err, &ae2) && ae2.Message == "此單位「把」已被 1 筆飲食紀錄使用", "after void %v", err)
 }
+
+// 沒引用食品的紀錄改份量：營養等比例換算並四捨五入到小數 4 位。
+func TestAmend_ProportionalRoundsTo4(t *testing.T) {
+	e := newMealEnv(t)
+	es := e.confirmedMeal(`{"entries":[` + entry(`"name":"麵","quantity":"3","unit":"碗","nutrients":{"energy":"10"}`) + `]}`)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"1"}}]`, es[0].ID))
+	r, ok := e.posted(es[0].ID)
+	testdb.Require(t, ok && dec(r.energy).Equal(dec("3.3333")), "energy %s", r.energy)
+}

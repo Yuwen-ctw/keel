@@ -267,7 +267,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p pa
 		out.nutrients = n
 	case p.quantity != nil && r.foodID == nil && r.quantity != nil &&
 		(p.unit == nil || r.unit != nil && *p.unit == *r.unit):
-		out.nutrients = r.nutrients.Scale(p.quantity.Div(*r.quantity))
+		out.nutrients = r.nutrients.ScaleRatio(*p.quantity, *r.quantity)
 	}
 	return out, nil
 }
