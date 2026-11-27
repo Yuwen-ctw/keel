@@ -284,3 +284,62 @@ func TestMigration0029_RemovesMetrics(t *testing.T) {
 	_, err = provider.Up(ctx)
 	testdb.Require(t, err == nil, "up again: %v", err)
 }
+
+func TestMigration0030_RecurringDelete(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	cfg := pool.Config().ConnConfig
+	ownerCfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://keel_owner:keel_owner@%s:%d/%s", cfg.Host, cfg.Port, cfg.Database))
+	testdb.Require(t, err == nil, "parse owner url: %v", err)
+	sqlDB := stdlib.OpenDB(*ownerCfg)
+	defer sqlDB.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	testdb.Require(t, err == nil, "provider: %v", err)
+	_, err = provider.DownTo(ctx, 29)
+	testdb.Require(t, err == nil, "down to 29: %v", err)
+
+	su := testdb.Superuser(t, pool)
+	defer su.Close(ctx)
+	uid := testdb.NewUser(t, pool)
+	payload := fmt.Sprintf(`{"finance":{"expenses":[{"id":%q,"amount":"100","category_id":%q,"item":"房租"}],
+		"amendments":[{"target":"expense_line","target_id":%q,"action":"void","current":{"amount":"1"}}]}}`,
+		uuid.New(), uuid.New(), uuid.New())
+	var tid uuid.UUID
+	err = su.QueryRow(ctx, `INSERT INTO core.recurring_templates (user_id, name, event_kind, payload, every_months, day_of_month, next_on)
+		VALUES ($1, '房租', 'general', $2::jsonb, 1, 5, current_date) RETURNING id`, uid, payload).Scan(&tid)
+	testdb.Require(t, err == nil, "insert template: %v", err)
+
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up: %v", err)
+
+	var hasID, hasCurrent bool
+	var amount, item string
+	var targetOK bool
+	err = su.QueryRow(ctx, `SELECT payload->'finance'->'expenses'->0 ? 'id',
+			payload->'finance'->'amendments'->0 ? 'current',
+			payload->'finance'->'expenses'->0->>'amount',
+			payload->'finance'->'expenses'->0->>'item',
+			payload->'finance'->'amendments'->0 ? 'target_id'
+		FROM core.recurring_templates WHERE id=$1`, tid).Scan(&hasID, &hasCurrent, &amount, &item, &targetOK)
+	testdb.Require(t, err == nil, "read payload: %v", err)
+	testdb.Require(t, !hasID, "expenses[0] 不應再有 id")
+	testdb.Require(t, !hasCurrent, "amendments[0] 不應再有 current")
+	testdb.Require(t, amount == "100" && item == "房租", "amount、item 不應改變: %s %s", amount, item)
+	testdb.Require(t, targetOK, "target_id 應保留")
+
+	canDelete := func() bool {
+		var ok bool
+		testdb.Require(t, su.QueryRow(ctx, `SELECT has_table_privilege('keel_app', 'core.recurring_templates', 'DELETE')`).Scan(&ok) == nil, "privilege")
+		return ok
+	}
+	testdb.Require(t, canDelete(), "keel_app 應有 DELETE 權限")
+	var forced bool
+	testdb.Require(t, su.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid='core.recurring_templates'::regclass`).Scan(&forced) == nil && forced,
+		"core.recurring_templates 應維持 FORCE RLS")
+
+	_, err = provider.DownTo(ctx, 29)
+	testdb.Require(t, err == nil, "down to 29 again: %v", err)
+	testdb.Require(t, !canDelete(), "Down 後不應有 DELETE 權限")
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up again: %v", err)
+}
