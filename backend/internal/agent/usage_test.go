@@ -229,14 +229,14 @@ func (f *fixture) withLookup() {
 	}
 }
 
-const lookupJSON = `{"found": true, "kind": "packaged", "name": "肉燥麵", "brand": "統一", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"}`
+const lookupJSON = `[{"found": true, "kind": "packaged", "name": "肉燥麵", "brand": "統一", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"}]`
 
 // 營養查詢的用量與回覆一起寫入，連到本輪的使用者訊息與 AI 回覆，並計入回覆的用量摘要。
 func TestReply_LookupUsageLinkedToReply(t *testing.T) {
 	f := setup(t)
 	f.withLookup()
 	f.setTitle(f.conv.ID, "已有標題")
-	c := call("lookup_food_nutrition", map[string]any{"query": "統一肉燥麵"})
+	c := call("lookup_food_nutrition", map[string]any{"items": []any{map[string]any{"query": "統一肉燥麵", "kind": "packaged"}}})
 	c.Usage = um(100, 0, 10, 0)
 	f.model.Steps = []agenttest.Step{c, {Text: lookupJSON, Usage: um(50, 0, 30, 5)}, {Text: "查到了", Usage: um(150, 0, 20, 0)}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "統一肉燥麵的熱量", nil, func(agent.Delta) {})
@@ -259,7 +259,7 @@ func TestReply_LookupUsageKeptOnFailure(t *testing.T) {
 	f := setup(t)
 	f.withLookup()
 	f.setTitle(f.conv.ID, "已有標題")
-	c := call("lookup_food_nutrition", map[string]any{"query": "統一肉燥麵"})
+	c := call("lookup_food_nutrition", map[string]any{"items": []any{map[string]any{"query": "統一肉燥麵", "kind": "packaged"}}})
 	f.model.Steps = []agenttest.Step{c, {Text: lookupJSON, Usage: um(50, 0, 30, 5)}, {Err: errors.New("model down")}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "統一肉燥麵的熱量", nil, func(agent.Delta) {})
 	testdb.Require(t, err != nil, "want error")
