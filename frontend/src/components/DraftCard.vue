@@ -8,10 +8,13 @@ import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
 import { describeOp, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
+import { editableLines, type Finance } from '../lib/financeLines'
+import { useFinanceDisplay } from '../lib/financeDisplay'
 import Button from './Button.vue'
 import Card from './Card.vue'
 import Sheet from './Sheet.vue'
-import ExpenseForm, { type ExpenseLine } from './ExpenseForm.vue'
+import FinanceLinesBody from './FinanceLinesBody.vue'
+import FinanceLineEditor from './FinanceLineEditor.vue'
 import MealDraftBody from './MealDraftBody.vue'
 import MealForm from './MealForm.vue'
 import ReapplyPrompt from './ReapplyPrompt.vue'
@@ -26,18 +29,6 @@ interface Amendment {
   action: 'update' | 'void' | string
   set?: Record<string, unknown>
   current?: Record<string, unknown>
-}
-interface Finance {
-  expenses?: ExpenseLine[]
-  incomes?: { amount: string; currency?: Currency; note?: string }[]
-  budget_entries?: { amount: string; currency?: Currency; kind: string; note?: string }[]
-  transfers?: { from_account_id: string; to_account_id: string; amount_from: string }[]
-  balances?: { account_id: string; amount: string }[]
-  trades?: {
-    account_id: string; symbol?: string; name?: string; asset_class?: string; new_instrument?: boolean
-    quantity: string; price: string; fee?: string; tax?: string; note?: string
-  }[]
-  amendments?: Amendment[]
 }
 interface RevisionItemDiff {
   label: string
@@ -60,7 +51,7 @@ const expenseCats = computed(() => catalog.expense.data.value ?? [])
 const incomeCats = computed(() => catalog.income.data.value ?? [])
 const budgetCats = computed(() => catalog.budget.data.value ?? [])
 const tagCats = computed(() => catalog.tag.data.value ?? [])
-const accounts = computed(() => catalog.accounts.data.value ?? [])
+const { accountName, accountCurrency } = useFinanceDisplay()
 
 const ev = ref<EventDoc | null>(null)
 const failed = ref(false)
@@ -124,19 +115,6 @@ const headTitle = computed(() => {
   return `${base} · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
 })
 
-function accountName(id: string): string {
-  return accounts.value.find((a) => a.id === id)?.name ?? '帳戶'
-}
-// 帳戶幣別（TWD／USD）；找不到帳戶時以 TWD 顯示
-function accountCurrency(id: string): 'TWD' | 'USD' {
-  return accounts.value.find((a) => a.id === id)?.currency === 'USD' ? 'USD' : 'TWD'
-}
-function acctMoney(amount: string, accountId: string): string {
-  return formatMoney(amount, { currency: accountCurrency(accountId) })
-}
-function acctPrice(price: string, accountId: string): string {
-  return formatPrice(price, { currency: accountCurrency(accountId) })
-}
 function tagName(id: string): string {
   return tagCats.value.find((t) => t.id === id)?.name ?? id
 }
@@ -202,7 +180,7 @@ function amendCurrency(a: Amendment, vals: Record<string, unknown>): Currency {
   return pick('currency') === 'USD' ? 'USD' : 'TWD'
 }
 const amendRows = computed<AmendRow[]>(() =>
-  (finance.value.amendments ?? []).map((a, i) => {
+  ((finance.value.amendments ?? []) as Amendment[]).map((a, i) => {
     const label = TARGET_LABEL[a.target] ?? a.target
     const before = a.current ?? {}
     if (a.action === 'void') {
@@ -225,24 +203,6 @@ const amendRows = computed<AmendRow[]>(() =>
     }
   }),
 )
-
-// 投資交易的標的：代號 名稱（新標的・股票）；沒有代號時省略，沒有名稱時只顯示代號
-function tradeSymbol(x: { symbol?: string; name?: string; asset_class?: string; new_instrument?: boolean }): string {
-  if (!x.symbol) return ''
-  return `${x.symbol}${x.name ? ` ${x.name}` : ''}（${x.new_instrument ? '新標的・' : ''}${x.asset_class === 'bond' ? '債券' : '股票'}）`
-}
-
-const otherLines = computed<string[]>(() => {
-  const f = finance.value
-  const out: string[] = []
-  for (const x of f.incomes ?? []) out.push(`收入 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
-  for (const x of f.budget_entries ?? []) out.push(`預算異動 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
-  for (const x of f.transfers ?? [])
-    out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
-  for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)
-  for (const x of f.trades ?? []) out.push(`投資交易 ${tradeSymbol(x)}${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.fee ? ' · 手續費 ' + acctPrice(x.fee, x.account_id) : ''}${x.tax ? ' · 稅 ' + acctPrice(x.tax, x.account_id) : ''}${x.note ?' · ' + x.note : ''}`)
-  return out
-})
 
 async function sync(next: 'confirmed' | 'discarded'): Promise<void> {
   if (ev.value) ev.value = { ...ev.value, status: next }
@@ -298,9 +258,10 @@ async function discard() {
 const editing = ref(false)
 const editIndex = ref(0)
 const saving = ref(false)
-const fieldErrors = ref<Record<string, string>>({})
-const expenses = computed(() => finance.value.expenses ?? [])
-const canEdit = computed(() => !isAmendment.value && !isRevision.value && !isSettings.value && expenses.value.length > 0)
+const editError = ref<ApiError | null>(null)
+const canEdit = computed(
+  () => !isAmendment.value && !isRevision.value && !isSettings.value && editableLines(finance.value).length > 0,
+)
 const canEditMeal = computed(() => mealEntries.value.length > 0)
 
 async function putPayload(payload: Record<string, unknown>) {
@@ -331,24 +292,23 @@ async function mealSaved() {
 }
 
 function openEdit() {
-  fieldErrors.value = {}
+  editError.value = null
   editIndex.value = 0
   editing.value = true
 }
 
-async function save(v: { expense: ExpenseLine; occurred_on: string }) {
+async function save(v: { finance: Finance; occurred_on: string | null }) {
   if (!ev.value || saving.value) return
   saving.value = true
-  fieldErrors.value = {}
-  const list = expenses.value.map((x, i) => (i === editIndex.value ? v.expense : x))
+  editError.value = null
   const cur = ev.value
   try {
     await api('PUT', `/v1/events/${props.eventId}`, {
       kind: cur.kind,
-      occurred_on: v.occurred_on,
+      occurred_on: v.occurred_on ?? cur.occurred_on,
       note: cur.note,
       source: cur.source,
-      payload: { ...cur.payload, finance: { ...finance.value, expenses: list } },
+      payload: { ...cur.payload, finance: v.finance },
     })
     editing.value = false
     await load()
@@ -356,10 +316,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
     emit('changed', { id: props.eventId, status: ev.value?.status ?? 'draft' })
   } catch (e) {
     if (e instanceof ApiError) {
-      const m = /expenses\[(\d+)\]\.(\w+)$/.exec(e.field ?? '')
-      if (m && Number(m[1]) === editIndex.value) fieldErrors.value = { [m[2]]: e.message }
-      else if (e.field === 'occurred_on') fieldErrors.value = { occurred_on: e.message }
-      else fieldErrors.value = { '': e.message }
+      editError.value = e
     } else {
       showError(e)
     }
@@ -428,19 +385,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
       </template>
 
       <template v-else>
-        <div v-for="(x, i) in expenses" :key="i" class="expense">
-          <div class="main">
-            <span class="what">{{ [x.merchant, x.item].filter(Boolean).join(' · ') || '支出' }}</span>
-            <span class="amount">{{ formatMoney(x.amount, { currency: x.currency }) }}</span>
-          </div>
-          <div class="chips">
-            <span class="chip">{{ categoryLabel(expenseCats, x.category_id) }}</span>
-            <span v-for="t in x.tag_ids" :key="t" class="chip">{{ tagName(t) }}</span>
-            <span v-if="x.budget_override_id" class="chip">預算：{{ categoryLabel(budgetCats, String(x.budget_override_id)) }}</span>
-          </div>
-          <p v-if="x.note" class="note">{{ x.note }}</p>
-        </div>
-        <p v-for="(line, i) in otherLines" :key="'o' + i" class="line">{{ line }}</p>
+        <FinanceLinesBody :finance="finance" />
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
       </template>
 
@@ -481,22 +426,11 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
         />
       </template>
       <template v-else-if="canEdit && ev">
-        <label v-if="expenses.length > 1" class="pick">
-          <span class="muted">要修改的明細</span>
-          <select v-model.number="editIndex" aria-label="要修改的明細">
-            <option v-for="(x, i) in expenses" :key="i" :value="i">
-              {{ [x.merchant, x.item].filter(Boolean).join(' · ') || '支出' }} {{ formatMoney(x.amount, { currency: x.currency }) }}
-            </option>
-          </select>
-        </label>
-        <ExpenseForm
-          :key="editIndex"
-          :expense="expenses[editIndex]"
+        <FinanceLineEditor
+          :finance="finance"
           :occurred-on="ev.occurred_on"
-          :categories="expenseCats"
-          :tags="tagCats"
           :saving="saving"
-          :errors="fieldErrors"
+          :error="editError"
           @submit="save"
           @cancel="editing = false"
         />
@@ -535,11 +469,6 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
   background: var(--bg-subtle);
   color: var(--text-muted);
 }
-.expense + .expense {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
 .main {
   display: flex;
   align-items: baseline;
@@ -555,21 +484,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
   font-weight: 700;
   white-space: nowrap;
 }
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-.chip {
-  padding: 2px 10px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
-  font-size: 13px;
-  color: var(--text-muted);
-}
-.note,
-.line {
+.note {
   margin-top: 8px;
   font-size: 14px;
   color: var(--text-muted);

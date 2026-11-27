@@ -60,7 +60,7 @@ function route(overrides: Record<string, Handler> = {}) {
     if (path.startsWith('/v1/accounts'))
       return {
         items: [
-          { id: 'acc-usd', name: '美股帳戶', currency: 'USD', status: 'active' },
+          { id: 'acc-usd', name: '美股帳戶', currency: 'USD', status: 'active', type: 'brokerage' },
           { id: 'acc-twd', name: '玉山', currency: 'TWD', status: 'active' },
         ],
       }
@@ -364,6 +364,66 @@ describe('DraftCard', () => {
     ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
     await flushPromises()
     expect(w.emitted('changed')).toBeTruthy()
+  })
+
+  const putRoute = (id: string, event: () => unknown, onPut: (body: any) => void) =>
+    route({
+      [`/v1/events/${id}`]: (method, body) => {
+        if (method === 'PUT') onPut(body)
+        return event()
+      },
+    })
+  const openEditSheet = async (w: ReturnType<typeof mount>) => {
+    await w.findAll('button').find((b) => b.text() === '修改')!.trigger('click')
+    await flushPromises()
+  }
+  const setInput = (name: string, value: string) => {
+    const el = document.body.querySelector(`input[name="${name}"]`) as HTMLInputElement
+    el.value = value
+    el.dispatchEvent(new Event('input'))
+  }
+  const submitForm = async () => {
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+  }
+
+  it('只有收入的草稿可修改：PUT 帶新金額與表單日期', async () => {
+    let putBody: any
+    putRoute('e11', () => generic('e11', { incomes: [{ amount: '50000', category_id: 'inc1', account_id: null, note: '' }] }), (b) => (putBody = b))
+    const w = await mountCard('e11')
+    await openEditSheet(w)
+    setInput('amount', '52000')
+    const date = document.body.querySelector('input[type="date"]') as HTMLInputElement
+    expect(date.value).toBe('2026-11-19')
+    date.value = '2026-11-20'
+    date.dispatchEvent(new Event('input'))
+    await submitForm()
+    expect(putBody.payload.finance.incomes[0].amount).toBe('52000')
+    expect(putBody.occurred_on).toBe('2026-11-20')
+    expect(w.emitted('changed')).toBeTruthy()
+  })
+
+  it('投資交易草稿可修改數量', async () => {
+    let putBody: any
+    putRoute(
+      'e12',
+      () => generic('e12', { trades: [{ account_id: 'acc-usd', symbol: 'VT', quantity: '10', price: '98.5', fee: '', tax: '', note: '' }] }),
+      (b) => (putBody = b),
+    )
+    const w = await mountCard('e12')
+    await openEditSheet(w)
+    setInput('quantity', '12')
+    await submitForm()
+    expect(putBody.payload.finance.trades[0].quantity).toBe('12')
+    expect(putBody.payload.finance.trades[0].symbol).toBe('VT')
+  })
+
+  it('只有餘額快照的草稿不顯示修改表單', async () => {
+    route({ '/v1/events/e13': () => generic('e13', { balances: [{ account_id: 'acc-twd', amount: '100' }] }) })
+    const w = await mountCard('e13')
+    await openEditSheet(w)
+    expect(document.body.querySelector('form')).toBeNull()
+    expect(document.body.textContent).toContain('請在對話中請 AI 修改')
   })
 
   it('USD 交易草稿：手續費與稅以 US$ 顯示小數；修改提案的價格、手續費、稅依帳戶幣別', async () => {

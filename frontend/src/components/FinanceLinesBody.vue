@@ -1,0 +1,95 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { categoryLabel, useCatalog } from '../lib/catalog'
+import { formatMoney } from '../lib/money'
+import { tradeSymbol, useFinanceDisplay } from '../lib/financeDisplay'
+import type { Finance } from '../lib/financeLines'
+
+const props = defineProps<{ finance: Finance }>()
+
+const catalog = useCatalog()
+const expenseCats = computed(() => catalog.expense.data.value ?? [])
+const budgetCats = computed(() => catalog.budget.data.value ?? [])
+const tagCats = computed(() => catalog.tag.data.value ?? [])
+const { accountName, acctMoney, acctPrice } = useFinanceDisplay()
+
+function tagName(id: string): string {
+  return tagCats.value.find((t) => t.id === id)?.name ?? id
+}
+
+const expenses = computed(() => props.finance.expenses ?? [])
+
+const otherLines = computed<string[]>(() => {
+  const f = props.finance
+  const out: string[] = []
+  for (const x of f.incomes ?? []) out.push(`收入 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
+  for (const x of f.budget_entries ?? []) out.push(`預算異動 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
+  for (const x of f.transfers ?? [])
+    out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
+  for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)
+  for (const x of f.trades ?? [])
+    out.push(
+      `投資交易 ${tradeSymbol(x)}${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.fee ? ' · 手續費 ' + acctPrice(x.fee, x.account_id) : ''}${x.tax ? ' · 稅 ' + acctPrice(x.tax, x.account_id) : ''}${x.note ? ' · ' + x.note : ''}`,
+    )
+  return out
+})
+</script>
+
+<template>
+  <div v-for="(x, i) in expenses" :key="i" class="expense">
+    <div class="main">
+      <span class="what">{{ [x.merchant, x.item].filter(Boolean).join(' · ') || '支出' }}</span>
+      <span class="amount">{{ formatMoney(x.amount, { currency: x.currency }) }}</span>
+    </div>
+    <div class="chips">
+      <span class="chip">{{ categoryLabel(expenseCats, x.category_id) }}</span>
+      <span v-for="t in x.tag_ids" :key="t" class="chip">{{ tagName(t) }}</span>
+      <span v-if="x.budget_override_id" class="chip">預算：{{ categoryLabel(budgetCats, String(x.budget_override_id)) }}</span>
+    </div>
+    <p v-if="x.note" class="note">{{ x.note }}</p>
+  </div>
+  <p v-for="(line, i) in otherLines" :key="'o' + i" class="line">{{ line }}</p>
+</template>
+
+<style scoped>
+.expense + .expense {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.what {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.amount {
+  font-size: 22px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.chip {
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.note,
+.line {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+</style>
