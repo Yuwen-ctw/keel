@@ -52,7 +52,7 @@ type payloadInput struct {
 	Amendments []json.RawMessage `json:"amendments"`
 }
 
-// entryInput 是一筆飲食紀錄的輸入；id 唯讀，輸入時忽略。
+// entryInput 是一筆飲食紀錄的輸入；id、food_name 唯讀，輸入時忽略。
 type entryInput struct {
 	ID        *uuid.UUID       `json:"id,omitempty"`
 	EatenAt   string           `json:"eaten_at"`
@@ -60,6 +60,7 @@ type entryInput struct {
 	Name      string           `json:"name"`
 	FoodID    *uuid.UUID       `json:"food_id"`
 	FoodRef   *string          `json:"food_ref"`
+	FoodName  *string          `json:"food_name,omitempty"` // 唯讀（讀取時才有），輸入時忽略
 	Quantity  *decimal.Decimal `json:"quantity"`
 	Unit      *string          `json:"unit"`
 	Nutrients json.RawMessage  `json:"nutrients,omitempty"`
@@ -67,7 +68,7 @@ type entryInput struct {
 	Note      string           `json:"note"`
 }
 
-// newFoodInput 是草稿提出的新食物；save 為 true 的在確認時寫入食物庫。
+// newFoodInput 是草稿提出的新食物；save 為 true 的在確認時寫入食品資料庫。
 type newFoodInput struct {
 	Ref  string          `json:"ref"`
 	Save bool            `json:"save"`
@@ -97,6 +98,7 @@ type Entry struct {
 	Name      string           `json:"name"`
 	FoodID    *uuid.UUID       `json:"food_id"`
 	FoodRef   *string          `json:"food_ref"`
+	FoodName  *string          `json:"food_name"` // 引用食品目前的名稱；沒有 food_id 時為 null
 	Quantity  *decimal.Decimal `json:"quantity"`
 	Unit      *string          `json:"unit"`
 	Nutrients Nutrients        `json:"nutrients"`
@@ -477,7 +479,7 @@ func readDraftFoods(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]NewFoo
 }
 
 // ReadDraft 回傳 meal 事件的紀錄（含計算後的營養）與新食物；其他事件回傳 nil。
-// 尚未存入食物庫的新食物，引用它的紀錄以 food_ref 表示。
+// 尚未存入食品資料庫的新食物，引用它的紀錄以 food_ref 表示。
 func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json.RawMessage, error) {
 	var kind, status string
 	err := tx.QueryRow(ctx, `SELECT kind, status FROM core.events WHERE id = $1`, eventID).Scan(&kind, &status)
@@ -499,7 +501,7 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 	}
 	c := Content{Entries: []Entry{}, NewFoods: []NewFood{}}
 	refAt := map[int]string{}
-	// 新食物與 food_ref 只在草稿期間輸出；確認後紀錄已指向食物庫（或維持自由輸入）。
+	// 新食物與 food_ref 只在草稿期間輸出；確認後紀錄已指向食品資料庫（或維持自由輸入）。
 	if status == "draft" {
 		newFoods, stored, err := readDraftFoods(ctx, tx, eventID)
 		if err != nil {
@@ -512,9 +514,10 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 			}
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT id, position, eaten_at, meal_tag, name, food_id, quantity, unit,
-		energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber, source, coalesce(note, '')
-		FROM diet.meal_entries WHERE event_id = $1 AND voided_at IS NULL ORDER BY position, id`, eventID)
+	rows, err := tx.Query(ctx, `SELECT m.id, m.position, m.eaten_at, m.meal_tag, m.name, m.food_id, f.name, m.quantity, m.unit,
+		m.energy, m.protein, m.fat, m.saturated_fat, m.trans_fat, m.carbohydrate, m.sugar, m.sodium, m.fiber, m.source, coalesce(m.note, '')
+		FROM diet.meal_entries m LEFT JOIN diet.foods f ON f.id = m.food_id
+		WHERE m.event_id = $1 AND m.voided_at IS NULL ORDER BY m.position, m.id`, eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +526,7 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 		var e Entry
 		var pos int
 		var eatenAt time.Time
-		dst := append([]any{&e.ID, &pos, &eatenAt, &e.MealTag, &e.Name, &e.FoodID, &e.Quantity, &e.Unit},
+		dst := append([]any{&e.ID, &pos, &eatenAt, &e.MealTag, &e.Name, &e.FoodID, &e.FoodName, &e.Quantity, &e.Unit},
 			nutrientDests(&e.Nutrients)...)
 		dst = append(dst, &e.Source, &e.Note)
 		if err := rows.Scan(dst...); err != nil {
@@ -559,7 +562,7 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, _ uuid.UUID, ev events.Ev
 	return nil
 }
 
-// OnConfirm 依序處理新食物：勾選儲存的寫入食物庫，並把引用它的紀錄指向新食物；
+// OnConfirm 依序處理新食物：勾選儲存的寫入食品資料庫，並把引用它的紀錄指向新食物；
 // 未勾選的不寫入，引用它的紀錄保留份量、單位與營養，food_id 維持空值。
 func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
 	if ev.Kind == KindAmendment {

@@ -216,7 +216,7 @@ func checkTarget(r mealRow, found bool, field string) error {
 
 // applyPatch 依規則算出修改後的內容：
 //  1. set 含 nutrients：直接採用，food_id 設為空、source 設為 user。
-//  2. 否則 quantity 或 unit 有指定且目標有 food_id：以目前食物庫重算營養。
+//  2. 否則 quantity 或 unit 有指定且目標有 food_id：以目前食品資料庫重算營養。
 //  3. 否則 quantity 有指定、目標沒有 food_id、新舊 quantity 都不為空且 unit 未變：營養依新舊份量等比例換算。
 func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p patch, field string) (mealRow, error) {
 	out := r
@@ -356,7 +356,7 @@ func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 
 // amendmentOut 是 ReadDraft 回傳的一項修改。
 //   - current：目標目前的內容，只在提案仍是草稿時附上（找不到或已作廢的目標不附）。
-//   - preview：套用這項修改後的內容；草稿時以目前的食物庫即時計算，確認後為實際套用的結果。
+//   - preview：套用這項修改後的內容；草稿時以目前的食品資料庫即時計算，確認後為實際套用的結果。
 //   - before：確認後才有，修改前的內容。
 type amendmentOut struct {
 	TargetID uuid.UUID                  `json:"target_id"`
@@ -439,7 +439,7 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 		}
 		after, err := applyPatch(ctx, tx, foods, r, p, "set")
 		if err != nil {
-			// 食物庫在草稿之後改了（例如單位被移除）：不附預覽，確認時才會回報錯誤。
+			// 食品資料庫在草稿之後改了（例如單位被移除）：不附預覽，確認時才會回報錯誤。
 			var ae *apperr.Error
 			if errors.As(err, &ae) {
 				continue
@@ -562,7 +562,7 @@ func (s *FoodService) EntriesUsing(ctx context.Context, uid, foodID uuid.UUID) (
 }
 
 // ReapplyInput 產生 kind=meal_amendment 的建立輸入：引用此食物、已入帳且未作廢的每一筆紀錄一項
-// set:{quantity: 原值}，確認時會以目前的食物庫重算營養。已脫鉤（food_id 為空）的紀錄不在其中。
+// set:{quantity: 原值}，確認時會以目前的食品資料庫重算營養。已脫鉤（food_id 為空）的紀錄不在其中。
 // 資料表由 RLS 限定為目前使用者，所以不需要 uid。occurred_on 為 now 在 Asia/Taipei 的日期；沒有紀錄時回 invalid。
 func ReapplyInput(ctx context.Context, tx pgx.Tx, foodID uuid.UUID, now time.Time) (events.CreateInput, error) {
 	rows, err := tx.Query(ctx, `SELECT id, quantity FROM diet.posted_meal_entries

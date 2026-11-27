@@ -12,22 +12,24 @@ import (
 	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/nutrition"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/diet"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/clock"
 )
 
-// 飲食工具：查食物庫、上網查包裝食品營養、建立飲食草稿、查飲食紀錄與營養彙總。
-// 與財務工具相同，只能建立草稿，不能直接寫入食物庫或已入帳的紀錄。
+// 飲食工具：查食品資料庫、上網查包裝食品營養、建立飲食草稿、查飲食紀錄與營養彙總。
+// 與財務工具相同，只能建立草稿，不能直接寫入食品資料庫或已入帳的紀錄。
 
-// NutritionLookup 上網查詢包裝食品的營養成分（另外呼叫一次模型並開啟 Google 搜尋）。
+// NutritionLookup 上網查詢包裝食品與料理的營養成分（另外呼叫一次模型並開啟 Google 搜尋，多個品項一次查）。
 type NutritionLookup interface {
-	Lookup(ctx context.Context, uid, convID uuid.UUID, query string) (LookupResult, error)
+	// 回傳的 LookupBatch 與 items 同序同長度；LLMCall 是這次模型呼叫的用量（沒呼叫模型時為 nil），由工具箱收集後連到回覆。
+	Lookup(ctx context.Context, uid, convID uuid.UUID, items []LookupItem) (LookupBatch, *chat.LLMCall, error)
 }
 
-// LookupResult 是營養查詢的結果；Found 為 false 時 Food 為 nil，由模型改以推估。
-// Food.Source 為 label、official 或 database。
+// LookupResult 是一個品項的查詢結果；Found 為 false 時 Food 為 nil，由模型改以推估。
+// 包裝食品的 Food.Source 為 official 或 database，料理一律為 estimate。
 type LookupResult struct {
 	Found bool            `json:"found"`
 	Food  *diet.FoodInput `json:"food,omitempty"`
@@ -60,23 +62,52 @@ func (tb *Toolbox) SearchFoods(ctx context.Context, args SearchFoodsArgs) (Foods
 	return FoodsResult{Foods: foods}, nil
 }
 
-// LookupFoodArgs 是 lookup_food_nutrition 的參數。
-type LookupFoodArgs struct {
-	Query string `json:"query" jsonschema:"品牌與商品名稱，例如 統一肉燥麵"`
+// maxLookupItems 是一次營養查詢的品項上限。
+const maxLookupItems = 8
+
+// LookupItem 是要查營養的一個品項。
+type LookupItem struct {
+	Query string `json:"query" jsonschema:"品名；包裝食品含品牌，例如 統一肉燥麵、牛肉麵"`
+	Kind  string `json:"kind" jsonschema:"packaged（包裝食品）或 dish（料理、外食）"`
 }
 
-// LookupFoodNutrition 上網查包裝食品的營養；查不到時 found=false。
-func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs) (LookupResult, error) {
-	q := strings.TrimSpace(args.Query)
-	if q == "" {
-		return LookupResult{}, apperr.Invalid("query", "請提供商品名稱")
+// LookupFoodArgs 是 lookup_food_nutrition 的參數。
+type LookupFoodArgs struct {
+	Items []LookupItem `json:"items" jsonschema:"要查的品項，1～8 個；同一則訊息的品項一次查"`
+}
+
+// LookupBatch 是一次營養查詢的結果，Results 與輸入的品項同序同長度。
+type LookupBatch struct {
+	Results []LookupResult `json:"results"`
+}
+
+// LookupFoodNutrition 上網查包裝食品與料理的營養（多個品項一次查）；查不到的品項 found=false。
+func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs) (LookupBatch, error) {
+	if len(args.Items) == 0 || len(args.Items) > maxLookupItems {
+		return LookupBatch{}, apperr.Invalid("items", "品項需為 1～8 個")
+	}
+	items := make([]LookupItem, len(args.Items))
+	for i, it := range args.Items {
+		q := strings.TrimSpace(it.Query)
+		if q == "" {
+			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].query", i), "請提供品名")
+		}
+		if it.Kind != "packaged" && it.Kind != "dish" {
+			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].kind", i), "kind 只能是 packaged 或 dish")
+		}
+		items[i] = LookupItem{Query: q, Kind: it.Kind}
 	}
 	if tb.Lookup == nil {
-		return LookupResult{}, &apperr.Error{Code: "internal", Message: "營養查詢未設定，請改以推估", Cause: errors.New("tools: Lookup 未設定")}
+		return LookupBatch{}, &apperr.Error{Code: "internal", Message: "營養查詢未設定，請改以推估", Cause: errors.New("tools: Lookup 未設定")}
 	}
-	res, err := tb.Lookup.Lookup(ctx, tb.UserID, tb.ConversationID, q)
+	res, call, err := tb.Lookup.Lookup(ctx, tb.UserID, tb.ConversationID, items)
+	if call != nil {
+		tb.mu.Lock()
+		tb.sideCalls = append(tb.sideCalls, *call)
+		tb.mu.Unlock()
+	}
 	if err != nil {
-		return LookupResult{}, appErr(err)
+		return LookupBatch{}, appErr(err)
 	}
 	return res, nil
 }
@@ -85,7 +116,7 @@ func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs)
 type MealDraftArgs struct {
 	Note     string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
 	Entries  []map[string]any `json:"entries" jsonschema:"飲食紀錄，至少一筆，格式見工具描述"`
-	NewFoods []map[string]any `json:"new_foods,omitempty" jsonschema:"食物庫沒有、要新增的食物，格式見工具描述"`
+	NewFoods []map[string]any `json:"new_foods,omitempty" jsonschema:"食品資料庫沒有、要新增的食物，格式見工具描述"`
 }
 
 func (tb *Toolbox) now() time.Time {

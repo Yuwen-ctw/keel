@@ -54,7 +54,9 @@ type Toolbox struct {
 	Now func() time.Time
 
 	Touched []uuid.UUID // 這次回覆建立或修改的事件（寫入工具記錄）
-	mu      sync.Mutex  // 保護 Touched：同一步的多個工具呼叫會平行執行
+	mu      sync.Mutex  // 保護 Touched 與 sideCalls：同一步的多個工具呼叫會平行執行
+
+	sideCalls []chat.LLMCall // 工具額外發出的模型呼叫（營養查詢），由 agent 連到這次回覆
 }
 
 // New 以連線池建立各 Service；events 需帶有業務模組，由呼叫端傳入。
@@ -109,4 +111,11 @@ func parseIDs(field string, vs []string) ([]uuid.UUID, error) {
 		out = append(out, id)
 	}
 	return out, nil
+}
+
+// SideCalls 回傳這次回覆中工具額外發出的模型呼叫（目前只有營養查詢）的複本。
+func (tb *Toolbox) SideCalls() []chat.LLMCall {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	return append([]chat.LLMCall(nil), tb.sideCalls...)
 }

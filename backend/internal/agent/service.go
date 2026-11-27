@@ -195,6 +195,8 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	final, calls, err := s.run(rctx, uid, llm, tb, prompt, history, userContent(text, atts), emit)
+	// 工具額外發出的模型呼叫（營養查詢）與回覆的呼叫一起記錄，成功或失敗都算。
+	calls = append(calls, tb.SideCalls()...)
 	cancel()
 	keep := context.WithoutCancel(ctx)
 	if err != nil {

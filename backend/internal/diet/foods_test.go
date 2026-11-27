@@ -405,3 +405,49 @@ func TestFood_Unarchive(t *testing.T) {
 	err = s.Unarchive(ctx, other, f.ID)
 	testdb.Require(t, errors.As(err, &ae) && ae.Code == "not_found", "other user: %v", err)
 }
+
+// 關鍵字包含食品名稱也算相符（查「清燉牛肉麵」找到「牛肉麵」）；名稱完全相同優先，其次長度與關鍵字接近者。
+func TestFood_SearchReverseContainment(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	dish := func(name string) diet.FoodInput {
+		return diet.FoodInput{Kind: "dish", Name: name, BaseAmount: dec("1"), BaseUnit: "碗",
+			Nutrients: diet.Nutrients{Energy: dec("500")}, Source: "estimate"}
+	}
+	for _, n := range []string{"乖乖", "牛肉麵加蛋", "麵", "牛肉麵"} {
+		mustCreate(t, s, ctx, uid, dish(n))
+	}
+	names := func(q string) []string {
+		res, err := s.Search(ctx, uid, q, 10)
+		testdb.Require(t, err == nil, "search %s: %v", q, err)
+		out := []string{}
+		for _, f := range res {
+			out = append(out, f.Name)
+		}
+		return out
+	}
+	eq := func(got []string, want ...string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("got %v, want %v", got, want)
+			}
+		}
+	}
+	eq(names("清燉牛肉麵"), "牛肉麵", "麵")
+	eq(names("牛肉麵"), "牛肉麵", "牛肉麵加蛋", "麵")
+	eq(names(""), "乖乖", "牛肉麵", "牛肉麵加蛋", "麵")
+}
+
+// 名稱包含關鍵字時，名稱長度與關鍵字越接近越前面（查「雞」：「雞排」在「雞腿便當大份」前）。
+func TestFood_SearchCloserLengthFirst(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	for _, n := range []string{"雞腿便當大份", "雞排"} {
+		mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "dish", Name: n, BaseAmount: dec("1"), BaseUnit: "份",
+			Nutrients: diet.Nutrients{Energy: dec("500")}, Source: "estimate"})
+	}
+	res, err := s.Search(ctx, uid, "雞", 10)
+	testdb.Require(t, err == nil && len(res) == 2 && res[0].Name == "雞排", "res %+v %v", res, err)
+}

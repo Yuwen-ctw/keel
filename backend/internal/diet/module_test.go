@@ -68,6 +68,7 @@ type entryOut struct {
 	Unit      *string           `json:"unit"`
 	Nutrients map[string]string `json:"nutrients"`
 	Source    string            `json:"source"`
+	FoodName  *string           `json:"food_name"`
 }
 
 type mealOut struct {
@@ -250,4 +251,35 @@ func TestDraftSummary_IncludesMeal(t *testing.T) {
 	testdb.Require(t, err == nil, "summary: %v", err)
 	testdb.Require(t, s.Count == 2, "count %d", s.Count)
 	testdb.Require(t, len(s.ExpenseTotals) == 1 && s.ExpenseTotals[0].Amount.String() == "100", "totals %+v", s.ExpenseTotals)
+}
+
+// 引用食品的紀錄帶食品目前的名稱；自由輸入的紀錄為 null。
+func TestReadDraft_FoodName(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	ev := e.draft("meal", fmt.Sprintf(`{"entries":[%s,%s]}`,
+		entry(fmt.Sprintf(`"name":"晚餐麵線","food_id":%q,"quantity":"1","unit":"把"`, nd.ID)),
+		entry(`"name":"便當","nutrients":{"energy":"820"}`)))
+	read := func() mealOut {
+		got, err := e.ev.Get(e.ctx, e.uid, ev.ID)
+		testdb.Require(t, err == nil, "get: %v", err)
+		return readMeal(t, got)
+	}
+	m := read()
+	testdb.Require(t, m.Entries[0].FoodName != nil && *m.Entries[0].FoodName == "麵線" && m.Entries[1].FoodName == nil, "entries %+v", m.Entries)
+	in := noodle()
+	in.Name = "手工麵線"
+	_, err := e.fs.Update(e.ctx, e.uid, nd.ID, in)
+	testdb.Require(t, err == nil, "update: %v", err)
+	m = read()
+	testdb.Require(t, m.Entries[0].FoodName != nil && *m.Entries[0].FoodName == "手工麵線", "entries %+v", m.Entries)
+}
+
+// 卡片把讀到的內容原樣送回（含唯讀的 food_name）：接受並忽略。
+func TestWriteDraft_IgnoresFoodName(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	ev := e.draft("meal", `{"entries":[`+entry(fmt.Sprintf(`"name":"麵線","food_id":%q,"food_name":"亂寫","quantity":"1","unit":"把"`, nd.ID))+`]}`)
+	m := readMeal(t, ev)
+	testdb.Require(t, m.Entries[0].FoodName != nil && *m.Entries[0].FoodName == "麵線", "entries %+v", m.Entries)
 }

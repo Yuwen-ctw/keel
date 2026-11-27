@@ -1,4 +1,4 @@
-// Package settingsdraft 把設定變更（分類、預算規則、營養素門檻、食物庫）掛進事件生命週期：
+// Package settingsdraft 把設定變更（分類、預算規則、營養素門檻、食品資料庫）掛進事件生命週期：
 // AI 提出 settings_change 草稿，使用者確認後在同一個交易內依序套用全部變更。
 // 草稿內容存在 core.events.content；確認時改寫為套用紀錄（套用前名稱、代稱對應的實際 ID）。
 package settingsdraft

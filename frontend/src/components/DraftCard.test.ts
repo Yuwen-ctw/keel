@@ -723,7 +723,7 @@ describe('DraftCard 設定變更', () => {
     const w = await mountCard('m1')
     expect(w.text()).toContain('飲食紀錄')
     expect(w.text()).toContain('牛肉麵')
-    expect(w.text()).toContain('加入食物庫')
+    expect(w.text()).toContain('加入食品資料庫')
   })
 
   it('飲食草稿：取消勾選新食物以 PUT 寫回整份 payload', async () => {

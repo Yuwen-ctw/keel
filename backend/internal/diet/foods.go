@@ -61,7 +61,7 @@ type FoodInput struct {
 	Ingredients []Ingredient    `json:"ingredients,omitempty"`
 }
 
-// Food 是食物庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
+// Food 是食品資料庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
 type Food struct {
 	ID          uuid.UUID        `json:"id"`
 	Kind        string           `json:"kind"`
@@ -78,7 +78,7 @@ type Food struct {
 	Ingredients []IngredientView `json:"ingredients"`
 }
 
-// FoodService 管理食物庫。
+// FoodService 管理食品資料庫。
 type FoodService struct{ Pool *pgxpool.Pool }
 
 // ToBase 把 qty 個 unit 換成基準單位數量。
@@ -566,7 +566,8 @@ func (s *FoodService) Get(ctx context.Context, uid, id uuid.UUID) (Food, error) 
 	return out, err
 }
 
-// Search 依關鍵字（名稱或品牌包含，不分大小寫）搜尋使用中的食物，依名稱排序；q 為空則列出全部。
+// Search 依關鍵字搜尋使用中的食物（不分大小寫）：名稱或品牌包含關鍵字，或關鍵字包含名稱（查「清燉牛肉麵」找到「牛肉麵」）。
+// 名稱與關鍵字完全相同的優先，其次名稱長度與關鍵字越接近者，再依名稱；q 為空則依名稱列出全部。
 func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int) ([]Food, error) {
 	return s.search(ctx, uid, "active", q, limit)
 }
@@ -585,8 +586,10 @@ func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, q strin
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id FROM diet.foods
 			WHERE status = $3
-			  AND ($1 = '' OR strpos(lower(name), lower($1)) > 0 OR strpos(lower(brand), lower($1)) > 0)
-			ORDER BY name, id LIMIT $2`, q, limit, status)
+			  AND ($1 = '' OR strpos(lower(name), lower($1)) > 0 OR strpos(lower(brand), lower($1)) > 0
+			       OR strpos(lower($1), lower(name)) > 0)
+			ORDER BY lower(name) = lower($1) DESC, CASE WHEN $1 = '' THEN 0 ELSE abs(length(name) - length($1)) END, name, id
+			LIMIT $2`, q, limit, status)
 		if err != nil {
 			return err
 		}
@@ -662,7 +665,7 @@ func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase
 		return err
 	}
 	rows.Close()
-	// 引用此食物、未作廢的飲食紀錄（含草稿，確認時會依食物庫重算）使用的單位也必須保留。
+	// 引用此食物、未作廢的飲食紀錄（含草稿，確認時會依食品資料庫重算）使用的單位也必須保留。
 	mrows, err := tx.Query(ctx, `SELECT m.unit, count(*) FROM diet.meal_entries m
 		JOIN core.events ev ON ev.id = m.event_id
 		WHERE m.food_id = $1 AND m.voided_at IS NULL AND m.unit IS NOT NULL AND ev.status IN ('draft', 'confirmed')

@@ -19,9 +19,54 @@ function quantityText(e: { quantity?: string | null; unit?: string | null }): st
   return `${e.quantity}${e.unit ? ' ' + e.unit : ''}`
 }
 
+// takeChecked 取出使用者要的勾選值，並先把勾選框還原：畫面只跟著資料變，儲存失敗時不會停在錯的狀態。
+function takeChecked(ev: Event): boolean {
+  const el = ev.target as HTMLInputElement
+  const want = el.checked
+  el.checked = !want
+  return want
+}
+
 function toggleSave(i: number, save: boolean) {
   const list = newFoods.value.map((f, j) => (j === i ? { ...f, save } : f))
   emit('update', { ...props.event.payload, diet: { ...diet.value, new_foods: list } })
+}
+
+// 這次顯示期間取消引用的紀錄（以位置為鍵），記住原本的食品才能勾回；重新載入後就不再顯示勾選框。
+// 另記品名與用餐時間：草稿被改寫而同位置換成別筆紀錄時不套用。
+interface Unlinked {
+  food_id: string
+  food_name: string
+  name: string
+  eaten_at: string
+}
+const unlinked = reactive<Record<number, Unlinked>>({})
+
+function memoryFor(e: DietEntry, i: number): Unlinked | null {
+  const u = unlinked[i]
+  if (!u || !isDraft.value || e.food_id || e.name !== u.name || e.eaten_at !== u.eaten_at) return null
+  return u
+}
+
+function refName(e: DietEntry, i: number): string | null {
+  if (!e.quantity || !e.unit) return null
+  if (e.food_id) return e.food_name ?? ''
+  return memoryFor(e, i)?.food_name ?? null
+}
+
+function toggleRef(i: number, on: boolean) {
+  const list = entries.value.map((e, j) => {
+    if (j !== i) return e
+    if (on) {
+      const u = memoryFor(e, i)
+      if (!u) return e
+      const { nutrients: _omit, ...rest } = e
+      return { ...rest, food_id: u.food_id, food_name: u.food_name }
+    }
+    unlinked[i] = { food_id: e.food_id!, food_name: e.food_name ?? '', name: e.name, eaten_at: e.eaten_at }
+    return { ...e, food_id: null, food_name: null }
+  })
+  emit('update', { ...props.event.payload, diet: { ...diet.value, entries: list } })
 }
 
 interface AmendRow {
@@ -96,17 +141,26 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
             <dd>{{ nutrientText(e, n.key) }} {{ n.unit }}</dd>
           </template>
         </dl>
+        <label v-if="open[i] && refName(e, i) !== null" class="food" data-testid="food-ref">
+          <input
+            type="checkbox"
+            :checked="!!e.food_id"
+            :disabled="!editable"
+            @change="toggleRef(i, takeChecked($event))"
+          />
+          <span>引用：食品資料庫／{{ refName(e, i) }}</span>
+        </label>
       </li>
     </ul>
 
     <section v-if="newFoods.length" class="foods">
-      <p class="sub">加入食物庫</p>
+      <p class="sub">加入食品資料庫</p>
       <label v-for="(f, i) in newFoods" :key="f.ref" class="food">
         <input
           type="checkbox"
           :checked="f.save"
           :disabled="!editable"
-          @change="toggleSave(i, ($event.target as HTMLInputElement).checked)"
+          @change="toggleSave(i, takeChecked($event))"
         />
         <span>{{ f.food.name }}<template v-if="f.food.brand"> · {{ f.food.brand }}</template></span>
       </label>

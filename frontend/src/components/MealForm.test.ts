@@ -26,7 +26,7 @@ describe('MealForm', () => {
   it('有 food_id：營養素 disabled，按「改成自訂營養」後可編輯，set 含 nutrients', async () => {
     apiMock.mockResolvedValue({ id: 'new' })
     const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
-    expect(w.text()).toContain('依食物庫計算')
+    expect(w.text()).toContain('依食品資料庫計算')
     expect(field(w, 'nutrient_energy').attributes('disabled')).toBeDefined()
     await w.findAll('button').find((b) => b.text() === '改成自訂營養')!.trigger('click')
     const e = field(w, 'nutrient_energy')

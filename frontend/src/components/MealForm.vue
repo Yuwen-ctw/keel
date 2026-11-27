@@ -200,7 +200,7 @@ async function submit() {
     <fieldset class="nutrients">
       <legend>營養素</legend>
       <p v-if="locked" class="lock">
-        <span>依食物庫計算</span>
+        <span>依食品資料庫計算</span>
         <Button variant="secondary" @click="custom = true">改成自訂營養</Button>
       </p>
       <FormField v-for="n in NUTRIENTS" :key="n.key" :label="`${n.label}（${n.unit}）`" :error="errors[n.key]">

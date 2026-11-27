@@ -11,6 +11,7 @@ import (
 
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
+	"keel/internal/agent/tools"
 	"keel/internal/chat"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -215,4 +216,53 @@ func TestRetryAfter_NextTaipeiMidnight(t *testing.T) {
 			t.Errorf("UntilTaipeiMidnight(%v) = %v, want %v", now, got, want)
 		}
 	}
+}
+
+// withLookup 讓工具箱的營養查詢走同一個腳本模型（依序取用 Steps）。
+func (f *fixture) withLookup() {
+	inner := f.svc.NewToolbox
+	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
+	f.svc.NewToolbox = func(uid, messageID uuid.UUID) *tools.Toolbox {
+		tb := inner(uid, messageID)
+		tb.Lookup = l
+		return tb
+	}
+}
+
+const lookupJSON = `[{"found": true, "kind": "packaged", "name": "肉燥麵", "brand": "統一", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"}]`
+
+// 營養查詢的用量與回覆一起寫入，連到本輪的使用者訊息與 AI 回覆，並計入回覆的用量摘要。
+func TestReply_LookupUsageLinkedToReply(t *testing.T) {
+	f := setup(t)
+	f.withLookup()
+	f.setTitle(f.conv.ID, "已有標題")
+	c := call("lookup_food_nutrition", map[string]any{"items": []any{map[string]any{"query": "統一肉燥麵", "kind": "packaged"}}})
+	c.Usage = um(100, 0, 10, 0)
+	f.model.Steps = []agenttest.Step{c, {Text: lookupJSON, Usage: um(50, 0, 30, 5)}, {Text: "查到了", Usage: um(150, 0, 20, 0)}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "統一肉燥麵的熱量", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	u := res.AssistantMessage.Usage
+	testdb.Require(t, u != nil && u.Calls == 3 && u.Tokens == 110+85+170, "result usage %+v", u)
+	var lookups int
+	for _, r := range f.usage(f.conv.ID) {
+		testdb.Require(t, r.userMsg != nil && *r.userMsg == res.UserMessage.ID && r.asstMsg != nil && *r.asstMsg == res.AssistantMessage.ID, "row %+v", r)
+		if r.kind == "food_lookup" {
+			lookups++
+			testdb.Require(t, r.prompt == 50 && r.output == 30, "lookup row %+v", r)
+		}
+	}
+	testdb.Require(t, lookups == 1, "lookup rows %d", lookups)
+}
+
+// 營養查詢之後模型失敗：查詢的用量仍寫入並連到使用者訊息。
+func TestReply_LookupUsageKeptOnFailure(t *testing.T) {
+	f := setup(t)
+	f.withLookup()
+	f.setTitle(f.conv.ID, "已有標題")
+	c := call("lookup_food_nutrition", map[string]any{"items": []any{map[string]any{"query": "統一肉燥麵", "kind": "packaged"}}})
+	f.model.Steps = []agenttest.Step{c, {Text: lookupJSON, Usage: um(50, 0, 30, 5)}, {Err: errors.New("model down")}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "統一肉燥麵的熱量", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil, "want error")
+	rows := f.usage(f.conv.ID)
+	testdb.Require(t, len(rows) == 1 && rows[0].kind == "food_lookup" && rows[0].userMsg != nil && *rows[0].userMsg == res.UserMessage.ID, "rows %+v", rows)
 }

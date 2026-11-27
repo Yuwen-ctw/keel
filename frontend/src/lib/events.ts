@@ -4,6 +4,7 @@ import type { FoodInput, MealEntry, Nutrients } from './diet'
 export type DietEntry = Pick<MealEntry, 'eaten_at' | 'meal_tag' | 'name' | 'food_id' | 'quantity' | 'unit' | 'nutrients' | 'source' | 'note'> & {
   id?: string
   food_ref?: string | null
+  food_name?: string | null
 }
 
 export interface DietNewFood {

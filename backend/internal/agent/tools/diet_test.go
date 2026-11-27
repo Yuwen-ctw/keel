@@ -3,7 +3,9 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,9 +13,11 @@ import (
 
 	"keel/internal/agent/tools"
 	"keel/internal/analytics/nutrition"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/diet"
 	"keel/internal/finance/categories"
+	"keel/internal/platform/apperr"
 	"keel/internal/platform/testdb"
 )
 
@@ -271,7 +275,7 @@ func TestTools_NutritionSummaryPassThrough(t *testing.T) {
 	testdb.Require(t, err == nil && len(meals.Entries) == 1 && meals.Entries[0].Name == "蛋餅", "meals %+v %v", meals, err)
 }
 
-// search_foods 回傳食物庫中符合的食物。
+// search_foods 回傳食品資料庫中符合的食物。
 func TestTools_SearchFoods(t *testing.T) {
 	f := setup(t)
 	_, err := (&diet.FoodService{Pool: f.pool}).Create(f.ctx, f.uid, diet.FoodInput{Kind: "packaged", Name: "肉燥麵", Brand: "統一",
@@ -283,24 +287,85 @@ func TestTools_SearchFoods(t *testing.T) {
 
 type fakeLookup struct {
 	uid, conv uuid.UUID
-	query     string
+	items     []tools.LookupItem
 }
 
-func (l *fakeLookup) Lookup(_ context.Context, uid, convID uuid.UUID, query string) (tools.LookupResult, error) {
-	l.uid, l.conv, l.query = uid, convID, query
-	return tools.LookupResult{Found: true, Food: &diet.FoodInput{Kind: "packaged", Name: "肉燥麵", Source: "official"}}, nil
+func (l *fakeLookup) Lookup(_ context.Context, uid, convID uuid.UUID, items []tools.LookupItem) (tools.LookupBatch, *chat.LLMCall, error) {
+	l.uid, l.conv, l.items = uid, convID, items
+	out := tools.LookupBatch{}
+	for range items {
+		out.Results = append(out.Results, tools.LookupResult{Found: true, Food: &diet.FoodInput{Kind: "packaged", Name: "肉燥麵", Source: "official"}})
+	}
+	return out, &chat.LLMCall{Kind: "food_lookup", PromptTokens: 10}, nil
 }
 
-// lookup_food_nutrition 以登入者與目前對話呼叫 Lookup；未設定時回錯誤。
+// callOnlyLookup 只回傳用量，不記錄參數（可平行呼叫）。
+type callOnlyLookup struct{}
+
+func (callOnlyLookup) Lookup(_ context.Context, _, _ uuid.UUID, items []tools.LookupItem) (tools.LookupBatch, *chat.LLMCall, error) {
+	return tools.LookupBatch{Results: make([]tools.LookupResult, len(items))}, &chat.LLMCall{Kind: "food_lookup", PromptTokens: 10}, nil
+}
+
+func lookupArgs(items ...tools.LookupItem) tools.LookupFoodArgs {
+	return tools.LookupFoodArgs{Items: items}
+}
+
+var noodleItem = tools.LookupItem{Query: "統一肉燥麵", Kind: "packaged"}
+
+// 同一步平行呼叫兩次營養查詢：兩次的用量都收進 SideCalls。
+func TestLookupFoodNutrition_ParallelCollectsCalls(t *testing.T) {
+	f := setup(t)
+	f.tb.Lookup = callOnlyLookup{}
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.tb.LookupFoodNutrition(f.ctx, lookupArgs(noodleItem))
+			testdb.Require(t, err == nil, "lookup: %v", err)
+		}()
+	}
+	wg.Wait()
+	calls := f.tb.SideCalls()
+	testdb.Require(t, len(calls) == 2 && calls[0].Kind == "food_lookup", "calls %+v", calls)
+}
+
+// items 為空或超過 8 個、query 空白、kind 不是 packaged／dish：invalid，不呼叫 Lookup。
+func TestLookupFoodNutrition_ValidatesItems(t *testing.T) {
+	f := setup(t)
+	l := &fakeLookup{}
+	f.tb.Lookup = l
+	nine := make([]tools.LookupItem, 9)
+	for i := range nine {
+		nine[i] = noodleItem
+	}
+	cases := []struct {
+		args  tools.LookupFoodArgs
+		field string
+	}{
+		{lookupArgs(), "items"},
+		{lookupArgs(nine...), "items"},
+		{lookupArgs(noodleItem, tools.LookupItem{Query: "  ", Kind: "dish"}), "items[1].query"},
+		{lookupArgs(tools.LookupItem{Query: "牛肉麵", Kind: "meal"}), "items[0].kind"},
+	}
+	for i, c := range cases {
+		_, err := f.tb.LookupFoodNutrition(f.ctx, c.args)
+		var ae *apperr.Error
+		testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Field == c.field, "case %d: %v", i, err)
+	}
+	testdb.Require(t, l.items == nil, "lookup called: %+v", l.items)
+}
+
+// lookup_food_nutrition 以登入者與目前對話呼叫 Lookup（query 去空白）；未設定時回錯誤。
 func TestTools_LookupFoodNutrition(t *testing.T) {
 	f := setup(t)
-	_, err := f.tb.LookupFoodNutrition(f.ctx, tools.LookupFoodArgs{Query: "統一肉燥麵"})
+	_, err := f.tb.LookupFoodNutrition(f.ctx, lookupArgs(noodleItem))
 	testdb.Require(t, err != nil, "no lookup configured")
 	l := &fakeLookup{}
 	f.tb.Lookup = l
-	res, err := f.tb.LookupFoodNutrition(f.ctx, tools.LookupFoodArgs{Query: "統一肉燥麵"})
-	testdb.Require(t, err == nil && res.Found && res.Food.Name == "肉燥麵", "res %+v %v", res, err)
-	testdb.Require(t, l.uid == f.uid && l.conv == f.conv && l.query == "統一肉燥麵", "lookup %+v", l)
+	res, err := f.tb.LookupFoodNutrition(f.ctx, lookupArgs(tools.LookupItem{Query: " 統一肉燥麵 ", Kind: "packaged"}, tools.LookupItem{Query: "牛肉麵", Kind: "dish"}))
+	testdb.Require(t, err == nil && len(res.Results) == 2 && res.Results[0].Food.Name == "肉燥麵", "res %+v %v", res, err)
+	testdb.Require(t, l.uid == f.uid && l.conv == f.conv && len(l.items) == 2 && l.items[0].Query == "統一肉燥麵" && l.items[1].Kind == "dish", "lookup %+v", l)
 }
 
 // 五個飲食工具都在工具箱內，名稱不重複。
@@ -316,4 +381,20 @@ func TestADKTools_IncludesDietTools(t *testing.T) {
 	for _, n := range []string{"search_foods", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
 		testdb.Require(t, seen[n], "missing tool %s", n)
 	}
+}
+
+// 工具說明：不再用舊名稱「食物庫」；pivot 說明 day 維度與 500 格上限；unallocated 說明 incomplete；查營養不再要求 save: true。
+func TestADKTools_Descriptions(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	desc := map[string]string{}
+	for _, tl := range ts {
+		desc[tl.Name()] = tl.Description()
+		testdb.Require(t, !strings.Contains(tl.Description(), "食物庫"), "%s still says 食物庫", tl.Name())
+	}
+	testdb.Require(t, strings.Contains(desc["pivot"], "day") && strings.Contains(desc["pivot"], "500"), "pivot: %s", desc["pivot"])
+	testdb.Require(t, strings.Contains(desc["unallocated"], "incomplete"), "unallocated: %s", desc["unallocated"])
+	testdb.Require(t, !strings.Contains(desc["lookup_food_nutrition"], "save: true"), "lookup: %s", desc["lookup_food_nutrition"])
+	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "dish"), "lookup: %s", desc["lookup_food_nutrition"])
 }

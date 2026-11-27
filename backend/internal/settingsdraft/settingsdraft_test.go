@@ -368,7 +368,7 @@ func TestSettingsDraft_CreateUSDBudget(t *testing.T) {
 	testdb.Require(t, len(list) == 1 && list[0].Currency != nil && *list[0].Currency == "USD", "after confirm: %+v", list)
 }
 
-// --- 飲食：營養素門檻與食物庫 ---
+// --- 飲食：營養素門檻與食品資料庫 ---
 
 const noodleJSON = `{"kind":"packaged","name":"麵線","base_amount":"100","base_unit":"g","nutrients":{"energy":"350"},"source":"label","units":[{"name":"把","amount":"90"}]}`
 

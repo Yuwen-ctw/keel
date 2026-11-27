@@ -198,7 +198,7 @@ func (tb *Toolbox) SearchRecords(ctx context.Context, args SearchRecordsArgs) (S
 type PivotArgs struct {
 	From        string   `json:"from" jsonschema:"起始日期，格式 YYYY-MM-DD"`
 	To          string   `json:"to" jsonschema:"結束日期，格式 YYYY-MM-DD"`
-	Rows        []string `json:"rows,omitempty" jsonschema:"列維度：year、month、category、subcategory、budget；列與欄合計最多 3 個且不得重複"`
+	Rows        []string `json:"rows,omitempty" jsonschema:"列維度：year、month、day、category、subcategory、budget；列與欄合計最多 3 個且不得重複"`
 	Cols        []string `json:"cols,omitempty" jsonschema:"欄維度，可用值同 rows"`
 	CategoryIDs []string `json:"category_ids,omitempty" jsonschema:"只計入這些支出分類（含子分類）的 ID"`
 	TagIDs      []string `json:"tag_ids,omitempty" jsonschema:"只計入帶有這些標籤的支出的標籤 ID"`
