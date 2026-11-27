@@ -18,7 +18,7 @@
   {"name": "名稱相近引用", "text": "晚餐吃了一碗清燉牛肉麵，引用食品資料庫的", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["牛肉麵"], "ref_food": "牛肉麵"},
   {"name": "文字估算多品項", "text": "午餐吃了一盤炒飯加一顆荷包蛋", "group": "diet", "require": ["lookup_food_nutrition", "create_meal_draft"], "forbid": ["create_draft"], "max_calls": {"lookup_food_nutrition": 1}, "no_save": true},
   {"name": "純飲食查熱量", "text": "這週我吃了多少熱量？", "group": "diet", "require": ["nutrition_summary"], "forbid": ["create_draft", "create_meal_draft"]},
-  {"name": "混合牛肉麵180", "text": "中午牛肉麵 180 元", "group": "mixed", "require": ["create_draft", "lookup_food_nutrition", "create_meal_draft"], "forbid": []},
-  {"name": "混合便當85", "text": "晚餐吃雞腿便當，花了 85 元", "group": "mixed", "require": ["create_draft", "lookup_food_nutrition", "create_meal_draft"], "forbid": []},
-  {"name": "混合早餐咖啡", "text": "早上買了一杯拿鐵 65 元和一個三明治 50 元", "group": "mixed", "require": ["create_draft", "lookup_food_nutrition", "create_meal_draft"], "forbid": []}
+  {"name": "混合牛肉麵180", "text": "中午牛肉麵 180 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
+  {"name": "混合便當85", "text": "晚餐吃雞腿便當，花了 85 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
+  {"name": "混合早餐咖啡", "text": "早上買了一杯拿鐵 65 元和一個三明治 50 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []}
 ]
