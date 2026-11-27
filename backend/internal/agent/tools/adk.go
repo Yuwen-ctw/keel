@@ -115,7 +115,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "replace_draft", "以新內容整份替換一筆本對話中由你建立的草稿；手動建立、週期性排程產生、其他對話建立的草稿會被拒絕，請使用者到介面上自行修改。"+
 		"修改提案與快照修正草稿不能替換；已入帳的紀錄請用 propose_amendment。記帳草稿帶 kind 與 finance（格式同 create_draft）；飲食草稿帶 entries、new_foods（格式同 create_meal_draft，occurred_on 不用給）；"+currencyGuidance+investmentTradeGuidance+"設定變更草稿只帶 ops（整份取代，格式同 propose_settings_change）；三種草稿不能互換，要換種類請捨棄後重建。"+dateHint, tb.ReplaceDraft)
 	add(b, "discard_draft", "捨棄一筆本對話中由你建立的草稿；其他草稿（手動建立、週期性排程產生、其他對話建立）會被拒絕，請使用者到介面上自行捨棄。", tb.DiscardDraft)
-	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。回傳的提案含各目標目前的值 current。meal_entry 可改 eaten_at、meal_tag、name、quantity、unit、nutrients、note。"+dateHint, tb.ProposeAmendment)
+	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。回傳的提案含各目標目前的值 current。budget_entry 的 budget_id 只能改到同幣別的預算；要改到不同幣別請作廢後重新記錄。meal_entry 可改 eaten_at、meal_tag、name、quantity、unit、nutrients、note。"+dateHint, tb.ProposeAmendment)
 	add(b, "propose_settings_change", "建立設定變更草稿（分類、預算規則、營養素門檻、食物庫），草稿由使用者在介面確認後才依序套用，不會直接生效；只在使用者要求調整這些設定或建立料理時使用。"+settingsShape+" 回傳的事件含各 op 與名稱對照；格式錯誤時錯誤訊息會指出 ops[i] 的欄位。"+dateHint, tb.ProposeSettingsChange)
 	add(b, "propose_snapshot_revision", "建立月底淨值快照修正草稿：只指定日期，程式以目前已入帳的資料重算該月底淨值，回傳修正前（before）、修正後（after）、淨值差額（change）與各項目差異（diff），不會改寫快照；由使用者在介面按「確認更新」才改寫。只有排程計算的快照（source=computed）可以修正；重算結果相同或缺價格、匯率時回傳錯誤。"+snapshotRevisionGuidance+dateHint, tb.ProposeSnapshotRevision)
 	// 飲食工具

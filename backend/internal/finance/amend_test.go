@@ -706,3 +706,20 @@ func TestAmend_VoidOneSideOfFxMove(t *testing.T) {
 	wantApp(t, err, "invalid", "amendments")
 	testdb.Require(t, contains(err, "32,000"), "message %v", err)
 }
+
+// 預算異動的 budget_id 只能改到同幣別的預算。
+func TestAmend_BudgetEntryCannotChangeCurrency(t *testing.T) {
+	f := setup(t)
+	twd := f.category(categories.KindBudget, "台幣預算")
+	twd2 := f.category(categories.KindBudget, "台幣預算二")
+	usd := f.budgetIn("美元預算", "USD")
+	ev := f.confirmed("2026-09-01", fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"1000","kind":"allocation"}]}`, twd))
+	entry := *readLines(t, ev).BudgetEntries[0].ID
+
+	_, err := f.amendDraft("2026-11-15", one("budget_entry", entry, "update", fmt.Sprintf(`{"budget_id":"%s"}`, usd)))
+	wantApp(t, err, "invalid", "amendments[0].set.budget_id")
+	testdb.Require(t, contains(err, "不能把預算異動改到不同幣別的預算，請作廢後重新記錄"), "message %v", err)
+
+	f.mustAmendDraft("2026-11-15", one("budget_entry", entry, "update", fmt.Sprintf(`{"budget_id":"%s"}`, twd2)))
+	f.mustAmendDraft("2026-11-15", one("budget_entry", entry, "update", `{"amount":"900"}`))
+}
