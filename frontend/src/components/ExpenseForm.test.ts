@@ -8,10 +8,23 @@ const categories = [
   { id: 'c2', kind: 'expense', name: '舊分類', parent_id: null, status: 'archived', merged_into: null },
 ]
 
+const budgets = [
+  { id: 'b1', kind: 'budget', name: '日常', parent_id: null, status: 'active', merged_into: null, currency: 'TWD' as const },
+  { id: 'b2', kind: 'budget', name: '旅遊', parent_id: null, status: 'active', merged_into: null, currency: 'USD' as const },
+  { id: 'b3', kind: 'budget', name: '舊預算', parent_id: null, status: 'archived', merged_into: null, currency: 'TWD' as const },
+]
+
 function mountForm(e: Record<string, unknown> = expense) {
   return mount(ExpenseForm, {
-    props: { expense: e as typeof expense, categories, tags: [] },
+    props: { expense: e as typeof expense, categories, tags: [], budgets },
   })
+}
+
+const budgetOptions = (w: ReturnType<typeof mountForm>) =>
+  w.find('select[name="budget_override_id"]').findAll('option').map((o) => o.text())
+const submitted = async (w: ReturnType<typeof mountForm>) => {
+  await w.find('form').trigger('submit')
+  return w.emitted('submit')![0][0] as Record<string, unknown>
 }
 
 describe('ExpenseForm', () => {
@@ -39,6 +52,37 @@ describe('ExpenseForm', () => {
     const sub = w.emitted('submit')![0][0] as Record<string, unknown>
     expect(sub.category_id).toBe('c2')
     expect(sub.budget_override_id).toBe('b1')
+  })
+
+  it('預算選項只列同幣別、啟用中的預算', async () => {
+    const w = mountForm()
+    expect(budgetOptions(w)).toEqual(['依分類規則', '日常'])
+    await w.find('select[name="currency"]').setValue('USD')
+    expect(budgetOptions(w)).toEqual(['依分類規則', '旅遊'])
+  })
+
+  it('改幣別時清空幣別不符的預算', async () => {
+    const w = mountForm()
+    await w.find('select[name="budget_override_id"]').setValue('b1')
+    await w.find('select[name="currency"]').setValue('USD')
+    expect((await submitted(w)).budget_override_id).toBeNull()
+  })
+
+  it('選了預算時送出該預算', async () => {
+    const w = mountForm()
+    await w.find('select[name="budget_override_id"]').setValue('b1')
+    expect((await submitted(w)).budget_override_id).toBe('b1')
+  })
+
+  it('未選預算時送出 null', async () => {
+    expect((await submitted(mountForm())).budget_override_id).toBeNull()
+  })
+
+  it('原本指定的封存預算仍保留', async () => {
+    const w = mountForm({ ...expense, budget_override_id: 'b3' })
+    expect(budgetOptions(w)).toEqual(['依分類規則', '日常', '舊預算'])
+    expect((w.find('select[name="budget_override_id"]').element as HTMLSelectElement).value).toBe('b3')
+    expect((await submitted(w)).budget_override_id).toBe('b3')
   })
 
   it('沒有日期欄位', () => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import Button from './Button.vue'
 import type { Currency } from '../lib/money'
 import { categoryLabel, type Category } from '../lib/catalog'
@@ -12,16 +12,21 @@ export interface ExpenseLine {
   note: string
   category_id: string
   tag_ids: string[]
+  budget_override_id?: string | null
   [k: string]: unknown
 }
 
-const props = defineProps<{
-  expense: ExpenseLine
-  categories: Category[]
-  tags: Category[]
-  saving?: boolean
-  errors?: Record<string, string>
-}>()
+const props = withDefaults(
+  defineProps<{
+    expense: ExpenseLine
+    categories: Category[]
+    tags: Category[]
+    budgets?: Category[]
+    saving?: boolean
+    errors?: Record<string, string>
+  }>(),
+  { budgets: () => [] },
+)
 const emit = defineEmits<{
   submit: [line: ExpenseLine]
   cancel: []
@@ -35,11 +40,28 @@ const form = reactive({
   note: props.expense.note,
   category_id: props.expense.category_id,
   tag_ids: [...(props.expense.tag_ids ?? [])],
+  budget_override_id: props.expense.budget_override_id ?? '',
 })
 const localErrors = ref<Record<string, string>>({})
 
 const options = computed(() => props.categories.filter((c) => c.status !== 'archived' || c.id === form.category_id))
 const tagOptions = computed(() => props.tags.filter((t) => t.status !== 'archived' || form.tag_ids.includes(t.id)))
+// 預算只列與支出同幣別、啟用中的預算；原本指定的預算即使已封存也保留
+const originalBudget = props.expense.budget_override_id ?? ''
+const budgetOptions = computed(() =>
+  props.budgets.filter(
+    (b) =>
+      (b.currency ?? 'TWD') === form.currency &&
+      ((b.status === 'active' && !b.merged_into) || b.id === originalBudget),
+  ),
+)
+watch(
+  () => form.currency,
+  () => {
+    if (form.budget_override_id && !budgetOptions.value.some((b) => b.id === form.budget_override_id))
+      form.budget_override_id = ''
+  },
+)
 
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]
@@ -58,6 +80,7 @@ function submit() {
     note: form.note,
     category_id: form.category_id,
     tag_ids: [...form.tag_ids],
+    budget_override_id: form.budget_override_id || null,
   })
 }
 </script>
@@ -98,6 +121,14 @@ function submit() {
         <option v-for="c in options" :key="c.id" :value="c.id">{{ categoryLabel(categories, c.id) }}</option>
       </select>
       <span v-if="err('category_id')" class="err" role="alert">{{ err('category_id') }}</span>
+    </label>
+    <label class="field">
+      <span class="lbl">預算</span>
+      <select v-model="form.budget_override_id" name="budget_override_id" :aria-invalid="!!err('budget_override_id')">
+        <option value="">依分類規則</option>
+        <option v-for="b in budgetOptions" :key="b.id" :value="b.id">{{ categoryLabel(budgets, b.id) }}</option>
+      </select>
+      <span v-if="err('budget_override_id')" class="err" role="alert">{{ err('budget_override_id') }}</span>
     </label>
     <fieldset v-if="tagOptions.length" class="field tags">
       <legend class="lbl">標籤</legend>
