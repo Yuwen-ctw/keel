@@ -51,6 +51,23 @@ func TestExistingRefs_DraftKeepsArchivedCategory(t *testing.T) {
 	wantApp(t, err, "invalid", "expenses[0].category_id")
 }
 
+// 同一份草稿：已封存分類不能擴散到其他明細（新增一筆或把別筆改成它都擋下）。
+func TestExistingRefs_ArchivedCategoryDoesNotSpreadWithinDraft(t *testing.T) {
+	f := setup(t)
+	old := f.category(categories.KindExpense, "舊分類")
+	ev, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"10","category_id":"%s"},{"amount":"5","category_id":"%s"}]}`, old, f.food))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	f.archive(old)
+
+	err = f.replace(ev.ID, fmt.Sprintf(`{"expenses":[{"amount":"10","category_id":"%s"},{"amount":"5","category_id":"%s"}]}`, old, old))
+	wantApp(t, err, "invalid", "expenses[1].category_id")
+	err = f.replace(ev.ID, fmt.Sprintf(`{"expenses":[{"amount":"10","category_id":"%s"},{"amount":"5","category_id":"%s"},{"amount":"1","category_id":"%s"}]}`, old, f.food, old))
+	wantApp(t, err, "invalid", "expenses[2].category_id")
+	// 調換順序仍是原本的一次引用
+	err = f.replace(ev.ID, fmt.Sprintf(`{"expenses":[{"amount":"5","category_id":"%s"},{"amount":"12","category_id":"%s"}]}`, f.food, old))
+	testdb.Require(t, err == nil, "reorder: %v", err)
+}
+
 // 修改提案：支出原本指定的預算已封存，改金額可存可確認；改成另一個已封存預算仍擋下。
 func TestExistingRefs_AmendmentKeepsArchivedBudget(t *testing.T) {
 	f := setup(t)

@@ -404,11 +404,18 @@ func TestMigration0032_DeleteUnused(t *testing.T) {
 	testdb.Require(t, canDelete("finance.categories") && canDelete("diet.foods"), "Up 後應有 DELETE 權限")
 	testdb.Require(t, !canDelete("finance.category_changes"), "變更紀錄不應有 DELETE 權限")
 	testdb.Require(t, policies() == 4, "應有 4 個放寬後的刪除政策")
+	forced := func(table string) bool {
+		var ok bool
+		testdb.Require(t, su.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid=$1::regclass`, table).Scan(&ok) == nil, "forced")
+		return ok
+	}
+	testdb.Require(t, forced("finance.categories") && forced("finance.category_changes"), "Up 後應維持 FORCE RLS")
 
 	_, err = provider.DownTo(ctx, 31)
 	testdb.Require(t, err == nil, "down to 31: %v", err)
 	testdb.Require(t, !canDelete("finance.categories") && !canDelete("diet.foods"), "Down 後不應有 DELETE 權限")
 	testdb.Require(t, policies() == 0, "Down 後應還原刪除政策")
+	testdb.Require(t, forced("finance.categories") && forced("finance.category_changes"), "Down 後應維持 FORCE RLS")
 	_, err = provider.Up(ctx)
 	testdb.Require(t, err == nil, "up again: %v", err)
 }

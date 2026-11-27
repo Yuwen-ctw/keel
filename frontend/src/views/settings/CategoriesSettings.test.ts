@@ -7,6 +7,12 @@ vi.mock('../../lib/api', async (orig) => ({
   api: (...a: unknown[]) => apiMock(...a),
 }))
 
+const reloadSpy = vi.fn()
+vi.mock('../../lib/catalog', async (orig) => ({
+  ...(await orig<typeof import('../../lib/catalog')>()),
+  reloadCatalog: () => reloadSpy(),
+}))
+
 import CategoriesSettings from './CategoriesSettings.vue'
 import { ApiError } from '../../lib/api'
 import { resetCatalog } from '../../lib/catalog'
@@ -42,6 +48,7 @@ const rowOf = (name: string) => w.findAll('[data-testid="cat-row"]').find((r) =>
 describe('CategoriesSettings', () => {
   beforeEach(() => {
     apiMock.mockReset()
+    reloadSpy.mockReset()
     resetCatalog()
   })
   afterEach(() => {
@@ -194,6 +201,7 @@ describe('CategoriesSettings', () => {
     btn('確認刪除').click()
     await flushPromises()
     expect(writes()[0]).toEqual(['DELETE', '/v1/categories/p3'])
+    expect(reloadSpy).toHaveBeenCalled()
     expect(hasBtn('確認刪除')).toBe(false)
     expect(hasBtn('儲存名稱')).toBe(false)
   })

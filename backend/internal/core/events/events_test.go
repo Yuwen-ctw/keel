@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"keel/internal/core/events"
 	"keel/internal/platform/apperr"
@@ -245,4 +246,13 @@ func TestReplaceDraft_RecurringKeepsKindAndSource(t *testing.T) {
 	testdb.Require(t, err == nil && got.Kind == "salary" && got.Source == rec.Source, "replace: %v kind %s source %+v", err, got.Kind, got.Source)
 	stored, err := s.Get(ctx, uid, gen.ID)
 	testdb.Require(t, err == nil && stored.Kind == "salary" && stored.Source == rec.Source, "stored %+v %v", stored, err)
+}
+
+// 驗證通過後、寫入前引用的項目剛好被刪除（外鍵違反）：回 conflict 而不是內部錯誤。
+func TestWriteDraft_ForeignKeyViolationIsConflict(t *testing.T) {
+	s, f, uid := setup(t)
+	f.writeErr = &pgconn.PgError{Code: "23503"}
+	_, err := s.CreateDraft(context.Background(), uid, input("general", `{}`))
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Code == "conflict" && ae.Message == "引用的項目已被刪除，請重新整理後再試", "got %v", err)
 }

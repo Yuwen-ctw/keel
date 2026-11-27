@@ -137,3 +137,17 @@ func TestDeleteCategory_DiscardedDraftDoesNotBlock(t *testing.T) {
 	testdb.Require(t, err == nil, "query: %v", err)
 	testdb.Require(t, lines == 1 && overrideNull && tags == 0 && incomes == 0, "lines=%d overrideNull=%v tags=%d incomes=%d", lines, overrideNull, tags, incomes)
 }
+
+func TestDeleteCategory_DiscardedBudgetEntryDoesNotBlock(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	a := f.category(categories.KindBudget, "捨棄甲")
+	ev := f.moveDraft([2]string{a.String(), "-5"}, [2]string{f.fund.String(), "5"})
+	testdb.Require(t, f.ev.Discard(ctx, f.uid, ev.ID) == nil, "discard")
+	testdb.Require(t, f.cat.Delete(ctx, f.uid, a) == nil, "delete")
+	var n int
+	err := db.WithUserTx(ctx, f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM finance.budget_entries WHERE event_id=$1`, ev.ID).Scan(&n)
+	})
+	testdb.Require(t, err == nil && n == 1, "只應移除被刪預算的那筆: n=%d %v", n, err)
+}

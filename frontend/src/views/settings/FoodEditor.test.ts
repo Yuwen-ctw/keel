@@ -188,6 +188,32 @@ describe('FoodEditor', () => {
     expect(push).not.toHaveBeenCalled()
   })
 
+  it('刪除失敗時確認視窗保持開啟並在視窗內顯示原因', async () => {
+    await mountEditor('f-old')
+    apiMock.mockImplementationOnce(async () => {
+      throw new ApiError(409, 'conflict', '已有紀錄使用此食物，無法刪除')
+    })
+    btn('刪除').click()
+    await flushPromises()
+    btn('確認刪除').click()
+    await flushPromises()
+    expect(hasBtn('確認刪除')).toBe(true)
+    expect(document.body.querySelector('[data-testid="delete-error"]')?.textContent).toBe('已有紀錄使用此食物，無法刪除')
+  })
+
+  it('刪除進行中按鈕停用', async () => {
+    await mountEditor('f-r')
+    let release!: () => void
+    apiMock.mockImplementationOnce(() => new Promise<void>((r) => (release = r)))
+    btn('刪除').click()
+    await flushPromises()
+    btn('確認刪除').click()
+    await flushPromises()
+    expect(btn('確認刪除').disabled).toBe(true)
+    release()
+    await flushPromises()
+  })
+
   it('新增食物時沒有刪除按鈕', async () => {
     await mountEditor()
     expect(hasBtn('刪除')).toBe(false)

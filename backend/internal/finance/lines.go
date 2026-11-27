@@ -232,7 +232,7 @@ func loadInstruments(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.
 
 var kindLabel = map[string]string{"expense": "支出", "income": "收入", "budget": "預算", "tag": "標籤"}
 
-func checkCategory(cats map[uuid.UUID]catInfo, field string, id uuid.UUID, kind string, existing map[uuid.UUID]bool) error {
+func checkCategory(cats map[uuid.UUID]catInfo, field string, id uuid.UUID, kind string, existing refCounts) error {
 	c, ok := cats[id]
 	if !ok {
 		return apperr.Invalid(field, "分類不存在")
@@ -240,7 +240,7 @@ func checkCategory(cats map[uuid.UUID]catInfo, field string, id uuid.UUID, kind 
 	if c.kind != kind {
 		return apperr.Invalid(field, "分類類型必須是"+kindLabel[kind])
 	}
-	if c.status != "active" && !existing[id] {
+	if c.status != "active" && !existing.take(id) {
 		return apperr.Invalid(field, "分類已封存")
 	}
 	return nil
@@ -296,7 +296,7 @@ func checkAccount(accts map[uuid.UUID]acctInfo, field string, id uuid.UUID) (acc
 // 修改項目另檢查目標是否存在、已確認入帳、尚未作廢，以及欄位是否在白名單內且值合法。
 // 事件類型與明細種類的搭配（amendment 事件只能有修改項目）由 Module 檢查。
 // existing 是原本就引用的分類與帳戶：其中已封存的分類、已關閉的帳戶不擋（只擋新引用）。
-func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, existing map[uuid.UUID]bool) error {
+func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, existing refCounts) error {
 	if err := l.validateLines(ctx, tx, allFields, existing); err != nil {
 		return err
 	}
@@ -305,19 +305,41 @@ func (l Lines) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, existing 
 
 func allFields(string) bool { return true }
 
-// refIDs 回傳明細引用的所有分類與帳戶 ID。
-func (l Lines) refIDs() map[uuid.UUID]bool {
-	out := map[uuid.UUID]bool{}
+// refCounts 是原本就引用的分類與帳戶，以及各自被引用的次數。已封存的分類、已關閉的帳戶
+// 最多只能沿用原本的次數：改原有明細不擋，新增一筆或把別筆改成它仍會擋下。
+type refCounts map[uuid.UUID]int
+
+// take 用掉一次原本的引用；沒有剩餘次數時回 false。
+func (r refCounts) take(id uuid.UUID) bool {
+	if r[id] <= 0 {
+		return false
+	}
+	r[id]--
+	return true
+}
+
+// clone 複製一份，讓每一輪驗證各自計算次數。
+func (r refCounts) clone() refCounts {
+	out := make(refCounts, len(r))
+	for k, v := range r {
+		out[k] = v
+	}
+	return out
+}
+
+// refIDs 回傳明細引用的所有分類與帳戶 ID 及次數。
+func (l Lines) refIDs() refCounts {
+	out := refCounts{}
 	add := func(id *uuid.UUID) {
 		if id != nil {
-			out[*id] = true
+			out[*id]++
 		}
 	}
 	for _, e := range l.Expenses {
 		add(&e.CategoryID)
 		add(e.BudgetOverrideID)
 		for _, t := range e.TagIDs {
-			out[t] = true
+			out[t]++
 		}
 	}
 	for _, in := range l.Incomes {
@@ -343,7 +365,8 @@ func (l Lines) refIDs() map[uuid.UUID]bool {
 
 // validateLines 檢查一般明細；has 回傳 false 的欄位略過不檢查（修改提案只檢查有修改的欄位）。
 // 帳戶是否存在一律檢查，因為轉移的匯率規則與餘額的負債規則需要帳戶資料。
-func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bool, existing map[uuid.UUID]bool) error {
+func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bool, existing refCounts) error {
+	existing = existing.clone()
 	var catIDs, acctIDs, instIDs []uuid.UUID
 	for _, e := range l.Expenses {
 		catIDs = append(catIDs, e.CategoryID)
@@ -587,7 +610,7 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 }
 
 // validateTrade 檢查一筆投資交易：帳戶必須是使用中的證券帳戶，標的使用中且幣別與帳戶相同。
-func validateTrade(t TradeInput, p string, has func(string) bool, accts map[uuid.UUID]acctInfo, insts map[uuid.UUID]instInfo, existing map[uuid.UUID]bool) error {
+func validateTrade(t TradeInput, p string, has func(string) bool, accts map[uuid.UUID]acctInfo, insts map[uuid.UUID]instInfo, existing refCounts) error {
 	if has("account_id") {
 		a, err := checkAccount(accts, p+"account_id", t.AccountID)
 		if err != nil {
@@ -596,7 +619,7 @@ func validateTrade(t TradeInput, p string, has func(string) bool, accts map[uuid
 		if a.typ != string(accounts.TypeBrokerage) {
 			return apperr.Invalid(p+"account_id", "交易帳戶必須是證券帳戶")
 		}
-		if a.status != "active" && !existing[t.AccountID] {
+		if a.status != "active" && !existing.take(t.AccountID) {
 			return apperr.Invalid(p+"account_id", "帳戶已關閉")
 		}
 	}
@@ -828,7 +851,8 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 
 // resolveInstruments 依代號找到或建立每筆交易的標的，寫回 InstrumentID；輸入中的 instrument_id 一律忽略。
 // 市場由證券帳戶的幣別決定；帳戶不存在、不是證券帳戶或已關閉時回帳戶錯誤，且不建立標的。
-func (l *Lines) resolveInstruments(ctx context.Context, tx pgx.Tx, uid uuid.UUID, existing map[uuid.UUID]bool) error {
+func (l *Lines) resolveInstruments(ctx context.Context, tx pgx.Tx, uid uuid.UUID, existing refCounts) error {
+	existing = existing.clone()
 	if len(l.Trades) == 0 {
 		return nil
 	}
@@ -853,7 +877,7 @@ func (l *Lines) resolveInstruments(ctx context.Context, tx pgx.Tx, uid uuid.UUID
 		if a.typ != string(accounts.TypeBrokerage) {
 			return apperr.Invalid(p+"account_id", "交易帳戶必須是證券帳戶")
 		}
-		if a.status != "active" && !existing[t.AccountID] {
+		if a.status != "active" && !existing.take(t.AccountID) {
 			return apperr.Invalid(p+"account_id", "帳戶已關閉")
 		}
 		market := map[string]string{"TWD": "TW", "USD": "US"}[a.currency]

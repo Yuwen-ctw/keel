@@ -1,6 +1,7 @@
 -- +goose Up
 -- 未使用的分類與食物可以刪除：分類的變更紀錄隨分類刪除（加外鍵時暫停 FORCE RLS，檢查既有資料）；
 -- 刪除分類時要清掉已捨棄草稿的明細，刪除限制放寬為草稿或已捨棄。
+-- 注意：0002 的「稽核紀錄不可刪除」只限 App 直接刪除；分類本身被刪除時，它的變更紀錄隨之刪除。
 ALTER TABLE finance.category_changes NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE finance.categories NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE finance.category_changes DROP CONSTRAINT category_changes_category_id_fkey;
