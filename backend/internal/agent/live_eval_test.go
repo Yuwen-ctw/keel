@@ -34,6 +34,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 	"google.golang.org/adk/v2/model"
 
 	"keel/internal/agent"
@@ -41,6 +42,7 @@ import (
 	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/core/events"
+	"keel/internal/diet"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
@@ -59,6 +61,13 @@ type liveCase struct {
 	Group   string   `json:"group"`
 	Require []string `json:"require"`
 	Forbid  []string `json:"forbid"`
+
+	SeedFoods     []string       `json:"seed_foods,omitempty"`     // 回覆前為使用者建立的料理食品名稱
+	MaxCalls      map[string]int `json:"max_calls,omitempty"`      // 工具呼叫次數上限
+	RefFood       string         `json:"ref_food,omitempty"`       // 飲食草稿至少一筆以此名稱食品的 food_id 引用
+	NoRef         bool           `json:"no_ref,omitempty"`         // 飲食草稿沒有任何紀錄帶 food_id
+	NoSave        bool           `json:"no_save,omitempty"`        // 飲食草稿的 new_foods 全部 save=false
+	ReplyContains string         `json:"reply_contains,omitempty"` // 回覆文字包含此字串
 }
 
 // toolRecorder 包住真模型，記錄一次回覆中模型呼叫過的工具名稱（依呼叫順序）。
@@ -262,6 +271,7 @@ func TestLiveEval(t *testing.T) {
 		order = append(order, c)
 		for i := 0; i < runs; i++ {
 			uid := seedEvalUser(ctx, t, pool, ev, time.Now())
+			seedFoods(ctx, t, pool, uid, c.SeedFoods)
 			conv, err := svc.Chat.CreateConversation(ctx, uid, models.Default())
 			testdb.Require(t, err == nil, "conversation: %v", err)
 			rec.take()
@@ -279,6 +289,12 @@ func TestLiveEval(t *testing.T) {
 				t.Logf("[%s #%d] 回覆失敗：%v 工具=%v", c.Name, i+1, err, r.tools)
 			}
 			r.ok = err == nil && passes(c, r.tools)
+			if err == nil {
+				for _, why := range checkCase(ctx, t, ev, uid, c, r.tools, res) {
+					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
+					r.ok = false
+				}
+			}
 			results[c.Name] = append(results[c.Name], r)
 		}
 	}
@@ -347,4 +363,84 @@ func reportEval(t *testing.T, modelName string, runs int, order []liveCase, resu
 		fmt.Fprintf(&b, "組 %-8s 通過率 %d/%d (%.0f%%)  平均 token %d\n", g, a.pass, a.total, 100*float64(a.pass)/float64(max(a.total, 1)), a.tokens/max(a.total, 1))
 	}
 	t.Log(b.String())
+}
+
+// seedFoods 為使用者建立料理食品（基準 1 碗、熱量 500），供引用案例使用。
+func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.UUID, names []string) {
+	t.Helper()
+	fs := &diet.FoodService{Pool: pool}
+	for _, n := range names {
+		_, err := fs.Create(ctx, uid, diet.FoodInput{Kind: "dish", Name: n, BaseAmount: decimal.NewFromInt(1), BaseUnit: "碗",
+			Nutrients: diet.Nutrients{Energy: decimal.NewFromInt(500)}, Source: "estimate",
+			Units: []diet.Unit{{Name: "包", Amount: decimal.NewFromInt(1)}, {Name: "份", Amount: decimal.NewFromInt(1)}}})
+		testdb.Require(t, err == nil, "食品 %s：%v", n, err)
+	}
+}
+
+// checkCase 檢查 require／forbid 以外的條件，回傳未通過的原因。
+func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.UUID, c liveCase, called []string, res agent.ReplyResult) []string {
+	t.Helper()
+	var why []string
+	for name, max := range c.MaxCalls {
+		n := 0
+		for _, x := range called {
+			if x == name {
+				n++
+			}
+		}
+		if n > max {
+			why = append(why, fmt.Sprintf("%s 呼叫 %d 次，上限 %d", name, n, max))
+		}
+	}
+	if c.ReplyContains != "" && !strings.Contains(res.AssistantMessage.Content, c.ReplyContains) {
+		why = append(why, "回覆沒有提到 "+c.ReplyContains)
+	}
+	if c.RefFood == "" && !c.NoRef && !c.NoSave {
+		return why
+	}
+	type meal struct {
+		Entries []struct {
+			FoodID   *string `json:"food_id"`
+			FoodName *string `json:"food_name"`
+		} `json:"entries"`
+		NewFoods []struct {
+			Save bool `json:"save"`
+		} `json:"new_foods"`
+	}
+	var meals []meal
+	for _, id := range res.AssistantMessage.EventIDs {
+		e, err := ev.Get(ctx, uid, id)
+		testdb.Require(t, err == nil, "讀取草稿：%v", err)
+		if e.Kind != diet.KindMeal {
+			continue
+		}
+		var m meal
+		testdb.Require(t, json.Unmarshal(e.Payload[diet.ModuleName], &m) == nil, "解析飲食草稿")
+		meals = append(meals, m)
+	}
+	if len(meals) == 0 {
+		return append(why, "沒有飲食草稿")
+	}
+	refFound, anyRef, anySave := false, false, false
+	for _, m := range meals {
+		for _, e := range m.Entries {
+			if e.FoodID != nil {
+				anyRef = true
+				refFound = refFound || (e.FoodName != nil && *e.FoodName == c.RefFood)
+			}
+		}
+		for _, f := range m.NewFoods {
+			anySave = anySave || f.Save
+		}
+	}
+	if c.RefFood != "" && !refFound {
+		why = append(why, "沒有引用 "+c.RefFood)
+	}
+	if c.NoRef && anyRef {
+		why = append(why, "不該引用食品資料庫")
+	}
+	if c.NoSave && anySave {
+		why = append(why, "new_foods 不該 save")
+	}
+	return why
 }
