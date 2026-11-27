@@ -102,6 +102,13 @@ describe('RecurringSettings', () => {
     expect(w.text()).toContain('已暫停')
     expect(w.find('[data-testid="add-template"]').exists()).toBe(false)
   })
+  it('無法產生草稿的範本在該列顯示原因', async () => {
+    setup([{ ...tpl, problem: { field: 'finance.expenses[0].category_id', message: '分類已封存' } }, { ...tpl, id: 't2', name: '保險', problem: null }])
+    await flushPromises()
+    const rows = w.findAll('li')
+    expect(rows[0].find('[data-testid="template-problem"]').text()).toBe('分類已封存')
+    expect(rows[1].find('[data-testid="template-problem"]').exists()).toBe(false)
+  })
   it('空列表顯示建立說明', async () => {
     setup([])
     await flushPromises()

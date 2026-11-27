@@ -210,6 +210,10 @@ export async function archiveFood(id: string): Promise<void> {
   await api('POST', `/v1/diet/foods/${id}/archive`)
 }
 
+export async function deleteFood(id: string): Promise<void> {
+  await api('DELETE', `/v1/diet/foods/${id}`)
+}
+
 export async function unarchiveFood(id: string): Promise<void> {
   await api('POST', `/v1/diet/foods/${id}/unarchive`)
 }

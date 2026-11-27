@@ -82,10 +82,12 @@ const managing = ref<Cat | null>(null)
 const showManage = ref(false)
 const form = reactive({ name: '', nature: '', into: '' })
 const mForm = useFormErrors(['name', 'nature', 'into'])
+const confirmDelete = ref(false)
 function openManage(c: Cat) {
   managing.value = c
   Object.assign(form, { name: c.name, nature: c.nature ?? '', into: '' })
   mForm.clear()
+  confirmDelete.value = false
   showManage.value = true
 }
 watch(showManage, (v) => {
@@ -127,6 +129,7 @@ const merge = () => {
 }
 const unmerge = () => act(() => api('POST', `/v1/categories/${managing.value!.id}/unmerge`), true)
 const unarchive = () => act(() => api('PATCH', `/v1/categories/${managing.value!.id}`, { status: 'active' }), true)
+const remove = () => act(() => api('DELETE', `/v1/categories/${managing.value!.id}`), true)
 </script>
 
 <template>
@@ -227,6 +230,13 @@ const unarchive = () => act(() => api('PATCH', `/v1/categories/${managing.value!
 
         <Button v-if="managing.status === 'active' && !managing.merged_into" variant="danger" :disabled="mForm.busy.value" @click="archive">封存</Button>
         <Button v-else-if="!managing.merged_into" variant="secondary" :disabled="mForm.busy.value" @click="unarchive">解除封存</Button>
+
+        <div v-if="confirmDelete" class="st-section">
+          <p>確定要刪除「{{ managing.name }}」？</p>
+          <Button variant="secondary" :disabled="mForm.busy.value" @click="confirmDelete = false">取消</Button>
+          <Button variant="danger" :disabled="mForm.busy.value" @click="remove">確認刪除</Button>
+        </div>
+        <Button v-else variant="danger" :disabled="mForm.busy.value" @click="confirmDelete = true">刪除</Button>
       </div>
     </Sheet>
   </div>

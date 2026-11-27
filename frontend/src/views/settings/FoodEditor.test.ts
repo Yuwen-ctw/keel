@@ -11,6 +11,7 @@ vi.mock('vue-router', () => ({ useRouter: () => ({ push, replace: push }) }))
 
 import FoodEditor from './FoodEditor.vue'
 import { btn, hasBtn } from './testHelpers'
+import { ApiError } from '../../lib/api'
 
 const nut = (energy = '0') => ({ energy, protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' })
 const noodle = {
@@ -156,6 +157,40 @@ describe('FoodEditor', () => {
     w.unmount()
     await mountEditor('f-r')
     expect(w.find('[data-testid="archived-badge"]').exists()).toBe(false)
+  })
+
+  it('刪除：確認後送 DELETE 並回列表；取消不呼叫', async () => {
+    await mountEditor('f-r')
+    btn('刪除').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('確定要刪除「肉醬麵」？')
+    btn('取消').click()
+    await flushPromises()
+    expect(calls('DELETE')).toHaveLength(0)
+    btn('刪除').click()
+    await flushPromises()
+    btn('確認刪除').click()
+    await flushPromises()
+    expect(calls('DELETE').map((c) => c[1])).toEqual(['/v1/diet/foods/f-r'])
+    expect(push).toHaveBeenCalledWith('/settings/foods')
+  })
+
+  it('刪除失敗時顯示後端訊息、不回列表', async () => {
+    await mountEditor('f-old')
+    apiMock.mockImplementationOnce(async () => {
+      throw new ApiError(409, 'conflict', '有料理使用此食物，無法刪除')
+    })
+    btn('刪除').click()
+    await flushPromises()
+    btn('確認刪除').click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('有料理使用此食物，無法刪除')
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('新增食物時沒有刪除按鈕', async () => {
+    await mountEditor()
+    expect(hasBtn('刪除')).toBe(false)
   })
 
   it('使用中的食物沒有「解除封存」', async () => {

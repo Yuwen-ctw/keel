@@ -179,6 +179,54 @@ describe('CategoriesSettings', () => {
     expect(hasBtn('解除封存')).toBe(false)
   })
 
+  it('刪除：確認視窗取消不呼叫 API，確認後送 DELETE 並關閉面板', async () => {
+    setup()
+    await flushPromises()
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    btn('刪除').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('確定要刪除「交通」？')
+    btn('取消').click()
+    await flushPromises()
+    expect(writes()).toHaveLength(0)
+    btn('刪除').click()
+    await flushPromises()
+    btn('確認刪除').click()
+    await flushPromises()
+    expect(writes()[0]).toEqual(['DELETE', '/v1/categories/p3'])
+    expect(hasBtn('確認刪除')).toBe(false)
+    expect(hasBtn('儲存名稱')).toBe(false)
+  })
+
+  it('刪除失敗時在面板顯示後端訊息', async () => {
+    setup()
+    await flushPromises()
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    apiMock.mockImplementationOnce(async () => {
+      throw new ApiError(409, 'conflict', '已有紀錄使用此分類，無法刪除')
+    })
+    btn('刪除').click()
+    await flushPromises()
+    btn('確認刪除').click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('已有紀錄使用此分類，無法刪除')
+  })
+
+  it('刪除進行中按鈕停用', async () => {
+    setup()
+    await flushPromises()
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    let release!: () => void
+    apiMock.mockImplementationOnce(() => new Promise<void>((r) => (release = r)))
+    btn('刪除').click()
+    await flushPromises()
+    btn('確認刪除').click()
+    await flushPromises()
+    expect(btn('確認刪除').disabled).toBe(true)
+    release()
+    await flushPromises()
+  })
+
   it('新增子分類帶 kind 與 parent_id', async () => {
     setup()
     await flushPromises()

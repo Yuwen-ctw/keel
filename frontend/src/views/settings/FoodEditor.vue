@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import {
   NUTRIENTS,
   archiveFood,
+  deleteFood,
   unarchiveFood,
   formatNutrient,
   getFood,
@@ -169,6 +170,15 @@ async function archive() {
   if (ok) await back()
 }
 
+const confirmDelete = ref(false)
+async function remove() {
+  if (!props.id) return
+  const id = props.id
+  const ok = await fe.run(() => deleteFood(id))
+  confirmDelete.value = false
+  if (ok) await back()
+}
+
 const isArchived = computed(() => loaded.data.value?.status === 'archived')
 async function unarchive() {
   if (!props.id) return
@@ -254,9 +264,18 @@ async function unarchive() {
       <Button type="submit" variant="primary" block :disabled="fe.busy.value">儲存</Button>
       <Button v-if="isArchived" type="button" variant="secondary" block :disabled="fe.busy.value" @click="unarchive">解除封存</Button>
       <Button v-else-if="props.id" type="button" variant="secondary" block :disabled="fe.busy.value" data-testid="archive-open" @click="confirmArchive = true">封存</Button>
+      <Button v-if="props.id" type="button" variant="danger" block :disabled="fe.busy.value" @click="confirmDelete = true">刪除</Button>
     </form>
 
     <ReapplyPrompt :food-ids="reapplyIds" @done="back" />
+
+    <Sheet v-model="confirmDelete" title="刪除食物">
+      <p class="fe-ask">確定要刪除「{{ loaded.data.value?.name ?? form.name }}」？</p>
+      <div class="fe-ask-actions">
+        <Button type="button" variant="secondary" @click="confirmDelete = false">取消</Button>
+        <Button type="button" variant="danger" :disabled="fe.busy.value" @click="remove">確認刪除</Button>
+      </div>
+    </Sheet>
 
     <Sheet v-model="confirmArchive" title="封存食物">
       <p class="fe-ask">確定要封存「{{ loaded.data.value?.name ?? form.name }}」？</p>
