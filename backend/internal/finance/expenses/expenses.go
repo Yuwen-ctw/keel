@@ -197,7 +197,7 @@ const listCols = `
 SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.currency, m.twd, m.rc, m.category_name,
        coalesce(m.parent_name, ''), m.item, m.merchant, m.note, coalesce(e.source_type, ''),
        m.budget_override_id,
-       coalesce((SELECT array_agg(t.tag_id ORDER BY t.tag_id) FROM finance.expense_line_tags t WHERE t.expense_line_id = m.id), '{}'::uuid[])
+       coalesce((SELECT array_agg(t.tag_id ORDER BY t.position) FROM finance.posted_expense_line_tags t WHERE t.expense_line_id = m.id), '{}'::uuid[])
 FROM m
 JOIN core.events e ON e.id = m.event_id`
 

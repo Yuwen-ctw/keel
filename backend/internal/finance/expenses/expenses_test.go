@@ -460,3 +460,31 @@ func TestList_TagsAndBudgetOverride(t *testing.T) {
 	b, _ := json.Marshal(plain)
 	testdb.Require(t, strings.Contains(string(b), `"tag_ids":[]`), "plain json: %s", b)
 }
+
+// 修改提案移除的標籤（作廢列）不出現在列表；標籤依原本順序回傳。
+func TestList_TagIDsExcludeRemovedAndKeepOrder(t *testing.T) {
+	f := setup(t)
+	mk := func(name string) uuid.UUID {
+		c, err := f.cat.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindTag, Name: name})
+		testdb.Require(t, err == nil, "create %s: %v", name, err)
+		return c.ID
+	}
+	a, b, c := mk("甲"), mk("乙"), mk("丙")
+	lines := fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":%q,"tag_ids":[%q,%q,%q]}]}`, f.food, c, a, b)
+	ev, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-01",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)}})
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	line := f.list(expenses.Query{}).Items[0]
+	testdb.Require(t, len(line.TagIDs) == 3 && line.TagIDs[0] == c && line.TagIDs[1] == a && line.TagIDs[2] == b, "order: %v", line.TagIDs)
+
+	am, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "amendment", OccurredOn: "2026-11-02",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(
+			`{"amendments":[{"target":"expense_line","target_id":%q,"action":"update","set":{"tag_ids":[%q,%q]}}]}`, line.LineID, b, c))}})
+	testdb.Require(t, err == nil, "amendment: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm amendment: %v", err)
+	got := f.list(expenses.Query{}).Items[0].TagIDs
+	testdb.Require(t, len(got) == 2 && got[0] == b && got[1] == c, "after amendment: %v", got)
+}
