@@ -21,6 +21,7 @@ import (
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
 	"keel/internal/finance"
+	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -66,10 +67,43 @@ func rent(cat uuid.UUID, nextOn string) recurring.Template {
 		EveryMonths: 1, DayOfMonth: 5, NextOn: nextOn}
 }
 
+// draft 以手動來源建立一張草稿並回傳 id。
+func (f *fixture) draft(uid uuid.UUID, kind string, payload map[string]json.RawMessage) uuid.UUID {
+	f.t.Helper()
+	ev, err := f.ev.CreateDraft(context.Background(), uid, events.CreateInput{
+		Kind: kind, OccurredOn: "2026-11-05", Source: events.Source{Type: "manual"}, Payload: payload})
+	testdb.Require(f.t, err == nil, "create draft: %v", err)
+	return ev.ID
+}
+
+// fromDraft 以 tpl 的 payload 建一張草稿，再用 tpl 的其他欄位呼叫 CreateFromDraft。
+func (f *fixture) fromDraft(uid uuid.UUID, tpl recurring.Template) (recurring.Template, error) {
+	f.t.Helper()
+	kind := tpl.EventKind
+	if kind == "" || !(kind == "general" || kind == "salary") {
+		kind = "general"
+	}
+	id := f.draft(uid, kind, tpl.Payload)
+	if tpl.EventKind != "" && tpl.EventKind != kind {
+		// 草稿服務不接受這種種類的一般明細，直接改種類以測試範本端的拒絕。
+		_, err := testdb.Superuser(f.t, f.pool).Exec(context.Background(), `UPDATE core.events SET kind = $2 WHERE id = $1`, id, tpl.EventKind)
+		testdb.Require(f.t, err == nil, "set kind: %v", err)
+	}
+	out, err := f.svc.CreateFromDraft(context.Background(), uid, recurring.FromDraftInput{
+		EventID: id, Name: tpl.Name, EveryMonths: tpl.EveryMonths, DayOfMonth: tpl.DayOfMonth, NextOn: tpl.NextOn})
+	return out, err
+}
+
+// create 建立範本；tpl.Status 為 paused 時建立後再暫停。
 func (f *fixture) create(uid uuid.UUID, tpl recurring.Template) recurring.Template {
 	f.t.Helper()
-	out, err := f.svc.Create(context.Background(), uid, tpl)
+	out, err := f.fromDraft(uid, tpl)
 	testdb.Require(f.t, err == nil, "create template: %v", err)
+	if tpl.Status == "paused" {
+		out.Status = "paused"
+		out, err = f.svc.Update(context.Background(), uid, out.ID, out)
+		testdb.Require(f.t, err == nil, "pause template: %v", err)
+	}
 	return out
 }
 
@@ -77,14 +111,14 @@ func (f *fixture) drafts(uid uuid.UUID) []events.Event {
 	f.t.Helper()
 	list, err := f.ev.List(context.Background(), uid, events.ListFilter{Status: "draft", Limit: 200})
 	testdb.Require(f.t, err == nil, "list drafts: %v", err)
-	return list
+	return withoutManual(list)
 }
 
 func (f *fixture) allEvents(uid uuid.UUID) []events.Event {
 	f.t.Helper()
 	list, err := f.ev.List(context.Background(), uid, events.ListFilter{Limit: 200})
 	testdb.Require(f.t, err == nil, "list events: %v", err)
-	return list
+	return withoutManual(list)
 }
 
 func (f *fixture) template(uid, id uuid.UUID) recurring.Template {
@@ -125,20 +159,23 @@ func pgCode(err error) string {
 	return ""
 }
 
-func TestCreate_RejectsInvalidPayload(t *testing.T) {
+// 草稿建立後分類被封存：轉成範本時的 payload 驗證失敗，不寫入範本也不留下事件。
+func TestCreateFromDraft_RejectsInvalidPayload(t *testing.T) {
 	f := setup(t)
 	u := testdb.NewUser(t, f.pool)
 	cat := f.expenseCategory(u)
-	tpl := rent(cat, "2026-11-05")
-	tpl.Payload = rentPayload(cat, "0")
-	_, err := f.svc.Create(context.Background(), u, tpl)
+	id := f.draft(u, "general", rentPayload(cat, "11000"))
+	_, err := f.cat.Archive(context.Background(), u, cat)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = f.svc.CreateFromDraft(context.Background(), u, recurring.FromDraftInput{
+		EventID: id, Name: "房租", EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-11-05"})
 	wantApp(t, err, "invalid", "")
 	testdb.Require(t, len(f.allEvents(u)) == 0, "CheckDraft left events behind")
 	list, err := f.svc.List(context.Background(), u)
 	testdb.Require(t, err == nil && len(list) == 0, "template was stored: %v %v", list, err)
 }
 
-func TestCreate_ValidatesFields(t *testing.T) {
+func TestCreateFromDraft_ValidatesFields(t *testing.T) {
 	f := setup(t)
 	u := testdb.NewUser(t, f.pool)
 	cat := f.expenseCategory(u)
@@ -148,23 +185,28 @@ func TestCreate_ValidatesFields(t *testing.T) {
 	}{
 		{"name", func(x *recurring.Template) { x.Name = "  " }},
 		{"name", func(x *recurring.Template) { x.Name = strings.Repeat("租", 51) }},
-		{"event_kind", func(x *recurring.Template) { x.EventKind = "amendment" }},
+		{"from_event_id", func(x *recurring.Template) { x.EventKind = "amendment" }},
 		{"every_months", func(x *recurring.Template) { x.EveryMonths = 0 }},
 		{"every_months", func(x *recurring.Template) { x.EveryMonths = 13 }},
 		{"day_of_month", func(x *recurring.Template) { x.DayOfMonth = 0 }},
 		{"day_of_month", func(x *recurring.Template) { x.DayOfMonth = 32 }},
 		{"next_on", func(x *recurring.Template) { x.NextOn = "2026-02-30" }},
-		{"status", func(x *recurring.Template) { x.Status = "archived" }},
 	}
 	for _, c := range cases {
 		tpl := rent(cat, "2026-11-05")
 		c.mod(&tpl)
-		_, err := f.svc.Create(context.Background(), u, tpl)
+		_, err := f.fromDraft(u, tpl)
 		wantApp(t, err, "invalid", c.field)
 	}
 	got := f.create(u, rent(cat, "2026-11-05"))
 	testdb.Require(t, got.Status == "active" && got.ID != uuid.Nil && got.NextOn == "2026-11-05", "created = %+v", got)
 	testdb.Require(t, strings.Contains(string(got.Payload["finance"]), "11000"), "payload = %s", got.Payload["finance"])
+
+	// 狀態只能在修改時切換，且只接受 active 或 paused。
+	bad := got
+	bad.Status = "archived"
+	_, err := f.svc.Update(context.Background(), u, got.ID, bad)
+	wantApp(t, err, "invalid", "status")
 }
 
 func TestGenerateDue_CreatesDraftAndAdvances(t *testing.T) {
@@ -377,7 +419,7 @@ func TestUpdate_ReplacesAndPauses(t *testing.T) {
 	testdb.Require(t, err == nil && got.Status == "active", "reactivate: %+v %v", got, err)
 }
 
-func TestRLS_AppRoleSeesOwnRowsOnlyAndCannotDelete(t *testing.T) {
+func TestRLS_AppRoleSeesAndDeletesOwnRowsOnly(t *testing.T) {
 	f := setup(t)
 	a, b := testdb.NewUser(t, f.pool), testdb.NewUser(t, f.pool)
 	f.create(a, rent(f.expenseCategory(a), "2026-11-05"))
@@ -390,11 +432,18 @@ func TestRLS_AppRoleSeesOwnRowsOnlyAndCannotDelete(t *testing.T) {
 	})
 	testdb.Require(t, err == nil && n == 1, "keel_app direct SELECT: n=%d err=%v", n, err)
 
+	// DELETE 受 RLS 限制，只會刪到自己的範本。
+	var deleted int64
 	err = db.WithUserTx(ctx, f.pool, a, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `DELETE FROM core.recurring_templates`)
+		tag, err := tx.Exec(ctx, `DELETE FROM core.recurring_templates`)
+		deleted = tag.RowsAffected()
 		return err
 	})
-	testdb.Require(t, pgCode(err) == "42501", "DELETE: want 42501, got %v", err)
+	testdb.Require(t, err == nil && deleted == 1, "DELETE: deleted=%d err=%v", deleted, err)
+	err = db.WithUserTx(ctx, f.pool, b, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM core.recurring_templates`).Scan(&n)
+	})
+	testdb.Require(t, err == nil && n == 1, "B's template survived: n=%d err=%v", n, err)
 
 	// recurring_due 跨使用者回傳，且連線上 app.user_id 已設定為空字串時也不會出錯。
 	err = db.WithUserTx(ctx, f.pool, a, func(tx pgx.Tx) error {
@@ -403,22 +452,26 @@ func TestRLS_AppRoleSeesOwnRowsOnlyAndCannotDelete(t *testing.T) {
 		}
 		return tx.QueryRow(ctx, `SELECT count(*) FROM core.recurring_due('2026-11-05')`).Scan(&n)
 	})
-	testdb.Require(t, err == nil && n == 2, "recurring_due: n=%d err=%v", n, err)
+	testdb.Require(t, err == nil && n == 1, "recurring_due: n=%d err=%v", n, err)
 	err = f.pool.QueryRow(ctx, `SELECT count(*) FROM core.recurring_due('2026-11-04')`).Scan(&n)
 	testdb.Require(t, err == nil && n == 0, "recurring_due not yet due: n=%d err=%v", n, err)
 }
 
-func TestHTTP_RecurringRoutes(t *testing.T) {
-	f := setup(t)
+// httpDo 回傳以 server 路由送出請求的函式。
+func httpDo(f *fixture) func(token, method, path, body string) *httptest.ResponseRecorder {
 	h := server.New(f.pool, authtest.Verifier{})
-	do := func(token, method, path, body string) *httptest.ResponseRecorder {
+	return func(token, method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer test:"+token)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
 	}
-	// 以 HTTP 建立分類，取得 alice 的 user id 對應的分類。
+}
+
+// httpRent 以 alice 的身分透過 HTTP 建立分類與一張房租草稿，回傳草稿 id 與支出子分類 id。
+func httpRent(t *testing.T, do func(token, method, path, body string) *httptest.ResponseRecorder) (draftID, catID string) {
+	t.Helper()
 	rec := do("alice", "POST", "/v1/categories", `{"kind":"expense","name":"居住"}`)
 	testdb.Require(t, rec.Code == http.StatusCreated, "parent: %d %s", rec.Code, rec.Body)
 	var parent struct{ ID string }
@@ -427,17 +480,65 @@ func TestHTTP_RecurringRoutes(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusCreated, "child: %d %s", rec.Code, rec.Body)
 	var child struct{ ID string }
 	_ = json.Unmarshal(rec.Body.Bytes(), &child)
+	rec = do("alice", "POST", "/v1/events", `{"kind":"general","occurred_on":"2026-11-05","source":{"type":"manual"},
+		"payload":{"finance":{"expenses":[{"amount":"11000","category_id":"`+child.ID+`"}]}}}`)
+	testdb.Require(t, rec.Code == http.StatusCreated, "draft: %d %s", rec.Code, rec.Body)
+	var ev struct{ ID string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &ev)
+	return ev.ID, child.ID
+}
 
-	body := `{"name":"房租","event_kind":"general","every_months":1,"day_of_month":5,"next_on":"2026-11-05",
-		"payload":{"finance":{"expenses":[{"amount":"11000","category_id":"` + child.ID + `"}]}}}`
-	rec = do("alice", "POST", "/v1/recurring", body)
+func TestHandler_CreateRejectsPayloadField(t *testing.T) {
+	f := setup(t)
+	do := httpDo(f)
+	draftID, _ := httpRent(t, do)
+	rec := do("alice", "POST", "/v1/recurring", `{"from_event_id":"`+draftID+`","name":"房租","every_months":1,"day_of_month":5,
+		"next_on":"2026-11-05","payload":{"finance":{}}}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`) &&
+		strings.Contains(rec.Body.String(), `"body"`), "payload field: %d %s", rec.Code, rec.Body)
+	rec = do("alice", "GET", "/v1/recurring", "")
+	testdb.Require(t, rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), "房租"), "template stored: %s", rec.Body)
+}
+
+func TestHandler_Delete(t *testing.T) {
+	f := setup(t)
+	do := httpDo(f)
+	draftID, _ := httpRent(t, do)
+	rec := do("alice", "POST", "/v1/recurring", `{"from_event_id":"`+draftID+`","name":"房租","every_months":1,"day_of_month":5,"next_on":"2026-11-05"}`)
 	testdb.Require(t, rec.Code == http.StatusCreated, "create: %d %s", rec.Code, rec.Body)
 	var created recurring.Template
-	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &created) == nil && created.Status == "active", "body = %s", rec.Body)
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &created) == nil, "body = %s", rec.Body)
+
+	rec = do("bob", "DELETE", "/v1/recurring/"+created.ID.String(), "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "bob delete: %d %s", rec.Code, rec.Body)
+	rec = do("alice", "DELETE", "/v1/recurring/not-a-uuid", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad id: %d %s", rec.Code, rec.Body)
+	rec = do("alice", "DELETE", "/v1/recurring/"+created.ID.String(), "")
+	testdb.Require(t, rec.Code == http.StatusNoContent, "delete: %d %s", rec.Code, rec.Body)
+	rec = do("alice", "DELETE", "/v1/recurring/"+created.ID.String(), "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "delete again: %d %s", rec.Code, rec.Body)
+}
+
+func TestHTTP_RecurringRoutes(t *testing.T) {
+	f := setup(t)
+	do := httpDo(f)
+	draftID, catID := httpRent(t, do)
+
+	body := `{"from_event_id":"` + draftID + `","name":"房租","every_months":1,"day_of_month":5,"next_on":"2026-11-05"}`
+	rec := do("alice", "POST", "/v1/recurring", body)
+	testdb.Require(t, rec.Code == http.StatusCreated, "create: %d %s", rec.Code, rec.Body)
+	var created recurring.Template
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &created) == nil && created.Status == "active" &&
+		created.EventKind == "general", "body = %s", rec.Body)
+
+	rec = do("bob", "POST", "/v1/recurring", body)
+	testdb.Require(t, rec.Code == http.StatusNotFound, "bob from alice's draft: %d %s", rec.Code, rec.Body)
 
 	rec = do("alice", "GET", "/v1/recurring", "")
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), created.ID.String()), "list: %d %s", rec.Code, rec.Body)
 
+	body = `{"name":"房租","event_kind":"general","every_months":1,"day_of_month":5,"next_on":"2026-11-05",
+		"payload":{"finance":{"expenses":[{"amount":"11000","category_id":"` + catID + `"}]}}}`
 	paused := strings.Replace(body, `"name":"房租"`, `"name":"房租","status":"paused"`, 1)
 	rec = do("alice", "PUT", "/v1/recurring/"+created.ID.String(), paused)
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"status":"paused"`), "put: %d %s", rec.Code, rec.Body)
@@ -446,7 +547,7 @@ func TestHTTP_RecurringRoutes(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusNotFound, "bob put: %d %s", rec.Code, rec.Body)
 	rec = do("alice", "PUT", "/v1/recurring/not-a-uuid", paused)
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad id: %d %s", rec.Code, rec.Body)
-	rec = do("alice", "POST", "/v1/recurring", `{"name":""}`)
+	rec = do("alice", "POST", "/v1/recurring", `{"from_event_id":"`+draftID+`","name":""}`)
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "invalid create: %d %s", rec.Code, rec.Body)
 }
 
@@ -537,10 +638,10 @@ func TestCreate_NextOnNotOlderThanOneYear(t *testing.T) {
 	f.svc.Now = fixedNow("2026-11-19")
 	u := testdb.NewUser(t, f.pool)
 	cat := f.expenseCategory(u)
-	_, err := f.svc.Create(context.Background(), u, rent(cat, "2025-11-18"))
+	_, err := f.fromDraft(u, rent(cat, "2025-11-18"))
 	wantApp(t, err, "invalid", "next_on")
 	testdb.Require(t, strings.Contains(err.Error(), "2025-11-19"), "message should mention earliest date: %v", err)
-	_, err = f.svc.Create(context.Background(), u, rent(cat, "0001-01-01"))
+	_, err = f.fromDraft(u, rent(cat, "0001-01-01"))
 	wantApp(t, err, "invalid", "next_on")
 
 	tpl := f.create(u, rent(cat, "2025-11-19"))
@@ -560,15 +661,18 @@ func TestCreate_ActiveTemplateLimit(t *testing.T) {
 	})
 	testdb.Require(t, err == nil, "seed: %v", err)
 
-	_, err = f.svc.Create(ctx, u, rent(cat, "2026-12-05"))
+	_, err = f.fromDraft(u, rent(cat, "2026-12-05"))
 	wantApp(t, err, "invalid", "status")
 	testdb.Require(t, strings.Contains(err.Error(), "100"), "message should mention limit: %v", err)
 
 	// 暫停的範本不計入上限；但重新啟用時要檢查。
-	paused := rent(cat, "2026-12-05")
-	paused.Status = "paused"
-	p := f.create(u, paused)
-	_, err = f.svc.Update(ctx, u, p.ID, rent(cat, "2026-12-05"))
+	var pausedID uuid.UUID
+	err = db.WithUserTx(ctx, f.pool, u, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO core.recurring_templates (user_id, name, event_kind, payload, every_months, day_of_month, next_on, status)
+			VALUES ($1, 'p', 'general', '{}', 1, 1, '2099-01-01', 'paused') RETURNING id`, u).Scan(&pausedID)
+	})
+	testdb.Require(t, err == nil, "seed paused: %v", err)
+	_, err = f.svc.Update(ctx, u, pausedID, rent(cat, "2026-12-05"))
 	wantApp(t, err, "invalid", "status")
 
 	// 已經 active 的範本修改內容不受影響。
@@ -615,4 +719,235 @@ func TestGenerateDue_StopsWhenContextDone(t *testing.T) {
 	testdb.Require(t, errors.Is(err, context.Canceled), "err = %v", err)
 	testdb.Require(t, res.Created == 0 && res.Remaining == 2, "result = %+v", res)
 	testdb.Require(t, len(f.drafts(a)) == 0 && len(f.drafts(b)) == 0, "drafts created after cancel")
+}
+
+// fullPayload 建立含支出、收入、預算異動、轉移與投資交易（證券帳戶、代號 VT）的草稿 payload。
+func (f *fixture) fullPayload(uid uuid.UUID) map[string]json.RawMessage {
+	f.t.Helper()
+	ctx := context.Background()
+	exp := f.expenseCategory(uid)
+	income, err := f.cat.Create(ctx, uid, categories.CreateInput{Kind: categories.KindIncome, Name: "獎金"})
+	testdb.Require(f.t, err == nil, "income category: %v", err)
+	budget, err := f.cat.Create(ctx, uid, categories.CreateInput{Kind: categories.KindBudget, Name: "生活費"})
+	testdb.Require(f.t, err == nil, "budget category: %v", err)
+	acc := &accounts.Service{Pool: f.pool}
+	mk := func(name string, typ accounts.Type, currency string) uuid.UUID {
+		a := accounts.Account{Name: name, Type: typ, Currency: currency}
+		if typ == accounts.TypeBrokerage {
+			m := accounts.BasketHoldings
+			a.BasketMode = &m
+		}
+		got, err := acc.Create(ctx, uid, a)
+		testdb.Require(f.t, err == nil, "account %s: %v", name, err)
+		return got.ID
+	}
+	bank, savings := mk("銀行", accounts.TypeCash, "TWD"), mk("儲蓄", accounts.TypeCash, "TWD")
+	broker := mk("證券", accounts.TypeBrokerage, "USD")
+	return map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{
+		"expenses":[{"amount":"11000","category_id":%q,"item":"房租"}],
+		"incomes":[{"amount":"500","category_id":%q,"account_id":%q}],
+		"budget_entries":[{"budget_id":%q,"amount":"300","kind":"allocation"}],
+		"transfers":[{"from_account_id":%q,"to_account_id":%q,"amount_from":"100","amount_to":"100"}],
+		"trades":[{"account_id":%q,"symbol":"VT","asset_class":"equity","quantity":"2","price":"100"}]}`,
+		exp, income.ID, bank, budget.ID, bank, savings, broker))}
+}
+
+func linesOf(t *testing.T, raw json.RawMessage) finance.Lines {
+	t.Helper()
+	var l finance.Lines
+	testdb.Require(t, json.Unmarshal(raw, &l) == nil, "decode lines %s", raw)
+	return l
+}
+
+func (f *fixture) templateCount(uid uuid.UUID) int {
+	f.t.Helper()
+	list, err := f.svc.List(context.Background(), uid)
+	testdb.Require(f.t, err == nil, "list: %v", err)
+	return len(list)
+}
+
+func (f *fixture) cashAccount(uid uuid.UUID) uuid.UUID {
+	f.t.Helper()
+	a, err := (&accounts.Service{Pool: f.pool}).Create(context.Background(), uid, accounts.Account{Name: "銀行", Type: accounts.TypeCash, Currency: "TWD"})
+	testdb.Require(f.t, err == nil, "account: %v", err)
+	return a.ID
+}
+
+func balancesPayload(acc uuid.UUID) map[string]json.RawMessage {
+	return map[string]json.RawMessage{"finance": json.RawMessage(
+		fmt.Sprintf(`{"balances":[{"account_id":%q,"amount":"1000"}]}`, acc))}
+}
+
+func TestCreateFromDraft_CopiesPayload(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	ctx := context.Background()
+	id := f.draft(u, "general", f.fullPayload(u))
+	before, err := f.ev.Get(ctx, u, id)
+	testdb.Require(t, err == nil, "get draft: %v", err)
+
+	tpl, err := f.svc.CreateFromDraft(ctx, u, recurring.FromDraftInput{
+		EventID: id, Name: "每月固定", EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-12-05"})
+	testdb.Require(t, err == nil, "from draft: %v", err)
+	testdb.Require(t, tpl.EventKind == "general" && tpl.Status == "active" && tpl.Name == "每月固定", "tpl = %+v", tpl)
+
+	got, want := linesOf(t, tpl.Payload["finance"]), linesOf(t, before.Payload["finance"])
+	testdb.Require(t, len(got.Expenses) == len(want.Expenses) && len(got.Incomes) == len(want.Incomes) &&
+		len(got.BudgetEntries) == len(want.BudgetEntries) && len(got.Transfers) == len(want.Transfers) &&
+		len(got.Trades) == len(want.Trades), "lines = %+v, want counts of %+v", got, want)
+	testdb.Require(t, len(got.Expenses) == 1 && len(got.Incomes) == 1 && len(got.BudgetEntries) == 1 &&
+		len(got.Transfers) == 1 && len(got.Trades) == 1, "counts = %+v", got)
+	testdb.Require(t, got.Expenses[0].ID == nil && got.Incomes[0].ID == nil && got.BudgetEntries[0].ID == nil &&
+		got.Transfers[0].ID == nil && got.Trades[0].ID == nil, "ids not stripped: %s", tpl.Payload["finance"])
+	testdb.Require(t, got.Trades[0].Symbol == "VT", "symbol = %q", got.Trades[0].Symbol)
+
+	after, err := f.ev.Get(ctx, u, id)
+	testdb.Require(t, err == nil && after.Status == "draft", "draft after: %+v %v", after, err)
+	testdb.Require(t, string(after.Payload["finance"]) == string(before.Payload["finance"]), "draft changed:\n%s\n%s",
+		before.Payload["finance"], after.Payload["finance"])
+}
+
+func TestCreateFromDraft_KeepsSalaryKind(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	id := f.draft(u, "salary", rentPayload(f.expenseCategory(u), "100"))
+	tpl, err := f.svc.CreateFromDraft(context.Background(), u, recurring.FromDraftInput{
+		EventID: id, Name: "薪資", EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-12-05"})
+	testdb.Require(t, err == nil && tpl.EventKind == "salary", "tpl = %+v %v", tpl, err)
+}
+
+func TestCreateFromDraft_RejectsBalances(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	id := f.draft(u, "general", balancesPayload(f.cashAccount(u)))
+	_, err := f.svc.CreateFromDraft(context.Background(), u, recurring.FromDraftInput{
+		EventID: id, Name: "餘額", EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-12-05"})
+	wantApp(t, err, "invalid", "")
+	testdb.Require(t, f.templateCount(u) == 0, "template stored")
+}
+
+func TestCreateFromDraft_RejectsAmendment(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	ctx := context.Background()
+	exp := f.draft(u, "general", rentPayload(f.expenseCategory(u), "100"))
+	_, err := f.ev.Confirm(ctx, u, exp)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	ev, err := f.ev.Get(ctx, u, exp)
+	testdb.Require(t, err == nil, "get: %v", err)
+	line := linesOf(t, ev.Payload["finance"]).Expenses[0].ID
+	testdb.Require(t, line != nil, "no expense line id")
+	am, err := f.ev.CreateDraft(ctx, u, events.CreateInput{Kind: "amendment", OccurredOn: "2026-11-06", Source: events.Source{Type: "manual"},
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(
+			`{"amendments":[{"target":"expense_line","target_id":%q,"action":"void"}]}`, *line))}})
+	testdb.Require(t, err == nil, "amendment draft: %v", err)
+	_, err = f.svc.CreateFromDraft(ctx, u, recurring.FromDraftInput{
+		EventID: am.ID, Name: "修改", EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-12-05"})
+	wantApp(t, err, "invalid", "")
+	testdb.Require(t, f.templateCount(u) == 0, "template stored")
+}
+
+func TestCreateFromDraft_RejectsConfirmed(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	id := f.draft(u, "general", rentPayload(f.expenseCategory(u), "100"))
+	_, err := f.ev.Confirm(context.Background(), u, id)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	_, err = f.svc.CreateFromDraft(context.Background(), u, recurring.FromDraftInput{
+		EventID: id, Name: "房租", EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-12-05"})
+	wantApp(t, err, "invalid", "from_event_id")
+	testdb.Require(t, f.templateCount(u) == 0, "template stored")
+}
+
+func TestCreateFromDraft_RejectsOtherUser(t *testing.T) {
+	f := setup(t)
+	a, b := testdb.NewUser(t, f.pool), testdb.NewUser(t, f.pool)
+	id := f.draft(a, "general", rentPayload(f.expenseCategory(a), "100"))
+	_, err := f.svc.CreateFromDraft(context.Background(), b, recurring.FromDraftInput{
+		EventID: id, Name: "房租", EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-12-05"})
+	wantApp(t, err, "not_found", "")
+	testdb.Require(t, f.templateCount(a) == 0 && f.templateCount(b) == 0, "template stored")
+}
+
+func TestUpdate_RejectsBalancesInNewPayload(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	tpl := f.create(u, rent(f.expenseCategory(u), "2026-11-05"))
+	upd := tpl
+	upd.Payload = balancesPayload(f.cashAccount(u))
+	_, err := f.svc.Update(context.Background(), u, tpl.ID, upd)
+	wantApp(t, err, "invalid", "")
+	testdb.Require(t, strings.Contains(string(f.template(u, tpl.ID).Payload["finance"]), "11000"), "payload replaced")
+}
+
+// 舊範本（驗證加嚴前建立）含餘額：payload 不變時仍可暫停、改名、改週期。
+func TestUpdate_LegacyBalancesCanPause(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	ctx := context.Background()
+	acc := f.cashAccount(u)
+	raw, _ := json.Marshal(balancesPayload(acc))
+	var id uuid.UUID
+	err := testdb.Superuser(t, f.pool).QueryRow(ctx, `INSERT INTO core.recurring_templates (user_id, name, event_kind, payload, every_months, day_of_month, next_on)
+		VALUES ($1, '舊範本', 'general', $2::jsonb, 1, 5, '2026-11-05') RETURNING id`, u, raw).Scan(&id)
+	testdb.Require(t, err == nil, "seed legacy: %v", err)
+
+	got, err := f.svc.Update(ctx, u, id, recurring.Template{Name: "舊範本（暫停）", EventKind: "general", Payload: balancesPayload(acc),
+		EveryMonths: 2, DayOfMonth: 5, NextOn: "2026-11-05", Status: "paused"})
+	testdb.Require(t, err == nil && got.Status == "paused" && got.EveryMonths == 2 && got.Name == "舊範本（暫停）", "update: %+v %v", got, err)
+}
+
+func TestDelete_RemovesTemplateKeepsDrafts(t *testing.T) {
+	f := setup(t)
+	a, b := testdb.NewUser(t, f.pool), testdb.NewUser(t, f.pool)
+	ctx := context.Background()
+	tpl := f.create(a, rent(f.expenseCategory(a), "2026-11-05"))
+	f.generate("2026-11-05")
+	ds := f.drafts(a)
+	testdb.Require(t, len(ds) == 1, "drafts = %d", len(ds))
+	ref := ds[0].Source.Ref
+
+	wantApp(t, f.svc.Delete(ctx, b, tpl.ID), "not_found", "")
+	testdb.Require(t, f.templateCount(a) == 1, "B deleted A's template")
+	testdb.Require(t, f.svc.Delete(ctx, a, tpl.ID) == nil, "delete")
+	testdb.Require(t, f.templateCount(a) == 0, "template still listed")
+	wantApp(t, f.svc.Delete(ctx, a, tpl.ID), "not_found", "")
+
+	ds = f.drafts(a)
+	testdb.Require(t, len(ds) == 1 && ds[0].Source.Ref == ref, "drafts after delete = %+v", ds)
+	_, err := f.ev.Confirm(ctx, a, ds[0].ID)
+	testdb.Require(t, err == nil, "confirm after delete: %v", err)
+}
+
+func TestGenerateDue_WithTrade(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	ctx := context.Background()
+	tpl := f.create(u, recurring.Template{Name: "定期定額", EventKind: "general", Payload: f.fullPayload(u),
+		EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-12-05"})
+	testdb.Require(t, len(linesOf(t, tpl.Payload["finance"]).Trades) == 1, "template trades = %s", tpl.Payload["finance"])
+	res := f.generate("2026-12-05")
+	testdb.Require(t, same(res, recurring.GenerateResult{Created: 1}), "result = %+v", res)
+	var gen events.Event
+	for _, d := range f.drafts(u) {
+		if d.Source.Type == "recurring" {
+			gen = d
+		}
+	}
+	testdb.Require(t, gen.ID != uuid.Nil, "no generated draft")
+	full, err := f.ev.Get(ctx, u, gen.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	l := linesOf(t, full.Payload["finance"])
+	testdb.Require(t, len(l.Trades) == 1 && l.Trades[0].Symbol == "VT", "trades = %+v", l.Trades)
+}
+
+// withoutManual 去掉手動建立的事件（建立範本用的來源草稿），讓測試只看範本產生的事件。
+func withoutManual(list []events.Event) []events.Event {
+	out := []events.Event{}
+	for _, e := range list {
+		if e.Source.Type != "manual" {
+			out = append(out, e)
+		}
+	}
+	return out
 }

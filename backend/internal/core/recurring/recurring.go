@@ -167,7 +167,65 @@ func (s *Service) checkPayload(ctx context.Context, uid uuid.UUID, t Template) e
 	return s.Events.CheckDraft(ctx, uid, in)
 }
 
-func (s *Service) Create(ctx context.Context, uid uuid.UUID, t Template) (Template, error) {
+// FromDraftInput 是以草稿建立範本的輸入；明細一律取自草稿，不接受另外提供。
+type FromDraftInput struct {
+	EventID     uuid.UUID `json:"from_event_id"`
+	Name        string    `json:"name"`
+	EveryMonths int       `json:"every_months"`
+	DayOfMonth  int       `json:"day_of_month"`
+	NextOn      string    `json:"next_on"`
+}
+
+var errNotTemplatable = "這類草稿不能存成範本"
+
+// templatePayload 把草稿讀回的各模組明細轉成範本輸入；任何一個模組不支援就整份拒絕。
+func (s *Service) templatePayload(p map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	if len(p) == 0 {
+		return nil, apperr.Invalid("payload", errNotTemplatable)
+	}
+	out := make(map[string]json.RawMessage, len(p))
+	for name, raw := range p {
+		var tp events.TemplatePayloader
+		for _, m := range s.Events.Modules {
+			if m.Name() != name {
+				continue
+			}
+			tp, _ = m.(events.TemplatePayloader)
+			break
+		}
+		if tp == nil {
+			return nil, apperr.Invalid("payload", errNotTemplatable)
+		}
+		conv, err := tp.TemplatePayload(raw)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = conv
+	}
+	return out, nil
+}
+
+// CreateFromDraft 以草稿的明細建立範本；草稿本身不變。他人的草稿由 RLS 擋成 not_found。
+func (s *Service) CreateFromDraft(ctx context.Context, uid uuid.UUID, in FromDraftInput) (Template, error) {
+	ev, err := s.Events.Get(ctx, uid, in.EventID)
+	if err != nil {
+		return Template{}, err
+	}
+	if ev.Status != "draft" {
+		return Template{}, apperr.Invalid("from_event_id", "只有草稿可以存成範本")
+	}
+	if !validKinds[ev.Kind] {
+		return Template{}, apperr.Invalid("from_event_id", errNotTemplatable)
+	}
+	payload, err := s.templatePayload(ev.Payload)
+	if err != nil {
+		return Template{}, err
+	}
+	return s.insert(ctx, uid, Template{Name: in.Name, EventKind: ev.Kind, Payload: payload,
+		EveryMonths: in.EveryMonths, DayOfMonth: in.DayOfMonth, NextOn: in.NextOn, Status: "active"})
+}
+
+func (s *Service) insert(ctx context.Context, uid uuid.UUID, t Template) (Template, error) {
 	t, err := validateFields(t)
 	if err != nil {
 		return Template{}, err
@@ -205,16 +263,28 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, t Template) (Te
 		return Template{}, err
 	}
 	t.ID = id
-	// 先確認範本存在且屬於此使用者，避免以他人範本的 payload 驗證而回傳 invalid。
+	// 先確認範本存在且屬於此使用者，避免以他人範本的 payload 驗證而回傳 invalid；
+	// 同時比對 payload 是否與已存的相同。
+	payloadJSON, err := json.Marshal(t.Payload)
+	if err != nil {
+		return Template{}, err
+	}
+	var unchanged bool
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		var one int
-		return tx.QueryRow(ctx, `SELECT 1 FROM core.recurring_templates WHERE id = $1`, id).Scan(&one)
+		return tx.QueryRow(ctx, `SELECT payload = $2::jsonb FROM core.recurring_templates WHERE id = $1`, id, payloadJSON).Scan(&unchanged)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Template{}, notFound()
 	}
 	if err != nil {
 		return Template{}, err
+	}
+	// payload 有變動才套用範本轉換（拒絕餘額與修改提案、清掉唯讀欄位）；
+	// 沒變動時（例如舊範本只改名或暫停）照舊保留。
+	if !unchanged {
+		if t.Payload, err = s.templatePayload(t.Payload); err != nil {
+			return Template{}, err
+		}
 	}
 	if err := s.checkNextOn(t.NextOn); err != nil {
 		return Template{}, err
@@ -245,6 +315,20 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, t Template) (Te
 		return Template{}, notFound()
 	}
 	return out, err
+}
+
+// Delete 刪除範本；已產生的草稿保留（source_ref 只是文字，不是外鍵）。
+func (s *Service) Delete(ctx context.Context, uid, id uuid.UUID) error {
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM core.recurring_templates WHERE id = $1`, id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return notFound()
+		}
+		return nil
+	})
 }
 
 func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Template, error) {
