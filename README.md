@@ -322,25 +322,6 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 
 視覺規範集中在 `frontend/src/styles/tokens.css`。
 
-### 飲食 API
-
-飲食與營養的端點（路徑在 `/api` 前綴下，皆需登入）：
-
-| 方法與路徑 | 說明 |
-| --- | --- |
-| `GET /v1/diet/foods?q=&limit=` | 搜尋食物庫 |
-| `POST /v1/diet/foods` | 新增食物 |
-| `GET /v1/diet/foods/{id}` | 取得單筆食物 |
-| `PUT /v1/diet/foods/{id}` | 更新食物 |
-| `POST /v1/diet/foods/{id}/archive` | 封存食物 |
-| `GET /v1/diet/foods/{id}/usage` | 食物被引用的情形 |
-| `POST /v1/diet/foods/{id}/reapply` | 將食物目前的營養素重新套用到引用它的紀錄 |
-| `GET /v1/diet/targets` | 列出營養素門檻，回 `{"targets": [...]}` |
-| `PUT /v1/diet/targets/{nutrient}` | 設定單一營養素的門檻；`min`、`max` 都必須出現，為十進位字串或 `null`，兩者皆 `null` 即刪除 |
-| `GET /v1/diet/meals?from=&to=&q=&include_drafts=` | 飲食紀錄清單，回 `{"entries": [...]}` |
-| `GET /v1/diet/drafts/summary` | 飲食草稿摘要 |
-| `GET /v1/nutrition/summary?from=&to=&period=` | 營養彙總；`period` 為 `day`、`week` 或 `month` |
-
 ## 建置部署映像
 
 前後端是各自獨立的專案，只在根目錄的 `Dockerfile` 合併：前端 `dist/` 複製到映像內的 `/app/web`，由後端透過 `KEEL_STATIC_DIR` 提供（沒有使用 go:embed）。映像包含 `/app/api`、`/app/job` 與 `/app/migrate`，預設啟動 API。前端不載入任何外部資源（字型使用系統字體堆疊）。
@@ -393,3 +374,22 @@ curl localhost:8081/chat/x                                        # 前端路由
   - 指標與報表定義：項數合計（分子＋分母，或報表所有項目的項）最多 40 項；每項篩選的分類、標籤、帳戶 ID 各最多 50 個，儲存時先去除重複。
   - 淨值趨勢：每月最多 600 點、每日或每週最多 400 點；即時計算的點只計算市值（持股 × 價格與帳戶現金），不讀取投資現金流、不計算報酬率。
 - **日期與金額都是字串**：日期為 `YYYY-MM-DD`，時間為 RFC 3339；金額與數量一律以十進位字串輸出（例如 `"250"`、`"1234.5"`），不使用 JSON 數字。
+
+## 飲食 API
+
+飲食與營養的端點皆需登入：
+
+| 方法與路徑 | 說明 |
+| --- | --- |
+| `GET /api/v1/diet/foods?q=&limit=` | 搜尋食物庫 |
+| `POST /api/v1/diet/foods` | 新增食物 |
+| `GET /api/v1/diet/foods/{id}` | 取得單筆食物 |
+| `PUT /api/v1/diet/foods/{id}` | 更新食物 |
+| `POST /api/v1/diet/foods/{id}/archive` | 封存食物 |
+| `GET /api/v1/diet/foods/{id}/usage` | 食物被引用的情形 |
+| `POST /api/v1/diet/foods/{id}/reapply` | 將食物目前的營養素重新套用到引用它的紀錄 |
+| `GET /api/v1/diet/targets` | 列出營養素門檻，回 `{"targets": [...]}` |
+| `PUT /api/v1/diet/targets/{nutrient}` | 設定單一營養素的門檻；`min`、`max` 都必須出現，為十進位字串或 `null`，兩者皆 `null` 即刪除 |
+| `GET /api/v1/diet/meals?from=&to=&q=&include_drafts=` | 飲食紀錄清單，回 `{"entries": [...]}` |
+| `GET /api/v1/diet/drafts/summary` | 飲食草稿摘要 |
+| `GET /api/v1/nutrition/summary?from=&to=&period=` | 營養彙總；`period` 為 `day`、`week` 或 `month` |
