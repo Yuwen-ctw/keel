@@ -16,7 +16,7 @@ const shownMode = ref<'month' | 'year'>(props.mode) // 目前資料對應的模�
 const shownYear = ref(props.year)
 const error = ref(false)
 const loading = ref(false)
-type Sub = { state: 'loading' } | { state: 'error' } | { state: 'ok'; data: Pivot }
+type Sub = { state: 'loading' } | { state: 'error' } | { state: 'ok'; data: Pivot; cells: Map<string, string> }
 const expanded = reactive<Record<string, Sub>>({})
 let seq = 0
 
@@ -94,7 +94,7 @@ async function toggle(name: string) {
       cols: [shownMode.value],
       category_ids: [id],
     })
-    if (mine === seq && expanded[name]) expanded[name] = { state: 'ok', data }
+    if (mine === seq && expanded[name]) expanded[name] = { state: 'ok', data, cells: cellMap(data) }
   } catch {
     if (mine === seq && expanded[name]) expanded[name] = { state: 'error' }
   }
@@ -140,8 +140,8 @@ function open(parent: string, sub: string | null, col: string, value: string) {
           <thead>
             <tr>
               <th scope="col" class="c1">分類</th>
-              <th scope="col" class="c2">合計</th>
               <th v-for="c in colKeys" :key="c" scope="col">{{ colLabel(c) }}</th>
+              <th scope="col">合計</th>
             </tr>
           </thead>
           <tbody>
@@ -157,7 +157,6 @@ function open(parent: string, sub: string | null, col: string, value: string) {
                   >{{ expanded[r] ? '▾' : '▸' }} {{ r }}</button>
                   <span v-else class="rowname">{{ r }}</span>
                 </th>
-                <td class="c2 tot">{{ money(pivot.row_totals[r] ?? '0') }}</td>
                 <td v-for="c in colKeys" :key="c">
                   <button
                     v-if="mainCells.has(r + KEYSEP + c) && topIdByName.has(r)"
@@ -168,6 +167,7 @@ function open(parent: string, sub: string | null, col: string, value: string) {
                   >{{ money(mainCells.get(r + KEYSEP + c)!) }}</button>
                   <template v-else-if="mainCells.has(r + KEYSEP + c)">{{ money(mainCells.get(r + KEYSEP + c)!) }}</template>
                 </td>
+                <td class="tot">{{ money(pivot.row_totals[r] ?? '0') }}</td>
               </tr>
               <template v-if="expanded[r]">
                 <tr v-if="expanded[r].state === 'loading'" class="sub">
@@ -181,16 +181,16 @@ function open(parent: string, sub: string | null, col: string, value: string) {
                 <template v-else-if="expanded[r].state === 'ok'">
                   <tr v-for="s in rowsOf(expanded[r].data)" :key="r + s" class="sub">
                     <th scope="row" class="c1"><span class="rowname indent">{{ s }}</span></th>
-                    <td class="c2 tot">{{ money(expanded[r].data.row_totals[s] ?? '0') }}</td>
                     <td v-for="c in colKeys" :key="c">
                       <button
-                        v-if="cellMap(expanded[r].data).has(s + KEYSEP + c)"
+                        v-if="expanded[r].cells.has(s + KEYSEP + c)"
                         type="button"
                         class="cell"
                         :data-cell="`${r}/${s}|${c}`"
-                        @click="open(r, s, c, cellMap(expanded[r].data).get(s + KEYSEP + c)!)"
-                      >{{ money(cellMap(expanded[r].data).get(s + KEYSEP + c)!) }}</button>
+                        @click="open(r, s, c, expanded[r].cells.get(s + KEYSEP + c)!)"
+                      >{{ money(expanded[r].cells.get(s + KEYSEP + c)!) }}</button>
                     </td>
+                    <td class="tot">{{ money(expanded[r].data.row_totals[s] ?? '0') }}</td>
                   </tr>
                 </template>
               </template>
@@ -199,8 +199,8 @@ function open(parent: string, sub: string | null, col: string, value: string) {
           <tfoot>
             <tr>
               <th scope="row" class="c1">合計</th>
-              <td class="c2 tot">{{ money(pivot.total) }}</td>
               <td v-for="c in colKeys" :key="c">{{ pivot.col_totals[c] ? money(pivot.col_totals[c]) : '' }}</td>
+              <td class="tot">{{ money(pivot.total) }}</td>
             </tr>
           </tfoot>
         </table>
@@ -220,9 +220,6 @@ function open(parent: string, sub: string | null, col: string, value: string) {
 .tbl .c1 {
   position: sticky; left: 0; z-index: 1; background: var(--bg); text-align: left;
   width: 104px; min-width: 104px; max-width: 104px; overflow: hidden; text-overflow: ellipsis;
-}
-.tbl .c2 {
-  position: sticky; left: 104px; z-index: 1; background: var(--bg);
   box-shadow: inset -1px 0 0 var(--border-strong);
 }
 .tbl .tot, .tbl tfoot th, .tbl tfoot td { font-weight: 600; }

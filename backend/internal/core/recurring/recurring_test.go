@@ -1014,3 +1014,72 @@ func TestList_Problem(t *testing.T) {
 	p = problemOf(tpl.ID)
 	testdb.Require(t, p != nil && p.Message == "分類不存在", "deleted problem = %+v", p)
 }
+
+func TestCreateFromDraft_RequiresEventID(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	_, err := f.svc.CreateFromDraft(context.Background(), u, recurring.FromDraftInput{
+		Name: "房租", EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-12-05"})
+	wantApp(t, err, "invalid", "from_event_id")
+
+	do := httpDo(f)
+	rec := do("alice", "POST", "/v1/recurring", `{"name":"房租","every_months":1,"day_of_month":5,"next_on":"2026-12-05"}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), "from_event_id"),
+		"missing from_event_id: %d %s", rec.Code, rec.Body)
+}
+
+// 有人正在改範本內容時，只改名稱的請求要等對方提交，再以新內容比對；
+// 舊內容（引用已封存分類）與新內容不同，必須重新驗證而失敗，不能未驗證地寫回。
+func TestUpdate_ConcurrentPayloadChangeRevalidates(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	ctx := context.Background()
+	cat := f.expenseCategory(u)
+	tpl := f.create(u, rent(cat, "2026-11-05"))
+	_, err := f.cat.Archive(ctx, u, cat)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	cat2, err := f.cat.Create(ctx, u, categories.CreateInput{Kind: categories.KindExpense, Name: "水電"})
+	testdb.Require(t, err == nil, "create cat2: %v", err)
+	newPayload, err := json.Marshal(rentPayload(cat2.ID, "11000"))
+	testdb.Require(t, err == nil, "marshal: %v", err)
+
+	hold, err := f.pool.Begin(ctx)
+	testdb.Require(t, err == nil, "begin: %v", err)
+	defer func() { _ = hold.Rollback(ctx) }()
+	_, err = hold.Exec(ctx, `SELECT set_config('app.user_id', $1, true)`, u.String())
+	testdb.Require(t, err == nil, "set user: %v", err)
+	_, err = hold.Exec(ctx, `UPDATE core.recurring_templates SET payload = $2 WHERE id = $1`, tpl.ID, newPayload)
+	testdb.Require(t, err == nil, "hold update: %v", err)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.svc.Update(ctx, u, tpl.ID, recurring.Template{Name: "房租改名", EventKind: "general",
+			Payload: tpl.Payload, EveryMonths: 1, DayOfMonth: 5, NextOn: "2026-11-05", Status: "active"})
+		done <- err
+	}()
+	waitBlocked(t, f.pool, 1)
+	testdb.Require(t, hold.Commit(ctx) == nil, "commit hold")
+	err = <-done
+
+	wantApp(t, err, "invalid", "")
+	got := f.template(u, tpl.ID)
+	testdb.Require(t, got.Name == "房租" && strings.Contains(string(got.Payload["finance"]), cat2.ID.String()),
+		"template = %+v %s", got, got.Payload["finance"])
+	testdb.Require(t, len(f.allEvents(u)) == 0, "validation left events behind")
+}
+
+// 他人或不存在的範本一律先回 not_found，不因 next_on 太舊而回 invalid。
+func TestUpdate_NotFoundBeforeNextOnCheck(t *testing.T) {
+	f := setup(t)
+	a := testdb.NewUser(t, f.pool)
+	b := testdb.NewUser(t, f.pool)
+	tpl := f.create(a, rent(f.expenseCategory(a), "2026-11-05"))
+	old := tpl
+	old.NextOn = "2020-01-05"
+	_, err := f.svc.Update(context.Background(), b, tpl.ID, old)
+	wantApp(t, err, "not_found", "")
+	_, err = f.svc.Update(context.Background(), a, uuid.New(), old)
+	wantApp(t, err, "not_found", "")
+	_, err = f.svc.Update(context.Background(), a, tpl.ID, old)
+	wantApp(t, err, "invalid", "next_on")
+}

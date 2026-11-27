@@ -215,7 +215,10 @@ func dims(vs []string) []pivot.Dim {
 	return out
 }
 
-// Pivot 依維度彙總已入帳支出；草稿另列於 excluded。
+// maxPivotCells 是 pivot 工具一次回傳的格數上限，避免把過多資料放進模型上下文；HTTP 樞紐 API 不受限。
+var maxPivotCells = 500
+
+// Pivot 依維度彙總已入帳支出；草稿另列於 excluded。超過 maxPivotCells 格時拒絕，請模型縮小範圍重查。
 func (tb *Toolbox) Pivot(ctx context.Context, args PivotArgs) (pivot.PivotResult, error) {
 	q := pivot.PivotQuery{From: args.From, To: args.To, Rows: dims(args.Rows), Cols: dims(args.Cols), Keyword: args.Keyword, Measure: args.Measure}
 	var err error
@@ -229,7 +232,14 @@ func (tb *Toolbox) Pivot(ctx context.Context, args PivotArgs) (pivot.PivotResult
 		return pivot.PivotResult{}, err
 	}
 	res, err := tb.PivotSvc.Pivot(ctx, tb.UserID, q)
-	return res, appErr(err)
+	if err != nil {
+		return pivot.PivotResult{}, appErr(err)
+	}
+	if len(res.Cells) > maxPivotCells {
+		return pivot.PivotResult{}, apperr.Invalid("", fmt.Sprintf(
+			"結果共 %d 格，超過上限 %d 格，請縮短期間、改用較粗的維度或減少維度", len(res.Cells), maxPivotCells))
+	}
+	return res, nil
 }
 
 func (tb *Toolbox) BudgetBalances(ctx context.Context, args AsOfArgs) (reports.BudgetBalancesResult, error) {

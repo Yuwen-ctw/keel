@@ -344,3 +344,26 @@ func TestTools_SearchTotalsAndPivotKeyword(t *testing.T) {
 		}
 	}
 }
+
+func TestTools_PivotCellLimit(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	for _, on := range []string{"2026-03-01", "2026-03-02", "2026-03-03"} {
+		f.record(f.uid, on, fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s","tag_ids":[]}]}`, food), true)
+	}
+	args := tools.PivotArgs{From: "2026-03-01", To: "2026-03-31", Rows: []string{"day"}}
+	defer tools.SetMaxPivotCells(3)()
+	got, err := f.tb.Pivot(f.ctx, args)
+	testdb.Require(t, err == nil && len(got.Cells) == 3, "at limit: %+v %v", got, err)
+
+	tools.SetMaxPivotCells(2)
+	_, err = f.tb.Pivot(f.ctx, args)
+	wantCode(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "結果共 3 格，超過上限 2 格"), "message = %v", err)
+	// 格數由期間與所有維度共同決定，不指向單一欄位。
+	testdb.Require(t, err.(*apperr.Error).Field == "", "field = %q", err.(*apperr.Error).Field)
+
+	args.Measure = "count"
+	_, err = f.tb.Pivot(f.ctx, args)
+	wantCode(t, err, "invalid")
+}
