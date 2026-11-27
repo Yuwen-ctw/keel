@@ -52,6 +52,7 @@ function setup(o: { pivotFn?: (body: PivotBody) => unknown } = {}) {
           { id: 'c1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null },
           { id: 'c2', kind: 'expense', name: '交通', parent_id: null, status: 'active', merged_into: null },
           { id: 'c1a', kind: 'expense', name: '外食', parent_id: 'c1', status: 'active', merged_into: null },
+          { id: 'c2a', kind: 'expense', name: '捷運', parent_id: 'c2', status: 'active', merged_into: null },
         ],
       }
     if (path === '/v1/reports/pivot') {
@@ -72,14 +73,15 @@ describe('PivotTable', () => {
     resetCatalog()
   })
 
-  it('月：今年只列到本月，最新在左，分類與合計在前', async () => {
+  it('月：今年只列到本月，最新在左，分類在前、合計在最後', async () => {
     setup()
     const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
     await flushPromises()
     const h = headers(w)
-    expect(h.slice(0, 4)).toEqual(['分類', '合計', '2026/11', '2026/10'])
+    expect(h.slice(0, 3)).toEqual(['分類', '2026/11', '2026/10'])
     expect(h).toHaveLength(13)
-    expect(h[12]).toBe('2026/01')
+    expect(h[11]).toBe('2026/01')
+    expect(h[12]).toBe('合計')
     expect(pivotBodies()[0]).toMatchObject({ rows: ['category'], cols: ['month'], from: '2026-01-01', to: TODAY })
     expect(w.text()).toContain('已排除 1 筆草稿')
   })
@@ -90,7 +92,8 @@ describe('PivotTable', () => {
     await flushPromises()
     const h = headers(w)
     expect(h).toHaveLength(14)
-    expect(h[2]).toBe('2025/12')
+    expect(h[1]).toBe('2025/12')
+    expect(h[13]).toBe('合計')
     expect(pivotBodies()[0]).toMatchObject({ from: '2025-01-01', to: '2025-12-31' })
   })
 
@@ -141,7 +144,7 @@ describe('PivotTable', () => {
     const w = mount(PivotTable, { props: { mode: 'year', year: 2026, today: TODAY } })
     await flushPromises()
     expect(pivotBodies()[0]).toMatchObject({ cols: ['year'], from: '1900-01-01', to: TODAY })
-    expect(headers(w)).toEqual(['分類', '合計', '2026', '2025'])
+    expect(headers(w)).toEqual(['分類', '2026', '2025', '合計'])
     await w.get('[data-cell="餐飲|2025"]').trigger('click')
     expect(opened(w)[0]).toMatchObject({
       title: '餐飲 · 2025', amount: '9000', from: '2025-01-01', to: '2025-12-31', bars: 'month', view: { mode: 'month', year: 2025 },
@@ -164,7 +167,7 @@ describe('PivotTable', () => {
     await flushPromises()
     resolveOld(monthPivot)
     await flushPromises()
-    expect(headers(w)).toEqual(['分類', '合計', '2026', '2025'])
+    expect(headers(w)).toEqual(['分類', '2026', '2025', '合計'])
   })
 
   it('失敗顯示錯誤，重試後成功', async () => {
@@ -211,5 +214,62 @@ describe('PivotTable 審查修正', () => {
     await flushPromises()
     await w.get('[data-cell="餐飲|2026"]').trigger('click')
     expect(opened(w)[2]).toMatchObject({ from: '2026-01-01', to: TODAY })
+  })
+})
+
+describe('PivotTable 合計欄與多個展開', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+
+  const metroPivot = {
+    cells: [{ row: ['捷運'], col: ['2026-11'], value: '300' }],
+    row_totals: { 捷運: '300' },
+    col_totals: { '2026-11': '300' },
+    total: '300',
+    excluded: { draft_count: 0, draft_amount: '0' },
+  }
+  function setupSubs() {
+    setup({
+      pivotFn: (b) => {
+        if (b.rows[0] !== 'subcategory') return monthPivot
+        return b.category_ids?.[0] === 'c2' ? metroPivot : subPivot
+      },
+    })
+  }
+  async function expand(w: ReturnType<typeof mount>, name: string) {
+    await w.findAll('button').find((b) => b.text().includes(name))!.trigger('click')
+    await flushPromises()
+  }
+
+  it('合計欄不凍結，只凍結分類欄', async () => {
+    setupSubs()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await expand(w, '餐飲')
+    expect(w.findAll('.c2')).toHaveLength(0)
+    const ths = w.findAll('thead th')
+    expect(ths[ths.length - 1].classes()).not.toContain('c1')
+    for (const tr of w.findAll('tbody tr, tfoot tr')) {
+      const tds = tr.findAll('td')
+      expect(tds[tds.length - 1].classes()).toContain('tot')
+    }
+    expect(w.findAll('tbody tr.sub')).toHaveLength(2)
+  })
+
+  it('兩個大類同時展開，各自的子類格子正確', async () => {
+    setupSubs()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await expand(w, '餐飲')
+    await expand(w, '交通')
+    expect(w.find('[data-cell="餐飲/捷運|2026-11"]').exists()).toBe(false)
+    expect(w.find('[data-cell="交通/外食|2026-11"]').exists()).toBe(false)
+    await w.get('[data-cell="餐飲/外食|2026-11"]').trigger('click')
+    await w.get('[data-cell="交通/捷運|2026-11"]').trigger('click')
+    const [a, b] = opened(w)
+    expect(a).toMatchObject({ title: '外食 · 2026/11', amount: '1200', categoryIds: ['c1a'] })
+    expect(b).toMatchObject({ title: '捷運 · 2026/11', amount: '300', categoryIds: ['c2a'] })
   })
 })
