@@ -19,6 +19,7 @@ import (
 	"keel/internal/finance/categories"
 	"keel/internal/finance/expenses"
 	"keel/internal/finance/reports"
+	"keel/internal/market"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
@@ -346,4 +347,78 @@ func TestList_Direct(t *testing.T) {
 	wantTotals(t, res, 1, "TWD:200")
 	res = f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}})
 	testdb.Require(t, eqStrings(amounts(res), []string{"50", "100", "200"}), "all = %v", amounts(res))
+}
+
+func (f *fixture) usdSpend(on string, cat uuid.UUID, amount string) {
+	f.t.Helper()
+	lines := fmt.Sprintf(`{"expenses":[{"amount":%q,"currency":"USD","category_id":%q}]}`, amount, cat)
+	ev, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{
+		Kind: "general", OccurredOn: on,
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)},
+	})
+	testdb.Require(f.t, err == nil, "usd draft: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	testdb.Require(f.t, err == nil, "confirm: %v", err)
+}
+
+// sort=amount：依台幣換算金額由高到低，同額依日期新到舊；缺匯率的排在最後，游標可跨過這個邊界。
+func TestList_SortAmount(t *testing.T) {
+	f := setup(t)
+	_, err := (&market.Store{Pool: f.svc.Pool}).UpsertRates(f.ctx, []market.Rate{{Pair: "USDTWD", Date: "2026-11-04", Rate: decimal.RequireFromString("30"), Source: "test"}})
+	testdb.Require(t, err == nil, "upsert rate: %v", err)
+	f.spend("2026-11-06", f.food, "300")   // B
+	f.spend("2026-11-05", f.food, "300")   // A
+	f.usdSpend("2026-11-04", f.food, "10") // D：換算 300
+	f.spend("2026-11-07", f.food, "50")    // C
+	f.usdSpend("2026-11-02", f.food, "5")  // F：缺匯率
+	f.usdSpend("2026-11-01", f.food, "5")  // E：缺匯率
+	order := []string{"2026-11-06", "2026-11-05", "2026-11-04", "2026-11-07", "2026-11-02", "2026-11-01"}
+
+	for _, limit := range []int{2, 3} {
+		var got []string
+		var pageSizes []int
+		var before *expenses.AmountCursor
+		for pages := 0; ; pages++ {
+			testdb.Require(t, pages < 10, "too many pages")
+			res := f.list(expenses.Query{Sort: "amount", Limit: limit, BeforeAmount: before})
+			pageSizes = append(pageSizes, len(res.Items))
+			for _, it := range res.Items {
+				got = append(got, it.Date)
+				switch it.Date {
+				case "2026-11-01", "2026-11-02":
+					testdb.Require(t, it.AmountTWD == nil, "%s amount_twd should be nil: %v", it.Date, it.AmountTWD)
+				case "2026-11-04":
+					testdb.Require(t, it.AmountTWD != nil && it.AmountTWD.Equal(decimal.NewFromInt(300)), "D amount_twd = %v", it.AmountTWD)
+				}
+			}
+			if res.Next == "" {
+				break
+			}
+			c, err := expenses.ParseAmountCursor(res.Next)
+			testdb.Require(t, err == nil, "parse amount cursor %q: %v", res.Next, err)
+			before = c
+		}
+		testdb.Require(t, eqStrings(got, order), "limit %d: got %v want %v", limit, got, order)
+		testdb.Require(t, len(pageSizes) == 6/limit, "limit %d: pages %v", limit, pageSizes)
+	}
+}
+
+func TestHandler_SortAmountParams(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, authtest.Verifier{})
+	get := func(query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/v1/expenses"+query, nil)
+		req.Header.Set("Authorization", "Bearer test:alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, q := range []string{"?sort=price", "?sort=amount&before=2026-11-01," + uuid.NewString(), "?sort=amount&before=x,2026-11-01," + uuid.NewString()} {
+		rec := get(q)
+		testdb.Require(t, rec.Code == http.StatusBadRequest, "%s = %d %s", q, rec.Code, rec.Body)
+	}
+	for _, q := range []string{"?sort=amount", "?sort=date", "?sort=amount&before=12.5,2026-11-01," + uuid.NewString(), "?sort=amount&before=-,2026-11-01," + uuid.NewString()} {
+		rec := get(q)
+		testdb.Require(t, rec.Code == http.StatusOK, "%s = %d %s", q, rec.Code, rec.Body)
+	}
 }
