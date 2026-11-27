@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"keel/internal/platform/testdb"
 )
 
@@ -180,4 +182,37 @@ func TestDietAPI_TargetPutStrict(t *testing.T) {
 		rec := a.do("alice", "PUT", "/v1/diet/targets/sodium", c.body)
 		testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == c.field, "%s = %d %s", c.body, rec.Code, rec.Body)
 	}
+}
+
+func TestDietAPI_FoodUnarchive(t *testing.T) {
+	a := newAPI(t)
+	id := a.create("alice", "/v1/diet/foods", dietFoodBody)
+	active := a.create("alice", "/v1/diet/foods", `{"kind":"packaged","name":"燕麥片","base_amount":"100","base_unit":"g","source":"user"}`)
+	rec := a.do("alice", "POST", "/v1/diet/foods/"+id+"/archive", "")
+	testdb.Require(t, rec.Code == http.StatusNoContent, "archive = %d %s", rec.Code, rec.Body)
+
+	var list struct {
+		Foods []struct{ ID, Status string } `json:"foods"`
+	}
+	rec = a.do("alice", "GET", "/v1/diet/foods?archived=1", "")
+	decode(t, rec.Body.Bytes(), &list)
+	testdb.Require(t, rec.Code == http.StatusOK && len(list.Foods) == 1 && list.Foods[0].ID == id && list.Foods[0].Status == "archived", "archived list %s", rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/foods", "")
+	decode(t, rec.Body.Bytes(), &list)
+	testdb.Require(t, len(list.Foods) == 1 && list.Foods[0].ID == active, "active list %s", rec.Body)
+
+	rec = a.do("alice", "POST", "/v1/diet/foods/"+id+"/unarchive", "")
+	testdb.Require(t, rec.Code == http.StatusNoContent, "unarchive = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/foods?archived=1", "")
+	testdb.Require(t, rec.Body.String() == "{\"foods\":[]}\n", "archived after unarchive %s", rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/foods?q=燕麥奶", "")
+	decode(t, rec.Body.Bytes(), &list)
+	testdb.Require(t, len(list.Foods) == 1 && list.Foods[0].ID == id, "searchable after unarchive %s", rec.Body)
+
+	rec = a.do("alice", "POST", "/v1/diet/foods/"+uuid.NewString()+"/unarchive", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "missing = %d %s", rec.Code, rec.Body)
+	rec = a.do("bob", "POST", "/v1/diet/foods/"+id+"/unarchive", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "other user = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/foods?archived=yes", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad archived = %d %s", rec.Code, rec.Body)
 }

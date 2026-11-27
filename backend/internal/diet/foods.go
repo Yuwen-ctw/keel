@@ -481,6 +481,25 @@ func (s *FoodService) update(ctx context.Context, uid, id uuid.UUID, in FoodInpu
 	return out, err
 }
 
+// UnarchiveFoodTx 在交易內解除封存食物；使用中的重複解封不報錯。
+func UnarchiveFoodTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	tag, err := tx.Exec(ctx, `UPDATE diet.foods SET status = 'active', updated_at = now() WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return apperr.NotFound("找不到這個食物")
+	}
+	return nil
+}
+
+// Unarchive 解除封存食物。
+func (s *FoodService) Unarchive(ctx context.Context, uid, id uuid.UUID) error {
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return UnarchiveFoodTx(ctx, tx, id)
+	})
+}
+
 // Archive 封存食物。
 func (s *FoodService) Archive(ctx context.Context, uid, id uuid.UUID) error {
 	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
@@ -501,6 +520,15 @@ func (s *FoodService) Get(ctx context.Context, uid, id uuid.UUID) (Food, error) 
 
 // Search 依關鍵字（名稱或品牌包含，不分大小寫）搜尋使用中的食物，依名稱排序；q 為空則列出全部。
 func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int) ([]Food, error) {
+	return s.search(ctx, uid, "active", q, limit)
+}
+
+// ListArchived 同 Search，但只列已封存的食物。
+func (s *FoodService) ListArchived(ctx context.Context, uid uuid.UUID, q string, limit int) ([]Food, error) {
+	return s.search(ctx, uid, "archived", q, limit)
+}
+
+func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, q string, limit int) ([]Food, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -508,9 +536,9 @@ func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit
 	out := []Food{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id FROM diet.foods
-			WHERE status = 'active'
+			WHERE status = $3
 			  AND ($1 = '' OR strpos(lower(name), lower($1)) > 0 OR strpos(lower(brand), lower($1)) > 0)
-			ORDER BY name, id LIMIT $2`, q, limit)
+			ORDER BY name, id LIMIT $2`, q, limit, status)
 		if err != nil {
 			return err
 		}
