@@ -91,3 +91,27 @@ describe('ExpenseForm', () => {
     expect(w.find('input[type="date"]').exists()).toBe(false)
   })
 })
+
+describe('ExpenseForm 預算清單尚未載入', () => {
+  const usdExpense = { ...expense, currency: 'USD', budget_override_id: 'b2' }
+
+  it('載入前改幣別再改回，原本指定的預算不被清掉', async () => {
+    const w = mount(ExpenseForm, {
+      props: { expense: usdExpense as typeof expense, categories, tags: [], budgets: [], budgetsLoaded: false },
+    })
+    const sel = w.find('select[name="currency"]')
+    await sel.setValue('TWD')
+    await sel.setValue('USD')
+    await w.setProps({ budgets, budgetsLoaded: true })
+    expect((await submitted(w)).budget_override_id).toBe('b2')
+  })
+
+  it('載入後原本的預算不在可選清單（幣別不同）：清除', async () => {
+    const w = mount(ExpenseForm, {
+      props: { expense: usdExpense as typeof expense, categories, tags: [], budgets: [], budgetsLoaded: false },
+    })
+    await w.find('select[name="currency"]').setValue('TWD')
+    await w.setProps({ budgets, budgetsLoaded: true })
+    expect((await submitted(w)).budget_override_id).toBeNull()
+  })
+})
