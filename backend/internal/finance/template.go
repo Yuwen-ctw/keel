@@ -5,8 +5,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"keel/internal/core/events"
 	"keel/internal/platform/apperr"
 )
+
+var _ events.TemplatePayloader = Module{}
 
 // TemplatePayload 把草稿讀回的明細轉成可存成週期性範本的輸入：清掉唯讀欄位
 // （各明細的 ID、預算異動的 Currency、交易的 InstrumentID 與 NewInstrument）。

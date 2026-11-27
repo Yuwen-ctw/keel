@@ -52,6 +52,15 @@ func TestTemplatePayload_StripsReadOnly(t *testing.T) {
 	if !got.Expenses[0].Amount.Equal(in.Expenses[0].Amount) || got.Expenses[0].CategoryID != cat || got.Expenses[0].Merchant != "店" {
 		t.Fatal("其他欄位應保持")
 	}
+	if got.Incomes[0].CategoryID != cat || !got.Incomes[0].Amount.Equal(in.Incomes[0].Amount) {
+		t.Fatal("收入欄位應保持")
+	}
+	if got.Transfers[0].FromAccountID != in.Transfers[0].FromAccountID || got.Transfers[0].ToAccountID != in.Transfers[0].ToAccountID {
+		t.Fatal("轉移帳戶應保持")
+	}
+	if tr.AccountID != in.Trades[0].AccountID {
+		t.Fatal("交易帳戶應保持")
+	}
 	if !tr.Quantity.Equal(decimal.NewFromInt(2)) || got.BudgetEntries[0].Kind != "allocation" {
 		t.Fatal("其他欄位應保持")
 	}

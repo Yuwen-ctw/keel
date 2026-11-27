@@ -104,6 +104,12 @@ type DraftSummarizer interface {
 	DraftExpenseTotals(ctx context.Context, tx pgx.Tx) ([]CurrencyAmount, error)
 }
 
+// TemplatePayloader 是 Module 的選用介面：把草稿讀回的明細轉成可存成週期性範本的輸入（去掉唯讀欄位）；
+// 內容不能存成範本時回 invalid。
+type TemplatePayloader interface {
+	TemplatePayload(payload json.RawMessage) (json.RawMessage, error)
+}
+
 // DraftSummary 是尚未入帳的草稿摘要；ExpenseTotals 依幣別分列（台幣在前、其餘依代號排序），不跨幣別相加。
 type DraftSummary struct {
 	Count         int              `json:"count"`
