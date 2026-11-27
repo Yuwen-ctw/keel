@@ -4,6 +4,7 @@ import { todayTaipei } from '../lib/dates'
 import { shiftMonth } from '../lib/reportPeriods'
 import Card from '../components/Card.vue'
 import PivotTable from '../components/reports/PivotTable.vue'
+import CellPanel from '../components/reports/CellPanel.vue'
 import { slashDate, type Mode, type PanelTarget } from '../components/reports/types'
 
 const today = todayTaipei()
@@ -13,6 +14,7 @@ const thisMonth = today.slice(0, 7)
 const mode = ref<Mode>('month')
 const year = ref(thisYear)
 const month = ref(thisMonth)
+const dayCategory = ref('') // 日檢視的分類（'' 為全部）
 const panel = ref<PanelTarget | null>(null)
 
 const modes: { key: Mode; label: string }[] = [
@@ -33,6 +35,17 @@ const unit = computed(() => (mode.value === 'month' ? '年' : '個月'))
 
 function openPanel(t: PanelTarget) {
   panel.value = t
+}
+
+// 面板的「檢視 ›」：月格切到該月的日檢視（同一分類），年格切到該年的月表格
+function applyView(v: NonNullable<PanelTarget['view']>) {
+  if (v.mode === 'day') {
+    if (v.month) month.value = v.month
+    dayCategory.value = v.category ?? ''
+  } else if (v.year) {
+    year.value = v.year
+  }
+  mode.value = v.mode
 }
 </script>
 
@@ -66,6 +79,7 @@ function openPanel(t: PanelTarget) {
       </div>
       <PivotTable v-if="mode !== 'day'" :mode="mode" :year="year" :today="today" @open="openPanel" />
     </Card>
+    <CellPanel :target="panel" :today="today" @close="panel = null" @view="applyView" />
   </section>
 </template>
 

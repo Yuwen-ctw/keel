@@ -90,3 +90,45 @@ describe('ReportsView', () => {
     for (const s of ['指標', '滑動', '點選', '點擊']) expect(w.text()).not.toContain(s)
   })
 })
+
+describe('ReportsView 面板', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-27T04:00:00Z'))
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const mountView = () => mount(ReportsView, { global: { stubs: { teleport: true } } })
+
+  it('月表格的格子開面板，檢視 › 切到該月的日檢視', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2026-11"]').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('餐飲 · 2026/11')
+    await btn(w, '檢視 ›').trigger('click')
+    await flushPromises()
+    expect(btn(w, '日').attributes('aria-pressed')).toBe('true')
+    expect(w.get('[data-testid="period"]').text()).toBe('2026/11')
+    expect(w.text()).not.toContain('檢視 ›')
+  })
+
+  it('年表格的格子開面板，檢視 › 切到該年的月表格', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    await btn(w, '年').trigger('click')
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2025"]').trigger('click')
+    await flushPromises()
+    await btn(w, '檢視 ›').trigger('click')
+    await flushPromises()
+    expect(btn(w, '月').attributes('aria-pressed')).toBe('true')
+    expect(w.get('[data-testid="period"]').text()).toBe('2025')
+  })
+})
