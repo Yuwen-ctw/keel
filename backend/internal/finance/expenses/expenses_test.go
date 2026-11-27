@@ -326,11 +326,24 @@ func TestHandler_InvalidParamsAndOK(t *testing.T) {
 		strings.Contains(rec.Body.String(), `"totals"`), "ok = %d %s", rec.Code, rec.Body)
 	for _, q := range []string{
 		"?from=2026-1-1", "?to=xx", "?category_ids=abc", "?category_ids=" + uuid.NewString() + ",zzz",
-		"?limit=0", "?limit=501", "?limit=abc", "?before=bad",
+		"?limit=0", "?limit=501", "?limit=abc", "?before=bad", "?direct=yes",
 	} {
 		rec := get(q)
 		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), "invalid"), "%s = %d %s", q, rec.Code, rec.Body)
 	}
 	rec = get("?category_ids=" + uuid.NewString() + "," + uuid.NewString() + "&limit=500")
 	testdb.Require(t, rec.Code == http.StatusOK, "valid = %d %s", rec.Code, rec.Body)
+}
+
+// direct 只列出分類解析後就是所選分類本身的明細，不含其子類（「(未細分)」用）。
+func TestList_Direct(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-01-10", f.life, "200")
+	f.spend("2026-01-11", f.food, "100")
+	f.spend("2026-01-12", f.med, "50")
+	res := f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}, Direct: true})
+	testdb.Require(t, eqStrings(amounts(res), []string{"200"}), "direct = %v", amounts(res))
+	wantTotals(t, res, 1, "TWD:200")
+	res = f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}})
+	testdb.Require(t, eqStrings(amounts(res), []string{"50", "100", "200"}), "all = %v", amounts(res))
 }

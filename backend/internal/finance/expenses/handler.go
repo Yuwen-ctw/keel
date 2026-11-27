@@ -33,6 +33,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			q.CategoryIDs = append(q.CategoryIDs, id)
 		}
 	}
+	switch v.Get("direct") {
+	case "", "false":
+	case "true":
+		q.Direct = true
+	default:
+		httpx.WriteError(w, apperr.Invalid("direct", "direct 必須是 true 或 false"))
+		return
+	}
 	if s := v.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n <= 0 || n > maxLimit {

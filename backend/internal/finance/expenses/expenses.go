@@ -29,6 +29,7 @@ type Query struct {
 	From        string      // YYYY-MM-DD，選填，含
 	To          string      // YYYY-MM-DD，選填，含
 	CategoryIDs []uuid.UUID // 選填；含子分類與合併進來的舊分類
+	Direct      bool        // 為 true 時不含子分類：只列分類解析後就是所選分類本身的明細
 	Q           string      // 選填；比對 item、merchant、note，不分大小寫
 	Limit       int         // 預設 100、上限 500
 	Before      *Cursor     // 上一頁最後一筆的游標
@@ -129,7 +130,7 @@ WITH f AS (
     FROM l
     JOIN finance.categories c ON c.id = l.rc
     LEFT JOIN finance.categories p ON p.id = finance.resolve_category(c.parent_id)
-    WHERE cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SELECT id FROM f)
+    WHERE cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR (NOT $5::bool AND p.id IN (SELECT id FROM f))
 )`
 
 const totalsSQL = baseSQL + `
@@ -142,9 +143,9 @@ SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.curre
        coalesce(m.parent_name, ''), m.item, m.merchant, m.note, coalesce(e.source_type, '')
 FROM m
 JOIN core.events e ON e.id = m.event_id
-WHERE ($5::date IS NULL OR (m.occurred_on, m.id) < ($5::date, $6::uuid))
+WHERE ($6::date IS NULL OR (m.occurred_on, m.id) < ($6::date, $7::uuid))
 ORDER BY m.occurred_on DESC, m.id DESC
-LIMIT $7`
+LIMIT $8`
 
 // List 依條件列出已入帳且未作廢的消費明細（日期由新到舊），並回傳符合條件的全部合計。
 func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, error) {
@@ -178,10 +179,10 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, err
 	}
 	res := Result{Items: []Item{}, Totals: Totals{ByCurrency: []CurrencyAmount{}}}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if err := scanTotals(ctx, tx, &res.Totals, q.From, q.To, cats, pattern); err != nil {
+		if err := scanTotals(ctx, tx, &res.Totals, q.From, q.To, cats, pattern, q.Direct); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, listSQL, q.From, q.To, cats, pattern, bDate, bID, q.Limit+1)
+		rows, err := tx.Query(ctx, listSQL, q.From, q.To, cats, pattern, q.Direct, bDate, bID, q.Limit+1)
 		if err != nil {
 			return err
 		}
