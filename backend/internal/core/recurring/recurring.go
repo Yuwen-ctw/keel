@@ -282,9 +282,6 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, t Template) (Te
 		return Template{}, err
 	}
 	t.ID = id
-	if err := s.checkNextOn(t.NextOn); err != nil {
-		return Template{}, err
-	}
 	payload, err := json.Marshal(t.Payload)
 	if err != nil {
 		return Template{}, err
@@ -299,6 +296,9 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, t Template) (Te
 			return notFound()
 		}
 		if err != nil {
+			return err
+		}
+		if err := s.checkNextOn(t.NextOn); err != nil {
 			return err
 		}
 		// payload 有變動才套用範本轉換（拒絕餘額與修改提案、清掉唯讀欄位）並驗證內容；

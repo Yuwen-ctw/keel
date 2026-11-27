@@ -1067,3 +1067,19 @@ func TestUpdate_ConcurrentPayloadChangeRevalidates(t *testing.T) {
 		"template = %+v %s", got, got.Payload["finance"])
 	testdb.Require(t, len(f.allEvents(u)) == 0, "validation left events behind")
 }
+
+// 他人或不存在的範本一律先回 not_found，不因 next_on 太舊而回 invalid。
+func TestUpdate_NotFoundBeforeNextOnCheck(t *testing.T) {
+	f := setup(t)
+	a := testdb.NewUser(t, f.pool)
+	b := testdb.NewUser(t, f.pool)
+	tpl := f.create(a, rent(f.expenseCategory(a), "2026-11-05"))
+	old := tpl
+	old.NextOn = "2020-01-05"
+	_, err := f.svc.Update(context.Background(), b, tpl.ID, old)
+	wantApp(t, err, "not_found", "")
+	_, err = f.svc.Update(context.Background(), a, uuid.New(), old)
+	wantApp(t, err, "not_found", "")
+	_, err = f.svc.Update(context.Background(), a, tpl.ID, old)
+	wantApp(t, err, "invalid", "next_on")
+}

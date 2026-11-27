@@ -236,7 +236,7 @@ func (tb *Toolbox) Pivot(ctx context.Context, args PivotArgs) (pivot.PivotResult
 		return pivot.PivotResult{}, appErr(err)
 	}
 	if len(res.Cells) > maxPivotCells {
-		return pivot.PivotResult{}, apperr.Invalid("rows", fmt.Sprintf(
+		return pivot.PivotResult{}, apperr.Invalid("", fmt.Sprintf(
 			"結果共 %d 格，超過上限 %d 格，請縮短期間、改用較粗的維度或減少維度", len(res.Cells), maxPivotCells))
 	}
 	return res, nil

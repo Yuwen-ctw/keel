@@ -360,6 +360,8 @@ func TestTools_PivotCellLimit(t *testing.T) {
 	_, err = f.tb.Pivot(f.ctx, args)
 	wantCode(t, err, "invalid")
 	testdb.Require(t, strings.Contains(err.Error(), "結果共 3 格，超過上限 2 格"), "message = %v", err)
+	// 格數由期間與所有維度共同決定，不指向單一欄位。
+	testdb.Require(t, err.(*apperr.Error).Field == "", "field = %q", err.(*apperr.Error).Field)
 
 	args.Measure = "count"
 	_, err = f.tb.Pivot(f.ctx, args)
