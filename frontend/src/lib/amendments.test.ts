@@ -93,4 +93,31 @@ describe('useAmendmentCommit', () => {
     await expect(p).resolves.toBeUndefined()
     expect(calls()).toEqual(['POST /v1/events', 'POST /v1/events/e1/confirm'])
   })
+
+  it('確認的回應遺失後重試回 conflict：草稿其實已確認，視為成功', async () => {
+    const { ApiError } = await import('./api')
+    apiMock
+      .mockImplementationOnce(async () => ({ id: 'e1' }))
+      .mockRejectedValueOnce(new Error('network'))
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '只有草稿可以確認'))
+      .mockImplementationOnce(async () => ({ id: 'e1', status: 'confirmed' }))
+    const c = useAmendmentCommit()
+    await expect(c.commit('amendment', payload('150'))).rejects.toThrow('network')
+    await c.commit('amendment', payload('150'))
+    expect(calls().slice(2)).toEqual(['POST /v1/events/e1/confirm', 'GET /v1/events/e1'])
+    await c.abandon()
+    expect(calls()).toHaveLength(4)
+  })
+
+  it('重試回 conflict 但草稿不是已確認：照常回報錯誤', async () => {
+    const { ApiError } = await import('./api')
+    apiMock
+      .mockImplementationOnce(async () => ({ id: 'e1' }))
+      .mockRejectedValueOnce(new Error('network'))
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '只有草稿可以確認'))
+      .mockImplementationOnce(async () => ({ id: 'e1', status: 'discarded' }))
+    const c = useAmendmentCommit()
+    await expect(c.commit('amendment', payload('150'))).rejects.toThrow('network')
+    await expect(c.commit('amendment', payload('150'))).rejects.toThrow('只有草稿可以確認')
+  })
 })
