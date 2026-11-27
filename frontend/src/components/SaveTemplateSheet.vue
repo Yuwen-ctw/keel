@@ -14,7 +14,7 @@ const props = defineProps<{ modelValue: boolean; event: EventDoc<Record<string, 
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [template: unknown] }>()
 
 const { lineDescription } = useFinanceDisplay()
-const form = useFormErrors(['name', 'every_months', 'day_of_month', 'next_on', 'from_event_id', 'payload'])
+const form = useFormErrors(['name', 'every_months', 'day_of_month', 'next_on'])
 const f = reactive({ name: '', every: 1, day: 1, next: '' })
 // 使用者手動改過下次日期後，就不再依每幾個月與每月幾號重算
 const nextTouched = ref(false)

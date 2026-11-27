@@ -169,6 +169,43 @@ describe('RecurringSettings', () => {
     expect(writes()[0]).toEqual(['DELETE', '/v1/recurring/t1'])
     expect(apiMock.mock.calls.filter((c) => c[0] === 'GET').length).toBe(before + 1)
   })
+  it('預算異動的 currency 為空字串時，依預算分類幣別顯示 US$', async () => {
+    const entry = { budget_id: 'b1', amount: '50', kind: 'allocation', note: '', currency: '' }
+    items = [{ ...tpl, payload: { finance: { budget_entries: [entry] } } }]
+    apiMock.mockImplementation(async (m: string, path: string) => {
+      if (m === 'GET' && path === '/v1/recurring') return { items }
+      if (path.startsWith('/v1/categories?kind=budget'))
+        return { items: [{ id: 'b1', kind: 'budget', name: '美股', parent_id: null, status: 'active', merged_into: null, currency: 'USD' }] }
+      return { items: [] }
+    })
+    w = mount(RecurringSettings, { attachTo: document.body })
+    await openRow()
+    expect(document.body.textContent).toContain('預算異動 US$50')
+  })
+  it('payload 沒有可編輯明細：不顯示修改內容', async () => {
+    setup([{ ...tpl, payload: { finance: {} } }])
+    await openRow()
+    expect(hasBtn('修改內容')).toBe(false)
+    expect(hasBtn('修改設定')).toBe(true)
+  })
+  it('刪除回 not_found：關閉 Sheet 並重新載入列表', async () => {
+    setup()
+    apiMock.mockImplementation(async (m: string, path: string) => {
+      if (m === 'GET' && path === '/v1/recurring') return { items }
+      if (m === 'DELETE') throw new ApiError(404, 'not_found', '找不到範本')
+      return {}
+    })
+    await openRow()
+    btn('刪除').click()
+    await flushPromises()
+    const before = apiMock.mock.calls.filter((c) => c[0] === 'GET').length
+    btn('確認刪除').click()
+    await flushPromises()
+    expect(apiMock.mock.calls.filter((c) => c[0] === 'GET').length).toBe(before + 1)
+    expect(document.body.textContent).not.toContain('刪除這個範本？')
+    expect(document.body.textContent).not.toContain('找不到範本')
+    expect(hasBtn('修改設定')).toBe(false)
+  })
   it('含餘額的範本：沒有修改內容，仍可暫停與刪除', async () => {
     setup([{ ...tpl, payload: { finance: { balances: [{ account_id: 'a1', amount: '100' }] } } }])
     await openRow()

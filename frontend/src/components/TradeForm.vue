@@ -45,8 +45,8 @@ function submit() {
     symbol: form.symbol.trim(),
     quantity: form.quantity.trim(),
     price: form.price.trim(),
-    fee: form.fee.trim(),
-    tax: form.tax.trim(),
+    fee: form.fee.trim() || '0',
+    tax: form.tax.trim() || '0',
     note: form.note,
   })
 }

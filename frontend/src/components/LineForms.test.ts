@@ -130,6 +130,13 @@ describe('TransferForm', () => {
     expect(out.fx_rate).toBe('31.25')
   })
 
+  it('由同幣別改為跨幣別時清空轉入金額與匯率', async () => {
+    const w = mountIt()
+    await w.find('select[name="to_account_id"]').setValue('a2')
+    expect((w.find('input[name="amount_to"]').element as HTMLInputElement).value).toBe('')
+    expect((w.find('input[name="fx_rate"]').element as HTMLInputElement).value).toBe('')
+  })
+
   it('金額空白不送出；errors 顯示', async () => {
     const w = mountIt({ ...line, amount_from: '' })
     await submit(w)
@@ -163,6 +170,16 @@ describe('TradeForm', () => {
     expect(out.quantity).toBe('-10')
     expect(out.name).toBe('元大台灣50')
     expect(out.asset_class).toBe('etf')
+  })
+
+  it('手續費與稅空白時送出 0', async () => {
+    const w = mountIt()
+    await w.find('input[name="fee"]').setValue('')
+    await w.find('input[name="tax"]').setValue('  ')
+    await submit(w)
+    const out = last(w)
+    expect(out.fee).toBe('0')
+    expect(out.tax).toBe('0')
   })
 
   it('數量空白不送出；errors 顯示', async () => {

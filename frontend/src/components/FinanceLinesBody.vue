@@ -11,7 +11,7 @@ const catalog = useCatalog()
 const expenseCats = computed(() => catalog.expense.data.value ?? [])
 const budgetCats = computed(() => catalog.budget.data.value ?? [])
 const tagCats = computed(() => catalog.tag.data.value ?? [])
-const { accountName, acctMoney, acctPrice } = useFinanceDisplay()
+const { accountName, acctMoney, acctPrice, budgetCurrency } = useFinanceDisplay()
 
 function tagName(id: string): string {
   return tagCats.value.find((t) => t.id === id)?.name ?? id
@@ -23,7 +23,7 @@ const otherLines = computed<string[]>(() => {
   const f = props.finance
   const out: string[] = []
   for (const x of f.incomes ?? []) out.push(`收入 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
-  for (const x of f.budget_entries ?? []) out.push(`預算異動 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
+  for (const x of f.budget_entries ?? []) out.push(`預算異動 ${formatMoney(x.amount, { currency: budgetCurrency(x) })}${x.note ? ' · ' + x.note : ''}`)
   for (const x of f.transfers ?? [])
     out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
   for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)

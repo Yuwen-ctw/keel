@@ -4,7 +4,7 @@ import { api, ApiError } from '../../lib/api'
 import { errorMessage } from '../../lib/notice'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
-import { hasFixedLines, type Finance } from '../../lib/financeLines'
+import { editableLines, hasFixedLines, type Finance } from '../../lib/financeLines'
 import Button from '../../components/Button.vue'
 import FormField from '../../components/FormField.vue'
 import Sheet from '../../components/Sheet.vue'
@@ -51,6 +51,8 @@ const selectedId = ref('')
 const mode = ref<Mode>('view')
 const selected = computed(() => items.value.find((t) => t.id === selectedId.value) ?? null)
 const finance = computed(() => (selected.value?.payload.finance ?? {}) as Finance)
+// payload 沒有可編輯明細，或含餘額／修改提案時，不提供修改內容
+const canEditContent = computed(() => editableLines(finance.value).length > 0 && !hasFixedLines(finance.value))
 const detailTitle = computed(() => {
   if (mode.value === 'content') return '修改內容'
   if (mode.value === 'settings') return '修改設定'
@@ -138,7 +140,12 @@ async function confirmDelete() {
     showDetail.value = false
     await list.reload()
   } catch (e) {
-    deleteError.value = errorMessage(e)
+    if (e instanceof ApiError && e.code === 'not_found') {
+      // 已在別處刪除：關閉 Sheet 並重新載入列表
+      showDelete.value = false
+      showDetail.value = false
+      await list.reload()
+    } else deleteError.value = errorMessage(e)
   } finally {
     deleting.value = false
   }
@@ -170,10 +177,10 @@ async function confirmDelete() {
           <p class="st-sub">{{ cycleText(selected) }}　下次 {{ selected.next_on }}　{{ statusText(selected) }}</p>
           <FinanceLinesBody :finance="finance" />
           <div class="st-actions">
-            <Button v-if="!hasFixedLines(finance)" @click="openContent">修改內容</Button>
-            <Button @click="openSettings">修改設定</Button>
-            <Button @click="toggle(selected)">{{ selected.status === 'active' ? '暫停' : '恢復' }}</Button>
-            <Button @click="openDelete">刪除</Button>
+            <Button v-if="canEditContent" variant="secondary" @click="openContent">修改內容</Button>
+            <Button variant="secondary" @click="openSettings">修改設定</Button>
+            <Button variant="secondary" @click="toggle(selected)">{{ selected.status === 'active' ? '暫停' : '恢復' }}</Button>
+            <Button variant="danger" @click="openDelete">刪除</Button>
           </div>
         </template>
         <FinanceLineEditor
@@ -192,7 +199,7 @@ async function confirmDelete() {
           <FormField label="每月幾號" :error="settingsForm.errors.day_of_month"><input v-model.number="f.day" type="number" min="1" max="31" inputmode="numeric" /></FormField>
           <FormField label="下次日期" :error="settingsForm.errors.next_on"><input v-model="f.next" type="date" /></FormField>
           <Button type="submit" variant="primary" block :disabled="settingsForm.busy.value">儲存</Button>
-          <Button block @click="mode = 'view'">取消</Button>
+          <Button variant="secondary" block @click="mode = 'view'">取消</Button>
         </form>
       </template>
     </Sheet>
@@ -201,8 +208,8 @@ async function confirmDelete() {
       <p v-if="deleteError" class="st-err" role="alert">{{ deleteError }}</p>
       <p>已產生的草稿不受影響。</p>
       <div class="st-actions">
-        <Button variant="primary" :disabled="deleting" @click="confirmDelete">確認刪除</Button>
-        <Button @click="showDelete = false">取消</Button>
+        <Button variant="danger" :disabled="deleting" @click="confirmDelete">確認刪除</Button>
+        <Button variant="secondary" @click="showDelete = false">取消</Button>
       </div>
     </Sheet>
   </div>

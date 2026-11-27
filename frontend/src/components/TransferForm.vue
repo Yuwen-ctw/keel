@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import Button from './Button.vue'
 import type { Account } from '../lib/catalog'
 import type { TransferLine } from '../lib/financeLines'
@@ -39,6 +39,14 @@ const toCurrency = computed(() => currencyOf(form.to_account_id))
 const crossCurrency = computed(
   () => !!fromCurrency.value && !!toCurrency.value && fromCurrency.value !== toCurrency.value,
 )
+
+// 由同幣別改為跨幣別時，清掉沿用的轉入金額與匯率
+watch(crossCurrency, (now, was) => {
+  if (now && !was) {
+    form.amount_to = ''
+    form.fx_rate = ''
+  }
+})
 
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]

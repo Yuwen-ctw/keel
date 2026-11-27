@@ -538,6 +538,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 14px;
 }

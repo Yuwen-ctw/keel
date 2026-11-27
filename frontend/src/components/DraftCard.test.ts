@@ -844,6 +844,22 @@ describe('DraftCard 存成範本', () => {
     expect(field('next_on')).not.toBeNull()
   })
 
+  it('後端回 from_event_id 錯誤時顯示訊息且 Sheet 不關', async () => {
+    route({
+      '/v1/events/e1': () => expenseEvent(),
+      '/v1/recurring': () => {
+        throw new ApiError(422, 'invalid', '來源草稿已存成範本', 'from_event_id')
+      },
+    })
+    const w = await mountCard()
+    await saveBtn(w)!.trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(document.body.textContent).toContain('來源草稿已存成範本')
+    expect(field('next_on')).not.toBeNull()
+  })
+
   it('修改提案、已確認、飲食、含餘額的草稿沒有存成範本按鈕', async () => {
     route({
       '/v1/events/e2': () => amendEvent(),

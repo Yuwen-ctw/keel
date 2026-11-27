@@ -29,6 +29,11 @@ export function useFinanceDisplay() {
   function accountCurrency(id: string): 'TWD' | 'USD' {
     return accounts.value.find((a) => a.id === id)?.currency === 'USD' ? 'USD' : 'TWD'
   }
+  // 預算異動的幣別：明細有 currency 就用，否則（範本 payload 為空字串）依預算分類的幣別
+  function budgetCurrency(x: { budget_id: string; currency?: string }): 'TWD' | 'USD' {
+    if (x.currency === 'USD' || x.currency === 'TWD') return x.currency
+    return (catalog.budget.data.value ?? []).find((c) => c.id === x.budget_id)?.currency === 'USD' ? 'USD' : 'TWD'
+  }
   function acctMoney(amount: string, accountId: string): string {
     return formatMoney(amount, { currency: accountCurrency(accountId) })
   }
@@ -64,7 +69,7 @@ export function useFinanceDisplay() {
       amount = formatMoney(x.amount, { currency: x.currency })
     } else if (ref.kind === 'budget_entries') {
       const x = f.budget_entries![ref.index]
-      amount = formatMoney(x.amount, { currency: x.currency })
+      amount = formatMoney(x.amount, { currency: budgetCurrency(x) })
     } else if (ref.kind === 'transfers') {
       const x = f.transfers![ref.index]
       amount = acctMoney(x.amount_from, x.from_account_id)
@@ -75,5 +80,5 @@ export function useFinanceDisplay() {
     return [type, desc, amount].filter(Boolean).join(' ')
   }
 
-  return { accountName, accountCurrency, acctMoney, acctPrice, lineDescription, lineLabel }
+  return { accountName, accountCurrency, budgetCurrency, acctMoney, acctPrice, lineDescription, lineLabel }
 }
