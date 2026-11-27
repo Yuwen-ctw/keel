@@ -27,6 +27,7 @@ type Dim string
 const (
 	DimYear        Dim = "year"
 	DimMonth       Dim = "month"
+	DimDay         Dim = "day"
 	DimCategory    Dim = "category"
 	DimSubcategory Dim = "subcategory"
 	DimBudget      Dim = "budget"
@@ -43,6 +44,7 @@ const (
 var dimSQL = map[Dim]string{
 	DimYear:        `to_char(l.occurred_on, 'YYYY')`,
 	DimMonth:       `to_char(l.occurred_on, 'YYYY-MM')`,
+	DimDay:         `to_char(l.occurred_on, 'YYYY-MM-DD')`,
 	DimCategory:    `coalesce(p.name, c.name)`,
 	DimSubcategory: `CASE WHEN p.id IS NULL THEN '` + unspecifiedSub + `' ELSE c.name END`,
 	DimBudget:      `coalesce(b.name, '` + unspecifiedBudget + `')`,
