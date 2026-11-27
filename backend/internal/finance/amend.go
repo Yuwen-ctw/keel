@@ -353,7 +353,7 @@ func prepareAmendment(ctx context.Context, tx pgx.Tx, i int, a AmendmentInput, a
 		return pa, err
 	}
 	has := func(f string) bool { _, ok := a.Set[f]; return ok }
-	if err := merged.validateLines(ctx, tx, has); err != nil {
+	if err := merged.validateLines(ctx, tx, has, row.lines.refIDs()); err != nil {
 		return pa, remapField(err, p)
 	}
 	if a.Target == "expense_line" {

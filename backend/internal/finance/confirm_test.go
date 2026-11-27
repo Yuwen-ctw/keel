@@ -276,14 +276,15 @@ func TestConfirm_ValidationFailureLeavesDraft(t *testing.T) {
 	testdb.Require(t, len(f.deductions(ev.ID)) == 0, "deductions left behind: %+v", f.deductions(ev.ID))
 }
 
-func TestConfirm_RevalidatesArchivedCategory(t *testing.T) {
+// 草稿建立後才封存的分類屬於原本就引用，確認時不擋。
+func TestConfirm_AllowsCategoryArchivedAfterDraft(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	ev := f.draftOn("general", "2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"120","category_id":"%s"}]}`, f.food))
 	_, err := f.cat.Archive(ctx, f.uid, f.food)
 	testdb.Require(t, err == nil, "archive: %v", err)
 	_, err = f.ev.Confirm(ctx, f.uid, ev.ID)
-	wantApp(t, err, "invalid", "expenses[0].category_id")
+	testdb.Require(t, err == nil, "confirm: %v", err)
 }
 
 func TestConfirm_DiscardedIsConflictMissingIsNotFound(t *testing.T) {
