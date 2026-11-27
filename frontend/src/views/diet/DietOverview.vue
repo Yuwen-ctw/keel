@@ -89,7 +89,7 @@ function reloadToday() {
 
     <div class="stack">
       <Card>
-        <h2 class="h2">今天</h2>
+        <h2 class="h2">今日營養攝取</h2>
         <p v-if="todayRes.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="todayRes.reload()">重試</button>
         </p>
@@ -107,7 +107,7 @@ function reloadToday() {
       </Card>
 
       <Card v-if="todayRes.data.value && todayRes.data.value.meals.length">
-        <h2 class="h2">今天吃了</h2>
+        <h2 class="h2">今日飲食紀錄</h2>
         <button
           v-for="m in todayRes.data.value.meals"
           :key="m.id"
@@ -125,7 +125,7 @@ function reloadToday() {
       </Card>
 
       <Card>
-        <h2 class="h2">近期</h2>
+        <h2 class="h2">近期趨勢</h2>
         <div class="ranges" role="group" aria-label="區間">
           <button
             v-for="r in DIET_RANGES"

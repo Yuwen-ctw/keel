@@ -45,7 +45,7 @@ describe('DietOverview', () => {
     expect(w.text()).toContain('記錄 1 / 1 天')
   })
 
-  it('今天的數值顯示門檻並標示超標', async () => {
+  it('今日的數值顯示門檻並標示超標', async () => {
     setup([{ nutrient: 'energy', min: null, max: '1200' }])
     const w = mount(DietOverview)
     await flushPromises()
