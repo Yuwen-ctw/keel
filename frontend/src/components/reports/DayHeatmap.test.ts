@@ -52,7 +52,7 @@ describe('DayHeatmap', () => {
     setup()
     const w = mountMap()
     await flushPromises()
-    expect(pivotBodies()[0]).toMatchObject({ from: '2026-11-01', to: '2026-11-30', rows: [], cols: ['day'], category_ids: [] })
+    expect(pivotBodies()[0]).toMatchObject({ from: '2026-11-01', to: TODAY, rows: [], cols: ['day'], category_ids: [] })
     const s = w.get('[data-testid="summary"]').text()
     expect(s).toContain('合計 450')
     expect(s).toContain('日均 17')
@@ -97,5 +97,34 @@ describe('DayHeatmap', () => {
     })
     expect(w.get('[data-day="2026-11-28"]').element.tagName).not.toBe('BUTTON')
     expect(w.get('[data-day="2026-11-04"]').element.tagName).not.toBe('BUTTON')
+  })
+})
+
+describe('DayHeatmap 審查修正', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+
+  it('本月只查到今天，未來日期不計入', async () => {
+    setup()
+    mountMap()
+    await flushPromises()
+    expect(pivotBodies()[0]).toMatchObject({ from: '2026-11-01', to: TODAY })
+  })
+
+  it('已封存分類：選單仍顯示該分類，面板標題用分類名稱', async () => {
+    setup()
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, body?: unknown) => {
+      if (path.startsWith('/v1/categories'))
+        return { items: [{ id: 'c-arch', kind: 'expense', name: '舊車', parent_id: null, status: 'archived', merged_into: null }] }
+      return base(m, path, body)
+    })
+    const w = mountMap('c-arch')
+    await flushPromises()
+    expect((w.get('select').element as HTMLSelectElement).value).toBe('c-arch')
+    await w.get('[data-day="2026-11-05"]').trigger('click')
+    expect((w.emitted('open')![0][0] as PanelTarget).title).toBe('舊車 · 2026/11/05')
   })
 })

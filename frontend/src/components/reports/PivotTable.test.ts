@@ -103,7 +103,7 @@ describe('PivotTable', () => {
       title: '餐飲 · 2026/11',
       amount: '2000',
       from: '2026-11-01',
-      to: '2026-11-30',
+      to: TODAY,
       categoryIds: ['c1'],
       direct: false,
       bars: 'day',
@@ -189,5 +189,27 @@ describe('PivotTable', () => {
     const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
     await flushPromises()
     expect(w.get('.warn').text()).toContain('部分外幣明細缺匯率，未計入')
+  })
+})
+
+describe('PivotTable 審查修正', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+
+  it('本月與今年的儲存格：面板期間截到今天', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2026-11"]').trigger('click')
+    await w.get('[data-cell="餐飲|2026-10"]').trigger('click')
+    const [cur, past] = opened(w)
+    expect(cur).toMatchObject({ from: '2026-11-01', to: TODAY })
+    expect(past).toMatchObject({ from: '2026-10-01', to: '2026-10-31' })
+    await w.setProps({ mode: 'year' })
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2026"]').trigger('click')
+    expect(opened(w)[2]).toMatchObject({ from: '2026-01-01', to: TODAY })
   })
 })

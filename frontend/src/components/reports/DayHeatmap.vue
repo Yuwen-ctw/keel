@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useCatalog } from '../../lib/catalog'
 import { formatDate } from '../../lib/dates'
 import { formatMoney } from '../../lib/money'
-import { averageDays, calendarCells, heatLevel, monthRange } from '../../lib/reportPeriods'
+import { averageDays, calendarCells, clampToToday, heatLevel, monthRange } from '../../lib/reportPeriods'
 import { FX_MISSING, queryPivot, slashDate, type PanelTarget, type Pivot } from './types'
 
 const props = defineProps<{ month: string; category: string; today: string }>()
@@ -21,7 +21,15 @@ const groups = computed(() =>
     .filter((c) => c.parent_id === null)
     .map((p) => ({ parent: p, children: usable.value.filter((c) => c.parent_id === p.id) })),
 )
-const categoryName = computed(() => usable.value.find((c) => c.id === props.category)?.name ?? '全部')
+// 目前選的分類不在選單中（例如已封存但仍有歷史支出，從表格「檢視 ›」過來）時另外列出
+const extra = computed(() =>
+  props.category && !usable.value.some((c) => c.id === props.category)
+    ? (catalog.expense.data.value ?? []).find((c) => c.id === props.category) ?? null
+    : null,
+)
+const categoryName = computed(
+  () => (catalog.expense.data.value ?? []).find((c) => c.id === props.category)?.name ?? '全部',
+)
 
 const pivot = ref<Pivot | null>(null)
 const error = ref(false)
@@ -34,7 +42,7 @@ async function load() {
   error.value = false
   try {
     const r = await queryPivot({
-      ...monthRange(props.month),
+      ...clampToToday(monthRange(props.month), props.today),
       rows: [],
       cols: ['day'],
       category_ids: props.category ? [props.category] : [],
@@ -93,6 +101,7 @@ function open(day: string, value: string) {
   <div class="dh">
     <select class="cat" :value="category" aria-label="分類" @change="select">
       <option value="">全部</option>
+      <option v-if="extra" :value="extra.id">{{ extra.name }}</option>
       <template v-for="g in groups" :key="g.parent.id">
         <optgroup v-if="g.children.length" :label="g.parent.name">
           <option :value="g.parent.id">{{ g.parent.name }}</option>

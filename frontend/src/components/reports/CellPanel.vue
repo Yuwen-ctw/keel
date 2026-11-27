@@ -6,7 +6,7 @@ import { formatMoney, type Currency } from '../../lib/money'
 import { monthColumns, monthDays, monthRange } from '../../lib/reportPeriods'
 import Sheet from '../Sheet.vue'
 import BarChart, { type Bar } from './BarChart.vue'
-import { UNSPECIFIED, queryPivot, type PanelTarget } from './types'
+import { FX_MISSING, UNSPECIFIED, queryPivot, type PanelTarget } from './types'
 
 const props = defineProps<{ target: PanelTarget | null; today: string }>()
 const emit = defineEmits<{ close: []; view: [v: NonNullable<PanelTarget['view']>] }>()
@@ -33,7 +33,9 @@ const items = ref<Expense[]>([])
 const next = ref('')
 const listLoading = ref(false)
 const listError = ref(false)
-let seq = 0
+const barsIncomplete = ref(false) // 長條圖資料有缺匯率而未計入的外幣支出
+let seq = 0 // 換儲存格時遞增，丟棄舊儲存格的回應
+let listSeq = 0 // 明細重新載入時遞增，丟棄舊期間的回應
 
 const open = computed({
   get: () => props.target !== null,
@@ -54,6 +56,7 @@ function barKeys(t: PanelTarget): Bar[] {
 async function loadBars(t: PanelTarget, mine: number) {
   bars.value = null
   barsError.value = false
+  barsIncomplete.value = false
   try {
     const r = await queryPivot({
       from: t.from,
@@ -66,6 +69,7 @@ async function loadBars(t: PanelTarget, mine: number) {
     const byKey = new Map<string, number>()
     for (const c of r.cells) if (!t.direct || c.row[0] === UNSPECIFIED) byKey.set(c.col[0], Number(c.value))
     bars.value = barKeys(t).map((b) => ({ ...b, value: byKey.get(b.key) ?? 0 }))
+    barsIncomplete.value = !!r.incomplete
   } catch {
     if (mine === seq) barsError.value = true
   }
@@ -80,25 +84,29 @@ function expensePath(t: PanelTarget, before: string): string {
   return `/v1/expenses?${q.toString()}`
 }
 
+// reset 時作廢進行中的請求（例如切換期間時上一頁還沒回來），之後的回應一律丟棄；
+// 載入下一頁時，進行中就不重複請求。
 async function loadList(reset: boolean) {
   const t = props.target
-  if (!t || listLoading.value) return
+  if (!t) return
   if (reset) {
+    listSeq++
+    listLoading.value = false
     items.value = []
     next.value = ''
-  }
-  const mine = seq
+  } else if (listLoading.value) return
+  const mine = listSeq
   listLoading.value = true
   listError.value = false
   try {
     const r = await api<ExpensePage>('GET', expensePath(t, reset ? '' : next.value))
-    if (mine !== seq) return
+    if (mine !== listSeq) return
     items.value = [...items.value, ...r.items]
     next.value = r.next
   } catch {
-    if (mine === seq) listError.value = true
+    if (mine === listSeq) listError.value = true
   } finally {
-    if (mine === seq) listLoading.value = false
+    if (mine === listSeq) listLoading.value = false
   }
 }
 
@@ -106,6 +114,7 @@ watch(
   () => props.target,
   (t) => {
     seq++
+    listSeq++
     listLoading.value = false
     narrowed.value = null
     items.value = []
@@ -154,6 +163,7 @@ function goView() {
         <button type="button" class="tabbtn tap" :aria-pressed="tab === 'detail'" @click="showTab('detail')">明細</button>
       </div>
 
+      <p v-if="barsIncomplete" class="warn">{{ FX_MISSING }}</p>
       <template v-if="tab === 'bars'">
         <p v-if="barsError" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="loadBars(target, seq)">重試</button>
@@ -204,6 +214,7 @@ function goView() {
 .amt { font-variant-numeric: tabular-nums; font-weight: 600; }
 .view { align-self: flex-end; border: 0; background: none; font: inherit; font-size: 14px; font-weight: 600; color: var(--accent); padding: 0 4px; }
 .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; padding: 0; }
+.warn { margin: 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
 .err { color: var(--danger); font-size: 13px; margin: 8px 0 0; }
 .muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
 </style>

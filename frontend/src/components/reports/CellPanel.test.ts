@@ -168,3 +168,43 @@ describe('CellPanel', () => {
     expect(w.emitted('close')).toBeTruthy()
   })
 })
+
+describe('CellPanel 審查修正', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+  })
+
+  it('明細載入中切回長條圖再點長條：只顯示那一天，舊回應被丟棄', async () => {
+    let resolveFirst: (v: unknown) => void = () => {}
+    let n = 0
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path === '/v1/reports/pivot')
+        return { cells: [], row_totals: {}, col_totals: {}, total: '0', excluded: { draft_count: 0, draft_amount: '0' } }
+      n++
+      if (n === 1) return new Promise((r) => (resolveFirst = r))
+      return { items: [item('day', '50')], next: '', totals: { count: 1, by_currency: [] } }
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    await btn(w, '明細')!.trigger('click')
+    await btn(w, '長條圖')!.trigger('click')
+    await flushPromises()
+    await w.findAll('.hit')[4].trigger('click')
+    await flushPromises()
+    resolveFirst({ items: [item('month', '999')], next: 'm', totals: { count: 1, by_currency: [] } })
+    await flushPromises()
+    const q = expenseCalls().at(-1)!
+    expect(q.get('from')).toBe('2026-11-05')
+    expect(w.text()).toContain('店day')
+    expect(w.text()).not.toContain('店month')
+  })
+
+  it('長條圖資料缺匯率時顯示提示', async () => {
+    apiMock.mockImplementation(async () => ({
+      cells: [], row_totals: {}, col_totals: {}, total: '0', excluded: { draft_count: 0, draft_amount: '0' }, incomplete: true, missing: ['USDTWD'],
+    }))
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    expect(w.text()).toContain('部分外幣明細缺匯率，未計入')
+  })
+})

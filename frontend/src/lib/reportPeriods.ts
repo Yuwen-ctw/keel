@@ -59,3 +59,8 @@ export function heatLevel(value: number, max: number): 0 | 1 | 2 | 3 | 4 {
   if (value <= 0 || max <= 0) return 0
   return Math.min(4, Math.ceil((4 * value) / max)) as 1 | 2 | 3 | 4
 }
+
+// 期間的結束日截到今天：今年、本月的數字只算到今天，與看得到的欄位一致
+export function clampToToday(r: { from: string; to: string }, today: string): { from: string; to: string } {
+  return { from: r.from, to: r.to > today ? today : r.to }
+}

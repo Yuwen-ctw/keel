@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useCatalog } from '../../lib/catalog'
 import { formatMoney } from '../../lib/money'
-import { monthColumns, monthRange, yearRangeOf } from '../../lib/reportPeriods'
+import { clampToToday, monthColumns, monthRange, yearRangeOf } from '../../lib/reportPeriods'
 import { FX_MISSING, SEP, UNSPECIFIED, queryPivot, slashDate, type PanelTarget, type Pivot } from './types'
 
 const props = defineProps<{ mode: 'month' | 'year'; year: number; today: string }>()
@@ -116,7 +116,7 @@ function open(parent: string, sub: string | null, col: string, value: string) {
   emit('open', {
     title: `${name} · ${slashDate(col)}`,
     amount: value,
-    ...(month ? monthRange(col) : yearRangeOf(Number(col))),
+    ...clampToToday(month ? monthRange(col) : yearRangeOf(Number(col)), props.today),
     categoryIds: [id],
     direct,
     bars: month ? 'day' : 'month',
