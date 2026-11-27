@@ -422,3 +422,41 @@ func TestHandler_SortAmountParams(t *testing.T) {
 		testdb.Require(t, rec.Code == http.StatusOK, "%s = %d %s", q, rec.Code, rec.Body)
 	}
 }
+
+func TestList_TagsAndBudgetOverride(t *testing.T) {
+	f := setup(t)
+	mk := func(kind categories.Kind, name string) uuid.UUID {
+		c, err := f.cat.Create(f.ctx, f.uid, categories.CreateInput{Kind: kind, Name: name})
+		testdb.Require(t, err == nil, "create %s: %v", name, err)
+		return c.ID
+	}
+	t1, t2 := mk(categories.KindTag, "出差"), mk(categories.KindTag, "報帳")
+	bud := mk(categories.KindBudget, "餐費")
+	lines := fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":%q,"tag_ids":[%q,%q],"budget_override_id":%q},{"amount":"50","category_id":%q}]}`,
+		f.food, t1, t2, bud, f.food)
+	ev, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-01",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)}})
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+
+	res := f.list(expenses.Query{})
+	testdb.Require(t, len(res.Items) == 2, "items: %d", len(res.Items))
+	var tagged, plain expenses.Item
+	for _, it := range res.Items {
+		if it.Amount.Equal(decimal.NewFromInt(100)) {
+			tagged = it
+		} else {
+			plain = it
+		}
+	}
+	got := map[uuid.UUID]bool{}
+	for _, id := range tagged.TagIDs {
+		got[id] = true
+	}
+	testdb.Require(t, len(tagged.TagIDs) == 2 && got[t1] && got[t2], "tag_ids: %v", tagged.TagIDs)
+	testdb.Require(t, tagged.BudgetOverrideID != nil && *tagged.BudgetOverrideID == bud, "budget_override_id: %v", tagged.BudgetOverrideID)
+	testdb.Require(t, plain.BudgetOverrideID == nil, "plain budget_override_id: %v", plain.BudgetOverrideID)
+	b, _ := json.Marshal(plain)
+	testdb.Require(t, strings.Contains(string(b), `"tag_ids":[]`), "plain json: %s", b)
+}
