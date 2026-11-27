@@ -314,6 +314,26 @@ describe('RecordsView 收入', () => {
     w.unmount()
   })
 
+  it('moduleTab 為 diet 時顯示飲食紀錄而不呼叫財務紀錄 API', async () => {
+    const { moduleTab } = await import('../lib/moduleTab')
+    apiMock.mockReset()
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/diet/meals')) return { entries: [] }
+      throw new Error('unexpected ' + path)
+    })
+    moduleTab.value = 'diet'
+    try {
+      const { w } = await mountView()
+      expect(w.text()).toContain('飲食紀錄')
+      const paths = apiMock.mock.calls.map((c) => c[1] as string)
+      expect(paths.some((p) => p.startsWith('/v1/diet/meals'))).toBe(true)
+      expect(paths.some((p) => p.startsWith('/v1/expenses') || p.startsWith('/v1/incomes'))).toBe(false)
+      w.unmount()
+    } finally {
+      moduleTab.value = 'finance'
+    }
+  })
+
   it('收入空結果顯示「這段期間沒有收入紀錄」', async () => {
     const { w } = await mountView('/records?k=income')
     expect(w.text()).toContain('這段期間沒有收入紀錄')

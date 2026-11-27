@@ -95,9 +95,13 @@ func main() {
 		DailyTokenLimit: &dailyTokens,
 		Chat:            &chat.Service{Pool: pool},
 		Attachments:     &chat.AttachmentService{Pool: pool, Blob: store},
-		NewToolbox: func(uid, messageID uuid.UUID) *tools.Toolbox {
-			return tools.New(pool, ev, uid, messageID)
-		},
+	}
+	// 營養查詢另外呼叫一次預設模型（開啟 Google 搜尋），用量與每日上限走同一個 agent.Service。
+	lookup := &agent.SearchLookup{Models: models, Svc: ag}
+	ag.NewToolbox = func(uid, messageID uuid.UUID) *tools.Toolbox {
+		tb := tools.New(pool, ev, uid, messageID)
+		tb.Lookup = lookup
+		return tb
 	}
 
 	// 所有請求的 context 都來自 root；關機開始後經過寬限期即取消，讓長時間的 SSE 回覆結束。

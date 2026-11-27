@@ -141,6 +141,16 @@ func TestCachingLLM_SkipsWithoutTools(t *testing.T) {
 	testdb.Require(t, f.inner.reqs[0] == req, "request not passed through")
 }
 
+// 只有內建工具（例如 Google 搜尋）、沒有 FunctionDeclarations 的請求不建立 cachedContents，原樣送出。
+func TestCache_SkipsBuiltinOnlyTools(t *testing.T) {
+	f := newCacheFixture()
+	req := toolReq("查營養")
+	req.Config.Tools, req.Config.ToolConfig = []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}}, nil
+	f.call(t, req)
+	testdb.Require(t, len(f.caches.calls) == 0, "creates %d", len(f.caches.calls))
+	testdb.Require(t, f.inner.reqs[0] == req, "request not passed through")
+}
+
 func TestCachingLLM_FallsBackOnCreateError(t *testing.T) {
 	f := newCacheFixture()
 	f.caches.err = errors.New("too few tokens")

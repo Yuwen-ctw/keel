@@ -1,0 +1,122 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+
+const apiMock = vi.fn()
+vi.mock('../../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+const push = vi.fn()
+vi.mock('vue-router', () => ({ useRouter: () => ({ push, replace: push }) }))
+
+import FoodEditor from './FoodEditor.vue'
+import { btn, hasBtn } from './testHelpers'
+
+const nut = (energy = '0') => ({ energy, protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' })
+const noodle = {
+  id: 'f-noodle', kind: 'packaged', name: '麵線', brand: '', base_amount: '100', base_unit: 'g', nutrients: nut('350'),
+  source: 'label', source_urls: [], looked_up_at: null, status: 'active', units: [{ name: '把', amount: '60' }], ingredients: [],
+}
+const recipe = {
+  id: 'f-r', kind: 'recipe', name: '肉醬麵', brand: '', base_amount: '1', base_unit: '份', nutrients: nut('210'),
+  source: 'user', source_urls: [], looked_up_at: null, status: 'active', units: [],
+  ingredients: [{ food_id: 'f-noodle', name: '麵線', quantity: '1', unit: '把' }],
+}
+
+let w: VueWrapper
+let usage = 0
+const calls = (m: string) => apiMock.mock.calls.filter((c) => c[0] === m)
+
+beforeEach(() => {
+  apiMock.mockReset()
+  push.mockReset()
+  usage = 0
+  apiMock.mockImplementation(async (m: string, path: string) => {
+    if (m === 'GET' && path === '/v1/diet/foods/f-r') return recipe
+    if (m === 'GET' && path === '/v1/diet/foods/f-noodle') return noodle
+    if (m === 'GET' && path.endsWith('/usage')) return { entries: usage }
+    if (m === 'GET' && path.startsWith('/v1/diet/foods')) return { foods: [noodle] }
+    if (m === 'PUT') return recipe
+    if (m === 'POST' && path.endsWith('/reapply')) return { id: 'e9', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-27', note: '' }
+    return {}
+  })
+})
+afterEach(() => {
+  w.unmount()
+  document.body.innerHTML = ''
+})
+
+async function mountEditor(id?: string) {
+  w = mount(FoodEditor, {
+    props: { id },
+    attachTo: document.body,
+    global: { stubs: { DraftCard: { name: 'DraftCard', props: ['eventId'], template: '<div data-testid="dc">{{ eventId }}</div>' } } },
+  })
+  await flushPromises()
+}
+
+describe('FoodEditor', () => {
+  it('料理：食材單位下拉含該食材的基準單位與換算單位，並顯示即時計算值', async () => {
+    await mountEditor('f-r')
+    const opts = [...w.findAll('[data-testid="ing-unit"] option')].map((o) => o.text())
+    expect(opts).toEqual(['g', '把'])
+    expect(w.find('[data-testid="nutrient-energy"]').text()).toContain('210')
+    expect(w.find('input[aria-label="熱量"]').exists()).toBe(false)
+  })
+
+  it('儲存後使用筆數 > 0 出現詢問，按「更新」呼叫 reapplyFood 並顯示草稿卡片', async () => {
+    usage = 3
+    await mountEditor('f-r')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(calls('PUT')).toHaveLength(1)
+    expect(document.body.textContent).toContain('共有 3 筆紀錄使用此食物')
+    btn('更新').click()
+    await flushPromises()
+    expect(calls('POST').some((c) => c[1] === '/v1/diet/foods/f-r/reapply')).toBe(true)
+    expect(document.body.querySelector('[data-testid="dc"]')?.textContent).toBe('e9')
+  })
+
+  it('使用筆數為 0 不詢問，直接回列表', async () => {
+    await mountEditor('f-r')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(hasBtn('更新')).toBe(false)
+    expect(push).toHaveBeenCalledWith('/settings/foods')
+  })
+
+  it('新增：種類為包裝食品時顯示九項營養素輸入', async () => {
+    await mountEditor()
+    expect(w.find('input[aria-label="熱量"]').exists()).toBe(true)
+    expect(w.findAll('[data-testid="ing-unit"]')).toHaveLength(0)
+  })
+  it('選「不更新」關閉詢問並回列表', async () => {
+    usage = 2
+    await mountEditor('f-r')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(push).not.toHaveBeenCalled()
+    btn('不更新').click()
+    await flushPromises()
+    expect(calls('POST').some((c) => String(c[1]).endsWith('/reapply'))).toBe(false)
+    expect(push).toHaveBeenCalledWith('/settings/foods')
+  })
+
+  it('封存需先確認：取消不呼叫 API，確認封存後呼叫 archive 並回列表', async () => {
+    await mountEditor('f-r')
+    await w.find('[data-testid="archive-open"]').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('封存食物')
+    expect(document.body.textContent).toContain('確定要封存「肉醬麵」？')
+    expect(calls('POST')).toHaveLength(0)
+    btn('取消').click()
+    await flushPromises()
+    expect(calls('POST')).toHaveLength(0)
+    await w.find('[data-testid="archive-open"]').trigger('click')
+    await flushPromises()
+    btn('確認封存').click()
+    await flushPromises()
+    expect(calls('POST').map((c) => c[1])).toEqual(['/v1/diet/foods/f-r/archive'])
+    expect(push).toHaveBeenCalledWith('/settings/foods')
+  })
+})

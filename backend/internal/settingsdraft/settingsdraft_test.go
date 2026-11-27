@@ -12,9 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/metrics"
 	"keel/internal/core/events"
+	"keel/internal/diet"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
@@ -449,4 +451,114 @@ func TestSettingsDraft_CreateUSDBudget(t *testing.T) {
 	f.mustConfirm(ev.ID)
 	list, _ := f.cat.List(f.ctx, f.uid, categories.KindBudget)
 	testdb.Require(t, len(list) == 1 && list[0].Currency != nil && *list[0].Currency == "USD", "after confirm: %+v", list)
+}
+
+// --- 飲食：營養素門檻與食物庫 ---
+
+const noodleJSON = `{"kind":"packaged","name":"麵線","base_amount":"100","base_unit":"g","nutrients":{"energy":"350"},"source":"label","units":[{"name":"把","amount":"90"}]}`
+
+func (f *fixture) foodByName(name string) diet.Food {
+	f.t.Helper()
+	list, err := (&diet.FoodService{Pool: f.pool}).Search(f.ctx, f.uid, name, 10)
+	testdb.Require(f.t, err == nil && len(list) == 1, "search %s: %v %+v", name, err, list)
+	return list[0]
+}
+
+func TestSettings_NutrientTargetSet(t *testing.T) {
+	f := setup(t)
+	ev := f.mustPropose(`[{"op":"nutrient_target_set","nutrient":"protein","min":"90"},{"op":"nutrient_target_set","nutrient":"sodium","max":"2300"}]`)
+	ts := &diet.TargetService{Pool: f.pool}
+	got, _ := ts.List(f.ctx, f.uid)
+	testdb.Require(t, len(got) == 0, "draft must not apply: %+v", got)
+	f.mustConfirm(ev.ID)
+	got, err := ts.List(f.ctx, f.uid)
+	testdb.Require(t, err == nil && len(got) == 2, "targets: %v %+v", err, got)
+	testdb.Require(t, got[0].Nutrient == "protein" && got[0].Min.Equal(decimal.NewFromInt(90)) && got[0].Max == nil, "protein: %+v", got[0])
+	// 兩者都省略代表清除
+	ev = f.mustPropose(`[{"op":"nutrient_target_set","nutrient":"protein"}]`)
+	f.mustConfirm(ev.ID)
+	got, _ = ts.List(f.ctx, f.uid)
+	testdb.Require(t, len(got) == 1 && got[0].Nutrient == "sodium", "cleared: %+v", got)
+}
+
+func TestSettings_UnknownNutrient(t *testing.T) {
+	f := setup(t)
+	_, err := f.propose(`[{"op":"nutrient_target_set","nutrient":"vitamin_c","min":"1"}]`)
+	wantApp(t, err, "invalid", "ops[0].nutrient")
+	_, err = f.propose(`[{"op":"nutrient_target_set","nutrient":"protein","min":"9","max":"1"}]`)
+	wantApp(t, err, "invalid", "ops[0].min")
+	_, err = f.propose(`[{"op":"nutrient_target_set","nutrient":"protein","min":"abc"}]`)
+	wantApp(t, err, "invalid", "ops[0].min")
+}
+
+func TestSettings_FoodCreateRecipeWithRefs(t *testing.T) {
+	f := setup(t)
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"food_create","ref":"noodle","food":%s},
+{"op":"food_create","food":{"kind":"recipe","name":"肉醬麵","base_amount":"1","base_unit":"碗","source":"user","ingredients":[{"food_id":"ref:noodle","quantity":"1","unit":"把"}]}}]`, noodleJSON))
+	testdb.Require(t, len(contentOf(t, ev).Refs) == 0, "no refs before confirm")
+	list, _ := (&diet.FoodService{Pool: f.pool}).Search(f.ctx, f.uid, "麵", 10)
+	testdb.Require(t, len(list) == 0, "draft must not apply: %+v", list)
+	done := f.mustConfirm(ev.ID)
+	c := contentOf(t, done)
+	nd := f.foodByName("麵線")
+	testdb.Require(t, c.Applied && c.Refs["noodle"] == nd.ID.String() && c.Names[nd.ID.String()] == "麵線", "content: %+v", c)
+	r := f.foodByName("肉醬麵")
+	got, err := (&diet.FoodService{Pool: f.pool}).Get(f.ctx, f.uid, r.ID)
+	testdb.Require(t, err == nil && got.Nutrients.Energy.Equal(decimal.NewFromInt(315)) && len(got.Ingredients) == 1 && got.Ingredients[0].FoodID == nd.ID,
+		"recipe: %v %+v", err, got)
+}
+
+func TestSettings_FoodRefErrors(t *testing.T) {
+	f := setup(t)
+	recipe := `{"kind":"recipe","name":"麵","base_amount":"1","base_unit":"碗","source":"user","ingredients":[{"food_id":"ref:noodle","quantity":"1","unit":"把"}]}`
+	// 前向參照
+	_, err := f.propose(fmt.Sprintf(`[{"op":"food_create","food":%s},{"op":"food_create","ref":"noodle","food":%s}]`, recipe, noodleJSON))
+	wantApp(t, err, "invalid", "ops[0].food.ingredients[0].food_id")
+	// 食物代稱不能當分類 ID 用
+	_, err = f.propose(fmt.Sprintf(`[{"op":"food_create","ref":"noodle","food":%s},{"op":"category_rename","id":"ref:noodle","name":"x"}]`, noodleJSON))
+	wantApp(t, err, "invalid", "ops[1].id")
+	// food 格式錯誤帶欄位路徑
+	_, err = f.propose(`[{"op":"food_create","food":{"kind":"packaged","bogus":1}}]`)
+	wantApp(t, err, "invalid", "ops[0].food")
+	// 缺 food
+	_, err = f.propose(`[{"op":"food_create"}]`)
+	wantApp(t, err, "invalid", "ops[0].food")
+	// 食材不存在：套用時才驗證
+	_, err = f.propose(fmt.Sprintf(`[{"op":"food_create","food":{"kind":"recipe","name":"麵","base_amount":"1","base_unit":"碗","source":"user","ingredients":[{"food_id":%q,"quantity":"1","unit":"g"}]}}]`, uuid.New()))
+	wantApp(t, err, "invalid", "ops[0].food.ingredients[0].food_id")
+}
+
+func TestSettings_FoodUpdateFromLookupKeepsSource(t *testing.T) {
+	f := setup(t)
+	fs := &diet.FoodService{Pool: f.pool}
+	nd, err := fs.Create(f.ctx, f.uid, diet.FoodInput{Kind: "packaged", Name: "麵線", BaseAmount: decimal.NewFromInt(100), BaseUnit: "g", Source: "label"})
+	testdb.Require(t, err == nil, "create: %v", err)
+	upd := strings.Replace(noodleJSON, `"source":"label"`, `"source":"official"`, 1)
+
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"food_update","id":%q,"from_lookup":true,"food":%s}]`, nd.ID, upd))
+	c := contentOf(t, ev)
+	testdb.Require(t, c.Names[nd.ID.String()] == "麵線", "draft names: %+v", c.Names)
+	f.mustConfirm(ev.ID)
+	got, _ := fs.Get(f.ctx, f.uid, nd.ID)
+	testdb.Require(t, got.Source == "official" && got.Nutrients.Energy.Equal(decimal.NewFromInt(350)), "lookup: %+v", got)
+
+	ev = f.mustPropose(fmt.Sprintf(`[{"op":"food_update","id":%q,"food":%s}]`, nd.ID, upd))
+	f.mustConfirm(ev.ID)
+	got, _ = fs.Get(f.ctx, f.uid, nd.ID)
+	testdb.Require(t, got.Source == "user", "without from_lookup: %+v", got)
+}
+
+func TestSettings_FoodArchive(t *testing.T) {
+	f := setup(t)
+	fs := &diet.FoodService{Pool: f.pool}
+	nd, _ := fs.Create(f.ctx, f.uid, diet.FoodInput{Kind: "packaged", Name: "麵線", BaseAmount: decimal.NewFromInt(100), BaseUnit: "g", Source: "label"})
+	ev := f.mustPropose(fmt.Sprintf(`[{"op":"food_archive","id":%q}]`, nd.ID))
+	testdb.Require(t, contentOf(t, ev).Names[nd.ID.String()] == "麵線", "names")
+	f.mustConfirm(ev.ID)
+	got, _ := fs.Get(f.ctx, f.uid, nd.ID)
+	testdb.Require(t, got.Status == "archived", "archived: %+v", got)
+	_, err := f.propose(fmt.Sprintf(`[{"op":"food_archive","id":%q}]`, uuid.New()))
+	wantApp(t, err, "invalid", "ops[0].id")
+	_, err = f.propose(`[{"op":"food_archive","id":"ref:x"}]`)
+	wantApp(t, err, "invalid", "ops[0].id")
 }

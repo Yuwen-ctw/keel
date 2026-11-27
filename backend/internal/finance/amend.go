@@ -732,8 +732,10 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 // checkKind 檢查事件類型與明細的搭配：amendment 事件只能有修改項目（確認時至少一項）；
 // 其他事件不能有修改項目。
 func checkKind(kind string, l Lines, confirming bool) error {
-	// 快照修正屬於分析層、設定變更只改設定，都不可夾帶任何財務明細。
-	if label, ok := map[string]string{"snapshot_revision": "快照修正", "settings_change": "設定變更"}[kind]; ok {
+	// 快照修正屬於分析層、設定變更只改設定、飲食事件屬於飲食模組，都不可夾帶任何財務明細。
+	if label, ok := map[string]string{
+		"snapshot_revision": "快照修正", "settings_change": "設定變更", "meal": "飲食紀錄", "meal_amendment": "飲食修改提案",
+	}[kind]; ok {
 		for _, x := range []struct {
 			field string
 			n     int

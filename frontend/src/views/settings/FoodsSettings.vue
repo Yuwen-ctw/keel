@@ -1,0 +1,82 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { formatNutrient, listFoods } from '../../lib/diet'
+import { useResource } from '../../lib/useResource'
+import Button from '../../components/Button.vue'
+import { useRouter } from 'vue-router'
+import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
+
+const router = useRouter()
+const q = ref('')
+const foods = useResource(() => listFoods(q.value.trim()))
+
+let timer: ReturnType<typeof setTimeout> | undefined
+watch(q, () => {
+  clearTimeout(timer)
+  timer = setTimeout(() => void foods.reload(), 250)
+})
+
+const groups = computed(() =>
+  FOOD_KINDS.map((k) => ({ ...k, items: (foods.data.value ?? []).filter((f) => f.kind === k.key) })).filter((g) => g.items.length),
+)
+</script>
+
+<template>
+  <div class="st-page">
+    <div class="st-bar">
+      <input v-model="q" class="fs-q" type="search" placeholder="搜尋食物" aria-label="搜尋食物" />
+      <Button variant="primary" @click="router.push('/settings/foods/new')">新增</Button>
+    </div>
+
+    <p v-if="foods.error.value" class="st-err" role="alert">
+      {{ foods.error.value.message }}
+      <button type="button" class="st-link" @click="foods.reload()">重試</button>
+    </p>
+    <p v-else-if="!foods.data.value" class="st-muted">載入中…</p>
+    <p v-else-if="groups.length === 0" class="st-muted">無符合的食物</p>
+    <template v-else>
+      <section v-for="g in groups" :key="g.key" class="fs-group" :aria-label="g.label">
+        <h2 class="fs-title">{{ g.label }}</h2>
+        <ul class="st-list">
+          <li v-for="f in g.items" :key="f.id">
+            <router-link :to="`/settings/foods/${f.id}`" class="st-row fs-row" data-testid="food-row">
+              <span class="st-main">
+                <span>{{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template></span>
+                <span class="st-sub">
+                  每 {{ f.base_amount }} {{ f.base_unit }}　{{ formatNutrient(f.nutrients.energy) }} kcal　{{ SOURCE_LABEL[f.source] ?? f.source }}
+                </span>
+              </span>
+            </router-link>
+          </li>
+        </ul>
+      </section>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.fs-q {
+  flex: 1;
+  min-width: 140px;
+  min-height: var(--tap);
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.fs-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fs-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+.fs-row {
+  color: inherit;
+  text-decoration: none;
+}
+</style>

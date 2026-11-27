@@ -31,6 +31,8 @@ const items = [
   { to: '/settings/budget-rules', label: '預算規則', hint: '消費類型歸入哪個預算' },
   { to: '/settings/prices', label: '價格與匯率', hint: '持有標的價格與美元匯率' },
   { to: '/settings/recurring', label: '週期性範本', hint: '房租、訂閱、薪資' },
+  { to: '/settings/nutrient-targets', label: '營養素門檻', hint: '熱量上限、蛋白質下限' },
+  { to: '/settings/foods', label: '食物庫', hint: '包裝食品、我的料理、常吃的外食' },
   { to: '/settings/instructions', label: '分析指示', hint: 'AI 分析時遵守的規則' },
 ]
 const current = computed(() => items.find((i) => route.path === i.to || route.path.startsWith(i.to + '/')))

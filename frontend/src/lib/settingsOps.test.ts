@@ -29,6 +29,29 @@ describe('describeOp', () => {
   })
 })
 
+describe('describeOp 飲食', () => {
+  const fs: SettingsPayload = {
+    ops: [
+      { op: 'food_create', ref: 'noodle', food: { kind: 'packaged', name: '麵線' } },
+      { op: 'food_create', food: { kind: 'recipe', name: '肉醬麵', ingredients: [{ food_id: 'f-can', quantity: '0.5', unit: '罐' }, { food_id: 'ref:noodle', quantity: '1', unit: '把' }] } },
+    ],
+    names: { 'f-can': '肉醬罐頭', f1: '麵線' },
+  }
+  it('nutrient_target_set', () => {
+    expect(describeOp({ op: 'nutrient_target_set', nutrient: 'protein', min: '90' }, fs)).toBe('蛋白質門檻：下限 90 g')
+    expect(describeOp({ op: 'nutrient_target_set', nutrient: 'energy', max: '2000' }, fs)).toBe('熱量門檻：上限 2,000 kcal')
+    expect(describeOp({ op: 'nutrient_target_set', nutrient: 'energy' }, fs)).toBe('清除熱量門檻')
+  })
+  it('food_create 料理列出食材，ref 解析為同草稿食物名稱', () => {
+    expect(describeOp(fs.ops[1], fs)).toBe('新增食物「肉醬麵」（我的料理：肉醬罐頭 0.5 罐、麵線 1 把）')
+  })
+  it('food_update／food_archive', () => {
+    expect(describeOp({ op: 'food_update', id: 'f1', food: { name: '麵線' } }, fs)).toBe('修改食物「麵線」')
+    expect(describeOp({ op: 'food_update', id: 'f1', food: {}, from_lookup: true }, fs)).toBe('修改食物「麵線」（重新查詢）')
+    expect(describeOp({ op: 'food_archive', id: 'f1' }, fs)).toBe('封存食物「麵線」')
+  })
+})
+
 describe('describeDefinition', () => {
   it('分類 ID 以 names 顯示', () => {
     const lines = describeDefinition(

@@ -1,0 +1,613 @@
+package diet
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/db"
+)
+
+// ErrUnknownUnit 表示食物沒有這個單位。呼叫端以 errors.Is 判斷後，可改用自己的欄位路徑回報。
+var ErrUnknownUnit = apperr.Invalid("unit", "這個食物沒有這個單位")
+
+// 料理巢狀層數上限；寫入時已擋循環，這裡只是讀取時防止壞資料造成無窮遞迴。
+const maxRecipeDepth = 32
+
+// Unit 是換算單位：Name 等於 Amount 個基準單位。
+type Unit struct {
+	Name   string          `json:"name"`
+	Amount decimal.Decimal `json:"amount"`
+}
+
+// Ingredient 是料理的食材：Quantity 個 Unit 的 FoodID。
+type Ingredient struct {
+	FoodID   uuid.UUID       `json:"food_id"`
+	Quantity decimal.Decimal `json:"quantity"`
+	Unit     string          `json:"unit"`
+}
+
+// IngredientView 是讀取時的食材，另帶食材名稱。
+type IngredientView struct {
+	FoodID   uuid.UUID       `json:"food_id"`
+	Name     string          `json:"name"`
+	Quantity decimal.Decimal `json:"quantity"`
+	Unit     string          `json:"unit"`
+}
+
+// FoodInput 是新增或修改食物的輸入。Ingredients 只有 recipe 可有且至少一項；recipe 的 Nutrients 會被忽略。
+// JSON 格式即 API 與草稿 new_foods[].food 的格式，以 DecodeFoodInput 解碼。
+type FoodInput struct {
+	Kind        string          `json:"kind"`
+	Name        string          `json:"name"`
+	Brand       string          `json:"brand"`
+	BaseAmount  decimal.Decimal `json:"base_amount"`
+	BaseUnit    string          `json:"base_unit"`
+	Nutrients   Nutrients       `json:"nutrients"`
+	Source      string          `json:"source"`
+	SourceURLs  []string        `json:"source_urls"`
+	LookedUpAt  *time.Time      `json:"looked_up_at"`
+	Units       []Unit          `json:"units"`
+	Ingredients []Ingredient    `json:"ingredients,omitempty"`
+}
+
+// Food 是食物庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
+type Food struct {
+	ID          uuid.UUID        `json:"id"`
+	Kind        string           `json:"kind"`
+	Name        string           `json:"name"`
+	Brand       string           `json:"brand"`
+	BaseAmount  decimal.Decimal  `json:"base_amount"`
+	BaseUnit    string           `json:"base_unit"`
+	Nutrients   Nutrients        `json:"nutrients"`
+	Source      string           `json:"source"`
+	SourceURLs  []string         `json:"source_urls"`
+	LookedUpAt  *time.Time       `json:"looked_up_at"`
+	Status      string           `json:"status"`
+	Units       []Unit           `json:"units"`
+	Ingredients []IngredientView `json:"ingredients"`
+}
+
+// FoodService 管理食物庫。
+type FoodService struct{ Pool *pgxpool.Pool }
+
+// ToBase 把 qty 個 unit 換成基準單位數量。
+func ToBase(f Food, qty decimal.Decimal, unit string) (decimal.Decimal, error) {
+	if unit == f.BaseUnit {
+		return qty, nil
+	}
+	for _, u := range f.Units {
+		if u.Name == unit {
+			return qty.Mul(u.Amount), nil
+		}
+	}
+	return decimal.Zero, ErrUnknownUnit
+}
+
+// NutrientsFor 回傳 qty 個 unit 的營養素。
+func NutrientsFor(f Food, qty decimal.Decimal, unit string) (Nutrients, error) {
+	base, err := ToBase(f, qty, unit)
+	if err != nil {
+		return Nutrients{}, err
+	}
+	return f.Nutrients.Scale(base.Div(f.BaseAmount)), nil
+}
+
+var (
+	foodKinds   = map[string]bool{"packaged": true, "recipe": true, "dish": true}
+	foodSources = map[string]bool{"label": true, "official": true, "database": true, "estimate": true, "user": true}
+)
+
+var errCycle = func() error { return apperr.Invalid("ingredients", "料理不能直接或間接包含自己") }
+
+// validateFoodInput 檢查不需要資料庫的欄位規則。
+func validateFoodInput(in FoodInput) error {
+	if !foodKinds[in.Kind] {
+		return apperr.Invalid("kind", "種類必須是 packaged、recipe 或 dish")
+	}
+	if !foodSources[in.Source] {
+		return apperr.Invalid("source", "來源不正確")
+	}
+	if n := utf8.RuneCountInString(strings.TrimSpace(in.Name)); n < 1 || n > 100 {
+		return apperr.Invalid("name", "名稱需為 1 到 100 字")
+	}
+	if !in.BaseAmount.IsPositive() {
+		return apperr.Invalid("base_amount", "基準份量必須大於 0")
+	}
+	if n := utf8.RuneCountInString(strings.TrimSpace(in.BaseUnit)); n < 1 || n > 20 {
+		return apperr.Invalid("base_unit", "基準單位需為 1 到 20 字")
+	}
+	seen := map[string]bool{}
+	for i, u := range in.Units {
+		field := "units[" + itoa(i) + "]"
+		name := strings.TrimSpace(u.Name)
+		if n := utf8.RuneCountInString(name); n < 1 || n > 20 {
+			return apperr.Invalid(field+".name", "單位名稱需為 1 到 20 字")
+		}
+		if name == strings.TrimSpace(in.BaseUnit) {
+			return apperr.Invalid(field+".name", "換算單位不可與基準單位同名")
+		}
+		if seen[name] {
+			return apperr.Invalid(field+".name", "換算單位名稱重複")
+		}
+		seen[name] = true
+		if !u.Amount.IsPositive() {
+			return apperr.Invalid(field+".amount", "換算數量必須大於 0")
+		}
+	}
+	if in.Kind == "recipe" {
+		if len(in.Ingredients) == 0 {
+			return apperr.Invalid("ingredients", "料理至少要有一項食材")
+		}
+	} else if len(in.Ingredients) > 0 {
+		return apperr.Invalid("ingredients", "只有料理可以有食材")
+	}
+	for i, g := range in.Ingredients {
+		if !g.Quantity.IsPositive() {
+			return apperr.Invalid("ingredients["+itoa(i)+"].quantity", "食材數量必須大於 0")
+		}
+	}
+	return nil
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }
+
+// loadFood 載入食物；path 為目前遞迴路徑，用來防止壞資料造成循環。
+func loadFood(ctx context.Context, tx pgx.Tx, id uuid.UUID, path map[uuid.UUID]bool) (Food, error) {
+	if path[id] || len(path) >= maxRecipeDepth {
+		return Food{}, errCycle()
+	}
+	f := Food{ID: id}
+	n := &f.Nutrients
+	dst := append([]any{&f.Kind, &f.Name, &f.Brand, &f.BaseAmount, &f.BaseUnit}, nutrientDests(n)...)
+	dst = append(dst, &f.Source, &f.SourceURLs, &f.LookedUpAt, &f.Status)
+	err := tx.QueryRow(ctx, `SELECT kind, name, brand, base_amount, base_unit,
+		energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber,
+		source, source_urls, looked_up_at, status FROM diet.foods WHERE id = $1`, id).Scan(dst...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Food{}, apperr.NotFound("找不到這個食物")
+	}
+	if err != nil {
+		return Food{}, err
+	}
+	rows, err := tx.Query(ctx, `SELECT name, amount FROM diet.food_units WHERE food_id = $1 ORDER BY name`, id)
+	if err != nil {
+		return Food{}, err
+	}
+	f.Units, f.Ingredients = []Unit{}, []IngredientView{} // JSON 一律輸出陣列
+	for rows.Next() {
+		var u Unit
+		if err := rows.Scan(&u.Name, &u.Amount); err != nil {
+			rows.Close()
+			return Food{}, err
+		}
+		f.Units = append(f.Units, u)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Food{}, err
+	}
+	if f.Kind != "recipe" {
+		return f, nil
+	}
+
+	rows, err = tx.Query(ctx, `SELECT i.ingredient_id, g.name, i.quantity, i.unit
+		FROM diet.recipe_ingredients i JOIN diet.foods g ON g.id = i.ingredient_id
+		WHERE i.recipe_id = $1 ORDER BY i.position`, id)
+	if err != nil {
+		return Food{}, err
+	}
+	for rows.Next() {
+		var v IngredientView
+		if err := rows.Scan(&v.FoodID, &v.Name, &v.Quantity, &v.Unit); err != nil {
+			rows.Close()
+			return Food{}, err
+		}
+		f.Ingredients = append(f.Ingredients, v)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Food{}, err
+	}
+
+	// 料理營養 = 食材加總，對應 BaseAmount 個 BaseUnit。
+	path[id] = true
+	defer delete(path, id)
+	var total Nutrients
+	for _, v := range f.Ingredients {
+		sub, err := loadFood(ctx, tx, v.FoodID, path)
+		if err != nil {
+			return Food{}, err
+		}
+		nu, err := NutrientsFor(sub, v.Quantity, v.Unit)
+		if err != nil {
+			return Food{}, err
+		}
+		total = total.Add(nu)
+	}
+	f.Nutrients = total
+	return f, nil
+}
+
+func nutrientDests(n *Nutrients) []any {
+	ps := n.fields()
+	out := make([]any, len(ps))
+	for i, p := range ps {
+		out[i] = p
+	}
+	return out
+}
+
+// LoadFoodTx 在交易內載入食物（含換算單位與食材；料理的營養為即時計算）。
+func LoadFoodTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Food, error) {
+	return loadFood(ctx, tx, id, map[uuid.UUID]bool{})
+}
+
+// checkIngredients 在使用者的交易內逐一確認食材：必須是自己的、使用中，且單位有效。
+func checkIngredients(ctx context.Context, tx pgx.Tx, selfID uuid.UUID, in FoodInput, existing map[uuid.UUID]bool) error {
+	for i, g := range in.Ingredients {
+		field := "ingredients[" + itoa(i) + "]"
+		food, err := LoadFoodTx(ctx, tx, g.FoodID)
+		var ae *apperr.Error
+		if errors.As(err, &ae) && ae.Code == "not_found" {
+			return apperr.Invalid(field+".food_id", "找不到這個食材")
+		}
+		if errors.Is(err, ErrUnknownUnit) {
+			return apperr.Invalid(field+".unit", "這個食材沒有這個單位")
+		}
+		if err != nil {
+			return err
+		}
+		if food.Status != "active" && !existing[g.FoodID] {
+			return apperr.Invalid(field+".food_id", "已封存的食物不能當食材")
+		}
+		if _, err := ToBase(food, g.Quantity, g.Unit); err != nil {
+			return apperr.Invalid(field+".unit", "這個食材沒有這個單位")
+		}
+	}
+	return checkNoCycle(ctx, tx, selfID, in.Ingredients)
+}
+
+// checkNoCycle 從各食材沿料理關係往下走，走到 selfID 就是循環。
+func checkNoCycle(ctx context.Context, tx pgx.Tx, selfID uuid.UUID, ings []Ingredient) error {
+	visited := map[uuid.UUID]bool{}
+	stack := make([]uuid.UUID, 0, len(ings))
+	for _, g := range ings {
+		stack = append(stack, g.FoodID)
+	}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == selfID {
+			return errCycle()
+		}
+		if visited[cur] {
+			continue
+		}
+		visited[cur] = true
+		rows, err := tx.Query(ctx, `SELECT ingredient_id FROM diet.recipe_ingredients WHERE recipe_id = $1`, cur)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var next uuid.UUID
+			if err := rows.Scan(&next); err != nil {
+				rows.Close()
+				return err
+			}
+			stack = append(stack, next)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteChildren 清掉換算單位與食材，之後由 insertChildren 重寫。
+func deleteChildren(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM diet.food_units WHERE food_id = $1`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM diet.recipe_ingredients WHERE recipe_id = $1`, id); err != nil {
+		return err
+	}
+	return nil
+}
+
+func insertChildren(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInput) error {
+	for _, u := range in.Units {
+		if _, err := tx.Exec(ctx, `INSERT INTO diet.food_units (food_id, user_id, name, amount) VALUES ($1, $2, $3, $4)`,
+			id, uid, strings.TrimSpace(u.Name), u.Amount); err != nil {
+			return err
+		}
+	}
+	for i, g := range in.Ingredients {
+		if _, err := tx.Exec(ctx, `INSERT INTO diet.recipe_ingredients (recipe_id, user_id, position, ingredient_id, quantity, unit)
+			VALUES ($1, $2, $3, $4, $5, $6)`, id, uid, i, g.FoodID, g.Quantity, g.Unit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// foodNutrients 料理的營養素欄位維持 0。
+func foodNutrients(in FoodInput) Nutrients {
+	if in.Kind == "recipe" {
+		return Nutrients{}
+	}
+	return in.Nutrients
+}
+
+func urls(in FoodInput) []string {
+	if in.SourceURLs == nil {
+		return []string{}
+	}
+	return in.SourceURLs
+}
+
+// CreateFoodTx 在交易內新增食物並回傳 id。
+func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (uuid.UUID, error) {
+	if err := validateFoodInput(in); err != nil {
+		return uuid.Nil, err
+	}
+	if err := checkIngredients(ctx, tx, uuid.Nil, in, nil); err != nil {
+		return uuid.Nil, err
+	}
+	n := foodNutrients(in)
+	args := append([]any{uid, in.Kind, strings.TrimSpace(in.Name), strings.TrimSpace(in.Brand), in.BaseAmount, strings.TrimSpace(in.BaseUnit)}, nutrientValues(n)...)
+	args = append(args, in.Source, urls(in), in.LookedUpAt)
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `INSERT INTO diet.foods (user_id, kind, name, brand, base_amount, base_unit,
+		energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber,
+		source, source_urls, looked_up_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`, args...).Scan(&id)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := insertChildren(ctx, tx, uid, id, in); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
+func nutrientValues(n Nutrients) []any {
+	ps := n.fields()
+	out := make([]any, len(ps))
+	for i, p := range ps {
+		out[i] = *p
+	}
+	return out
+}
+
+// UpdateFoodTx 在交易內整筆取代食物（換算單位與食材也整批取代）。
+// fromLookup 為 false 時來源一律設為 user；為 true 時保留輸入的來源。
+func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInput, fromLookup bool) (Food, error) {
+	if !fromLookup {
+		in.Source = "user"
+	}
+	if err := validateFoodInput(in); err != nil {
+		return Food{}, err
+	}
+	var oldBase string
+	err := tx.QueryRow(ctx, `SELECT base_unit FROM diet.foods WHERE id = $1`, id).Scan(&oldBase)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Food{}, apperr.NotFound("找不到這個食物")
+	}
+	if err != nil {
+		return Food{}, err
+	}
+	if err := checkUnitsStillUsable(ctx, tx, id, oldBase, in); err != nil {
+		return Food{}, err
+	}
+	existing, err := existingIngredientIDs(ctx, tx, id)
+	if err != nil {
+		return Food{}, err
+	}
+	if err := checkIngredients(ctx, tx, id, in, existing); err != nil {
+		return Food{}, err
+	}
+	// 先清掉換算單位，避免新的基準單位與舊單位同名時觸發檢查。
+	if err := deleteChildren(ctx, tx, id); err != nil {
+		return Food{}, err
+	}
+	n := foodNutrients(in)
+	args := append([]any{id, in.Kind, strings.TrimSpace(in.Name), strings.TrimSpace(in.Brand), in.BaseAmount, strings.TrimSpace(in.BaseUnit)}, nutrientValues(n)...)
+	args = append(args, in.Source, urls(in), in.LookedUpAt)
+	if _, err := tx.Exec(ctx, `UPDATE diet.foods SET kind=$2, name=$3, brand=$4, base_amount=$5, base_unit=$6,
+		energy=$7, protein=$8, fat=$9, saturated_fat=$10, trans_fat=$11, carbohydrate=$12, sugar=$13, sodium=$14, fiber=$15,
+		source=$16, source_urls=$17, looked_up_at=$18, updated_at=now() WHERE id=$1`, args...); err != nil {
+		return Food{}, err
+	}
+	if err := insertChildren(ctx, tx, uid, id, in); err != nil {
+		return Food{}, err
+	}
+	return LoadFoodTx(ctx, tx, id)
+}
+
+// ArchiveFoodTx 在交易內封存食物；已封存的重複封存不報錯。
+func ArchiveFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) error {
+	tag, err := tx.Exec(ctx, `UPDATE diet.foods SET status = 'archived', updated_at = now() WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return apperr.NotFound("找不到這個食物")
+	}
+	return nil
+}
+
+// Create 新增食物。
+func (s *FoodService) Create(ctx context.Context, uid uuid.UUID, in FoodInput) (Food, error) {
+	var out Food
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		id, err := CreateFoodTx(ctx, tx, uid, in)
+		if err != nil {
+			return err
+		}
+		out, err = LoadFoodTx(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+// Update 整筆取代食物，來源設為 user。
+func (s *FoodService) Update(ctx context.Context, uid, id uuid.UUID, in FoodInput) (Food, error) {
+	return s.update(ctx, uid, id, in, false)
+}
+
+// UpdateFromLookup 同 Update，但保留輸入的來源（重新查詢營養資料時使用）。
+func (s *FoodService) UpdateFromLookup(ctx context.Context, uid, id uuid.UUID, in FoodInput) (Food, error) {
+	return s.update(ctx, uid, id, in, true)
+}
+
+func (s *FoodService) update(ctx context.Context, uid, id uuid.UUID, in FoodInput, fromLookup bool) (Food, error) {
+	var out Food
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		out, err = UpdateFoodTx(ctx, tx, uid, id, in, fromLookup)
+		return err
+	})
+	return out, err
+}
+
+// Archive 封存食物。
+func (s *FoodService) Archive(ctx context.Context, uid, id uuid.UUID) error {
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return ArchiveFoodTx(ctx, tx, uid, id)
+	})
+}
+
+// Get 取得一筆食物（含已封存）。
+func (s *FoodService) Get(ctx context.Context, uid, id uuid.UUID) (Food, error) {
+	var out Food
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		out, err = LoadFoodTx(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+// Search 依關鍵字（名稱或品牌包含，不分大小寫）搜尋使用中的食物，依名稱排序；q 為空則列出全部。
+func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int) ([]Food, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	q = strings.TrimSpace(q)
+	out := []Food{}
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id FROM diet.foods
+			WHERE status = 'active'
+			  AND ($1 = '' OR strpos(lower(name), lower($1)) > 0 OR strpos(lower(brand), lower($1)) > 0)
+			ORDER BY name, id LIMIT $2`, q, limit)
+		if err != nil {
+			return err
+		}
+		var ids []uuid.UUID
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			f, err := LoadFoodTx(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			out = append(out, f)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// existingIngredientIDs 回傳料理目前已有的食材 id；已封存的舊食材修改料理時不必重新檢查。
+func existingIngredientIDs(ctx context.Context, tx pgx.Tx, recipeID uuid.UUID) (map[uuid.UUID]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT ingredient_id FROM diet.recipe_ingredients WHERE recipe_id = $1`, recipeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// checkUnitsStillUsable 確認料理與飲食紀錄正在使用的單位，在新的基準單位與換算單位中仍然存在。
+func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase string, in FoodInput) error {
+	valid := map[string]bool{strings.TrimSpace(in.BaseUnit): true}
+	for _, u := range in.Units {
+		valid[strings.TrimSpace(u.Name)] = true
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT ri.unit, r.name FROM diet.recipe_ingredients ri
+		JOIN diet.foods r ON r.id = ri.recipe_id WHERE ri.ingredient_id = $1 ORDER BY r.name`, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var unit, recipe string
+		if err := rows.Scan(&unit, &recipe); err != nil {
+			return err
+		}
+		if !valid[unit] {
+			field := "units"
+			if unit == oldBase {
+				field = "base_unit"
+			}
+			return apperr.Invalid(field, "此單位「"+unit+"」已被料理「"+recipe+"」使用")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	// 引用此食物、未作廢的飲食紀錄（含草稿，確認時會依食物庫重算）使用的單位也必須保留。
+	mrows, err := tx.Query(ctx, `SELECT m.unit, count(*) FROM diet.meal_entries m
+		JOIN core.events ev ON ev.id = m.event_id
+		WHERE m.food_id = $1 AND m.voided_at IS NULL AND m.unit IS NOT NULL AND ev.status IN ('draft', 'confirmed')
+		GROUP BY m.unit ORDER BY m.unit`, id)
+	if err != nil {
+		return err
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var unit string
+		var n int
+		if err := mrows.Scan(&unit, &n); err != nil {
+			return err
+		}
+		if !valid[unit] {
+			field := "units"
+			if unit == oldBase {
+				field = "base_unit"
+			}
+			return apperr.Invalid(field, "此單位「"+unit+"」已被 "+itoa(n)+" 筆飲食紀錄使用")
+		}
+	}
+	return mrows.Err()
+}

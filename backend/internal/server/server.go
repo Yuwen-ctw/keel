@@ -12,12 +12,14 @@ import (
 	"keel/internal/agent"
 	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
+	"keel/internal/analytics/nutrition"
 	"keel/internal/analytics/pivot"
 	"keel/internal/auth"
 	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/core/recurring"
+	"keel/internal/diet"
 	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
@@ -237,6 +239,9 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&prices.Handler{Svc: &prices.Service{Pool: pool}}).Register(r.Authed)
 	evSvc := &events.Service{Pool: pool, Modules: EventModules(pool)}
 	(&events.Handler{Svc: evSvc}).Register(r.Authed)
+	(&diet.Handler{Pool: pool, Foods: &diet.FoodService{Pool: pool}, Targets: &diet.TargetService{Pool: pool},
+		Meals: &diet.MealService{Pool: pool}, Events: evSvc}).Register(r.Authed)
+	(&nutrition.Handler{Svc: &nutrition.Service{Pool: pool}}).Register(r.Authed)
 	(&recurring.Handler{Svc: &recurring.Service{Pool: pool, Events: evSvc}}).Register(r.Authed)
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
 	(&expenses.Handler{Svc: &expenses.Service{Pool: pool}}).Register(r.Authed)
@@ -259,11 +264,12 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 // Flush 讓 SSE 串流經過本包裝層後仍能送出（內層的日誌包裝以 http.Flusher 斷言找 Flush）。
 func (g *authFailGuard) Flush() { _ = http.NewResponseController(g.ResponseWriter).Flush() }
 
-// EventModules 是掛進事件生命週期的業務模組：財務明細、分析層的快照修正與設定變更。
+// EventModules 是掛進事件生命週期的業務模組：財務明細、分析層的快照修正、設定變更與飲食紀錄。
 func EventModules(pool *pgxpool.Pool) []events.Module {
 	return []events.Module{
 		finance.Module{},
 		networth.RevisionModule{Valuer: &reports.Service{Pool: pool}},
 		settingsdraft.Module{Categories: &categories.Service{Pool: pool}, BudgetRules: &budgetrules.Service{Pool: pool}},
+		diet.Module{},
 	}
 }

@@ -26,7 +26,7 @@ type Source struct {
 
 type Event struct {
 	ID          uuid.UUID                  `json:"id"`
-	Kind        string                     `json:"kind"`        // general|salary|amendment|snapshot_revision|settings_change
+	Kind        string                     `json:"kind"`        // general|salary|amendment|snapshot_revision|settings_change|meal|meal_amendment
 	Status      string                     `json:"status"`      // draft|confirmed|discarded
 	OccurredOn  string                     `json:"occurred_on"` // 2006-01-02
 	Source      Source                     `json:"source"`
@@ -123,7 +123,8 @@ const (
 )
 
 var (
-	validKinds    = map[string]bool{"general": true, "salary": true, "amendment": true, "snapshot_revision": true, "settings_change": true}
+	validKinds = map[string]bool{"general": true, "salary": true, "amendment": true, "snapshot_revision": true, "settings_change": true,
+		"meal": true, "meal_amendment": true}
 	validStatuses = map[string]bool{"draft": true, "confirmed": true, "discarded": true}
 	validSources  = map[string]bool{"chat": true, "upload": true, "manual": true, "import": true, "recurring": true}
 )
@@ -444,12 +445,13 @@ func EffectiveLimit(limit int) int {
 	return min(limit, maxLimit)
 }
 
-// DraftSummary 回傳該使用者草稿事件的筆數，與各模組回報、依幣別合併的草稿支出合計。
+// DraftSummary 回傳該使用者所有草稿事件的筆數（含飲食草稿），與各模組回報、依幣別合併的草稿支出合計。
 func (s *Service) DraftSummary(ctx context.Context, uid uuid.UUID) (DraftSummary, error) {
 	out := DraftSummary{ExpenseTotals: []CurrencyAmount{}}
 	sums := map[string]decimal.Decimal{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM core.events WHERE status = 'draft'`).Scan(&out.Count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM core.events
+			WHERE status = 'draft'`).Scan(&out.Count); err != nil {
 			return err
 		}
 		for _, m := range s.Modules {

@@ -1,0 +1,345 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/analytics/nutrition"
+	"keel/internal/core/events"
+	"keel/internal/diet"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
+)
+
+// 飲食工具：查食物庫、上網查包裝食品營養、建立飲食草稿、查飲食紀錄與營養彙總。
+// 與財務工具相同，只能建立草稿，不能直接寫入食物庫或已入帳的紀錄。
+
+// NutritionLookup 上網查詢包裝食品的營養成分（另外呼叫一次模型並開啟 Google 搜尋）。
+type NutritionLookup interface {
+	Lookup(ctx context.Context, uid, convID uuid.UUID, query string) (LookupResult, error)
+}
+
+// LookupResult 是營養查詢的結果；Found 為 false 時 Food 為 nil，由模型改以推估。
+// Food.Source 為 label、official 或 database。
+type LookupResult struct {
+	Found bool            `json:"found"`
+	Food  *diet.FoodInput `json:"food,omitempty"`
+	Note  string          `json:"note,omitempty"`
+}
+
+// mealShape 是飲食草稿內容的格式說明，create_meal_draft 與 replace_draft 共用。
+const mealShape = "entries 每筆：eaten_at（如 2026-11-26T12:30:00+08:00，省略為現在）、meal_tag=breakfast|lunch|dinner|snack、name、" +
+	"food_id 或 food_ref=ref:<new_foods 的 ref>（引用時須給 quantity、unit，營養由程式換算）、否則直接給 nutrients、source=label|official|database|estimate|user、note。" +
+	"new_foods 每項：ref、save、food（kind=packaged|dish、name、brand、base_amount、base_unit、nutrients、source、source_urls、units=[{name, amount（等於多少 base_unit）}]）。" +
+	"nutrients 鍵：energy（kcal）、protein、fat、saturated_fat、trans_fat、carbohydrate、sugar、sodium（mg）、fiber，未知為 0。數值一律字串。"
+
+// SearchFoodsArgs 是 search_foods 的參數。
+type SearchFoodsArgs struct {
+	Q     string `json:"q" jsonschema:"名稱或品牌關鍵字；空字串列出全部"`
+	Limit int    `json:"limit,omitempty" jsonschema:"最多幾筆，預設 20"`
+}
+
+// FoodsResult 是 search_foods 的結果。
+type FoodsResult struct {
+	Foods []diet.Food `json:"foods"`
+}
+
+// SearchFoods 依名稱或品牌搜尋使用中的食物（含換算單位、每基準量營養、料理的食材名稱）。
+func (tb *Toolbox) SearchFoods(ctx context.Context, args SearchFoodsArgs) (FoodsResult, error) {
+	foods, err := tb.Foods.Search(ctx, tb.UserID, args.Q, args.Limit)
+	if err != nil {
+		return FoodsResult{}, appErr(err)
+	}
+	return FoodsResult{Foods: foods}, nil
+}
+
+// LookupFoodArgs 是 lookup_food_nutrition 的參數。
+type LookupFoodArgs struct {
+	Query string `json:"query" jsonschema:"品牌與商品名稱，例如 統一肉燥麵"`
+}
+
+// LookupFoodNutrition 上網查包裝食品的營養；查不到時 found=false。
+func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs) (LookupResult, error) {
+	q := strings.TrimSpace(args.Query)
+	if q == "" {
+		return LookupResult{}, apperr.Invalid("query", "請提供商品名稱")
+	}
+	if tb.Lookup == nil {
+		return LookupResult{}, &apperr.Error{Code: "internal", Message: "營養查詢未設定，請改以推估", Cause: errors.New("tools: Lookup 未設定")}
+	}
+	res, err := tb.Lookup.Lookup(ctx, tb.UserID, tb.ConversationID, q)
+	if err != nil {
+		return LookupResult{}, appErr(err)
+	}
+	return res, nil
+}
+
+// MealDraftArgs 是 create_meal_draft 的參數。
+type MealDraftArgs struct {
+	Note     string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
+	Entries  []map[string]any `json:"entries" jsonschema:"飲食紀錄，至少一筆，格式見工具描述"`
+	NewFoods []map[string]any `json:"new_foods,omitempty" jsonschema:"食物庫沒有、要新增的食物，格式見工具描述"`
+}
+
+func (tb *Toolbox) now() time.Time {
+	if tb.Now != nil {
+		return tb.Now()
+	}
+	return time.Now()
+}
+
+// mealInput 組出飲食草稿：沒給 eaten_at 的紀錄填入現在時間（台北），occurred_on 為第一筆 eaten_at 的台北日期。
+// 數值經 decimalStrings 檢查；其餘格式由飲食模組驗證。
+func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (events.CreateInput, error) {
+	if len(entries) == 0 {
+		return events.CreateInput{}, apperr.Invalid("entries", "至少需要一筆飲食紀錄")
+	}
+	now := tb.now().In(clock.Taipei()).Format(time.RFC3339)
+	list := make([]any, len(entries))
+	for i, e := range entries {
+		c := make(map[string]any, len(e)+1)
+		for k, v := range e {
+			c[k] = v
+		}
+		if s, _ := c["eaten_at"].(string); strings.TrimSpace(s) == "" {
+			c["eaten_at"] = now
+		}
+		list[i] = c
+	}
+	first, _ := list[0].(map[string]any)["eaten_at"].(string)
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(first))
+	if err != nil {
+		return events.CreateInput{}, apperr.Invalid("entries[0].eaten_at", "用餐時間格式例如 2026-11-26T12:30:00+08:00")
+	}
+	foods := make([]any, len(newFoods))
+	normalized := make([]map[string]any, len(newFoods))
+	for i, f := range newFoods {
+		normalized[i] = normalizeNewFood(f)
+		foods[i] = normalized[i]
+	}
+	normalizeEntryRefs(list, normalized)
+	clean, err := decimalStrings("diet", map[string]any{"entries": list, "new_foods": foods})
+	if err != nil {
+		return events.CreateInput{}, err
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return events.CreateInput{}, apperr.Invalid("entries", "飲食內容格式錯誤")
+	}
+	return events.CreateInput{Kind: diet.KindMeal, OccurredOn: clock.TodayTaipei(t), Note: note, Source: tb.source(),
+		Payload: map[string]json.RawMessage{diet.ModuleName: raw}}, nil
+}
+
+// normalizeNewFood 修正模型常見但無害的新食物寫法：外層食物欄位併入 food（food 內已有的優先）、
+// 與基準單位或前一個單位「同名且數量相同」的換算單位略過、沒給 source 時視為推估。
+// 名稱相同但數量衝突的單位保留，交給飲食模組回報 invalid。food 存在但不是物件時原樣保留。
+func normalizeNewFood(nf map[string]any) map[string]any {
+	out := make(map[string]any, len(nf))
+	f := map[string]any{}
+	if raw, present := nf["food"]; present {
+		food, ok := raw.(map[string]any)
+		if !ok {
+			for k, v := range nf {
+				out[k] = v
+			}
+			return out
+		}
+		for k, v := range food {
+			f[k] = v
+		}
+	}
+	for k, v := range nf {
+		switch k {
+		case "ref", "save", "food":
+			out[k] = v
+		default:
+			if _, has := f[k]; !has {
+				f[k] = v
+			}
+		}
+	}
+	if _, ok := out["food"]; !ok && len(f) == 0 {
+		return out
+	}
+	if s, _ := f["source"].(string); strings.TrimSpace(s) == "" {
+		f["source"] = "estimate"
+	}
+	if units, ok := f["units"].([]any); ok {
+		base, _ := f["base_unit"].(string)
+		amounts := map[string]any{}
+		if a, ok := f["base_amount"]; ok {
+			amounts[strings.TrimSpace(base)] = a
+		}
+		kept := make([]any, 0, len(units))
+		for _, u := range units {
+			m, ok := u.(map[string]any)
+			name, _ := m["name"].(string)
+			name = strings.TrimSpace(name)
+			if ok && name != "" {
+				prev, seen := amounts[name]
+				if seen && sameAmount(prev, m["amount"]) {
+					continue
+				}
+				if !seen {
+					amounts[name] = m["amount"]
+				}
+			}
+			kept = append(kept, u)
+		}
+		f["units"] = kept
+	}
+	out["food"] = f
+	return out
+}
+
+// sameAmount 判斷兩個數量（字串或數字）是否為相同的數值；任一方無法解析視為不同。
+func sameAmount(a, b any) bool {
+	da, err1 := decimal.NewFromString(strings.TrimSpace(fmt.Sprint(a)))
+	db, err2 := decimal.NewFromString(strings.TrimSpace(fmt.Sprint(b)))
+	return err1 == nil && err2 == nil && da.Equal(db)
+}
+
+// nameMatches 名稱為空、相同或互相包含（去空白、不分大小寫）。
+func nameMatches(entry, food string) bool {
+	e, f := strings.ToLower(strings.TrimSpace(entry)), strings.ToLower(strings.TrimSpace(food))
+	return e == "" || e == f || (f != "" && (strings.Contains(e, f) || strings.Contains(f, e)))
+}
+
+// normalizeEntryRefs 就地修正紀錄：food_ref 少了 ref: 前綴但對得上 new_foods 的 ref 時補上；
+// 只有一個新食物、紀錄有份量與單位、沒有營養與食物引用、名稱對得上該食物時，視為引用它；
+// 沒引用食物、沒給 source 卻直接給營養的紀錄，來源視為推估。
+func normalizeEntryRefs(entries []any, newFoods []map[string]any) {
+	refs := map[string]bool{}
+	for _, nf := range newFoods {
+		if r, _ := nf["ref"].(string); strings.TrimSpace(r) != "" {
+			refs[strings.TrimSpace(r)] = true
+		}
+	}
+	for _, e := range entries {
+		m, _ := e.(map[string]any)
+		if m == nil {
+			continue
+		}
+		ref, _ := m["food_ref"].(string)
+		ref = strings.TrimSpace(ref)
+		if ref != "" && !strings.HasPrefix(ref, "ref:") && refs[ref] {
+			m["food_ref"] = "ref:" + ref
+		}
+		if ref == "" && m["food_id"] == nil && m["nutrients"] == nil && len(newFoods) == 1 && m["quantity"] != nil && m["unit"] != nil {
+			r, _ := newFoods[0]["ref"].(string)
+			food, _ := newFoods[0]["food"].(map[string]any)
+			fname, _ := food["name"].(string)
+			ename, _ := m["name"].(string)
+			if strings.TrimSpace(r) != "" && nameMatches(ename, fname) {
+				ref = strings.TrimSpace(r)
+				m["food_ref"] = "ref:" + ref
+			}
+		}
+		if s, _ := m["source"].(string); strings.TrimSpace(s) == "" && ref == "" && m["food_id"] == nil && m["nutrients"] != nil {
+			m["source"] = "estimate"
+		}
+	}
+}
+
+// CreateMealDraft 建立 kind=meal 的飲食草稿，來源為觸發這次回覆的訊息。
+func (tb *Toolbox) CreateMealDraft(ctx context.Context, args MealDraftArgs) (DraftResult, error) {
+	in, err := tb.mealInput(args.Note, args.Entries, args.NewFoods)
+	if err != nil {
+		return DraftResult{}, err
+	}
+	ev, err := tb.Events.CreateDraft(ctx, tb.UserID, in)
+	if err != nil {
+		return DraftResult{}, appErr(err)
+	}
+	tb.touch(ev.ID)
+	return DraftResult{Event: ev}, nil
+}
+
+// SearchMealsArgs 是 search_meals 的參數。
+type SearchMealsArgs struct {
+	From string `json:"from" jsonschema:"起始日期 YYYY-MM-DD（含）"`
+	To   string `json:"to" jsonschema:"結束日期 YYYY-MM-DD（含）"`
+	Q    string `json:"q,omitempty" jsonschema:"名稱或備註關鍵字"`
+}
+
+// MealsResult 是 search_meals 的結果。
+type MealsResult struct {
+	Entries []diet.MealEntry `json:"entries"`
+}
+
+// SearchMeals 依日期區間與關鍵字列出已入帳的飲食紀錄（不含草稿），依用餐時間排序。
+func (tb *Toolbox) SearchMeals(ctx context.Context, args SearchMealsArgs) (MealsResult, error) {
+	if args.From == "" || args.To == "" {
+		return MealsResult{}, apperr.Invalid("from", "請提供起訖日期")
+	}
+	es, err := tb.Meals.List(ctx, tb.UserID, diet.MealQuery{From: args.From, To: args.To, Q: strings.TrimSpace(args.Q)})
+	if err != nil {
+		return MealsResult{}, appErr(err)
+	}
+	return MealsResult{Entries: es}, nil
+}
+
+// NutritionSummaryArgs 是 nutrition_summary 的參數。
+type NutritionSummaryArgs struct {
+	From   string `json:"from" jsonschema:"起始日期 YYYY-MM-DD（含）"`
+	To     string `json:"to" jsonschema:"結束日期 YYYY-MM-DD（含）"`
+	Period string `json:"period" jsonschema:"分組：day、week（週一起）或 month"`
+}
+
+// NutritionSummary 回傳期間的營養彙總（只計已入帳），原樣轉交 nutrition.Service.Summary。
+func (tb *Toolbox) NutritionSummary(ctx context.Context, args NutritionSummaryArgs) (nutrition.Result, error) {
+	res, err := tb.Nutrition.Summary(ctx, tb.UserID, nutrition.Query{From: args.From, To: args.To, Period: args.Period})
+	if err != nil {
+		return nutrition.Result{}, appErr(err)
+	}
+	return res, nil
+}
+
+// msgDietKindSwitch 是替換飲食草稿時內容種類不符的訊息。
+const msgDietKindSwitch = "飲食草稿只能以 entries、new_foods 替換；記帳、設定變更與飲食草稿的種類不能互換，請捨棄後重建"
+
+// replaceMealInput 組出替換飲食草稿的內容；不可帶 finance、ops 或其他 kind。
+func (tb *Toolbox) replaceMealInput(args ReplaceDraftArgs) (events.CreateInput, error) {
+	if (args.Kind != "" && args.Kind != diet.KindMeal) || args.Finance != nil || args.Ops != nil {
+		return events.CreateInput{}, apperr.Invalid("entries", msgDietKindSwitch)
+	}
+	return tb.mealInput(args.Note, args.Entries, args.NewFoods)
+}
+
+// dietAmendments 把 meal_entry 目標組成 payload.diet.amendments（修改提案由飲食模組驗證）。
+func dietAmendments(args []AmendmentArg) (json.RawMessage, error) {
+	list := make([]map[string]any, 0, len(args))
+	for i, a := range args {
+		field := fmt.Sprintf("amendments[%d]", i)
+		id, err := parseID(field+".target_id", a.TargetID)
+		if err != nil {
+			return nil, err
+		}
+		item := map[string]any{"target_id": id}
+		switch a.Action {
+		case "void":
+			item["void"] = true
+		case "update":
+			set, err := decimalStrings(field+".set", a.Set)
+			if err != nil {
+				return nil, err
+			}
+			item["set"] = set
+		default:
+			return nil, apperr.Invalid(field+".action", "action 只能是 update 或 void")
+		}
+		list = append(list, item)
+	}
+	raw, err := json.Marshal(map[string]any{"amendments": list})
+	if err != nil {
+		return nil, appErr(err)
+	}
+	return raw, nil
+}

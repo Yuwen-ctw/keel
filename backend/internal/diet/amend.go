@@ -1,0 +1,599 @@
+package diet
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+
+	"keel/internal/core/events"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
+	"keel/internal/platform/db"
+)
+
+// 修改提案：已確認入帳的飲食紀錄不直接修改，而是以 kind=meal_amendment 的事件提出修改項目，
+// 確認時才套用，並把每一筆修改的前後內容寫入 core.record_changes。
+// 提案列（diet.meal_amendments）的 before 欄位在確認時才寫入，內容為 {"before": 修改前, "after": 修改後} 的快照，草稿期間為空。
+
+// AmendmentInput 是 payload.diet.amendments 的一項：修改或作廢一筆已入帳的飲食紀錄。
+type AmendmentInput struct {
+	TargetID uuid.UUID                  `json:"target_id"`
+	Set      map[string]json.RawMessage `json:"set"`
+	Void     bool                       `json:"void"`
+}
+
+// amendableFields 是 set 可使用的欄位（白名單）。
+var amendableFields = map[string]bool{
+	"eaten_at": true, "meal_tag": true, "name": true, "quantity": true, "unit": true, "nutrients": true, "note": true,
+}
+
+// patch 是解碼並驗證後的 set；指標為 nil 代表沒有指定該欄位。
+type patch struct {
+	eatenAt   *time.Time
+	mealTag   optString
+	name      *string
+	quantity  *decimal.Decimal
+	unit      *string
+	nutrients *Nutrients
+	note      optString
+}
+
+// optString 區分「沒指定」與「設為 null」。
+type optString struct {
+	set bool
+	v   *string
+}
+
+func isNull(raw json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(raw), []byte("null")) }
+
+// parsePatch 驗證 set；field 為錯誤欄位路徑的前綴（例如 amendments[0].set）。
+func parsePatch(set map[string]json.RawMessage, field string) (patch, error) {
+	var p patch
+	for key, raw := range set {
+		if !amendableFields[key] {
+			return p, apperr.Invalid(field+"."+key, "不支援修改這個欄位")
+		}
+		f := field + "." + key
+		if isNull(raw) && key != "meal_tag" && key != "note" {
+			return p, apperr.Invalid(f, "這個欄位不可設為 null")
+		}
+		var err error
+		switch key {
+		case "eaten_at":
+			var s string
+			if err = json.Unmarshal(raw, &s); err == nil {
+				var t time.Time
+				if t, err = time.Parse(time.RFC3339, strings.TrimSpace(s)); err == nil {
+					p.eatenAt = &t
+				}
+			}
+			if err != nil {
+				return p, apperr.Invalid(f, "用餐時間格式例如 2026-11-26T12:30:00+08:00")
+			}
+		case "meal_tag":
+			p.mealTag.set = true
+			if !isNull(raw) {
+				var s string
+				if err := json.Unmarshal(raw, &s); err != nil || !mealTags[s] {
+					return p, apperr.Invalid(f, "餐別必須是 breakfast、lunch、dinner 或 snack")
+				}
+				p.mealTag.v = &s
+			}
+		case "name":
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return p, apperr.Invalid(f, "名稱必須是字串")
+			}
+			s = strings.TrimSpace(s)
+			if n := utf8.RuneCountInString(s); n < 1 || n > 100 {
+				return p, apperr.Invalid(f, "名稱需為 1 到 100 字")
+			}
+			p.name = &s
+		case "quantity":
+			var d decimal.Decimal
+			if err := json.Unmarshal(raw, &d); err != nil || !d.IsPositive() {
+				return p, apperr.Invalid(f, "份量必須是大於 0 的數字")
+			}
+			p.quantity = &d
+		case "unit":
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return p, apperr.Invalid(f, "單位必須是字串")
+			}
+			s = strings.TrimSpace(s)
+			if n := utf8.RuneCountInString(s); n < 1 || n > maxUnitLen {
+				return p, apperr.Invalid(f, "單位需為 1 到 20 字")
+			}
+			p.unit = &s
+		case "nutrients":
+			n, err := ParseNutrients(raw, f)
+			if err != nil {
+				return p, err
+			}
+			p.nutrients = &n
+		case "note":
+			p.note.set = true
+			if !isNull(raw) {
+				var s string
+				if err := json.Unmarshal(raw, &s); err != nil {
+					return p, apperr.Invalid(f, "備註必須是字串")
+				}
+				s = strings.TrimSpace(s)
+				if utf8.RuneCountInString(s) > maxNoteLen {
+					return p, apperr.Invalid(f, "備註不得超過 500 字")
+				}
+				if s != "" {
+					p.note.v = &s
+				}
+			}
+		}
+	}
+	return p, nil
+}
+
+// mealRow 是修改目標目前的內容。
+type mealRow struct {
+	eventStatus string
+	eventKind   string
+	voidedAt    *time.Time
+	eatenAt     time.Time
+	mealTag     *string
+	name        string
+	foodID      *uuid.UUID
+	quantity    *decimal.Decimal
+	unit        *string
+	nutrients   Nutrients
+	source      string
+	note        *string
+}
+
+// loadMealRow 讀取修改目標；找不到（含他人資料，RLS 擋掉）時 found 為 false。lock 為 true 時鎖定該列。
+func loadMealRow(ctx context.Context, tx pgx.Tx, id uuid.UUID, lock bool) (r mealRow, found bool, err error) {
+	q := `SELECT e.status, e.kind, m.voided_at, m.eaten_at, m.meal_tag, m.name, m.food_id, m.quantity, m.unit,
+		m.energy, m.protein, m.fat, m.saturated_fat, m.trans_fat, m.carbohydrate, m.sugar, m.sodium, m.fiber,
+		m.source, m.note
+		FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id WHERE m.id = $1`
+	if lock {
+		q += ` FOR UPDATE OF m`
+	}
+	dst := append([]any{&r.eventStatus, &r.eventKind, &r.voidedAt, &r.eatenAt, &r.mealTag, &r.name, &r.foodID, &r.quantity, &r.unit},
+		nutrientDests(&r.nutrients)...)
+	dst = append(dst, &r.source, &r.note)
+	err = tx.QueryRow(ctx, q, id).Scan(dst...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, false, nil
+	}
+	return r, err == nil, err
+}
+
+// snapshot 是修改紀錄用的內容：白名單欄位加上 food_id、source、voided_at（營養素與份量為字串）。
+func (r mealRow) snapshot() map[string]any {
+	var qty *string
+	if r.quantity != nil {
+		s := r.quantity.String()
+		qty = &s
+	}
+	return map[string]any{
+		"eaten_at": r.eatenAt.In(clock.Taipei()).Format(time.RFC3339), "meal_tag": r.mealTag, "name": r.name,
+		"quantity": qty, "unit": r.unit, "nutrients": r.nutrients, "note": r.note,
+		"food_id": r.foodID, "source": r.source, "voided_at": r.voidedAt,
+	}
+}
+
+// foodCache 在同一個交易內快取載入的食物（重新套用時數千項修改常引用同一個食物）。
+type foodCache map[uuid.UUID]Food
+
+func (c foodCache) load(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Food, error) {
+	if f, ok := c[id]; ok {
+		return f, nil
+	}
+	f, err := LoadFoodTx(ctx, tx, id)
+	if err == nil {
+		c[id] = f
+	}
+	return f, err
+}
+
+// checkTarget 檢查目標可被修改：必須存在、屬於已確認的飲食事件，且未作廢。
+func checkTarget(r mealRow, found bool, field string) error {
+	if !found || r.eventKind != KindMeal || r.eventStatus != "confirmed" {
+		return apperr.Invalid(field+".target_id", "找不到這筆飲食紀錄")
+	}
+	if r.voidedAt != nil {
+		return apperr.Conflict("這筆飲食紀錄已經作廢")
+	}
+	return nil
+}
+
+// applyPatch 依規則算出修改後的內容：
+//  1. set 含 nutrients：直接採用，food_id 設為空、source 設為 user。
+//  2. 否則 quantity 或 unit 有指定且目標有 food_id：以目前食物庫重算營養。
+//  3. 否則 quantity 有指定、目標沒有 food_id、新舊 quantity 都不為空且 unit 未變：營養依新舊份量等比例換算。
+func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p patch, field string) (mealRow, error) {
+	out := r
+	if p.eatenAt != nil {
+		out.eatenAt = *p.eatenAt
+	}
+	if p.mealTag.set {
+		out.mealTag = p.mealTag.v
+	}
+	if p.name != nil {
+		out.name = *p.name
+	}
+	if p.note.set {
+		out.note = p.note.v
+	}
+	if p.quantity != nil {
+		q := *p.quantity
+		out.quantity = &q
+	}
+	if p.unit != nil {
+		u := *p.unit
+		out.unit = &u
+	}
+	switch {
+	case p.nutrients != nil:
+		out.nutrients = *p.nutrients
+		out.foodID = nil
+		out.source = "user"
+	case (p.quantity != nil || p.unit != nil) && r.foodID != nil:
+		if out.quantity == nil || out.unit == nil {
+			return out, apperr.Invalid(field+".quantity", "引用食物的紀錄必須有份量與單位")
+		}
+		f, err := foods.load(ctx, tx, *r.foodID)
+		if err != nil {
+			return out, err
+		}
+		n, err := NutrientsFor(f, *out.quantity, *out.unit)
+		if errors.Is(err, ErrUnknownUnit) {
+			key := ".quantity"
+			if p.unit != nil {
+				key = ".unit"
+			}
+			return out, apperr.Invalid(field+key, "這個食物沒有這個單位")
+		}
+		if err != nil {
+			return out, err
+		}
+		out.nutrients = n
+	case p.quantity != nil && r.foodID == nil && r.quantity != nil &&
+		(p.unit == nil || r.unit != nil && *p.unit == *r.unit):
+		out.nutrients = r.nutrients.Scale(p.quantity.Div(*r.quantity))
+	}
+	return out, nil
+}
+
+// parseAmendments 解碼 amendments；每一項只檢查格式（欄位白名單、值的型別與範圍）。
+func parseAmendments(in []json.RawMessage) ([]AmendmentInput, []patch, error) {
+	list := make([]AmendmentInput, 0, len(in))
+	patches := make([]patch, 0, len(in))
+	for i, raw := range in {
+		field := "amendments[" + itoa(i) + "]"
+		var a AmendmentInput
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&a); err != nil || dec.More() {
+			return nil, nil, apperr.Invalid(field, "修改項目格式錯誤")
+		}
+		if a.TargetID == uuid.Nil {
+			return nil, nil, apperr.Invalid(field+".target_id", "必須指定要修改的飲食紀錄")
+		}
+		switch {
+		case a.Void && len(a.Set) > 0:
+			return nil, nil, apperr.Invalid(field+".set", "作廢時不可同時修改欄位")
+		case !a.Void && len(a.Set) == 0:
+			return nil, nil, apperr.Invalid(field, "必須指定 set 或 void")
+		}
+		p, err := parsePatch(a.Set, field+".set")
+		if err != nil {
+			return nil, nil, err
+		}
+		list = append(list, a)
+		patches = append(patches, p)
+	}
+	return list, patches, nil
+}
+
+// writeAmendmentDraft 驗證並寫入修改項目：目標必須是自己已確認、未作廢的飲食紀錄，
+// 修改單位時也確認食物有這個單位（確認時會在鎖定目標後再檢查一次）。
+func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, raws []json.RawMessage) error {
+	if len(raws) > maxAmendments {
+		return apperr.Invalid("amendments", "單一提案的修改項目最多 5000 項")
+	}
+	list, patches, err := parseAmendments(raws)
+	if err != nil {
+		return err
+	}
+	foods := foodCache{}
+	for i, a := range list {
+		field := "amendments[" + itoa(i) + "]"
+		r, found, err := loadMealRow(ctx, tx, a.TargetID, false)
+		if err != nil {
+			return err
+		}
+		if err := checkTarget(r, found, field); err != nil {
+			return err
+		}
+		if _, err := applyPatch(ctx, tx, foods, r, patches[i], field+".set"); err != nil {
+			return err
+		}
+	}
+	if err := deleteDraft(ctx, tx, eventID); err != nil {
+		return err
+	}
+	// 一次送出所有 INSERT，重新套用可能多達數千項。
+	batch := &pgx.Batch{}
+	for i, a := range list {
+		set := a.Set
+		if set == nil {
+			set = map[string]json.RawMessage{}
+		}
+		b, err := json.Marshal(set)
+		if err != nil {
+			return err
+		}
+		batch.Queue(`INSERT INTO diet.meal_amendments (user_id, event_id, position, target_id, set, void)
+			VALUES ($1, $2, $3, $4, $5, $6)`, uid, eventID, i, a.TargetID, b, a.Void)
+	}
+	br := tx.SendBatch(ctx, batch)
+	for range list {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return err
+		}
+	}
+	return br.Close()
+}
+
+// amendmentOut 是 ReadDraft 回傳的一項修改。
+//   - current：目標目前的內容，只在提案仍是草稿時附上（找不到或已作廢的目標不附）。
+//   - preview：套用這項修改後的內容；草稿時以目前的食物庫即時計算，確認後為實際套用的結果。
+//   - before：確認後才有，修改前的內容。
+type amendmentOut struct {
+	TargetID uuid.UUID                  `json:"target_id"`
+	Set      map[string]json.RawMessage `json:"set"`
+	Void     bool                       `json:"void"`
+	Current  map[string]any             `json:"current,omitempty"`
+	Preview  map[string]any             `json:"preview,omitempty"`
+	Before   json.RawMessage            `json:"before,omitempty"`
+}
+
+// appliedSnapshot 是 diet.meal_amendments.before 欄位在確認後的內容：修改前與修改後的快照。
+type appliedSnapshot struct {
+	Before json.RawMessage `json:"before"`
+	After  json.RawMessage `json:"after"`
+}
+
+func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendmentOut, error) {
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM core.events WHERE id = $1`, eventID).Scan(&status); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT target_id, set, void, before FROM diet.meal_amendments
+		WHERE event_id = $1 ORDER BY position, id`, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []amendmentOut{}
+	for rows.Next() {
+		var a amendmentOut
+		var set, applied []byte
+		if err := rows.Scan(&a.TargetID, &set, &a.Void, &applied); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(set, &a.Set); err != nil {
+			return nil, err
+		}
+		if len(applied) > 0 {
+			var s appliedSnapshot
+			if err := json.Unmarshal(applied, &s); err != nil {
+				return nil, err
+			}
+			a.Before = s.Before
+			if len(s.After) > 0 {
+				if err := json.Unmarshal(s.After, &a.Preview); err != nil {
+					return nil, err
+				}
+			}
+		}
+		out = append(out, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if status != "draft" {
+		return out, nil
+	}
+	foods := foodCache{}
+	for i := range out {
+		a := &out[i]
+		r, found, err := loadMealRow(ctx, tx, a.TargetID, false)
+		if err != nil {
+			return nil, err
+		}
+		if checkTarget(r, found, "") != nil {
+			continue
+		}
+		a.Current = r.snapshot()
+		if a.Void {
+			now := time.Now()
+			after := r
+			after.voidedAt = &now
+			a.Preview = after.snapshot()
+			continue
+		}
+		p, err := parsePatch(a.Set, "set")
+		if err != nil {
+			return nil, err
+		}
+		after, err := applyPatch(ctx, tx, foods, r, p, "set")
+		if err != nil {
+			// 食物庫在草稿之後改了（例如單位被移除）：不附預覽，確認時才會回報錯誤。
+			var ae *apperr.Error
+			if errors.As(err, &ae) {
+				continue
+			}
+			return nil, err
+		}
+		a.Preview = after.snapshot()
+	}
+	return out, nil
+}
+
+// validateAmendmentEvent 在確認前檢查：提案至少要有一項修改。
+func validateAmendmentEvent(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM diet.meal_amendments WHERE event_id = $1`, eventID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return apperr.Invalid("amendments", "修改提案至少要有一項修改")
+	}
+	return nil
+}
+
+const entryUpdateSQL = `UPDATE diet.meal_entries SET eaten_at=$2, meal_tag=$3, name=$4, food_id=$5, quantity=$6, unit=$7,
+	energy=$8, protein=$9, fat=$10, saturated_fat=$11, trans_fat=$12, carbohydrate=$13, sugar=$14, sodium=$15, fiber=$16,
+	source=$17, note=$18 WHERE id=$1`
+
+// applyAmendments 依序套用修改：先依 id 排序鎖住所有目標列，再逐項重新驗證 → 更新或作廢 →
+// 寫入 core.record_changes 與提案列（前後快照）。同一提案中先作廢、再修改同一筆時，後者回 conflict。
+func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) error {
+	rows, err := tx.Query(ctx, `SELECT id, target_id, set, void FROM diet.meal_amendments WHERE event_id = $1 ORDER BY position, id`, eventID)
+	if err != nil {
+		return err
+	}
+	type stored struct {
+		id, target uuid.UUID
+		set        []byte
+		void       bool
+	}
+	var list []stored
+	for rows.Next() {
+		var s stored
+		if err := rows.Scan(&s.id, &s.target, &s.set, &s.void); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// 固定的鎖定順序，避免兩個提案以相反順序鎖同一批紀錄而死結。
+	ids := make([]uuid.UUID, len(list))
+	for i, s := range list {
+		ids[i] = s.target
+	}
+	slices.SortFunc(ids, func(x, y uuid.UUID) int { return bytes.Compare(x[:], y[:]) })
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM (SELECT id FROM diet.meal_entries WHERE id = ANY($1) ORDER BY id FOR UPDATE) l`, ids); err != nil {
+		return err
+	}
+	foods := foodCache{}
+	for i, s := range list {
+		field := "amendments[" + itoa(i) + "]"
+		r, found, err := loadMealRow(ctx, tx, s.target, true)
+		if err != nil {
+			return err
+		}
+		if err := checkTarget(r, found, field); err != nil {
+			return err
+		}
+		after := r
+		if s.void {
+			if err := tx.QueryRow(ctx, `UPDATE diet.meal_entries SET voided_at = now() WHERE id = $1 RETURNING voided_at`,
+				s.target).Scan(&after.voidedAt); err != nil {
+				return err
+			}
+		} else {
+			var set map[string]json.RawMessage
+			if err := json.Unmarshal(s.set, &set); err != nil {
+				return err
+			}
+			p, err := parsePatch(set, field+".set")
+			if err != nil {
+				return err
+			}
+			after, err = applyPatch(ctx, tx, foods, r, p, field+".set")
+			if err != nil {
+				return err
+			}
+			args := append([]any{s.target, after.eatenAt, after.mealTag, after.name, after.foodID, after.quantity, after.unit},
+				nutrientValues(after.nutrients)...)
+			args = append(args, after.source, after.note)
+			if _, err := tx.Exec(ctx, entryUpdateSQL, args...); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO core.record_changes (user_id, event_id, target_table, target_id, before, after)
+			VALUES ($1, $2, 'diet.meal_entries', $3, $4, $5)`, uid, eventID, s.target, r.snapshot(), after.snapshot()); err != nil {
+			return err
+		}
+		applied, err := json.Marshal(map[string]any{"before": r.snapshot(), "after": after.snapshot()})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE diet.meal_amendments SET before = $2 WHERE id = $1`, s.id, applied); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// EntriesUsing 回傳引用此食物、已入帳且未作廢的紀錄數。
+func (s *FoodService) EntriesUsing(ctx context.Context, uid, foodID uuid.UUID) (int, error) {
+	var n int
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM diet.posted_meal_entries WHERE food_id = $1`, foodID).Scan(&n)
+	})
+	return n, err
+}
+
+// ReapplyInput 產生 kind=meal_amendment 的建立輸入：引用此食物、已入帳且未作廢的每一筆紀錄一項
+// set:{quantity: 原值}，確認時會以目前的食物庫重算營養。已脫鉤（food_id 為空）的紀錄不在其中。
+// 資料表由 RLS 限定為目前使用者，所以不需要 uid。occurred_on 為 now 在 Asia/Taipei 的日期；沒有紀錄時回 invalid。
+func ReapplyInput(ctx context.Context, tx pgx.Tx, foodID uuid.UUID, now time.Time) (events.CreateInput, error) {
+	rows, err := tx.Query(ctx, `SELECT id, quantity FROM diet.posted_meal_entries
+		WHERE food_id = $1 AND quantity IS NOT NULL ORDER BY eaten_at, id`, foodID)
+	if err != nil {
+		return events.CreateInput{}, err
+	}
+	defer rows.Close()
+	list := []AmendmentInput{}
+	for rows.Next() {
+		var id uuid.UUID
+		var q decimal.Decimal
+		if err := rows.Scan(&id, &q); err != nil {
+			return events.CreateInput{}, err
+		}
+		qb, err := json.Marshal(q.String())
+		if err != nil {
+			return events.CreateInput{}, err
+		}
+		list = append(list, AmendmentInput{TargetID: id, Set: map[string]json.RawMessage{"quantity": qb}})
+	}
+	if err := rows.Err(); err != nil {
+		return events.CreateInput{}, err
+	}
+	if len(list) == 0 {
+		return events.CreateInput{}, apperr.Invalid("food_id", "沒有引用這個食物的飲食紀錄")
+	}
+	payload, err := json.Marshal(map[string]any{"amendments": list})
+	if err != nil {
+		return events.CreateInput{}, err
+	}
+	return events.CreateInput{Kind: KindAmendment, OccurredOn: clock.TodayTaipei(now),
+		Payload: map[string]json.RawMessage{ModuleName: payload}}, nil
+}
