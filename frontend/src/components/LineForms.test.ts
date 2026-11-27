@@ -1,0 +1,175 @@
+import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import IncomeForm from './IncomeForm.vue'
+import BudgetEntryForm from './BudgetEntryForm.vue'
+import TransferForm from './TransferForm.vue'
+import TradeForm from './TradeForm.vue'
+
+const cat = (id: string, name: string, status = 'active') => ({
+  id,
+  kind: 'income',
+  name,
+  parent_id: null,
+  status,
+  merged_into: null,
+})
+const acct = (id: string, name: string, currency: string, type = 'bank', status = 'active') => ({
+  id,
+  name,
+  currency,
+  type,
+  status,
+})
+
+const accounts = [
+  acct('a1', '台幣戶', 'TWD'),
+  acct('a2', '美元戶', 'USD'),
+  acct('a3', '台幣二', 'TWD'),
+  acct('a4', '證券戶', 'TWD', 'brokerage'),
+  acct('a5', '舊帳戶', 'TWD', 'bank', 'closed'),
+]
+
+async function submit(w: ReturnType<typeof mount>) {
+  await w.find('form').trigger('submit')
+}
+function last(w: ReturnType<typeof mount>) {
+  return w.emitted('submit')![0][0] as Record<string, unknown>
+}
+
+describe('IncomeForm', () => {
+  const line = { amount: '100', category_id: 'i1', account_id: null, note: '', basket_account_id: 'b1' }
+  const mountIt = (props: Record<string, unknown> = {}) =>
+    mount(IncomeForm, { props: { line, categories: [cat('i1', '薪資'), cat('i2', '舊分類', 'archived')], accounts, ...props } })
+
+  it('選 USD 帳戶後送出帶帳戶幣別，並保留未編輯欄位', async () => {
+    const w = mountIt()
+    await w.find('select[name="account_id"]').setValue('a2')
+    await submit(w)
+    const out = last(w)
+    expect(out.currency).toBe('USD')
+    expect(out.account_id).toBe('a2')
+    expect(out.basket_account_id).toBe('b1')
+  })
+
+  it('已封存的分類與已關閉的帳戶不出現在選項，除非為目前選中', () => {
+    const w = mountIt({ line: { ...line, category_id: 'i2', account_id: 'a5' } })
+    expect(w.find('select[name="category_id"]').findAll('option').map((o) => o.element.value)).toEqual(['i1', 'i2'])
+    expect(w.find('select[name="account_id"]').findAll('option').map((o) => o.element.value)).toContain('a5')
+    const w2 = mountIt()
+    expect(w2.find('select[name="account_id"]').findAll('option').map((o) => o.element.value)).not.toContain('a5')
+  })
+
+  it('金額空白不送出並顯示提示；errors 顯示在金額下方', async () => {
+    const w = mountIt({ line: { ...line, amount: '' }, errors: { amount: '金額錯誤' } })
+    await submit(w)
+    expect(w.emitted('submit')).toBeUndefined()
+    expect(w.text()).toContain('請輸入金額')
+    const w2 = mountIt({ errors: { amount: '金額錯誤' } })
+    expect(w2.text()).toContain('金額錯誤')
+  })
+})
+
+describe('BudgetEntryForm', () => {
+  const line = { budget_id: 'b1', amount: '500', kind: 'allocation', note: '', budget_override_id: 'x' }
+  const budgets = [
+    { ...cat('b1', '旅遊', 'archived'), kind: 'budget', currency: 'USD' as const },
+    { ...cat('b2', '生活'), kind: 'budget', currency: 'TWD' as const },
+    { ...cat('b3', '封存'), kind: 'budget', status: 'archived', currency: 'TWD' as const },
+  ]
+  const mountIt = (props: Record<string, unknown> = {}) => mount(BudgetEntryForm, { props: { line, budgets, ...props } })
+
+  it('改金額與類型後送出，並保留未編輯欄位', async () => {
+    const w = mountIt()
+    await w.find('input[name="amount"]').setValue('800')
+    await w.find('select[name="kind"]').setValue('withdrawal')
+    await submit(w)
+    const out = last(w)
+    expect(out.kind).toBe('withdrawal')
+    expect(out.amount).toBe('800')
+    expect(out.budget_override_id).toBe('x')
+  })
+
+  it('預算選項包含已封存但目前選中的預算，並顯示其幣別', () => {
+    const w = mountIt()
+    expect(w.find('select[name="budget_id"]').findAll('option').map((o) => o.element.value)).toEqual(['b1', 'b2'])
+    expect(w.text()).toContain('USD')
+  })
+
+  it('金額空白不送出；errors 顯示', async () => {
+    const w = mountIt({ line: { ...line, amount: '' } })
+    await submit(w)
+    expect(w.emitted('submit')).toBeUndefined()
+    expect(w.text()).toContain('請輸入金額')
+    expect(mountIt({ errors: { amount: '金額錯誤' } }).text()).toContain('金額錯誤')
+  })
+})
+
+describe('TransferForm', () => {
+  const line = { from_account_id: 'a1', to_account_id: 'a3', amount_from: '100', amount_to: '100', fx_rate: null, note: '' }
+  const mountIt = (l: Record<string, unknown> = line, props: Record<string, unknown> = {}) =>
+    mount(TransferForm, { props: { line: l as never, accounts, ...props } })
+
+  it('同幣別沒有轉入金額與匯率，送出 amount_to 等於 amount_from 且 fx_rate 為 null', async () => {
+    const w = mountIt()
+    expect(w.find('input[name="amount_to"]').exists()).toBe(false)
+    expect(w.find('input[name="fx_rate"]').exists()).toBe(false)
+    await w.find('input[name="amount_from"]').setValue('250')
+    await submit(w)
+    const out = last(w)
+    expect(out.amount_to).toBe('250')
+    expect(out.fx_rate).toBeNull()
+  })
+
+  it('跨幣別顯示兩欄並送出填入值', async () => {
+    const w = mountIt({ ...line, to_account_id: 'a2' })
+    await w.find('input[name="amount_to"]').setValue('3.2')
+    await w.find('input[name="fx_rate"]').setValue('31.25')
+    await submit(w)
+    const out = last(w)
+    expect(out.amount_to).toBe('3.2')
+    expect(out.fx_rate).toBe('31.25')
+  })
+
+  it('金額空白不送出；errors 顯示', async () => {
+    const w = mountIt({ ...line, amount_from: '' })
+    await submit(w)
+    expect(w.emitted('submit')).toBeUndefined()
+    expect(w.text()).toContain('請輸入金額')
+    expect(mountIt(line, { errors: { amount_from: '金額錯誤' } }).text()).toContain('金額錯誤')
+  })
+})
+
+describe('TradeForm', () => {
+  const line = {
+    account_id: 'a4',
+    symbol: '0050',
+    name: '元大台灣50',
+    asset_class: 'etf',
+    quantity: '10',
+    price: '150',
+    fee: '0',
+    tax: '0',
+    note: '',
+  }
+  const mountIt = (l: Record<string, unknown> = line, props: Record<string, unknown> = {}) =>
+    mount(TradeForm, { props: { line: l as never, accounts, ...props } })
+
+  it('帳戶選項只有證券帳戶；數量改為 -10 後保留 name 與 asset_class', async () => {
+    const w = mountIt()
+    expect(w.find('select[name="account_id"]').findAll('option').map((o) => o.element.value)).toEqual(['a4'])
+    await w.find('input[name="quantity"]').setValue('-10')
+    await submit(w)
+    const out = last(w)
+    expect(out.quantity).toBe('-10')
+    expect(out.name).toBe('元大台灣50')
+    expect(out.asset_class).toBe('etf')
+  })
+
+  it('數量空白不送出；errors 顯示', async () => {
+    const w = mountIt({ ...line, quantity: '' })
+    await submit(w)
+    expect(w.emitted('submit')).toBeUndefined()
+    expect(w.text()).toContain('請輸入數量')
+    expect(mountIt(line, { errors: { quantity: '數量錯誤' } }).text()).toContain('數量錯誤')
+  })
+})
