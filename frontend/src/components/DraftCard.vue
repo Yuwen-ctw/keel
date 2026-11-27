@@ -7,7 +7,7 @@ import { formatMoney, formatPrice, type Currency } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
-import { describeDefinition, describeOp, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
+import { describeOp, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
 import Button from './Button.vue'
 import Card from './Card.vue'
 import Sheet from './Sheet.vue'
@@ -93,15 +93,11 @@ const isSettings = computed(() => ev.value?.kind === 'settings_change')
 const isMeal = computed(() => ev.value?.kind === 'meal' || ev.value?.kind === 'meal_amendment')
 const mealEntries = computed(() => (ev.value?.kind === 'meal' ? (ev.value.payload?.diet?.entries ?? []) : []))
 const settings = computed<SettingsPayload>(() => ev.value?.payload?.settings ?? { ops: [] })
-interface SettingsRow { key: string; text: string; detail: string[] }
+interface SettingsRow { key: string; text: string }
 const settingsRows = computed<SettingsRow[]>(() =>
   settings.value.ops.map((op: SettingsOp, i) => ({
     key: String(i),
     text: describeOp(op, settings.value),
-    detail:
-      (op.op === 'metric_create' || op.op === 'metric_update') && op.definition
-        ? describeDefinition(op.definition, settings.value, accountName)
-        : [],
   })),
 )
 const statusText = computed<Record<string, string>>(() => ({
@@ -407,10 +403,6 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
         <ul class="rows">
           <li v-for="r in settingsRows" :key="r.key" class="row">
             <span class="change">{{ r.text }}</span>
-            <details v-if="r.detail.length" class="def">
-              <summary>查看定義</summary>
-              <p v-for="(l, j) in r.detail" :key="j" class="line">{{ l }}</p>
-            </details>
           </li>
         </ul>
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
@@ -608,11 +600,6 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
-}
-.def summary {
-  font-size: 13px;
-  color: var(--text-muted);
-  cursor: pointer;
 }
 .strike {
   color: var(--text-muted);
