@@ -149,6 +149,19 @@ func (h *Handler) UpdateFood(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, f)
 }
 
+// DeleteFood 刪除沒有被使用的食物。
+func (h *Handler) DeleteFood(w http.ResponseWriter, r *http.Request) {
+	u, id, ok := userAndID(w, r)
+	if !ok {
+		return
+	}
+	if err := h.Foods.Delete(r.Context(), u, id); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *Handler) UnarchiveFood(w http.ResponseWriter, r *http.Request) {
 	u, id, ok := userAndID(w, r)
 	if !ok {
@@ -330,6 +343,7 @@ func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/diet/foods", http.HandlerFunc(h.CreateFood))
 	authed("GET /v1/diet/foods/{id}", http.HandlerFunc(h.GetFood))
 	authed("PUT /v1/diet/foods/{id}", http.HandlerFunc(h.UpdateFood))
+	authed("DELETE /v1/diet/foods/{id}", http.HandlerFunc(h.DeleteFood))
 	authed("POST /v1/diet/foods/{id}/archive", http.HandlerFunc(h.ArchiveFood))
 	authed("POST /v1/diet/foods/{id}/unarchive", http.HandlerFunc(h.UnarchiveFood))
 	authed("GET /v1/diet/foods/{id}/usage", http.HandlerFunc(h.FoodUsage))

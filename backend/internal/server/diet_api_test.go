@@ -216,3 +216,14 @@ func TestDietAPI_FoodUnarchive(t *testing.T) {
 	rec = a.do("alice", "GET", "/v1/diet/foods?archived=yes", "")
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad archived = %d %s", rec.Code, rec.Body)
 }
+
+func TestDietAPI_FoodDelete(t *testing.T) {
+	a := newAPI(t)
+	id := a.create("alice", "/v1/diet/foods", dietFoodBody)
+	rec := a.do("bob", "DELETE", "/v1/diet/foods/"+id, "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "other user = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "DELETE", "/v1/diet/foods/"+id, "")
+	testdb.Require(t, rec.Code == http.StatusNoContent, "delete = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/foods/"+id, "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "after delete = %d", rec.Code)
+}

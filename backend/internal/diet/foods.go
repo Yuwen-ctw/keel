@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
@@ -479,6 +480,53 @@ func (s *FoodService) update(ctx context.Context, uid, id uuid.UUID, in FoodInpu
 		return err
 	})
 	return out, err
+}
+
+// foodDeleteChecks 依序檢查食物是否仍被使用；已捨棄草稿的紀錄不算（刪除時 food_id 設為空）。
+var foodDeleteChecks = []struct{ sql, msg string }{
+	{`SELECT EXISTS (SELECT 1 FROM diet.recipe_ingredients WHERE ingredient_id = $1)`, "有料理使用此食物，無法刪除"},
+	{`SELECT EXISTS (SELECT 1 FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id
+		WHERE m.food_id = $1 AND e.status = 'confirmed')`, "已有紀錄使用此食物，無法刪除"},
+	{`SELECT EXISTS (SELECT 1 FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id
+		WHERE m.food_id = $1 AND e.status = 'draft')`, "有草稿使用此食物，請先確認或捨棄草稿"},
+}
+
+// Delete 刪除沒有被使用的食物，連同它的換算單位與（料理的）食材。
+func (s *FoodService) Delete(ctx context.Context, uid, id uuid.UUID) error {
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diet.foods WHERE id = $1 FOR UPDATE)`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return apperr.NotFound("找不到這個食物")
+		}
+		for _, c := range foodDeleteChecks {
+			var used bool
+			if err := tx.QueryRow(ctx, c.sql, id).Scan(&used); err != nil {
+				return err
+			}
+			if used {
+				return apperr.Conflict(c.msg)
+			}
+		}
+		for _, q := range []string{
+			`UPDATE diet.meal_entries m SET food_id = NULL FROM core.events e
+				WHERE e.id = m.event_id AND e.status = 'discarded' AND m.food_id = $1`,
+			`DELETE FROM diet.food_units WHERE food_id = $1`,
+			`DELETE FROM diet.recipe_ingredients WHERE recipe_id = $1`,
+			`DELETE FROM diet.foods WHERE id = $1`,
+		} {
+			if _, err := tx.Exec(ctx, q, id); err != nil {
+				var pe *pgconn.PgError
+				if errors.As(err, &pe) && pe.Code == "23503" {
+					return apperr.Conflict("此食物正在使用中，無法刪除")
+				}
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // UnarchiveFoodTx 在交易內解除封存食物；使用中的重複解封不報錯。
