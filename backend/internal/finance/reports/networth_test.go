@@ -419,3 +419,16 @@ func TestUnallocated_TWDAccountWithoutSnapshot(t *testing.T) {
 	testdb.Require(t, err == nil, "unallocated: %v", err)
 	testdb.Require(t, len(u.ByCurrency) == 1 && u.ByCurrency[0].Currency == "TWD" && u.Incomplete, "u %+v", u)
 }
+
+// 已關閉、截止日前沒有餘額的帳戶不影響未分配：不列出幣別、不標記 incomplete、不列在帳戶中。
+func TestUnallocated_ClosedAccountWithoutSnapshotIgnored(t *testing.T) {
+	f := setup(t)
+	f.snapshot("2026-11-01", f.acct("台幣活存", "TWD", accounts.TypeCash), "1000")
+	usd := f.acct("建錯的美元帳戶", "USD", accounts.TypeCash)
+	closed := "closed"
+	_, err := (&accounts.Service{Pool: f.pool}).Update(f.ctx, f.uid, usd, nil, nil, &closed)
+	testdb.Require(t, err == nil, "close: %v", err)
+	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
+	testdb.Require(t, err == nil, "unallocated: %v", err)
+	testdb.Require(t, len(u.ByCurrency) == 1 && !u.Incomplete && len(u.Accounts) == 1, "u %+v", u)
+}
