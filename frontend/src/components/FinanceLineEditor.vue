@@ -116,7 +116,6 @@ function submit(line: unknown) {
       :key="`${current.kind}:${current.index}`"
       :line="lineAt(current.kind, current.index)"
       :budgets="budgetCats"
-      :budgets-loaded="catalog.budget.data.value !== null"
       :saving="saving"
       :errors="formErrors"
       @submit="submit"
