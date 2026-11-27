@@ -25,22 +25,37 @@ function toggleSave(i: number, save: boolean) {
 }
 
 // 這次顯示期間取消引用的紀錄（以位置為鍵），記住原本的食品才能勾回；重新載入後就不再顯示勾選框。
-const unlinked = reactive<Record<number, { food_id: string; food_name: string }>>({})
+// 另記品名與用餐時間：草稿被改寫而同位置換成別筆紀錄時不套用。
+interface Unlinked {
+  food_id: string
+  food_name: string
+  name: string
+  eaten_at: string
+}
+const unlinked = reactive<Record<number, Unlinked>>({})
+
+function memoryFor(e: DietEntry, i: number): Unlinked | null {
+  const u = unlinked[i]
+  if (!u || !isDraft.value || e.food_id || e.name !== u.name || e.eaten_at !== u.eaten_at) return null
+  return u
+}
 
 function refName(e: DietEntry, i: number): string | null {
   if (!e.quantity || !e.unit) return null
   if (e.food_id) return e.food_name ?? ''
-  return unlinked[i]?.food_name ?? null
+  return memoryFor(e, i)?.food_name ?? null
 }
 
 function toggleRef(i: number, on: boolean) {
   const list = entries.value.map((e, j) => {
     if (j !== i) return e
     if (on) {
+      const u = memoryFor(e, i)
+      if (!u) return e
       const { nutrients: _omit, ...rest } = e
-      return { ...rest, food_id: unlinked[i].food_id, food_name: unlinked[i].food_name }
+      return { ...rest, food_id: u.food_id, food_name: u.food_name }
     }
-    unlinked[i] = { food_id: e.food_id!, food_name: e.food_name ?? '' }
+    unlinked[i] = { food_id: e.food_id!, food_name: e.food_name ?? '', name: e.name, eaten_at: e.eaten_at }
     return { ...e, food_id: null, food_name: null }
   })
   emit('update', { ...props.event.payload, diet: { ...diet.value, entries: list } })

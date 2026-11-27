@@ -192,3 +192,31 @@ describe('MealDraftBody 已確認的飲食紀錄', () => {
     expect(w.find('[data-testid="food-ref"] input').attributes('disabled')).toBeDefined()
   })
 })
+
+describe('MealDraftBody 取消引用的記憶', () => {
+  type Payload = { diet: { entries: Record<string, unknown>[] } }
+  const unlinkSecond = async () => {
+    const w = mount(MealDraftBody, { props: { event: mealEvent(), editable: true } })
+    await w.findAll('[data-testid="meal-row"] button')[1].trigger('click')
+    await w.find('[data-testid="food-ref"] input').setValue(false)
+    expect((w.emitted('update')![0][0] as Payload).diet.entries[1].food_id).toBeNull()
+    return w
+  }
+
+  it('草稿被改寫、同位置換成別筆紀錄：不顯示原本食品的引用', async () => {
+    const w = await unlinkSecond()
+    const other = mealEvent()
+    other.payload!.diet!.entries![1] = { ...other.payload!.diet!.entries![1], name: '米漿', food_id: null, food_name: null }
+    await w.setProps({ event: other })
+    expect(w.find('[data-testid="food-ref"]').exists()).toBe(false)
+  })
+
+  it('取消引用後草稿被確認：不顯示可勾回的引用', async () => {
+    const w = await unlinkSecond()
+    const confirmed = mealEvent()
+    confirmed.status = 'confirmed'
+    confirmed.payload!.diet!.entries![1] = { ...confirmed.payload!.diet!.entries![1], food_id: null, food_name: null }
+    await w.setProps({ event: confirmed, editable: false })
+    expect(w.find('[data-testid="food-ref"]').exists()).toBe(false)
+  })
+})
