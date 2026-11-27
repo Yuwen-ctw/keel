@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { api, ApiError } from '../lib/api'
-import { useAmendmentCommit } from '../lib/amendments'
+import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
 import { fromTaipeiLocal, toTaipeiLocal } from '../lib/dates'
 import { MEAL_TAG_LABEL, NUTRIENTS, scaleDecimal, type Nutrients } from '../lib/diet'
 import type { DietEntry, EventDoc } from '../lib/events'
-import { showError } from '../lib/notice'
+import { showError, showNotice } from '../lib/notice'
 import Button from './Button.vue'
 import FormField from './FormField.vue'
 import Sheet from './Sheet.vue'
@@ -63,6 +63,12 @@ function trimmedNutrients(): Nutrients {
 }
 
 function fail(e: unknown) {
+  if (e instanceof AmendmentAlreadyApplied) {
+    // 上一次的修改其實已生效：提示並關閉，讓列表重新載入目前的值
+    showNotice(e.message)
+    emit('saved')
+    return
+  }
   if (e instanceof ApiError) errors.value = { ...errors.value, [e.field?.split('.').pop() ?? '']: e.message }
   else showError(e)
 }

@@ -254,4 +254,25 @@ describe('MealForm', () => {
     await flushPromises()
     expect(apiMock.mock.calls[0][2].occurred_on).toBe('2026-11-26')
   })
+
+  it('posted：確認回應遺失後改內容再存、上一次其實已生效：提示並 emit saved', async () => {
+    const { notice } = await import('../lib/notice')
+    apiMock.mockImplementation(async (method: string, path: string) => {
+      if (method === 'POST' && path === '/v1/events') return { id: 'ev1' }
+      if (path === '/v1/events/ev1/confirm') throw new Error('network')
+      if (method === 'PUT') throw new ApiError(409, 'conflict', '只有草稿可以修改或作廢')
+      if (method === 'GET') return { id: 'ev1', status: 'confirmed' }
+      return {}
+    })
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
+    await field(w, 'name').setValue('牛肉湯麵')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(w.emitted('saved')).toBeFalsy()
+    await field(w, 'name').setValue('紅燒牛肉麵')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(w.emitted('saved')).toBeTruthy()
+    expect(notice.value).toContain('上一次的修改已生效')
+  })
 })
