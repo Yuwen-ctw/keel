@@ -567,7 +567,7 @@ func (s *FoodService) Get(ctx context.Context, uid, id uuid.UUID) (Food, error) 
 }
 
 // Search 依關鍵字搜尋使用中的食物（不分大小寫）：名稱或品牌包含關鍵字，或關鍵字包含名稱（查「清燉牛肉麵」找到「牛肉麵」）。
-// 名稱與關鍵字完全相同的優先，其次名稱較長者，再依名稱；q 為空則依名稱列出全部。
+// 名稱與關鍵字完全相同的優先，其次名稱長度與關鍵字越接近者，再依名稱；q 為空則依名稱列出全部。
 func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int) ([]Food, error) {
 	return s.search(ctx, uid, "active", q, limit)
 }
@@ -588,7 +588,7 @@ func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, q strin
 			WHERE status = $3
 			  AND ($1 = '' OR strpos(lower(name), lower($1)) > 0 OR strpos(lower(brand), lower($1)) > 0
 			       OR strpos(lower($1), lower(name)) > 0)
-			ORDER BY lower(name) = lower($1) DESC, CASE WHEN $1 = '' THEN 0 ELSE length(name) END DESC, name, id
+			ORDER BY lower(name) = lower($1) DESC, CASE WHEN $1 = '' THEN 0 ELSE abs(length(name) - length($1)) END, name, id
 			LIMIT $2`, q, limit, status)
 		if err != nil {
 			return err

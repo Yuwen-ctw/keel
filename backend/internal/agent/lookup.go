@@ -247,7 +247,6 @@ func numbersToStrings(v any) any {
 	}
 }
 
-
 // firstJSONObject 回傳文字中第一個能完整解析的 JSON 物件（略過前後的說明文字與 Markdown 圍欄）。
 func firstJSONObject(text string) (json.RawMessage, bool) {
 	for i := 0; i < len(text); i++ {
