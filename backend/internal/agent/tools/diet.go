@@ -12,6 +12,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/nutrition"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/diet"
 	"keel/internal/platform/apperr"
@@ -23,7 +24,8 @@ import (
 
 // NutritionLookup 上網查詢包裝食品的營養成分（另外呼叫一次模型並開啟 Google 搜尋）。
 type NutritionLookup interface {
-	Lookup(ctx context.Context, uid, convID uuid.UUID, query string) (LookupResult, error)
+	// 回傳的 LLMCall 是這次模型呼叫的用量（沒呼叫模型時為 nil），由工具箱收集後連到回覆。
+	Lookup(ctx context.Context, uid, convID uuid.UUID, query string) (LookupResult, *chat.LLMCall, error)
 }
 
 // LookupResult 是營養查詢的結果；Found 為 false 時 Food 為 nil，由模型改以推估。
@@ -74,7 +76,12 @@ func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs)
 	if tb.Lookup == nil {
 		return LookupResult{}, &apperr.Error{Code: "internal", Message: "營養查詢未設定，請改以推估", Cause: errors.New("tools: Lookup 未設定")}
 	}
-	res, err := tb.Lookup.Lookup(ctx, tb.UserID, tb.ConversationID, q)
+	res, call, err := tb.Lookup.Lookup(ctx, tb.UserID, tb.ConversationID, q)
+	if call != nil {
+		tb.mu.Lock()
+		tb.sideCalls = append(tb.sideCalls, *call)
+		tb.mu.Unlock()
+	}
 	if err != nil {
 		return LookupResult{}, appErr(err)
 	}

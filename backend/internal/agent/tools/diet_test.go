@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,6 +12,7 @@ import (
 
 	"keel/internal/agent/tools"
 	"keel/internal/analytics/nutrition"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/diet"
 	"keel/internal/finance/categories"
@@ -286,9 +288,35 @@ type fakeLookup struct {
 	query     string
 }
 
-func (l *fakeLookup) Lookup(_ context.Context, uid, convID uuid.UUID, query string) (tools.LookupResult, error) {
+func (l *fakeLookup) Lookup(_ context.Context, uid, convID uuid.UUID, query string) (tools.LookupResult, *chat.LLMCall, error) {
 	l.uid, l.conv, l.query = uid, convID, query
-	return tools.LookupResult{Found: true, Food: &diet.FoodInput{Kind: "packaged", Name: "肉燥麵", Source: "official"}}, nil
+	return tools.LookupResult{Found: true, Food: &diet.FoodInput{Kind: "packaged", Name: "肉燥麵", Source: "official"}},
+		&chat.LLMCall{Kind: "food_lookup", PromptTokens: 10}, nil
+}
+
+// callOnlyLookup 只回傳用量，不記錄參數（可平行呼叫）。
+type callOnlyLookup struct{}
+
+func (callOnlyLookup) Lookup(context.Context, uuid.UUID, uuid.UUID, string) (tools.LookupResult, *chat.LLMCall, error) {
+	return tools.LookupResult{}, &chat.LLMCall{Kind: "food_lookup", PromptTokens: 10}, nil
+}
+
+// 同一步平行呼叫兩次營養查詢：兩次的用量都收進 SideCalls。
+func TestLookupFoodNutrition_ParallelCollectsCalls(t *testing.T) {
+	f := setup(t)
+	f.tb.Lookup = callOnlyLookup{}
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.tb.LookupFoodNutrition(f.ctx, tools.LookupFoodArgs{Query: "統一肉燥麵"})
+			testdb.Require(t, err == nil, "lookup: %v", err)
+		}()
+	}
+	wg.Wait()
+	calls := f.tb.SideCalls()
+	testdb.Require(t, len(calls) == 2 && calls[0].Kind == "food_lookup", "calls %+v", calls)
 }
 
 // lookup_food_nutrition 以登入者與目前對話呼叫 Lookup；未設定時回錯誤。

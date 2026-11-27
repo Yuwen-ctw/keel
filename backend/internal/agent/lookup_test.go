@@ -29,7 +29,7 @@ func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 		"\n```\n其他說明 {不是 JSON}"
 	f := setup(t, agenttest.Step{Text: text, Grounding: webChunks(6), Usage: um(50, 0, 30, 5)})
 	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
-	res, err := l.Lookup(f.ctx, f.uid, f.conv.ID, "統一肉燥麵")
+	res, call, err := l.Lookup(f.ctx, f.uid, f.conv.ID, "統一肉燥麵")
 	testdb.Require(t, err == nil, "lookup: %v", err)
 	testdb.Require(t, res.Found && res.Food != nil, "res %+v", res)
 	fd := res.Food
@@ -45,8 +45,9 @@ func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 	testdb.Require(t, len(req.Config.Tools) == 1 && req.Config.Tools[0].GoogleSearch != nil && len(req.Config.Tools[0].FunctionDeclarations) == 0, "tools %+v", req.Config.Tools)
 	testdb.Require(t, textOf(req.Contents[0]) != "" && systemText(req) != "", "request %+v", req)
 
-	rows := f.usage(f.conv.ID)
-	testdb.Require(t, len(rows) == 1 && rows[0].kind == "food_lookup" && rows[0].prompt == 50 && rows[0].userMsg == nil, "usage %+v", rows)
+	// 用量交回呼叫端（連到回覆），不自行寫入。
+	testdb.Require(t, call != nil && call.Kind == "food_lookup" && call.PromptTokens == 50 && call.OutputTokens == 30, "call %+v", call)
+	testdb.Require(t, len(f.usage(f.conv.ID)) == 0, "usage %+v", f.usage(f.conv.ID))
 }
 
 // 回覆不是 JSON、found=false、或缺少必要欄位：Found 為 false，不是錯誤。
@@ -59,7 +60,7 @@ func TestLookup_GarbageIsNotFound(t *testing.T) {
 	)
 	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
 	for i := 0; i < 4; i++ {
-		res, err := l.Lookup(f.ctx, f.uid, f.conv.ID, "不存在的商品")
+		res, _, err := l.Lookup(f.ctx, f.uid, f.conv.ID, "不存在的商品")
 		testdb.Require(t, err == nil && !res.Found && res.Food == nil, "case %d: %+v %v", i, res, err)
 	}
 }
@@ -70,7 +71,7 @@ func TestLookup_DailyLimit(t *testing.T) {
 	f.svc.DailyTokenLimit = limit(10)
 	f.seedUsage(f.uid, f.conv.ID, 10)
 	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
-	_, err := l.Lookup(f.ctx, f.uid, f.conv.ID, "統一肉燥麵")
+	_, _, err := l.Lookup(f.ctx, f.uid, f.conv.ID, "統一肉燥麵")
 	var ae *apperr.Error
 	testdb.Require(t, errors.As(err, &ae) && ae.Code == "rate_limited", "err %v", err)
 	testdb.Require(t, len(f.model.Requests) == 0, "model called over limit")
