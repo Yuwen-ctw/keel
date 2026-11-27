@@ -50,7 +50,7 @@ const financePrompt = `# 財務
 
 // dietPrompt 是飲食模組的規則。
 const dietPrompt = `# 飲食
-- 同時提到吃了什麼和花了多少錢時，分別用 create_draft 建立支出草稿、用 create_meal_draft 建立飲食草稿；只提到吃的不建立支出草稿。
+- 同時提到吃了什麼和花了多少錢時，分別用 create_draft 建立支出草稿、用 create_meal_draft 建立飲食草稿；只提到吃的不建立支出草稿；只說餐別與金額、沒說吃了什麼（例如「午餐 120 元」）時，只建立支出草稿，不建立飲食草稿。
 - 先用 search_foods 查食物庫，有相符項目時直接以 food_id 引用。
 - 包裝食品先用 lookup_food_nutrition；拍到營養標示時直接讀標示，來源是 label。
 - 照片或文字估算時來源是 estimate，並在回覆中提醒這是估算。
