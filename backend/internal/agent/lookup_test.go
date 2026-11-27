@@ -60,8 +60,8 @@ func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 
 // 多個品項一次查：只呼叫模型一次，請求列出各品項與種類；料理的來源一律 estimate。
 func TestLookup_BatchParsesArray(t *testing.T) {
-	text := `[{"found": true, "name": "肉燥麵", "brand": "統一", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"},
-{"found": true, "name": "牛肉麵", "base_amount": "1", "base_unit": "碗", "nutrients": {"energy": "650"}, "source": "database"}]`
+	text := `[{"index": 1, "found": true, "name": "肉燥麵", "brand": "統一", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"},
+{"index": 2, "found": true, "name": "牛肉麵", "base_amount": "1", "base_unit": "碗", "nutrients": {"energy": "650"}, "source": "database"}]`
 	f := setup(t, agenttest.Step{Text: text, Grounding: webChunks(2)})
 	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
 	res, _, err := l.Lookup(f.ctx, f.uid, f.conv.ID, []tools.LookupItem{itemNoodle, itemBeef})
@@ -69,7 +69,8 @@ func TestLookup_BatchParsesArray(t *testing.T) {
 	a, b := res.Results[0], res.Results[1]
 	testdb.Require(t, a.Found && a.Food.Kind == "packaged" && a.Food.Source == "official", "a %+v", a.Food)
 	testdb.Require(t, b.Found && b.Food.Kind == "dish" && b.Food.Source == "estimate" && b.Food.BaseUnit == "碗", "b %+v", b.Food)
-	testdb.Require(t, len(a.Food.SourceURLs) == 2 && len(b.Food.SourceURLs) == 2, "urls %v %v", a.Food.SourceURLs, b.Food.SourceURLs)
+	// 多個品項時無法確定 grounding 網址屬於哪一項，都不附。
+	testdb.Require(t, len(a.Food.SourceURLs) == 0 && len(b.Food.SourceURLs) == 0, "urls %v %v", a.Food.SourceURLs, b.Food.SourceURLs)
 	testdb.Require(t, len(f.model.Requests) == 1, "model calls %d", len(f.model.Requests))
 	q := textOf(f.model.Requests[0].Contents[0])
 	testdb.Require(t, strings.Contains(q, "1. [packaged] 統一肉燥麵") && strings.Contains(q, "2. [dish] 牛肉麵"), "query %q", q)
@@ -77,10 +78,10 @@ func TestLookup_BatchParsesArray(t *testing.T) {
 
 // 陣列少一項或某項格式壞掉：那一項 found=false 帶 note，其餘照常。
 func TestLookup_BatchPartialFailure(t *testing.T) {
-	good := `{"found": true, "name": "肉燥麵", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"}`
+	good := `{"index": 1, "found": true, "name": "肉燥麵", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"}`
 	f := setup(t,
 		agenttest.Step{Text: "[" + good + "]"},
-		agenttest.Step{Text: "[" + good + `, {"found": true, "name": "牛肉麵", "base_unit": "碗"}]`},
+		agenttest.Step{Text: "[" + good + `, {"index": 2, "found": true, "name": "牛肉麵", "base_unit": "碗"}]`},
 	)
 	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
 	for i := 0; i < 2; i++ {
@@ -119,4 +120,33 @@ func TestLookup_DailyLimit(t *testing.T) {
 	var ae *apperr.Error
 	testdb.Require(t, errors.As(err, &ae) && ae.Code == "rate_limited", "err %v", err)
 	testdb.Require(t, len(f.model.Requests) == 0, "model called over limit")
+}
+
+// 前言有引用標記 [1]：略過不是物件陣列的 [1]，解析真正的結果。
+func TestLookup_SkipsCitationBrackets(t *testing.T) {
+	text := "根據來源[1]整理如下：\n```json\n" + `[{"index": 1, "found": true, "name": "肉燥麵", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"}]` + "\n```"
+	f := setup(t, agenttest.Step{Text: text})
+	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
+	res, _, err := l.Lookup(f.ctx, f.uid, f.conv.ID, []tools.LookupItem{itemNoodle})
+	testdb.Require(t, err == nil && res.Results[0].Found, "res %+v %v", res, err)
+}
+
+// 依 index 對應：模型略過中間的品項時，不把後面的結果錯置到前面；重複或超出範圍的 index 忽略。
+func TestLookup_MatchesByIndex(t *testing.T) {
+	text := `[{"index": 2, "found": true, "name": "牛肉麵", "base_amount": "1", "base_unit": "碗", "nutrients": {"energy": "650"}},
+{"index": 2, "found": true, "name": "重複", "base_amount": "1", "base_unit": "碗", "nutrients": {"energy": "1"}},
+{"index": 9, "found": true, "name": "超出", "base_amount": "1", "base_unit": "碗", "nutrients": {"energy": "1"}}]`
+	f := setup(t, agenttest.Step{Text: text})
+	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
+	res, _, err := l.Lookup(f.ctx, f.uid, f.conv.ID, []tools.LookupItem{itemNoodle, itemBeef})
+	testdb.Require(t, err == nil && len(res.Results) == 2, "res %+v %v", res, err)
+	testdb.Require(t, !res.Results[0].Found && res.Results[1].Found && res.Results[1].Food.Name == "牛肉麵", "res %+v", res)
+}
+
+// 單一品項時模型只回一個物件（沒有陣列）也接受。
+func TestLookup_SingleObjectFallback(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: `{"found": true, "name": "肉燥麵", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"}`})
+	l := &agent.SearchLookup{Models: f.svc.Models, Svc: f.svc}
+	res, _, err := l.Lookup(f.ctx, f.uid, f.conv.ID, []tools.LookupItem{itemNoodle})
+	testdb.Require(t, err == nil && res.Results[0].Found, "res %+v %v", res, err)
 }
