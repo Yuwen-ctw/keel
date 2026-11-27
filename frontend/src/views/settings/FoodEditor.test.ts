@@ -23,6 +23,8 @@ const recipe = {
   ingredients: [{ food_id: 'f-noodle', name: '麵線', quantity: '1', unit: '把' }],
 }
 
+const old = { ...noodle, id: 'f-old', name: '舊麵線', status: 'archived' }
+
 let w: VueWrapper
 let usage = 0
 const calls = (m: string) => apiMock.mock.calls.filter((c) => c[0] === m)
@@ -34,6 +36,7 @@ beforeEach(() => {
   apiMock.mockImplementation(async (m: string, path: string) => {
     if (m === 'GET' && path === '/v1/diet/foods/f-r') return recipe
     if (m === 'GET' && path === '/v1/diet/foods/f-noodle') return noodle
+    if (m === 'GET' && path === '/v1/diet/foods/f-old') return old
     if (m === 'GET' && path.endsWith('/usage')) return { entries: usage }
     if (m === 'GET' && path.startsWith('/v1/diet/foods')) return { foods: [noodle] }
     if (m === 'PUT') return recipe
@@ -118,5 +121,37 @@ describe('FoodEditor', () => {
     await flushPromises()
     expect(calls('POST').map((c) => c[1])).toEqual(['/v1/diet/foods/f-r/archive'])
     expect(push).toHaveBeenCalledWith('/settings/foods')
+  })
+
+  it('已封存的食物：顯示「解除封存」不顯示「封存」，解除後回列表', async () => {
+    await mountEditor('f-old')
+    expect(w.find('[data-testid="archive-open"]').exists()).toBe(false)
+    btn('解除封存').click()
+    await flushPromises()
+    expect(calls('POST').map((c) => c[1])).toEqual(['/v1/diet/foods/f-old/unarchive'])
+    expect(push).toHaveBeenCalledWith('/settings/foods')
+  })
+
+  it('已封存的食物仍可儲存修改', async () => {
+    await mountEditor('f-old')
+    btn('儲存').click()
+    await flushPromises()
+    expect(calls('PUT').map((c) => c[1])).toEqual(['/v1/diet/foods/f-old'])
+  })
+
+  it('解除封存進行中按鈕停用', async () => {
+    await mountEditor('f-old')
+    let release!: () => void
+    apiMock.mockImplementationOnce(() => new Promise<void>((r) => (release = r)))
+    btn('解除封存').click()
+    await flushPromises()
+    expect(btn('解除封存').disabled).toBe(true)
+    release()
+    await flushPromises()
+  })
+
+  it('使用中的食物沒有「解除封存」', async () => {
+    await mountEditor('f-r')
+    expect(hasBtn('解除封存')).toBe(false)
   })
 })

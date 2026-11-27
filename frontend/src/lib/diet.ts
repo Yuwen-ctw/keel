@@ -194,6 +194,10 @@ export async function listFoods(q = '', limit?: number): Promise<Food[]> {
   return (await api<{ foods: Food[] }>('GET', `/v1/diet/foods${query}`)).foods
 }
 
+export async function listArchivedFoods(q = ''): Promise<Food[]> {
+  return (await api<{ foods: Food[] }>('GET', `/v1/diet/foods${qs({ q, archived: '1', limit: '100' })}`)).foods
+}
+
 export function getFood(id: string): Promise<Food> {
   return api('GET', `/v1/diet/foods/${id}`)
 }
@@ -204,6 +208,10 @@ export function saveFood(id: string | null, input: FoodInput): Promise<Food> {
 
 export async function archiveFood(id: string): Promise<void> {
   await api('POST', `/v1/diet/foods/${id}/archive`)
+}
+
+export async function unarchiveFood(id: string): Promise<void> {
+  await api('POST', `/v1/diet/foods/${id}/unarchive`)
 }
 
 // 引用此食物的飲食紀錄筆數
