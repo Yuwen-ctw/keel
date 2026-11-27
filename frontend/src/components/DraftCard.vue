@@ -8,11 +8,12 @@ import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
 import { describeOp, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
-import { editableLines, type Finance } from '../lib/financeLines'
+import { canSaveAsTemplate, editableLines, type Finance } from '../lib/financeLines'
 import { useFinanceDisplay } from '../lib/financeDisplay'
 import Button from './Button.vue'
 import Card from './Card.vue'
 import Sheet from './Sheet.vue'
+import SaveTemplateSheet from './SaveTemplateSheet.vue'
 import FinanceLinesBody from './FinanceLinesBody.vue'
 import FinanceLineEditor from './FinanceLineEditor.vue'
 import MealDraftBody from './MealDraftBody.vue'
@@ -254,6 +255,10 @@ async function discard() {
   await act('discard')
 }
 
+// 存成範本
+const savingTemplate = ref(false)
+const canTemplate = computed(() => !!ev.value && canSaveAsTemplate(ev.value))
+
 // 修改
 const editing = ref(false)
 const editIndex = ref(0)
@@ -393,6 +398,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       <div v-if="ev.status === 'draft'" class="actions">
         <Button :disabled="busy" @click="act('confirm')">{{ isRevision ? '確認更新' : isSettings ? '確認套用' : '確認入帳' }}</Button>
         <Button v-if="!isRevision && !isSettings && ev.kind !== 'meal_amendment'" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
+        <Button v-if="canTemplate" variant="secondary" :disabled="busy" @click="savingTemplate = true">存成範本</Button>
         <Button variant="danger" :disabled="busy" @click="confirmDiscard = true">捨棄</Button>
       </div>
     </template>
@@ -406,6 +412,8 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
         <Button variant="danger" @click="discard">確定捨棄</Button>
       </div>
     </Sheet>
+
+    <SaveTemplateSheet v-if="ev && canTemplate" v-model="savingTemplate" :event="ev" />
 
     <Sheet v-model="editing" title="修改草稿">
       <template v-if="ev && ev.kind === 'meal' && canEditMeal">

@@ -775,3 +775,92 @@ describe('DraftCard 設定變更', () => {
     expect(document.body.textContent).not.toContain('是否以新的營養數值更新')
   })
 })
+
+describe('DraftCard 存成範本', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+
+  const saveBtn = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('button').find((b) => b.text() === '存成範本')
+  const field = (name: string) => document.body.querySelector(`input[name="${name}"]`) as HTMLInputElement
+  const setField = async (name: string, v: string) => {
+    const el = field(name)
+    el.value = v
+    el.dispatchEvent(new Event('input'))
+    await flushPromises()
+  }
+
+  it('預設名稱、每月幾號、下次日期；改每幾個月會重算下次日期；送出後草稿不變', async () => {
+    const posts: unknown[][] = []
+    route({
+      '/v1/events/e1': () => expenseEvent(),
+      '/v1/recurring': (m, body) => {
+        posts.push([m, '/v1/recurring', body])
+        return { id: 't1' }
+      },
+    })
+    const w = await mountCard()
+    await saveBtn(w)!.trigger('click')
+    await flushPromises()
+    expect(field('name').value).toBe('麥當勞 · 午餐')
+    expect(field('day_of_month').value).toBe('19')
+    expect(field('next_on').value).toBe('2026-12-19')
+    await setField('every_months', '3')
+    expect(field('next_on').value).toBe('2027-02-19')
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(posts).toEqual([
+      ['POST', '/v1/recurring', { from_event_id: 'e1', name: '麥當勞 · 午餐', every_months: 3, day_of_month: 19, next_on: '2027-02-19' }],
+    ])
+    expect(document.body.querySelector('input[name="next_on"]')).toBeNull()
+    expect(w.text()).toContain('待確認')
+  })
+
+  it('使用者改過下次日期後，不再自動重算', async () => {
+    route({ '/v1/events/e1': () => expenseEvent() })
+    const w = await mountCard()
+    await saveBtn(w)!.trigger('click')
+    await flushPromises()
+    await setField('next_on', '2027-01-05')
+    await setField('every_months', '2')
+    expect(field('next_on').value).toBe('2027-01-05')
+  })
+
+  it('後端回 next_on 錯誤時顯示在下次日期欄且 Sheet 不關', async () => {
+    route({
+      '/v1/events/e1': () => expenseEvent(),
+      '/v1/recurring': () => {
+        throw new ApiError(422, 'invalid', '下次日期不可早於今天', 'next_on')
+      },
+    })
+    const w = await mountCard()
+    await saveBtn(w)!.trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(document.body.textContent).toContain('下次日期不可早於今天')
+    expect(field('next_on')).not.toBeNull()
+  })
+
+  it('修改提案、已確認、飲食、含餘額的草稿沒有存成範本按鈕', async () => {
+    route({
+      '/v1/events/e2': () => amendEvent(),
+      '/v1/events/e1': () => expenseEvent('confirmed'),
+      '/v1/events/m1': () => ({
+        id: 'm1', kind: 'meal', status: 'draft', occurred_on: '2026-11-19', note: '', source: { type: 'chat', ref: 'c1' },
+        payload: { diet: { entries: [] } },
+      }),
+      '/v1/events/b1': () => ({
+        id: 'b1', kind: 'general', status: 'draft', occurred_on: '2026-11-19', note: '', source: { type: 'chat', ref: 'c1' },
+        payload: { finance: { expenses: expenseEvent().payload.finance.expenses, balances: [{ account_id: 'acc-twd', amount: '100' }] } },
+      }),
+    })
+    for (const id of ['e2', 'e1', 'm1', 'b1']) {
+      const w = await mountCard(id)
+      expect(saveBtn(w), id).toBeUndefined()
+      w.unmount()
+    }
+  })
+})

@@ -36,34 +36,44 @@ export function useFinanceDisplay() {
     return formatPrice(price, { currency: accountCurrency(accountId) })
   }
 
+  // 明細描述：支出為店家 · 品項，其餘為備註、帳戶或代號
+  function lineDescription(f: Finance, ref: LineRef): string {
+    if (ref.kind === 'expenses') {
+      const x = f.expenses![ref.index]
+      return [x.merchant, x.item].filter(Boolean).join(' · ')
+    }
+    if (ref.kind === 'incomes') return f.incomes![ref.index].note ?? ''
+    if (ref.kind === 'budget_entries') return f.budget_entries![ref.index].note ?? ''
+    if (ref.kind === 'transfers') {
+      const x = f.transfers![ref.index]
+      return `${accountName(x.from_account_id)} → ${accountName(x.to_account_id)}`
+    }
+    return f.trades![ref.index].symbol ?? ''
+  }
+
   // 選單標籤：類型、描述、金額
   function lineLabel(f: Finance, ref: LineRef): string {
     const type = LINE_KIND_LABEL[ref.kind]
-    let desc = ''
+    const desc = lineDescription(f, ref)
     let amount = ''
     if (ref.kind === 'expenses') {
       const x = f.expenses![ref.index]
-      desc = [x.merchant, x.item].filter(Boolean).join(' · ')
       amount = formatMoney(x.amount, { currency: x.currency })
     } else if (ref.kind === 'incomes') {
       const x = f.incomes![ref.index]
-      desc = x.note ?? ''
       amount = formatMoney(x.amount, { currency: x.currency })
     } else if (ref.kind === 'budget_entries') {
       const x = f.budget_entries![ref.index]
-      desc = x.note ?? ''
       amount = formatMoney(x.amount, { currency: x.currency })
     } else if (ref.kind === 'transfers') {
       const x = f.transfers![ref.index]
-      desc = `${accountName(x.from_account_id)} → ${accountName(x.to_account_id)}`
       amount = acctMoney(x.amount_from, x.from_account_id)
     } else {
       const x = f.trades![ref.index]
-      desc = x.symbol ?? ''
       amount = `${x.quantity} × ${acctPrice(x.price, x.account_id)}`
     }
     return [type, desc, amount].filter(Boolean).join(' ')
   }
 
-  return { accountName, accountCurrency, acctMoney, acctPrice, lineLabel }
+  return { accountName, accountCurrency, acctMoney, acctPrice, lineDescription, lineLabel }
 }
