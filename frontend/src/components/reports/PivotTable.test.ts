@@ -1,0 +1,215 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const apiMock = vi.fn()
+vi.mock('../../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import PivotTable from './PivotTable.vue'
+import { resetCatalog } from '../../lib/catalog'
+import type { PanelTarget, PivotBody } from './types'
+
+const TODAY = '2026-11-27'
+const monthPivot = {
+  cells: [
+    { row: ['餐飲'], col: ['2026-10'], value: '3000' },
+    { row: ['餐飲'], col: ['2026-11'], value: '2000' },
+    { row: ['交通'], col: ['2026-11'], value: '500' },
+  ],
+  row_totals: { 餐飲: '5000', 交通: '500' },
+  col_totals: { '2026-10': '3000', '2026-11': '2500' },
+  total: '5500',
+  excluded: { draft_count: 1, draft_amount: '100' },
+}
+const subPivot = {
+  cells: [
+    { row: ['外食'], col: ['2026-11'], value: '1200' },
+    { row: ['(未細分)'], col: ['2026-11'], value: '800' },
+  ],
+  row_totals: { 外食: '1200', '(未細分)': '800' },
+  col_totals: { '2026-11': '2000' },
+  total: '2000',
+  excluded: { draft_count: 0, draft_amount: '0' },
+}
+const yearPivot = {
+  cells: [
+    { row: ['餐飲'], col: ['2025'], value: '9000' },
+    { row: ['餐飲'], col: ['2026'], value: '5000' },
+  ],
+  row_totals: { 餐飲: '14000' },
+  col_totals: { '2025': '9000', '2026': '5000' },
+  total: '14000',
+  excluded: { draft_count: 0, draft_amount: '0' },
+}
+
+function setup(o: { pivotFn?: (body: PivotBody) => unknown } = {}) {
+  apiMock.mockImplementation(async (_m: string, path: string, body?: PivotBody) => {
+    if (path.startsWith('/v1/categories'))
+      return {
+        items: [
+          { id: 'c1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null },
+          { id: 'c2', kind: 'expense', name: '交通', parent_id: null, status: 'active', merged_into: null },
+          { id: 'c1a', kind: 'expense', name: '外食', parent_id: 'c1', status: 'active', merged_into: null },
+        ],
+      }
+    if (path === '/v1/reports/pivot') {
+      if (o.pivotFn) return o.pivotFn(body!)
+      if (body!.rows[0] === 'subcategory') return subPivot
+      return body!.cols[0] === 'year' ? yearPivot : monthPivot
+    }
+    throw new Error('unexpected ' + path)
+  })
+}
+const pivotBodies = () => apiMock.mock.calls.filter((c) => c[1] === '/v1/reports/pivot').map((c) => c[2] as PivotBody)
+const headers = (w: ReturnType<typeof mount>) => w.findAll('thead th').map((t) => t.text())
+const opened = (w: ReturnType<typeof mount>) => (w.emitted('open') ?? []).map((e) => e[0] as PanelTarget)
+
+describe('PivotTable', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+
+  it('月：今年只列到本月，最新在左，分類與合計在前', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    const h = headers(w)
+    expect(h.slice(0, 4)).toEqual(['分類', '合計', '2026/11', '2026/10'])
+    expect(h).toHaveLength(13)
+    expect(h[12]).toBe('2026/01')
+    expect(pivotBodies()[0]).toMatchObject({ rows: ['category'], cols: ['month'], from: '2026-01-01', to: TODAY })
+    expect(w.text()).toContain('已排除 1 筆草稿')
+  })
+
+  it('月：過去年度固定 12 個月，期間為整年', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2025, today: TODAY } })
+    await flushPromises()
+    const h = headers(w)
+    expect(h).toHaveLength(14)
+    expect(h[2]).toBe('2025/12')
+    expect(pivotBodies()[0]).toMatchObject({ from: '2025-01-01', to: '2025-12-31' })
+  })
+
+  it('點大類儲存格開啟面板', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2026-11"]').trigger('click')
+    expect(opened(w)[0]).toEqual({
+      title: '餐飲 · 2026/11',
+      amount: '2000',
+      from: '2026-11-01',
+      to: TODAY,
+      categoryIds: ['c1'],
+      direct: false,
+      bars: 'day',
+      view: { mode: 'day', month: '2026-11', category: 'c1' },
+    })
+  })
+
+  it('展開小類：一般小類用小類 ID，(未細分) 用大類 ID 並標 direct', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
+    await flushPromises()
+    const sub = pivotBodies().filter((b) => b.rows[0] === 'subcategory')
+    expect(sub).toHaveLength(1)
+    expect(sub[0].category_ids).toEqual(['c1'])
+    await w.get('[data-cell="餐飲/外食|2026-11"]').trigger('click')
+    await w.get('[data-cell="餐飲/(未細分)|2026-11"]').trigger('click')
+    const [a, b] = opened(w)
+    expect(a).toMatchObject({ title: '外食 · 2026/11', amount: '1200', categoryIds: ['c1a'], direct: false, view: { mode: 'day', month: '2026-11', category: 'c1a' } })
+    expect(b).toMatchObject({ title: '餐飲 (未細分) · 2026/11', amount: '800', categoryIds: ['c1'], direct: true, view: { mode: 'day', month: '2026-11', category: 'c1' } })
+  })
+
+  it('合計列、合計欄與空白格不是按鈕', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    expect(w.findAll('tfoot button')).toHaveLength(0)
+    expect(w.findAll('td.tot button')).toHaveLength(0)
+    expect(w.find('[data-cell="交通|2026-10"]').exists()).toBe(false)
+  })
+
+  it('年：全部年度、新到舊，面板為每月長條並可檢視該年', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'year', year: 2026, today: TODAY } })
+    await flushPromises()
+    expect(pivotBodies()[0]).toMatchObject({ cols: ['year'], from: '1900-01-01', to: TODAY })
+    expect(headers(w)).toEqual(['分類', '合計', '2026', '2025'])
+    await w.get('[data-cell="餐飲|2025"]').trigger('click')
+    expect(opened(w)[0]).toMatchObject({
+      title: '餐飲 · 2025', amount: '9000', from: '2025-01-01', to: '2025-12-31', bars: 'month', view: { mode: 'month', year: 2025 },
+    })
+  })
+
+  it('舊的回應晚到時被丟棄', async () => {
+    let resolveOld: (v: unknown) => void = () => {}
+    let n = 0
+    setup({
+      pivotFn: () => {
+        n++
+        if (n === 1) return new Promise((r) => (resolveOld = r))
+        return yearPivot
+      },
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.setProps({ mode: 'year' })
+    await flushPromises()
+    resolveOld(monthPivot)
+    await flushPromises()
+    expect(headers(w)).toEqual(['分類', '合計', '2026', '2025'])
+  })
+
+  it('失敗顯示錯誤，重試後成功', async () => {
+    let fail = true
+    setup({
+      pivotFn: () => {
+        if (fail) throw new Error('x')
+        return monthPivot
+      },
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('載入失敗')
+    fail = false
+    await w.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('5,500')
+  })
+
+  it('缺匯率時顯示提示', async () => {
+    setup({ pivotFn: () => ({ ...monthPivot, incomplete: true, missing: ['USDTWD'] }) })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    expect(w.get('.warn').text()).toContain('部分外幣明細缺匯率，未計入')
+  })
+})
+
+describe('PivotTable 審查修正', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+
+  it('本月與今年的儲存格：面板期間截到今天', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2026-11"]').trigger('click')
+    await w.get('[data-cell="餐飲|2026-10"]').trigger('click')
+    const [cur, past] = opened(w)
+    expect(cur).toMatchObject({ from: '2026-11-01', to: TODAY })
+    expect(past).toMatchObject({ from: '2026-10-01', to: '2026-10-31' })
+    await w.setProps({ mode: 'year' })
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2026"]').trigger('click')
+    expect(opened(w)[2]).toMatchObject({ from: '2026-01-01', to: TODAY })
+  })
+})

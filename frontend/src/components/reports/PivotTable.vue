@@ -1,0 +1,243 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { useCatalog } from '../../lib/catalog'
+import { formatMoney } from '../../lib/money'
+import { clampToToday, monthColumns, monthRange, yearRangeOf } from '../../lib/reportPeriods'
+import { FX_MISSING, SEP, UNSPECIFIED, queryPivot, slashDate, type PanelTarget, type Pivot } from './types'
+
+const props = defineProps<{ mode: 'month' | 'year'; year: number; today: string }>()
+const emit = defineEmits<{ open: [target: PanelTarget] }>()
+
+const KEYSEP = '\u0000'
+const money = (s: string) => formatMoney(s)
+
+const pivot = ref<Pivot | null>(null)
+const shownMode = ref<'month' | 'year'>(props.mode) // 目前資料對應的模式
+const shownYear = ref(props.year)
+const error = ref(false)
+const loading = ref(false)
+type Sub = { state: 'loading' } | { state: 'error' } | { state: 'ok'; data: Pivot }
+const expanded = reactive<Record<string, Sub>>({})
+let seq = 0
+
+const catalog = useCatalog()
+const active = computed(() => (catalog.expense.data.value ?? []).filter((c) => c.merged_into === null))
+const topIdByName = computed(() => new Map(active.value.filter((c) => c.parent_id === null).map((c) => [c.name, c.id])))
+function subId(parentId: string, name: string): string | undefined {
+  return active.value.find((c) => c.parent_id === parentId && c.name === name)?.id
+}
+
+// 今年的資料只取到今天，讓合計與看得到的欄位一致
+function range(mode: 'month' | 'year', year: number): { from: string; to: string } {
+  const thisYear = Number(props.today.slice(0, 4))
+  if (mode === 'year') return { from: '1900-01-01', to: props.today }
+  const r = yearRangeOf(year)
+  return year === thisYear ? { from: r.from, to: props.today } : r
+}
+
+async function load() {
+  const mine = ++seq
+  const mode = props.mode
+  const year = props.year
+  loading.value = true
+  error.value = false
+  for (const k of Object.keys(expanded)) delete expanded[k]
+  try {
+    const r = await queryPivot({ ...range(mode, year), rows: ['category'], cols: [mode] })
+    if (mine !== seq) return
+    pivot.value = r
+    shownMode.value = mode
+    shownYear.value = year
+  } catch {
+    if (mine !== seq) return
+    error.value = true
+    pivot.value = null
+  } finally {
+    if (mine === seq) loading.value = false
+  }
+}
+watch(() => [props.mode, props.year], load, { immediate: true })
+
+const colKeys = computed(() => {
+  if (shownMode.value === 'month') return monthColumns(shownYear.value, props.today)
+  const set = new Set<string>()
+  for (const c of pivot.value?.cells ?? []) set.add(c.col.join(SEP))
+  return [...set].sort().reverse()
+})
+function rowsOf(p: Pivot): string[] {
+  const set = new Set<string>()
+  for (const c of p.cells) set.add(c.row.join(SEP))
+  return [...set]
+}
+const rowKeys = computed(() => (pivot.value ? rowsOf(pivot.value) : []))
+function cellMap(p: Pivot): Map<string, string> {
+  const m = new Map<string, string>()
+  for (const c of p.cells) m.set(c.row.join(SEP) + KEYSEP + c.col.join(SEP), c.value)
+  return m
+}
+const mainCells = computed(() => (pivot.value ? cellMap(pivot.value) : new Map<string, string>()))
+const colLabel = (k: string) => slashDate(k)
+
+async function toggle(name: string) {
+  if (expanded[name]) {
+    delete expanded[name]
+    return
+  }
+  const id = topIdByName.value.get(name)
+  if (!id) return
+  expanded[name] = { state: 'loading' }
+  const mine = seq
+  try {
+    const data = await queryPivot({
+      ...range(shownMode.value, shownYear.value),
+      rows: ['subcategory'],
+      cols: [shownMode.value],
+      category_ids: [id],
+    })
+    if (mine === seq && expanded[name]) expanded[name] = { state: 'ok', data }
+  } catch {
+    if (mine === seq && expanded[name]) expanded[name] = { state: 'error' }
+  }
+}
+function retrySub(name: string) {
+  delete expanded[name]
+  void toggle(name)
+}
+
+// 點儲存格：parent 為大類名稱，sub 為小類名稱（大類列為 null）
+function open(parent: string, sub: string | null, col: string, value: string) {
+  const parentId = topIdByName.value.get(parent)
+  if (!parentId) return
+  const direct = sub === UNSPECIFIED
+  const id = sub === null || direct ? parentId : subId(parentId, sub)
+  if (!id) return
+  const name = sub === null ? parent : direct ? `${parent} ${UNSPECIFIED}` : sub
+  const month = shownMode.value === 'month'
+  emit('open', {
+    title: `${name} · ${slashDate(col)}`,
+    amount: value,
+    ...clampToToday(month ? monthRange(col) : yearRangeOf(Number(col)), props.today),
+    categoryIds: [id],
+    direct,
+    bars: month ? 'day' : 'month',
+    view: month ? { mode: 'day', month: col, category: id } : { mode: 'month', year: Number(col) },
+  })
+}
+</script>
+
+<template>
+  <div class="pt">
+    <p v-if="error" class="err" role="alert">
+      載入失敗 <button class="link tap" type="button" @click="load()">重試</button>
+    </p>
+    <p v-else-if="loading && !pivot" class="muted">載入中…</p>
+    <template v-if="pivot">
+      <p v-if="pivot.incomplete" class="warn">{{ FX_MISSING }}</p>
+      <p v-if="pivot.excluded.draft_count > 0" class="muted">已排除 {{ pivot.excluded.draft_count }} 筆草稿</p>
+      <p v-if="rowKeys.length === 0" class="muted">這段期間沒有支出</p>
+      <div v-else class="scroll" :class="{ dim: loading }">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th scope="col" class="c1">分類</th>
+              <th scope="col" class="c2">合計</th>
+              <th v-for="c in colKeys" :key="c" scope="col">{{ colLabel(c) }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template v-for="r in rowKeys" :key="r">
+              <tr>
+                <th scope="row" class="c1">
+                  <button
+                    v-if="topIdByName.has(r)"
+                    type="button"
+                    class="rowbtn tap"
+                    :aria-expanded="!!expanded[r]"
+                    @click="toggle(r)"
+                  >{{ expanded[r] ? '▾' : '▸' }} {{ r }}</button>
+                  <span v-else class="rowname">{{ r }}</span>
+                </th>
+                <td class="c2 tot">{{ money(pivot.row_totals[r] ?? '0') }}</td>
+                <td v-for="c in colKeys" :key="c">
+                  <button
+                    v-if="mainCells.has(r + KEYSEP + c) && topIdByName.has(r)"
+                    type="button"
+                    class="cell"
+                    :data-cell="`${r}|${c}`"
+                    @click="open(r, null, c, mainCells.get(r + KEYSEP + c)!)"
+                  >{{ money(mainCells.get(r + KEYSEP + c)!) }}</button>
+                  <template v-else-if="mainCells.has(r + KEYSEP + c)">{{ money(mainCells.get(r + KEYSEP + c)!) }}</template>
+                </td>
+              </tr>
+              <template v-if="expanded[r]">
+                <tr v-if="expanded[r].state === 'loading'" class="sub">
+                  <td :colspan="colKeys.length + 2" class="muted">載入中…</td>
+                </tr>
+                <tr v-else-if="expanded[r].state === 'error'" class="sub">
+                  <td :colspan="colKeys.length + 2" class="err">
+                    子類載入失敗 <button class="link tap" type="button" @click="retrySub(r)">重試</button>
+                  </td>
+                </tr>
+                <template v-else-if="expanded[r].state === 'ok'">
+                  <tr v-for="s in rowsOf(expanded[r].data)" :key="r + s" class="sub">
+                    <th scope="row" class="c1"><span class="rowname indent">{{ s }}</span></th>
+                    <td class="c2 tot">{{ money(expanded[r].data.row_totals[s] ?? '0') }}</td>
+                    <td v-for="c in colKeys" :key="c">
+                      <button
+                        v-if="cellMap(expanded[r].data).has(s + KEYSEP + c)"
+                        type="button"
+                        class="cell"
+                        :data-cell="`${r}/${s}|${c}`"
+                        @click="open(r, s, c, cellMap(expanded[r].data).get(s + KEYSEP + c)!)"
+                      >{{ money(cellMap(expanded[r].data).get(s + KEYSEP + c)!) }}</button>
+                    </td>
+                  </tr>
+                </template>
+              </template>
+            </template>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" class="c1">合計</th>
+              <td class="c2 tot">{{ money(pivot.total) }}</td>
+              <td v-for="c in colKeys" :key="c">{{ pivot.col_totals[c] ? money(pivot.col_totals[c]) : '' }}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.pt { min-width: 0; }
+.tap { min-height: var(--tap); min-width: var(--tap); }
+.dim { opacity: 0.5; }
+.scroll { overflow-x: auto; margin: 8px -4px 0; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.tbl { border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tbl th, .tbl td { padding: 0 8px; height: 40px; text-align: right; font-weight: 400; border-bottom: 1px solid var(--border); }
+.tbl thead th { font-size: 12px; color: var(--text-muted); height: 32px; }
+.tbl .c1 {
+  position: sticky; left: 0; z-index: 1; background: var(--bg); text-align: left;
+  width: 104px; min-width: 104px; max-width: 104px; overflow: hidden; text-overflow: ellipsis;
+}
+.tbl .c2 {
+  position: sticky; left: 104px; z-index: 1; background: var(--bg);
+  box-shadow: inset -1px 0 0 var(--border-strong);
+}
+.tbl .tot, .tbl tfoot th, .tbl tfoot td { font-weight: 600; }
+.tbl tfoot td, .tbl tfoot th { border-top: 1px solid var(--border-strong); border-bottom: 0; }
+.rowbtn { background: none; border: 0; font: inherit; color: var(--text); padding: 0 4px; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.rowname { padding: 0 4px; }
+.indent { padding-left: 20px; color: var(--text-muted); }
+.sub td, .sub th { color: var(--text-muted); }
+.cell {
+  background: none; border: 0; font: inherit; color: inherit; padding: 0; margin: 0;
+  min-height: var(--tap); width: 100%; text-align: right; cursor: pointer;
+}
+.cell:hover { color: var(--accent); }
+.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; padding: 0; }
+.warn { margin: 8px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
+.err { color: var(--danger); font-size: 13px; margin: 8px 0 0; }
+.muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+</style>

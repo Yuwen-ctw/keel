@@ -214,3 +214,73 @@ func TestMigration0021_UsagePolicyAllowsNullConversation(t *testing.T) {
 	_, err = provider.Up(ctx)
 	testdb.Require(t, err == nil, "up again: %v", err)
 }
+
+// 0029 刪除指標資料表；仍為草稿且含 metric_ 操作的設定變更改為已捨棄，其他事件不動。Down 重建空表。
+func TestMigration0029_RemovesMetrics(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	cfg := pool.Config().ConnConfig
+	ownerCfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://keel_owner:keel_owner@%s:%d/%s", cfg.Host, cfg.Port, cfg.Database))
+	testdb.Require(t, err == nil, "parse owner url: %v", err)
+	sqlDB := stdlib.OpenDB(*ownerCfg)
+	defer sqlDB.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	testdb.Require(t, err == nil, "provider: %v", err)
+	_, err = provider.DownTo(ctx, 28)
+	testdb.Require(t, err == nil, "down to 28: %v", err)
+
+	su := testdb.Superuser(t, pool)
+	defer su.Close(ctx)
+	uid := testdb.NewUser(t, pool)
+	insert := func(status, content string) uuid.UUID {
+		var id uuid.UUID
+		confirmed := "NULL"
+		if status == "confirmed" {
+			confirmed = "now()"
+		}
+		err := su.QueryRow(ctx, `INSERT INTO core.events (user_id, kind, status, occurred_on, confirmed_at, content)
+			VALUES ($1, 'settings_change', $2, current_date, `+confirmed+`, $3::jsonb) RETURNING id`, uid, status, content).Scan(&id)
+		testdb.Require(t, err == nil, "insert event: %v", err)
+		return id
+	}
+	cContent := `{"ops":[{"op":"metric_create","definition":{"kind":"ratio","name":"儲蓄率"}}],"metrics":{}}`
+	a := insert("draft", fmt.Sprintf(`{"ops":[{"op":"metric_archive","id":%q}]}`, uuid.New()))
+	b := insert("draft", fmt.Sprintf(`{"ops":[{"op":"category_rename","id":%q,"name":"x"}]}`, uuid.New()))
+	c := insert("confirmed", cContent)
+
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up: %v", err)
+
+	status := func(id uuid.UUID) string {
+		var s string
+		testdb.Require(t, su.QueryRow(ctx, `SELECT status FROM core.events WHERE id=$1`, id).Scan(&s) == nil, "read status")
+		return s
+	}
+	testdb.Require(t, status(a) == "discarded", "A 應改為已捨棄，got %s", status(a))
+	testdb.Require(t, status(b) == "draft", "B 應維持草稿，got %s", status(b))
+	testdb.Require(t, status(c) == "confirmed", "C 應維持已確認，got %s", status(c))
+	var same bool
+	err = su.QueryRow(ctx, `SELECT content = $2::jsonb FROM core.events WHERE id=$1`, c, cContent).Scan(&same)
+	testdb.Require(t, err == nil && same, "C 的 content 不應改變: %v", err)
+	exists := func() (bool, bool) {
+		var d, ch bool
+		err := su.QueryRow(ctx, `SELECT to_regclass('analytics.metric_definitions') IS NOT NULL,
+			to_regclass('analytics.metric_definition_changes') IS NOT NULL`).Scan(&d, &ch)
+		testdb.Require(t, err == nil, "regclass: %v", err)
+		return d, ch
+	}
+	d, ch := exists()
+	testdb.Require(t, !d && !ch, "兩張指標表應已刪除")
+	var forced bool
+	testdb.Require(t, su.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid='core.events'::regclass`).Scan(&forced) == nil && forced,
+		"core.events 應恢復 FORCE RLS")
+
+	_, err = provider.DownTo(ctx, 28)
+	testdb.Require(t, err == nil, "down to 28 again: %v", err)
+	d, ch = exists()
+	testdb.Require(t, d && ch, "Down 應重建兩張表")
+	var n int
+	testdb.Require(t, su.QueryRow(ctx, `SELECT count(*) FROM analytics.metric_definitions`).Scan(&n) == nil && n == 0, "重建的表應為空")
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up again: %v", err)
+}

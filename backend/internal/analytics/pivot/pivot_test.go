@@ -340,3 +340,22 @@ func TestPivot_KeywordFiltersMerchantItemNote(t *testing.T) {
 	var ae *apperr.Error
 	testdb.Require(t, errors.As(err, &ae) && ae.Field == "keyword", "long keyword %v", err)
 }
+
+func TestPivot_DayDimension(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-11-03", f.food, "100")
+	f.spend("2026-11-03", f.med, "50")
+	f.spend("2026-11-05", f.food, "30")
+	res := f.pivot(pivot.PivotQuery{From: "2026-11-01", To: "2026-11-30", Cols: []pivot.Dim{pivot.DimDay}, CategoryIDs: []uuid.UUID{f.food}})
+	testdb.Require(t, len(res.Cells) == 2, "cells %+v", res.Cells)
+	for i, want := range []struct{ day, v string }{{"2026-11-03", "100"}, {"2026-11-05", "30"}} {
+		c := res.Cells[i]
+		testdb.Require(t, len(c.Row) == 0 && len(c.Col) == 1 && c.Col[0] == want.day && c.Value.Equal(decimal.RequireFromString(want.v)),
+			"cell %d = %+v", i, c)
+	}
+	wantTotal(t, res, "130")
+
+	_, err := f.rep.Pivot(f.ctx, f.uid, pivot.PivotQuery{From: "2026-11-01", To: "2026-11-30", Cols: []pivot.Dim{pivot.DimDay, pivot.DimDay}})
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Message == "維度「day」不得重複", "dup day: %v", err)
+}

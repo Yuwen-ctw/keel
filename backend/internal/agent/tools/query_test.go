@@ -19,7 +19,6 @@ import (
 	"google.golang.org/genai"
 
 	"keel/internal/agent/tools"
-	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/pivot"
 	"keel/internal/chat"
@@ -160,7 +159,7 @@ func TestTools_PivotAndBudgetBalances(t *testing.T) {
 	wantCode(t, err, "invalid")
 }
 
-// A 的 Toolbox 查 B 的事件或指標 → not_found。
+// A 的 Toolbox 查 B 的事件 → not_found。
 func TestTools_ForeignIDsNotFound(t *testing.T) {
 	f := setup(t)
 	other := testdb.NewUser(t, f.pool)
@@ -173,11 +172,6 @@ func TestTools_ForeignIDsNotFound(t *testing.T) {
 	testdb.Require(t, err == nil && got.Event.ID == theirs.ID && got.Event.Payload["finance"] != nil, "own get %+v %v", got, err)
 
 	_, err = f.tb.GetEvent(f.ctx, tools.GetEventArgs{ID: theirs.ID.String()})
-	wantCode(t, err, "not_found")
-
-	defs, err := (&metrics.Service{Pool: f.pool}).List(f.ctx, other)
-	testdb.Require(t, err == nil && len(defs) > 0, "metrics %v", err)
-	_, err = f.tb.EvaluateMetric(f.ctx, tools.EvaluateMetricArgs{ID: defs[0].ID.String()})
 	wantCode(t, err, "not_found")
 
 	hits, err := f.tb.SearchRecords(f.ctx, tools.SearchRecordsArgs{From: "2026-03-01", To: "2026-03-31", IncludeDrafts: true})
@@ -233,7 +227,7 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	testdb.Require(t, err == nil, "ADKTools: %v", err)
 	want := []string{"list_categories", "list_accounts", "list_instruments", "list_budget_rules", "list_events",
 		"get_event", "search_records", "pivot", "budget_balances", "account_balances", "investments_summary",
-		"net_worth", "net_worth_change", "unallocated", "fx_rate", "list_metrics", "evaluate_metric",
+		"net_worth", "net_worth_change", "unallocated", "fx_rate",
 		"create_draft", "replace_draft", "discard_draft", "propose_amendment", "propose_settings_change", "propose_snapshot_revision",
 		"search_foods", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"}
 	byName := map[string]bool{}
@@ -248,6 +242,7 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 		testdb.Require(t, byName[n], "missing tool %s", n)
 	}
 	testdb.Require(t, len(ts) == len(want), "got %d tools", len(ts))
+	testdb.Require(t, !byName["list_metrics"] && !byName["evaluate_metric"], "指標工具已移除")
 
 	find := func(name string) any {
 		for _, tl := range ts {

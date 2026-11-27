@@ -481,19 +481,9 @@ const settingsEvent = (status = 'draft') => ({
       ops: [
         { op: 'category_create', ref: 'n1', kind: 'expense', name: '外食', parent_id: 'cat1' },
         { op: 'budget_rule_create', effective_from: '2026-12-01', expense_category_id: 'ref:n1', budget_id: 'bud1' },
-        {
-          op: 'metric_create',
-          definition: {
-            kind: 'ratio',
-            name: '儲蓄率',
-            numerator: [{ sign: 1, source: 'expense', filter: { category_ids: ['cat1'] } }],
-            denominator: [{ sign: 1, source: 'income', filter: {} }],
-          },
-        },
       ],
       names: { cat1: '餐飲', bud1: '生活費' },
       refs: {},
-      metrics: {},
       applied: false,
     },
   },
@@ -550,14 +540,26 @@ describe('DraftCard 設定變更', () => {
     document.body.innerHTML = ''
   })
 
-  it('顯示標題、白話描述與指標定義，按鈕為確認套用且沒有修改', async () => {
+  it('已確認的歷史指標變更顯示為已移除，沒有定義明細', async () => {
+    const ev = settingsEvent('confirmed')
+    ev.payload.settings.ops = [
+      { op: 'metric_create', definition: { kind: 'ratio', name: '儲蓄率' } } as never,
+      { op: 'category_rename', id: 'cat1', name: '飲食' } as never,
+    ]
+    route({ '/v1/events/e4': () => ev })
+    const w = await mountCard('e4')
+    expect(w.text()).toContain('指標變更（此功能已移除）')
+    expect(w.text()).toContain('「餐飲」改名為「飲食」')
+    expect(w.text()).not.toContain('儲蓄率')
+    expect(w.find('details.def').exists()).toBe(false)
+  })
+
+  it('顯示標題與白話描述，按鈕為確認套用且沒有修改', async () => {
     route({ '/v1/events/e4': () => settingsEvent() })
     const w = await mountCard('e4')
     expect(w.text()).toContain('設定變更')
     expect(w.text()).toContain('新增支出分類「外食」（上層：餐飲）')
     expect(w.text()).toContain('自 2026-12-01 起「外食」從「生活費」預算扣款')
-    expect(w.text()).toContain('新增指標「儲蓄率」')
-    expect(w.text()).toContain('分子：＋支出（分類：餐飲）')
     const labels = w.findAll('button').map((b) => b.text())
     expect(labels).toContain('確認套用')
     expect(labels).not.toContain('修改')

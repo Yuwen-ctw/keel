@@ -33,6 +33,14 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			q.CategoryIDs = append(q.CategoryIDs, id)
 		}
 	}
+	switch v.Get("direct") {
+	case "", "false":
+	case "true":
+		q.Direct = true
+	default:
+		httpx.WriteError(w, apperr.Invalid("direct", "direct 必須是 true 或 false"))
+		return
+	}
 	if s := v.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n <= 0 || n > maxLimit {
@@ -41,13 +49,18 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		q.Limit = n
 	}
+	q.Sort = v.Get("sort")
 	if s := v.Get("before"); s != "" {
-		c, err := ParseCursor(s)
+		var err error
+		if q.Sort == "amount" {
+			q.BeforeAmount, err = ParseAmountCursor(s)
+		} else {
+			q.Before, err = ParseCursor(s)
+		}
 		if err != nil {
 			httpx.WriteError(w, err)
 			return
 		}
-		q.Before = c
 	}
 	res, err := h.Svc.List(r.Context(), p.UserID, q)
 	if err != nil {

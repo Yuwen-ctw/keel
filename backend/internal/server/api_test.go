@@ -82,8 +82,6 @@ func TestGetByID_OtherUserNotFound(t *testing.T) {
 		{"budget-rules", "/v1/budget-rules", a.create("alice", "/v1/budget-rules",
 			fmt.Sprintf(`{"expense_category_id":"%s","budget_id":"%s","effective_from":"2026-01-01"}`, exp, bud))},
 		{"instruments", "/v1/instruments", a.instrument("alice", "VT")},
-		{"metrics", "/v1/metrics", a.create("alice", "/v1/metrics",
-			`{"kind":"ratio","name":"收入比","numerator":[{"sign":1,"source":"income"}],"denominator":[{"sign":1,"source":"income"}]}`)},
 		{"recurring", "/v1/recurring", a.create("alice", "/v1/recurring", fmt.Sprintf(
 			`{"name":"房租","event_kind":"general","every_months":1,"day_of_month":5,"next_on":"2026-11-05","payload":{"finance":{"expenses":[{"amount":"11000","category_id":"%s"}]}}}`, exp))},
 		{"instructions", "/v1/instructions", a.create("alice", "/v1/instructions", `{"text":"回答要簡短"}`)},
@@ -109,7 +107,7 @@ func TestLists_ReturnItemsObject(t *testing.T) {
 	a := newAPI(t)
 	conv := a.create("alice", "/v1/conversations", ``)
 	paths := []string{
-		"/v1/accounts", "/v1/categories?kind=expense", "/v1/budget-rules", "/v1/instruments", "/v1/metrics",
+		"/v1/accounts", "/v1/categories?kind=expense", "/v1/budget-rules", "/v1/instruments",
 		"/v1/recurring", "/v1/conversations", "/v1/conversations/" + conv + "/messages", "/v1/instructions", "/v1/events",
 	}
 	for _, p := range paths {

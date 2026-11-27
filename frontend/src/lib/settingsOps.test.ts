@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { describeDefinition, describeOp, type SettingsPayload } from './settingsOps'
+import { describeOp, type SettingsOp, type SettingsPayload } from './settingsOps'
 
 const s: SettingsPayload = {
   ops: [{ op: 'category_create', ref: 'n1', kind: 'expense', name: '外食', parent_id: 'c-food' }],
-  names: { 'c-food': '餐飲', c2: '飲食', c3: '咖啡', c4: '飲料', c5: '舊分類', b1: '生活費', m1: '儲蓄率' },
+  names: { 'c-food': '餐飲', c2: '飲食', c3: '咖啡', c4: '飲料', c5: '舊分類', b1: '生活費' },
 }
 
 describe('describeOp', () => {
@@ -22,10 +22,9 @@ describe('describeOp', () => {
       describeOp({ op: 'budget_rule_create', effective_from: '2026-12-01', expense_category_id: 'ref:n1', budget_id: 'b1' }, s),
     ).toBe('自 2026-12-01 起「外食」從「生活費」預算扣款')
   })
-  it('指標', () => {
-    expect(describeOp({ op: 'metric_create', definition: { kind: 'ratio', name: '儲蓄率' } }, s)).toBe('新增指標「儲蓄率」')
-    expect(describeOp({ op: 'metric_update', id: 'm1' }, s)).toBe('修改指標「儲蓄率」')
-    expect(describeOp({ op: 'metric_archive', id: 'm1' }, s)).toBe('封存指標「儲蓄率」')
+  it('已移除的指標操作', () => {
+    for (const op of ['metric_create', 'metric_update', 'metric_archive'])
+      expect(describeOp({ op, id: 'm1' } as SettingsOp, s)).toBe('指標變更（此功能已移除）')
   })
 })
 
@@ -49,30 +48,5 @@ describe('describeOp 飲食', () => {
     expect(describeOp({ op: 'food_update', id: 'f1', food: { name: '麵線' } }, fs)).toBe('修改食物「麵線」')
     expect(describeOp({ op: 'food_update', id: 'f1', food: {}, from_lookup: true }, fs)).toBe('修改食物「麵線」（重新查詢）')
     expect(describeOp({ op: 'food_archive', id: 'f1' }, fs)).toBe('封存食物「麵線」')
-  })
-})
-
-describe('describeDefinition', () => {
-  it('分類 ID 以 names 顯示', () => {
-    const lines = describeDefinition(
-      { kind: 'ratio', numerator: [{ sign: 1, source: 'expense', filter: { category_ids: ['c3'] } }], denominator: [{ sign: 1, source: 'income' }] },
-      s,
-    )
-    expect(lines).toEqual(['分子：＋支出（分類：咖啡）', '分母：＋收入'])
-  })
-
-  it('分類與標籤只查 names，帳戶用 accountName；查不到顯示未知', () => {
-    const acct = (id: string) => (id === 'a1' ? '現金' : '帳戶')
-    const lines = describeDefinition(
-      {
-        kind: 'ratio',
-        numerator: [{ sign: 1, source: 'expense', filter: { category_ids: ['c3', 'zz'], tag_ids: ['yy'] } }],
-        denominator: [{ sign: 1, source: 'income', filter: { account_ids: ['a1'] } }],
-      },
-      s,
-      acct,
-    )
-    expect(lines).toEqual(['分子：＋支出（分類：咖啡、未知分類；標籤：未知標籤）', '分母：＋收入（帳戶：現金）'])
-    expect(lines.join('')).not.toContain('帳戶：帳戶')
   })
 })
