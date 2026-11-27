@@ -219,10 +219,10 @@ function open(parent: string, sub: string | null, col: string, value: string) {
 .tbl thead th { font-size: 12px; color: var(--text-muted); height: 32px; }
 .tbl .c1 {
   position: sticky; left: 0; z-index: 1; background: var(--bg); text-align: left;
-  width: 7.5em; min-width: 7.5em; max-width: 7.5em; overflow: hidden; text-overflow: ellipsis;
+  width: 104px; min-width: 104px; max-width: 104px; overflow: hidden; text-overflow: ellipsis;
 }
 .tbl .c2 {
-  position: sticky; left: 7.5em; z-index: 1; background: var(--bg);
+  position: sticky; left: 104px; z-index: 1; background: var(--bg);
   box-shadow: inset -1px 0 0 var(--border-strong);
 }
 .tbl .tot, .tbl tfoot th, .tbl tfoot td { font-weight: 600; }
