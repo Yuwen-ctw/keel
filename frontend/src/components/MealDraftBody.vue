@@ -1,0 +1,229 @@
+<script setup lang="ts">
+import { computed, reactive } from 'vue'
+import { MEAL_TAG_LABEL, NUTRIENTS, formatNutrient } from '../lib/diet'
+import { timeTaipei } from '../lib/dates'
+import type { DietAmendment, DietEntry, DietSnapshot, EventDoc } from '../lib/events'
+
+const props = defineProps<{ event: EventDoc; editable: boolean }>()
+const emit = defineEmits<{ update: [payload: Record<string, unknown>] }>()
+
+const diet = computed(() => props.event.payload?.diet ?? {})
+const entries = computed(() => diet.value.entries ?? [])
+const newFoods = computed(() => diet.value.new_foods ?? [])
+const isDraft = computed(() => props.event.status === 'draft')
+
+const open = reactive<Record<number, boolean>>({})
+
+function quantityText(e: { quantity?: string | null; unit?: string | null }): string {
+  if (!e.quantity) return ''
+  return `${e.quantity}${e.unit ? ' ' + e.unit : ''}`
+}
+
+function toggleSave(i: number, save: boolean) {
+  const list = newFoods.value.map((f, j) => (j === i ? { ...f, save } : f))
+  emit('update', { ...props.event.payload, diet: { ...diet.value, new_foods: list } })
+}
+
+interface AmendRow {
+  key: number
+  name: string
+  voided: boolean
+  changes: string[]
+}
+
+const FIELD_TEXT: { key: 'name' | 'meal_tag' | 'note'; label: string }[] = [
+  { key: 'name', label: '品名' },
+  { key: 'meal_tag', label: '餐別' },
+  { key: 'note', label: '備註' },
+]
+
+function show(key: string, v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—'
+  return key === 'meal_tag' ? (MEAL_TAG_LABEL[String(v)] ?? String(v)) : String(v)
+}
+
+function diff(a: DietAmendment): string[] {
+  const before: DietSnapshot = (isDraft.value ? a.current : a.before) ?? {}
+  const after: DietSnapshot = a.preview ?? {}
+  const out: string[] = []
+  for (const f of FIELD_TEXT) {
+    if (before[f.key] !== after[f.key] && (before[f.key] || after[f.key]))
+      out.push(`${f.label}：${show(f.key, before[f.key])} → ${show(f.key, after[f.key])}`)
+  }
+  const bq = quantityText(before)
+  const aq = quantityText(after)
+  if (bq !== aq) out.push(`份量：${bq || '—'} → ${aq || '—'}`)
+  if (before.eaten_at && after.eaten_at && before.eaten_at !== after.eaten_at)
+    out.push(`時間：${timeTaipei(before.eaten_at)} → ${timeTaipei(after.eaten_at)}`)
+  if (before.nutrients && after.nutrients) {
+    for (const n of NUTRIENTS) {
+      const b = formatNutrient(before.nutrients[n.key])
+      const x = formatNutrient(after.nutrients[n.key])
+      if (b !== x || n.key === 'energy') out.push(`${n.label}：${b} → ${x} ${n.unit}`)
+    }
+  }
+  return out
+}
+
+const amendRows = computed<AmendRow[]>(() =>
+  (diet.value.amendments ?? []).map((a, i) => {
+    const snap = (isDraft.value ? a.current : a.before) ?? a.preview ?? {}
+    return { key: i, name: snap.name ?? '飲食紀錄', voided: !!a.void, changes: a.void ? [] : diff(a) }
+  }),
+)
+
+function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): string {
+  return formatNutrient(e.nutrients[key])
+}
+</script>
+
+<template>
+  <div class="meal">
+    <ul v-if="entries.length" class="rows">
+      <li v-for="(e, i) in entries" :key="i" class="entry" data-testid="meal-row">
+        <button type="button" class="line" :aria-expanded="!!open[i]" @click="open[i] = !open[i]">
+          <span class="time">{{ timeTaipei(e.eaten_at) }}</span>
+          <span v-if="e.meal_tag" class="chip">{{ MEAL_TAG_LABEL[e.meal_tag] ?? e.meal_tag }}</span>
+          <span class="name">{{ e.name }}</span>
+          <span v-if="quantityText(e)" class="qty">{{ quantityText(e) }}</span>
+          <span v-if="e.source === 'estimate'" class="chip est">估算</span>
+          <span class="num">{{ nutrientText(e, 'energy') }} kcal</span>
+          <span class="num">蛋白質 {{ nutrientText(e, 'protein') }} g</span>
+        </button>
+        <dl v-if="open[i]" class="grid">
+          <template v-for="n in NUTRIENTS" :key="n.key">
+            <dt>{{ n.label }}</dt>
+            <dd>{{ nutrientText(e, n.key) }} {{ n.unit }}</dd>
+          </template>
+        </dl>
+      </li>
+    </ul>
+
+    <section v-if="newFoods.length" class="foods">
+      <p class="sub">加入食物庫</p>
+      <label v-for="(f, i) in newFoods" :key="f.ref" class="food">
+        <input
+          type="checkbox"
+          :checked="f.save"
+          :disabled="!editable"
+          @change="toggleSave(i, ($event.target as HTMLInputElement).checked)"
+        />
+        <span>{{ f.food.name }}<template v-if="f.food.brand"> · {{ f.food.brand }}</template></span>
+      </label>
+    </section>
+
+    <ul v-if="amendRows.length" class="rows">
+      <li v-for="r in amendRows" :key="r.key" class="entry">
+        <template v-if="r.voided">
+          <span class="chip">作廢</span>
+          <del class="name void">{{ r.name }}</del>
+        </template>
+        <template v-else>
+          <span class="name">{{ r.name }}</span>
+          <span v-for="(c, j) in r.changes" :key="j" class="change">{{ c }}</span>
+        </template>
+      </li>
+    </ul>
+  </div>
+</template>
+
+<style scoped>
+.rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.time {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.void {
+  color: var(--text-muted);
+}
+.qty,
+.num {
+  font-size: 14px;
+  color: var(--text-muted);
+}
+.chip {
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.chip.est {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+.grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 16px;
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+.grid dt {
+  color: var(--text-muted);
+}
+.grid dd {
+  margin: 0;
+  text-align: right;
+}
+.change {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.foods {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sub {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.food {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--tap);
+}
+.food input {
+  width: 20px;
+  height: 20px;
+}
+</style>

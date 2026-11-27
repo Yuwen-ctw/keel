@@ -1,0 +1,96 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import MealForm from './MealForm.vue'
+import { ApiError } from '../lib/api'
+import type { DietEntry, EventDoc } from '../lib/events'
+
+const nut = (energy: string) => ({
+  energy, protein: '10', fat: '5', saturated_fat: '1', trans_fat: '0', carbohydrate: '40', sugar: '3', sodium: '200', fiber: '2',
+})
+const entry = (over: Partial<DietEntry> = {}): DietEntry => ({
+  id: 'm1', eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '牛肉麵', food_id: 'f1',
+  quantity: '1', unit: '碗', nutrients: nut('650'), source: 'food', note: '', ...over,
+})
+const field = (w: ReturnType<typeof mount>, name: string) => w.find(`[name="${name}"]`)
+
+describe('MealForm', () => {
+  beforeEach(() => apiMock.mockReset())
+
+  it('有 food_id：營養素 disabled，按「改成自訂營養」後可編輯，set 含 nutrients', async () => {
+    apiMock.mockResolvedValue({ id: 'new' })
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
+    expect(w.text()).toContain('依食物庫計算')
+    expect(field(w, 'nutrient_energy').attributes('disabled')).toBeDefined()
+    await w.findAll('button').find((b) => b.text() === '改成自訂營養')!.trigger('click')
+    const e = field(w, 'nutrient_energy')
+    expect(e.attributes('disabled')).toBeUndefined()
+    await e.setValue('700')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const post = apiMock.mock.calls.find((c) => c[0] === 'POST' && c[1] === '/v1/events')!
+    const set = post[2].payload.diet.amendments[0].set
+    expect(set.nutrients.energy).toBe('700')
+    expect(post[2].payload.diet.amendments[0].target_id).toBe('m1')
+  })
+
+  it('posted：依序呼叫建立與確認', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => (path === '/v1/events' ? { id: 'ev9' } : {}))
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
+    await field(w, 'name').setValue('雞肉麵')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.mock.calls.map((c) => `${c[0]} ${c[1]}`)).toEqual(['POST /v1/events', 'POST /v1/events/ev9/confirm'])
+    const body = apiMock.mock.calls[0][2]
+    expect(body.kind).toBe('meal_amendment')
+    expect(body.payload.diet.amendments[0].set).toEqual({ name: '雞肉麵' })
+    expect(w.emitted('saved')).toBeTruthy()
+  })
+
+  it('posted：confirm 失敗顯示錯誤、不 emit saved', async () => {
+    apiMock
+      .mockResolvedValueOnce({ id: 'ev9' })
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '修改目標已被作廢'))
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' } })
+    await field(w, 'name').setValue('雞肉麵')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('修改目標已被作廢')
+    expect(w.emitted('saved')).toBeFalsy()
+  })
+
+  it('draft：PUT 整份 payload，保留 new_foods，改營養素時清掉 food_ref 並設 source=user', async () => {
+    apiMock.mockResolvedValue({})
+    const event: EventDoc = {
+      id: 'e1', kind: 'meal', status: 'draft', occurred_on: '2026-11-26', note: '', source: { type: 'chat', ref: 'c1' },
+      payload: {
+        diet: {
+          entries: [entry({ id: 'a', food_id: null, food_ref: 'ref:n', source: 'food' }), entry({ id: 'b', name: '豆漿' })],
+          new_foods: [{ ref: 'n', save: true, food: { name: '牛肉麵', brand: '' } }],
+        },
+      },
+    }
+    const w = mount(MealForm, { props: { entry: event.payload!.diet!.entries![0], mode: 'draft', event, index: 0 } })
+    await w.findAll('button').find((b) => b.text() === '改成自訂營養')!.trigger('click')
+    await field(w, 'nutrient_energy').setValue('700')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const [method, path, body] = apiMock.mock.calls[0]
+    expect(`${method} ${path}`).toBe('PUT /v1/events/e1')
+    expect(body.kind).toBe('meal')
+    expect(body.payload.diet.new_foods).toHaveLength(1)
+    const a = body.payload.diet.entries[0]
+    expect(a.nutrients.energy).toBe('700')
+    expect(a.food_id).toBeNull()
+    expect(a.food_ref).toBeNull()
+    expect(a.source).toBe('user')
+    expect(body.payload.diet.entries[1].name).toBe('豆漿')
+    expect(w.emitted('saved')).toBeTruthy()
+  })
+})

@@ -599,4 +599,51 @@ describe('DraftCard 設定變更', () => {
     await flushPromises()
     expect(w.find('[role="alert"]').text()).toContain('分類「餐飲」已被封存')
   })
+
+  const nut = { energy: '650', protein: '10', fat: '5', saturated_fat: '1', trans_fat: '0', carbohydrate: '40', sugar: '3', sodium: '200', fiber: '2' }
+  const mealEvent = () => ({
+    id: 'm1', kind: 'meal', status: 'draft', occurred_on: '2026-11-26', note: '', source: { type: 'chat', ref: 'c1' },
+    payload: { diet: {
+      entries: [{ id: 'a', eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '牛肉麵', food_id: null, food_ref: 'ref:n', quantity: '1', unit: '碗', nutrients: nut, source: 'estimate', note: '' }],
+      new_foods: [{ ref: 'n', save: true, food: { name: '牛肉麵', brand: '' } }],
+    } },
+  })
+
+  it('飲食草稿：標題「飲食紀錄」，內容由 MealDraftBody 顯示', async () => {
+    route({ '/v1/events/m1': () => mealEvent() })
+    const w = await mountCard('m1')
+    expect(w.text()).toContain('飲食紀錄')
+    expect(w.text()).toContain('牛肉麵')
+    expect(w.text()).toContain('加入食物庫')
+  })
+
+  it('飲食草稿：取消勾選新食物以 PUT 寫回整份 payload', async () => {
+    let put: { payload: { diet: { new_foods: { save: boolean }[] } } } | undefined
+    route({
+      '/v1/events/m1': (method, body) => {
+        if (method === 'PUT') {
+          put = body as typeof put
+          return {}
+        }
+        return mealEvent()
+      },
+    })
+    const w = await mountCard('m1')
+    await w.find('input[type="checkbox"]').setValue(false)
+    await flushPromises()
+    expect(put!.payload.diet.new_foods[0].save).toBe(false)
+  })
+
+  it('飲食修改提案：標題「飲食修改提案」，沒有修改按鈕', async () => {
+    route({
+      '/v1/events/m2': () => ({
+        id: 'm2', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
+        payload: { diet: { amendments: [{ target_id: 'a', set: {}, current: { name: '牛肉麵', nutrients: nut }, preview: { name: '牛肉麵', nutrients: { ...nut, energy: '1300' } } }] } },
+      }),
+    })
+    const w = await mountCard('m2')
+    expect(w.text()).toContain('飲食修改提案')
+    expect(w.text()).toContain('650 → 1,300')
+    expect(w.findAll('button').some((b) => b.text() === '修改')).toBe(false)
+  })
 })

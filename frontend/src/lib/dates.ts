@@ -56,3 +56,31 @@ export function formatDateY(s: string, today: string = todayTaipei()): string {
   if (!m) return s
   return m[1] === today.slice(0, 4) ? `${m[2]}/${m[3]}` : `${m[1]}/${m[2]}/${m[3]}`
 }
+
+const taipeiTimeFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+// RFC 3339 時間 → 台北時區的 "YYYY-MM-DDTHH:mm"（datetime-local 的值）
+export function toTaipeiLocal(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = Object.fromEntries(taipeiTimeFormat.formatToParts(d).map((x) => [x.type, x.value]))
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`
+}
+
+// RFC 3339 時間 → 台北時區的 "HH:MM"
+export function timeTaipei(iso: string): string {
+  return toTaipeiLocal(iso).slice(11)
+}
+
+// datetime-local 的值（視為台北時間）→ RFC 3339（+08:00）
+export function fromTaipeiLocal(s: string): string {
+  return `${s}:00+08:00`
+}

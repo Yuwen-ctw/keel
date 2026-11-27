@@ -12,6 +12,9 @@ import Button from './Button.vue'
 import Card from './Card.vue'
 import Sheet from './Sheet.vue'
 import ExpenseForm, { type ExpenseLine } from './ExpenseForm.vue'
+import MealDraftBody from './MealDraftBody.vue'
+import MealForm from './MealForm.vue'
+import type { DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
 
 const props = defineProps<{ eventId: string }>()
 const emit = defineEmits<{ changed: [e: { id: string; status: string }] }>()
@@ -49,15 +52,7 @@ interface Revision {
   change: string
   diff: RevisionItemDiff[]
 }
-interface EventDoc {
-  id: string
-  kind: 'general' | 'salary' | 'amendment' | 'snapshot_revision' | string
-  status: 'draft' | 'confirmed' | 'discarded' | string
-  occurred_on: string
-  note: string
-  source?: unknown
-  payload?: Record<string, unknown> & { finance?: Finance; analytics?: Revision; settings?: SettingsPayload }
-}
+type EventDoc = BaseEventDoc<Record<string, unknown> & { finance?: Finance; analytics?: Revision; settings?: SettingsPayload; diet?: DietPayload }>
 
 const catalog = useCatalog()
 const expenseCats = computed(() => catalog.expense.data.value ?? [])
@@ -94,6 +89,8 @@ const revision = computed<Revision | null>(() =>
 )
 const isRevision = computed(() => ev.value?.kind === 'snapshot_revision')
 const isSettings = computed(() => ev.value?.kind === 'settings_change')
+const isMeal = computed(() => ev.value?.kind === 'meal' || ev.value?.kind === 'meal_amendment')
+const mealEntries = computed(() => (ev.value?.kind === 'meal' ? (ev.value.payload?.diet?.entries ?? []) : []))
 const settings = computed<SettingsPayload>(() => ev.value?.payload?.settings ?? { ops: [] })
 interface SettingsRow { key: string; text: string; detail: string[] }
 const settingsRows = computed<SettingsRow[]>(() =>
@@ -122,6 +119,8 @@ function lineTitle(f: Finance): string {
 }
 const headTitle = computed(() => {
   const k = ev.value?.kind
+  if (k === 'meal' || k === 'meal_amendment')
+    return `${k === 'meal' ? '飲食紀錄' : '飲食修改提案'} · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
   if (k === 'settings_change') return `設定變更 · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
   if (k === 'snapshot_revision') return `快照修正 · ${revision.value ? formatDate(revision.value.date) : ''}`
   const base = k === 'amendment' ? '修改提案' : k === 'salary' ? '薪資草稿' : lineTitle(finance.value)
@@ -298,6 +297,34 @@ const saving = ref(false)
 const fieldErrors = ref<Record<string, string>>({})
 const expenses = computed(() => finance.value.expenses ?? [])
 const canEdit = computed(() => !isAmendment.value && !isRevision.value && !isSettings.value && expenses.value.length > 0)
+const canEditMeal = computed(() => mealEntries.value.length > 0)
+
+async function putPayload(payload: Record<string, unknown>) {
+  const cur = ev.value
+  if (!cur || saving.value) return
+  saving.value = true
+  try {
+    await api('PUT', `/v1/events/${props.eventId}`, {
+      kind: cur.kind,
+      occurred_on: cur.occurred_on,
+      note: cur.note,
+      source: cur.source,
+      payload,
+    })
+    await mealSaved()
+  } catch (e) {
+    showError(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function mealSaved() {
+  editing.value = false
+  await load()
+  await refreshDraftSummary()
+  emit('changed', { id: props.eventId, status: ev.value?.status ?? 'draft' })
+}
 
 function openEdit() {
   fieldErrors.value = {}
@@ -381,6 +408,11 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
       </template>
 
+      <template v-else-if="isMeal">
+        <MealDraftBody :event="ev" :editable="ev.status === 'draft' && !saving" @update="putPayload" />
+        <p v-if="ev.note" class="note">{{ ev.note }}</p>
+      </template>
+
       <template v-else-if="isAmendment">
         <ul class="rows">
           <li v-for="r in amendRows" :key="r.key" class="row">
@@ -415,7 +447,7 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
       <p v-if="actionError" class="err" role="alert">{{ actionError }}</p>
       <div v-if="ev.status === 'draft'" class="actions">
         <Button :disabled="busy" @click="act('confirm')">{{ isRevision ? '確認更新' : isSettings ? '確認套用' : '確認入帳' }}</Button>
-        <Button v-if="!isRevision && !isSettings" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
+        <Button v-if="!isRevision && !isSettings && ev.kind !== 'meal_amendment'" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
         <Button variant="danger" :disabled="busy" @click="confirmDiscard = true">捨棄</Button>
       </div>
     </template>
@@ -429,7 +461,24 @@ async function save(v: { expense: ExpenseLine; occurred_on: string }) {
     </Sheet>
 
     <Sheet v-model="editing" title="修改草稿">
-      <template v-if="canEdit && ev">
+      <template v-if="ev && ev.kind === 'meal' && canEditMeal">
+        <label v-if="mealEntries.length > 1" class="pick">
+          <span class="muted">要修改的紀錄</span>
+          <select v-model.number="editIndex" aria-label="要修改的紀錄">
+            <option v-for="(x, i) in mealEntries" :key="i" :value="i">{{ x.name }}</option>
+          </select>
+        </label>
+        <MealForm
+          :key="editIndex"
+          mode="draft"
+          :entry="mealEntries[editIndex]"
+          :event="ev"
+          :index="editIndex"
+          @saved="mealSaved"
+          @cancel="editing = false"
+        />
+      </template>
+      <template v-else-if="canEdit && ev">
         <label v-if="expenses.length > 1" class="pick">
           <span class="muted">要修改的明細</span>
           <select v-model.number="editIndex" aria-label="要修改的明細">
