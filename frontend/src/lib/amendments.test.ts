@@ -120,4 +120,32 @@ describe('useAmendmentCommit', () => {
     await expect(c.commit('amendment', payload('150'))).rejects.toThrow('network')
     await expect(c.commit('amendment', payload('150'))).rejects.toThrow('只有草稿可以確認')
   })
+
+  it('確認回應遺失後改了內容：更新回 conflict 且事件已確認，清掉草稿並提示重新開啟', async () => {
+    const { ApiError } = await import('./api')
+    apiMock
+      .mockImplementationOnce(async () => ({ id: 'e1' }))
+      .mockRejectedValueOnce(new Error('network'))
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '只有草稿可以修改或作廢'))
+      .mockImplementationOnce(async () => ({ id: 'e1', status: 'confirmed' }))
+    const c = useAmendmentCommit()
+    await expect(c.commit('amendment', payload('150'))).rejects.toThrow('network')
+    await expect(c.commit('amendment', payload('160'))).rejects.toThrow('上一次的修改已生效，請重新開啟這筆紀錄再修改')
+    expect(calls().slice(2)).toEqual(['PUT /v1/events/e1', 'GET /v1/events/e1'])
+    await c.commit('amendment', payload('170'))
+    expect(calls().slice(4)).toEqual(['POST /v1/events', 'POST /v1/events/e1/confirm'])
+  })
+
+  it('更新內容成功後的確認不算重試：conflict 不另外查詢', async () => {
+    const { ApiError } = await import('./api')
+    apiMock
+      .mockImplementationOnce(async () => ({ id: 'e1' }))
+      .mockRejectedValueOnce(new Error('network'))
+      .mockImplementationOnce(async () => ({}))
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '修改目標已被作廢'))
+    const c = useAmendmentCommit()
+    await expect(c.commit('amendment', payload('150'))).rejects.toThrow('network')
+    await expect(c.commit('amendment', payload('160'))).rejects.toThrow('修改目標已被作廢')
+    expect(calls().slice(2)).toEqual(['PUT /v1/events/e1', 'POST /v1/events/e1/confirm'])
+  })
 })

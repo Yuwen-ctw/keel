@@ -214,4 +214,17 @@ describe('財務紀錄頁修改已入帳的紀錄', () => {
     expect(callsTo('/v1/events/am1/discard')).toHaveLength(0)
     w.unmount()
   })
+
+  it('儲存途中離開頁面：確認成功後不再載入列表', async () => {
+    let resolveConfirm!: (v: unknown) => void
+    confirm = () => new Promise((r) => (resolveConfirm = r))
+    const w = await mountView()
+    await setField('amount', '150')
+    await submit()
+    const before = listCalls()
+    w.unmount()
+    resolveConfirm({})
+    await flushPromises()
+    expect(listCalls()).toBe(before)
+  })
 })

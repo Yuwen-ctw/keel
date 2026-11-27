@@ -34,6 +34,19 @@ export function useAmendmentCommit() {
     }
   }
 
+  // 更新保留的草稿；上一次確認其實已成功（回應遺失）時會回 conflict：清掉草稿，請使用者以新的內容重新開始
+  async function update(p: { id: string; tried: boolean }, body: unknown): Promise<void> {
+    try {
+      await api('PUT', `/v1/events/${p.id}`, body)
+    } catch (e) {
+      if (!p.tried || !(e instanceof ApiError && e.code === 'conflict')) throw e
+      const ev = await api<{ status: string }>('GET', `/v1/events/${p.id}`).catch(() => null)
+      if (ev?.status !== 'confirmed') throw e
+      pending = null
+      throw new Error('上一次的修改已生效，請重新開啟這筆紀錄再修改')
+    }
+  }
+
   async function commit(kind: AmendmentKind, payload: unknown): Promise<void> {
     const key = JSON.stringify([kind, payload])
     const body = { kind, occurred_on: todayTaipei(), note: '', payload }
@@ -44,8 +57,9 @@ export function useAmendmentCommit() {
         const created = await api<{ id: string }>('POST', '/v1/events', body)
         pending = { id: created.id, key, tried: false }
       } else if (pending.key !== key) {
-        await api('PUT', `/v1/events/${pending.id}`, body)
+        await update(pending, body)
         pending.key = key
+        pending.tried = false // 新內容還沒送出確認
       }
       if (abandoned) {
         await discardPending()

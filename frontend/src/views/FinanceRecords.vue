@@ -307,6 +307,11 @@ function saved() {
   selected.value = null
   void load()
 }
+// 表單關閉後確認才成功時重新載入；已離開頁面就不載入
+let unmounted = false
+function refreshIfMounted() {
+  if (!unmounted) void load()
+}
 
 // 捲到底自動載入更多
 const sentinel = ref<HTMLElement | null>(null)
@@ -319,6 +324,7 @@ onMounted(() => {
   observer.observe(sentinel.value)
 })
 onBeforeUnmount(() => {
+  unmounted = true
   clearTimeout(searchTimer)
   observer?.disconnect()
 })
@@ -421,7 +427,7 @@ onBeforeUnmount(() => {
         :line="selected"
         :source-label="SOURCES[selected.source_type] ?? selected.source_type"
         :summary="title(selected)"
-        :refresh="load"
+        :refresh="refreshIfMounted"
         @saved="saved"
         @cancel="selected = null"
       />
