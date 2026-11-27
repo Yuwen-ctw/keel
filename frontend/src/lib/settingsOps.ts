@@ -1,5 +1,5 @@
 // 設定變更草稿：把後端的 op 轉成白話描述
-import { NUTRIENTS } from './diet'
+import { formatNutrient, NUTRIENTS } from './diet'
 export interface SettingsFilter {
   category_ids?: string[] | null
   tag_ids?: string[] | null
@@ -109,8 +109,8 @@ export function describeOp(op: SettingsOp, s: SettingsPayload): string {
       const label = n?.label ?? op.nutrient ?? ''
       const unit = n?.unit ?? ''
       const parts: string[] = []
-      if (op.min != null) parts.push(`下限 ${op.min} ${unit}`)
-      if (op.max != null) parts.push(`上限 ${op.max} ${unit}`)
+      if (op.min != null) parts.push(`下限 ${formatNutrient(op.min)} ${unit}`)
+      if (op.max != null) parts.push(`上限 ${formatNutrient(op.max)} ${unit}`)
       return parts.length ? `${label}門檻：${parts.join('、')}` : `清除${label}門檻`
     }
     case 'food_create': {

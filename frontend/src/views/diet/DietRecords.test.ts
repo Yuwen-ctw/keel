@@ -138,7 +138,7 @@ describe('DietRecords', () => {
     }))
     const w = mount(DietRecords)
     await flushPromises()
-    expect(w.find('[data-testid="day-head"]').text()).toContain('熱量 0 · 蛋白質 0 g')
+    expect(w.find('[data-testid="day-head"]').text()).toContain('熱量 0.3 · 蛋白質 0.3 g')
   })
 
   it('點列開啟修改表單', async () => {

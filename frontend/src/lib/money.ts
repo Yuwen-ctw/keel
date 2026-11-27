@@ -1,6 +1,6 @@
 // 金額一律以後端字串處理，只做字串運算，不用 Number 加總。
 
-const MINUS = '−'
+export const MINUS = '−'
 
 interface Parts {
   negative: boolean
@@ -19,7 +19,7 @@ function parse(s: string): Parts {
   return { negative: m[1] === '-' && !isZero, int, frac }
 }
 
-function group(int: string): string {
+export function group(int: string): string {
   return int.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 

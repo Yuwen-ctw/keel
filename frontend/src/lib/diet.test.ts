@@ -8,10 +8,16 @@ const mocked = vi.mocked(api)
 beforeEach(() => mocked.mockReset())
 
 describe('formatNutrient', () => {
-  it('四捨五入並加千分位', () => {
-    expect(formatNutrient('1419.6')).toBe('1,420')
-    expect(formatNutrient('0.5')).toBe('1')
+  it('四捨五入到小數一位、加千分位、省略尾端 .0', () => {
+    expect(formatNutrient('1419.6')).toBe('1,419.6')
+    expect(formatNutrient('1419.64')).toBe('1,419.6')
+    expect(formatNutrient('1420')).toBe('1,420')
+    expect(formatNutrient('1419.96')).toBe('1,420')
+    expect(formatNutrient('0.05')).toBe('0.1')
+    expect(formatNutrient('-0.05')).toBe('−0.1')
+    expect(formatNutrient('0.04')).toBe('0')
     expect(formatNutrient('0')).toBe('0')
+    expect(formatNutrient('2.5000')).toBe('2.5')
   })
 })
 

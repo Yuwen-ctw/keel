@@ -1,5 +1,5 @@
 import { api } from './api'
-import { formatMoney } from './money'
+import { group, MINUS } from './money'
 import type { EventDoc } from './events'
 
 export type NutrientKey =
@@ -120,9 +120,18 @@ export interface MealQuery {
   includeDrafts?: boolean
 }
 
-// 四捨五入到整數（half away from zero），千分位；所有營養素一律如此顯示
+// 四捨五入到小數一位（half away from zero），千分位，尾端 .0 省略；所有營養素一律如此顯示
 export function formatNutrient(v: string): string {
-  return formatMoney(v)
+  const m = /^\s*([+-])?(\d*)(?:\.(\d*))?\s*$/.exec(v)
+  if (!m || (m[2] === '' && !m[3])) return '0'
+  const frac = m[3] ?? ''
+  let total = BigInt((m[2] || '0') + (frac + '0').slice(0, 1))
+  if ((frac[1] ?? '0') >= '5') total += 1n
+  if (total === 0n) return '0'
+  const int = (total / 10n).toString()
+  const d = (total % 10n).toString()
+  const sign = m[1] === '-' ? MINUS : ''
+  return `${sign}${group(int)}${d === '0' ? '' : '.' + d}`
 }
 
 // 十進位字串 → [整數值, 小數位數]；格式不符回傳 null

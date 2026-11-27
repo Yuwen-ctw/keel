@@ -39,7 +39,7 @@ describe('describeOp 飲食', () => {
   }
   it('nutrient_target_set', () => {
     expect(describeOp({ op: 'nutrient_target_set', nutrient: 'protein', min: '90' }, fs)).toBe('蛋白質門檻：下限 90 g')
-    expect(describeOp({ op: 'nutrient_target_set', nutrient: 'energy', max: '2000' }, fs)).toBe('熱量門檻：上限 2000 kcal')
+    expect(describeOp({ op: 'nutrient_target_set', nutrient: 'energy', max: '2000' }, fs)).toBe('熱量門檻：上限 2,000 kcal')
     expect(describeOp({ op: 'nutrient_target_set', nutrient: 'energy' }, fs)).toBe('清除熱量門檻')
   })
   it('food_create 料理列出食材，ref 解析為同草稿食物名稱', () => {
