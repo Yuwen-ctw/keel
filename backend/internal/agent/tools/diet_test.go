@@ -55,6 +55,109 @@ func TestTools_CreateMealDraftOccurredOn(t *testing.T) {
 	testdb.Require(t, f.eventCount() == 1, "events %d", f.eventCount())
 }
 
+// 模型常見但無害的寫法：換算單位與基準單位同名或重複、沒給 source、food_ref 少了 ref: 前綴，工具層容忍。
+func TestTools_CreateMealDraftToleratesHarmlessVariants(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{
+		Entries: []map[string]any{
+			{"eaten_at": "2026-11-26T12:30:00+08:00", "meal_tag": "lunch", "name": "肉醬麵", "food_ref": "noodle", "quantity": "1.5", "unit": "碗"},
+			{"eaten_at": "2026-11-26T12:30:00+08:00", "name": "豆漿", "nutrients": map[string]any{"energy": 100}},
+		},
+		NewFoods: []map[string]any{{"ref": "noodle", "save": false, "food": map[string]any{
+			"kind": "dish", "name": "肉醬麵", "base_amount": "1", "base_unit": "碗",
+			"nutrients": map[string]any{"energy": "500"},
+			"units":     []any{map[string]any{"name": "碗", "amount": "1"}, map[string]any{"name": "盤", "amount": "1.2"}, map[string]any{"name": "盤", "amount": "1.2"}},
+		}}},
+	})
+	testdb.Require(t, err == nil, "create: %v", err)
+	c := dietOf(t, res.Event)
+	testdb.Require(t, len(c.Entries) == 2 && c.Entries[0].Nutrients.Energy.String() == "750" && c.Entries[1].Source == "estimate", "entries %s", res.Event.Payload[diet.ModuleName])
+	testdb.Require(t, len(c.NewFoods) == 1 && len(c.NewFoods[0].Food.Units) == 1 && c.NewFoods[0].Food.Units[0].Name == "盤", "units %s", res.Event.Payload[diet.ModuleName])
+
+	// base_amount、base_unit、brand 寫在 new_foods 項目最外層，且紀錄沒寫 food_ref 只有份量與單位：移進 food 並自動引用。
+	res, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{
+		Entries: []map[string]any{{"eaten_at": "2026-11-26T12:30:00+08:00", "name": "飲料", "quantity": "2", "unit": "罐"}},
+		NewFoods: []map[string]any{{"ref": "drink", "save": true, "base_amount": "250", "base_unit": "ml", "brand": "某牌",
+			"food": map[string]any{"kind": "packaged", "name": "飲料", "source": "label", "nutrients": map[string]any{"energy": "100"},
+				"units": []any{map[string]any{"name": "罐", "amount": "250"}}}}},
+	})
+	testdb.Require(t, err == nil, "hoist: %v", err)
+	c = dietOf(t, res.Event)
+	testdb.Require(t, len(c.Entries) == 1 && c.Entries[0].Nutrients.Energy.String() == "200" && c.Entries[0].Source == "label", "hoist entries %s", res.Event.Payload[diet.ModuleName])
+	testdb.Require(t, c.NewFoods[0].Food.BaseUnit == "ml" && c.NewFoods[0].Food.Brand == "某牌", "hoist food %+v", c.NewFoods[0].Food)
+
+	// 真正的錯誤仍然擋下：未知 ref。
+	_, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{
+		Entries: []map[string]any{{"eaten_at": "2026-11-26T12:30:00+08:00", "name": "x", "food_ref": "ref:none", "quantity": "1", "unit": "碗"}},
+	})
+	wantCode(t, err, "invalid")
+}
+
+func dietFood(ref, name string, units ...any) map[string]any {
+	return map[string]any{"ref": ref, "save": false, "food": map[string]any{
+		"kind": "dish", "name": name, "base_amount": "1", "base_unit": "碗", "source": "estimate",
+		"nutrients": map[string]any{"energy": "100"}, "units": units}}
+}
+
+func unitOf(name, amount string) any { return map[string]any{"name": name, "amount": amount} }
+
+// 不做過度推測：這些情況都不自動引用或合併，交給飲食模組的一般驗證。
+func TestTools_CreateMealDraftDoesNotOverCoerce(t *testing.T) {
+	f := setup(t)
+	at := "2026-11-26T12:30:00+08:00"
+	create := func(entries []map[string]any, foods ...map[string]any) (events.Event, error) {
+		res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: entries, NewFoods: foods})
+		return res.Event, err
+	}
+
+	// 有給營養的紀錄不會被自動引用（牛肉麵不會變成豆漿）。
+	ev, err := create([]map[string]any{{"eaten_at": at, "name": "牛肉麵", "quantity": "1", "unit": "份", "source": "estimate",
+		"nutrients": map[string]any{"energy": "700"}}}, dietFood("soy", "豆漿", unitOf("份", "250")))
+	testdb.Require(t, err == nil, "nutrients: %v", err)
+	c := dietOf(t, ev)
+	testdb.Require(t, c.Entries[0].Nutrients.Energy.String() == "700", "entries %s", ev.Payload[diet.ModuleName])
+
+	// 名稱對不上的紀錄不自動引用：沒有營養與 source，因此 invalid。
+	_, err = create([]map[string]any{{"eaten_at": at, "name": "牛肉麵", "quantity": "1", "unit": "份"}}, dietFood("soy", "豆漿", unitOf("份", "250")))
+	wantCode(t, err, "invalid")
+
+	// 名稱互相包含時才引用；未知單位仍然 invalid。
+	ev, err = create([]map[string]any{{"eaten_at": at, "name": "無糖豆漿", "quantity": "2", "unit": "份"}}, dietFood("soy", "豆漿", unitOf("份", "250")))
+	testdb.Require(t, err == nil, "contains: %v", err)
+	testdb.Require(t, dietOf(t, ev).Entries[0].Nutrients.Energy.String() != "0", "contains entries %s", ev.Payload[diet.ModuleName])
+	_, err = create([]map[string]any{{"eaten_at": at, "name": "豆漿", "quantity": "1", "unit": "杯"}}, dietFood("soy", "豆漿", unitOf("份", "250")))
+	wantCode(t, err, "invalid")
+
+	// 兩個新食物時不自動引用。
+	_, err = create([]map[string]any{{"eaten_at": at, "name": "豆漿", "quantity": "1", "unit": "份"}},
+		dietFood("soy", "豆漿", unitOf("份", "250")), dietFood("tea", "紅茶", unitOf("份", "300")))
+	wantCode(t, err, "invalid")
+
+	// food 內的值優先於外層同名欄位。
+	nf := dietFood("soy", "豆漿")
+	nf["base_unit"] = "杯"
+	ev, err = create([]map[string]any{{"eaten_at": at, "name": "豆漿", "quantity": "1", "unit": "碗"}}, nf)
+	testdb.Require(t, err == nil, "food wins: %v", err)
+	c = dietOf(t, ev)
+	testdb.Require(t, c.NewFoods[0].Food.BaseUnit == "碗", "base_unit %s", ev.Payload[diet.ModuleName])
+
+	// 與基準單位同名但數量不同的單位保留，由模組回報 invalid；數量相同才略過。
+	_, err = create([]map[string]any{{"eaten_at": at, "name": "豆漿", "quantity": "1", "unit": "碗"}}, dietFood("soy", "豆漿", unitOf("碗", "2")))
+	wantCode(t, err, "invalid")
+	// 前一個單位同名但數量不同：同樣 invalid。
+	_, err = create([]map[string]any{{"eaten_at": at, "name": "豆漿", "quantity": "1", "unit": "盤"}}, dietFood("soy", "豆漿", unitOf("盤", "1.2"), unitOf("盤", "2")))
+	wantCode(t, err, "invalid")
+	// 數量相同（數字與字串形式）才略過。
+	ev, err = create([]map[string]any{{"eaten_at": at, "name": "豆漿", "quantity": "1", "unit": "盤"}}, dietFood("soy", "豆漿", unitOf("碗", "1"), unitOf("盤", "1.2"), unitOf("盤", "1.20")))
+	testdb.Require(t, err == nil, "same amounts: %v", err)
+	testdb.Require(t, len(dietOf(t, ev).NewFoods[0].Food.Units) == 1, "units %s", ev.Payload[diet.ModuleName])
+
+	// food 不是物件時不覆蓋，直接 invalid。
+	_, err = create([]map[string]any{{"eaten_at": at, "name": "豆漿", "nutrients": map[string]any{"energy": "1"}, "source": "estimate"}},
+		map[string]any{"ref": "soy", "food": "豆漿"})
+	wantCode(t, err, "invalid")
+}
+
 // 沒給 eaten_at（使用者說「剛剛」）時由工具填入現在時間。
 func TestTools_CreateMealDraftDefaultsToNow(t *testing.T) {
 	f := setup(t)

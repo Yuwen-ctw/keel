@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/nutrition"
 	"keel/internal/core/events"
@@ -118,9 +119,12 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 		return events.CreateInput{}, apperr.Invalid("entries[0].eaten_at", "用餐時間格式例如 2026-11-26T12:30:00+08:00")
 	}
 	foods := make([]any, len(newFoods))
+	normalized := make([]map[string]any, len(newFoods))
 	for i, f := range newFoods {
-		foods[i] = f
+		normalized[i] = normalizeNewFood(f)
+		foods[i] = normalized[i]
 	}
+	normalizeEntryRefs(list, normalized)
 	clean, err := decimalStrings("diet", map[string]any{"entries": list, "new_foods": foods})
 	if err != nil {
 		return events.CreateInput{}, err
@@ -131,6 +135,117 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 	}
 	return events.CreateInput{Kind: diet.KindMeal, OccurredOn: clock.TodayTaipei(t), Note: note, Source: tb.source(),
 		Payload: map[string]json.RawMessage{diet.ModuleName: raw}}, nil
+}
+
+// normalizeNewFood 修正模型常見但無害的新食物寫法：外層食物欄位併入 food（food 內已有的優先）、
+// 與基準單位或前一個單位「同名且數量相同」的換算單位略過、沒給 source 時視為推估。
+// 名稱相同但數量衝突的單位保留，交給飲食模組回報 invalid。food 存在但不是物件時原樣保留。
+func normalizeNewFood(nf map[string]any) map[string]any {
+	out := make(map[string]any, len(nf))
+	f := map[string]any{}
+	if raw, present := nf["food"]; present {
+		food, ok := raw.(map[string]any)
+		if !ok {
+			for k, v := range nf {
+				out[k] = v
+			}
+			return out
+		}
+		for k, v := range food {
+			f[k] = v
+		}
+	}
+	for k, v := range nf {
+		switch k {
+		case "ref", "save", "food":
+			out[k] = v
+		default:
+			if _, has := f[k]; !has {
+				f[k] = v
+			}
+		}
+	}
+	if _, ok := out["food"]; !ok && len(f) == 0 {
+		return out
+	}
+	if s, _ := f["source"].(string); strings.TrimSpace(s) == "" {
+		f["source"] = "estimate"
+	}
+	if units, ok := f["units"].([]any); ok {
+		base, _ := f["base_unit"].(string)
+		amounts := map[string]any{}
+		if a, ok := f["base_amount"]; ok {
+			amounts[strings.TrimSpace(base)] = a
+		}
+		kept := make([]any, 0, len(units))
+		for _, u := range units {
+			m, ok := u.(map[string]any)
+			name, _ := m["name"].(string)
+			name = strings.TrimSpace(name)
+			if ok && name != "" {
+				prev, seen := amounts[name]
+				if seen && sameAmount(prev, m["amount"]) {
+					continue
+				}
+				if !seen {
+					amounts[name] = m["amount"]
+				}
+			}
+			kept = append(kept, u)
+		}
+		f["units"] = kept
+	}
+	out["food"] = f
+	return out
+}
+
+// sameAmount 判斷兩個數量（字串或數字）是否為相同的數值；任一方無法解析視為不同。
+func sameAmount(a, b any) bool {
+	da, err1 := decimal.NewFromString(strings.TrimSpace(fmt.Sprint(a)))
+	db, err2 := decimal.NewFromString(strings.TrimSpace(fmt.Sprint(b)))
+	return err1 == nil && err2 == nil && da.Equal(db)
+}
+
+// nameMatches 名稱為空、相同或互相包含（去空白、不分大小寫）。
+func nameMatches(entry, food string) bool {
+	e, f := strings.ToLower(strings.TrimSpace(entry)), strings.ToLower(strings.TrimSpace(food))
+	return e == "" || e == f || (f != "" && (strings.Contains(e, f) || strings.Contains(f, e)))
+}
+
+// normalizeEntryRefs 就地修正紀錄：food_ref 少了 ref: 前綴但對得上 new_foods 的 ref 時補上；
+// 只有一個新食物、紀錄有份量與單位、沒有營養與食物引用、名稱對得上該食物時，視為引用它；
+// 沒引用食物、沒給 source 卻直接給營養的紀錄，來源視為推估。
+func normalizeEntryRefs(entries []any, newFoods []map[string]any) {
+	refs := map[string]bool{}
+	for _, nf := range newFoods {
+		if r, _ := nf["ref"].(string); strings.TrimSpace(r) != "" {
+			refs[strings.TrimSpace(r)] = true
+		}
+	}
+	for _, e := range entries {
+		m, _ := e.(map[string]any)
+		if m == nil {
+			continue
+		}
+		ref, _ := m["food_ref"].(string)
+		ref = strings.TrimSpace(ref)
+		if ref != "" && !strings.HasPrefix(ref, "ref:") && refs[ref] {
+			m["food_ref"] = "ref:" + ref
+		}
+		if ref == "" && m["food_id"] == nil && m["nutrients"] == nil && len(newFoods) == 1 && m["quantity"] != nil && m["unit"] != nil {
+			r, _ := newFoods[0]["ref"].(string)
+			food, _ := newFoods[0]["food"].(map[string]any)
+			fname, _ := food["name"].(string)
+			ename, _ := m["name"].(string)
+			if strings.TrimSpace(r) != "" && nameMatches(ename, fname) {
+				ref = strings.TrimSpace(r)
+				m["food_ref"] = "ref:" + ref
+			}
+		}
+		if s, _ := m["source"].(string); strings.TrimSpace(s) == "" && ref == "" && m["food_id"] == nil && m["nutrients"] != nil {
+			m["source"] = "estimate"
+		}
+	}
 }
 
 // CreateMealDraft 建立 kind=meal 的飲食草稿，來源為觸發這次回覆的訊息。
