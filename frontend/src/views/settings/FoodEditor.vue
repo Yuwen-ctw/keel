@@ -200,6 +200,7 @@ async function unarchive() {
         </FormField>
         <FormField label="基準單位" :error="fe.errors.base_unit"><input v-model="form.base_unit" type="text" /></FormField>
       </div>
+      <p v-if="isArchived" class="st-muted" data-testid="archived-badge">已封存</p>
       <p v-if="props.id" class="st-sub">{{ SOURCE_LABEL[form.source] ?? form.source }}</p>
 
       <section class="st-section" aria-label="營養素">

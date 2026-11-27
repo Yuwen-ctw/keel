@@ -482,7 +482,7 @@ func (s *FoodService) update(ctx context.Context, uid, id uuid.UUID, in FoodInpu
 }
 
 // UnarchiveFoodTx 在交易內解除封存食物；使用中的重複解封不報錯。
-func UnarchiveFoodTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+func UnarchiveFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) error {
 	tag, err := tx.Exec(ctx, `UPDATE diet.foods SET status = 'active', updated_at = now() WHERE id = $1`, id)
 	if err != nil {
 		return err
@@ -496,7 +496,7 @@ func UnarchiveFoodTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 // Unarchive 解除封存食物。
 func (s *FoodService) Unarchive(ctx context.Context, uid, id uuid.UUID) error {
 	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		return UnarchiveFoodTx(ctx, tx, id)
+		return UnarchiveFoodTx(ctx, tx, uid, id)
 	})
 }
 

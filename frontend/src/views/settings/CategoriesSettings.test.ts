@@ -134,6 +134,19 @@ describe('CategoriesSettings', () => {
     expect(hasBtn('解除封存')).toBe(false)
   })
 
+  it('解除封存失敗（status 欄位錯誤）時顯示訊息', async () => {
+    setup()
+    expense[3].status = 'archived'
+    await flushPromises()
+    apiMock.mockImplementationOnce(async () => {
+      throw new ApiError(400, 'invalid', '此分類未封存', 'status')
+    })
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    btn('解除封存').click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('此分類未封存')
+  })
+
   it('解除封存進行中按鈕停用', async () => {
     setup()
     expense[3].status = 'archived'

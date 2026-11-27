@@ -23,6 +23,7 @@ const toggle = () => w.find('[data-testid="archived-toggle"]')
 
 beforeEach(() => {
   apiMock.mockReset()
+  sessionStorage.clear()
   archived = [food('f2', '舊燕麥', 'archived')]
   apiMock.mockImplementation(async (_m: string, path: string) => {
     if (path.includes('archived=1')) return { foods: archived }
@@ -52,6 +53,16 @@ describe('FoodsSettings 已封存', () => {
     expect(archivedCalls()).toHaveLength(1)
     const link = w.findAllComponents(RouterLinkStub).find((l) => l.text().includes('舊燕麥'))!
     expect(link.props('to')).toBe('/settings/foods/f2')
+  })
+
+  it('展開狀態在重新進入頁面後保留', async () => {
+    await mountPage()
+    await toggle().trigger('click')
+    await flushPromises()
+    w.unmount()
+    await mountPage()
+    expect(toggle().attributes('aria-expanded')).toBe('true')
+    expect(w.text()).toContain('舊燕麥')
   })
 
   it('沒有已封存的食物時顯示「無已封存的食物」', async () => {

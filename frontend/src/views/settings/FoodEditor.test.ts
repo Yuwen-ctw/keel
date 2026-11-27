@@ -150,6 +150,14 @@ describe('FoodEditor', () => {
     await flushPromises()
   })
 
+  it('已封存的食物顯示「已封存」標示', async () => {
+    await mountEditor('f-old')
+    expect(w.find('[data-testid="archived-badge"]').text()).toBe('已封存')
+    w.unmount()
+    await mountEditor('f-r')
+    expect(w.find('[data-testid="archived-badge"]').exists()).toBe(false)
+  })
+
   it('使用中的食物沒有「解除封存」', async () => {
     await mountEditor('f-r')
     expect(hasBtn('解除封存')).toBe(false)

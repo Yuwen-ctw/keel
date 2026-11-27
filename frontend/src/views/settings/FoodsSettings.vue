@@ -10,10 +10,24 @@ const router = useRouter()
 const q = ref('')
 const foods = useResource(() => listFoods(q.value.trim()))
 // 已封存的食物：展開時才載入
-const showArchived = ref(false)
+// 展開狀態記在 sessionStorage，從編輯頁回來時保留（連續解除封存時不必重新展開）
+const ARCHIVED_KEY = 'foods.showArchived'
+function readShowArchived(): boolean {
+  try {
+    return sessionStorage.getItem(ARCHIVED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const showArchived = ref(readShowArchived())
 const archived = useResource<Food[] | null>(() => (showArchived.value ? listArchivedFoods(q.value.trim()) : Promise.resolve(null)))
 function toggleArchived() {
   showArchived.value = !showArchived.value
+  try {
+    sessionStorage.setItem(ARCHIVED_KEY, showArchived.value ? '1' : '0')
+  } catch {
+    // 無法儲存時只影響回到頁面後的展開狀態
+  }
   if (showArchived.value) void archived.reload()
 }
 

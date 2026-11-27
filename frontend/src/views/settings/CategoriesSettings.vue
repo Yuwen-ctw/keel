@@ -81,7 +81,7 @@ async function submitAdd() {
 const managing = ref<Cat | null>(null)
 const showManage = ref(false)
 const form = reactive({ name: '', nature: '', into: '' })
-const mForm = useFormErrors(['name', 'nature', 'into', 'status'])
+const mForm = useFormErrors(['name', 'nature', 'into'])
 function openManage(c: Cat) {
   managing.value = c
   Object.assign(form, { name: c.name, nature: c.nature ?? '', into: '' })
