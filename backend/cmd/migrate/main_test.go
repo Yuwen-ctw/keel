@@ -343,3 +343,37 @@ func TestMigration0030_RecurringDelete(t *testing.T) {
 	_, err = provider.Up(ctx)
 	testdb.Require(t, err == nil, "up again: %v", err)
 }
+
+func TestMigration0031_CategoryUnarchive(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	cfg := pool.Config().ConnConfig
+	ownerCfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://keel_owner:keel_owner@%s:%d/%s", cfg.Host, cfg.Port, cfg.Database))
+	testdb.Require(t, err == nil, "parse owner url: %v", err)
+	sqlDB := stdlib.OpenDB(*ownerCfg)
+	defer sqlDB.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	testdb.Require(t, err == nil, "provider: %v", err)
+
+	su := testdb.Superuser(t, pool)
+	defer su.Close(ctx)
+	uid := testdb.NewUser(t, pool)
+	var cid uuid.UUID
+	err = su.QueryRow(ctx, `INSERT INTO finance.categories (user_id, kind, name) VALUES ($1, 'expense', '餐飲') RETURNING id`, uid).Scan(&cid)
+	testdb.Require(t, err == nil, "insert category: %v", err)
+	_, err = su.Exec(ctx, `INSERT INTO finance.category_changes (user_id, category_id, action) VALUES ($1, $2, 'unarchive')`, uid, cid)
+	testdb.Require(t, err == nil, "Up 後應接受 unarchive: %v", err)
+
+	_, err = provider.DownTo(ctx, 30)
+	testdb.Require(t, err == nil, "down to 30: %v", err)
+	var n int
+	testdb.Require(t, su.QueryRow(ctx, `SELECT count(*) FROM finance.category_changes WHERE action='unarchive'`).Scan(&n) == nil && n == 0, "Down 應移除 unarchive 紀錄")
+	_, err = su.Exec(ctx, `INSERT INTO finance.category_changes (user_id, category_id, action) VALUES ($1, $2, 'unarchive')`, uid, cid)
+	testdb.Require(t, err != nil, "Down 後不應接受 unarchive")
+	var forced bool
+	testdb.Require(t, su.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid='finance.category_changes'::regclass`).Scan(&forced) == nil && forced,
+		"finance.category_changes 應維持 FORCE RLS")
+
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up again: %v", err)
+}

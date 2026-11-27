@@ -318,6 +318,16 @@ func (s *Service) ArchiveTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) (
 	})
 }
 
+// Unarchive 解除封存；不檢查上層狀態（封存上層本來就不連帶封存子分類）。
+func (s *Service) Unarchive(ctx context.Context, uid, id uuid.UUID) (Category, error) {
+	return s.mutate(ctx, uid, id, "unarchive", func(tx pgx.Tx, cur Category) (Category, error) {
+		if cur.Status != "archived" {
+			return cur, apperr.Invalid("status", "此分類未封存")
+		}
+		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET status='active' WHERE id=$1 RETURNING `+cols, id))
+	})
+}
+
 func (s *Service) Merge(ctx context.Context, uid, id, into uuid.UUID) (Category, error) {
 	var out Category
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {

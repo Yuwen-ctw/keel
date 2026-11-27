@@ -305,3 +305,19 @@ func TestEvents_SnapshotRevisionModuleWired(t *testing.T) {
 	rec := a.do("alice", "POST", "/v1/events", `{"kind":"snapshot_revision","occurred_on":"2026-11-25","payload":{"analytics":{"date":"2026-10-31"}}}`)
 	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"field":"date"`), "got %d %s", rec.Code, rec.Body.String())
 }
+
+func TestCategoryPatch_ArchiveAndUnarchive(t *testing.T) {
+	a := newAPI(t)
+	id := a.create("alice", "/v1/categories", `{"kind":"budget","name":"旅費"}`)
+	path := "/v1/categories/" + id
+	rec := a.do("alice", "PATCH", path, `{"status":"archived"}`)
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"status":"archived"`), "archive = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "PATCH", path, `{"status":"active"}`)
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"status":"active"`), "unarchive = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "PATCH", path, `{"status":"active"}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), "此分類未封存"), "unarchive active = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "PATCH", path, `{"status":"deleted"}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest, "bad status = %d %s", rec.Code, rec.Body)
+	rec = a.do("bob", "PATCH", path, `{"status":"active"}`)
+	testdb.Require(t, rec.Code == http.StatusNotFound, "other user = %d %s", rec.Code, rec.Body)
+}
