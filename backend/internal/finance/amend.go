@@ -747,6 +747,12 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 		if list[i].Current, err = snapshot(list[i].Target, row); err != nil {
 			return nil, err
 		}
+		if list[i].Target == "transfer" {
+			// 轉出、轉入金額的幣別由帳戶決定；帳戶不可修改，只供顯示。
+			t := row.lines.Transfers[0]
+			list[i].Current["from_account_id"] = t.FromAccountID
+			list[i].Current["to_account_id"] = t.ToAccountID
+		}
 	}
 	return list, nil
 }
