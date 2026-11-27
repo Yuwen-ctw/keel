@@ -104,6 +104,7 @@ function reloadToday() {
             另有 {{ todayRes.data.value.drafts.count }} 筆、共 {{ formatNutrient(todayRes.data.value.drafts.energy) }} kcal 未入帳
           </p>
         </template>
+        <p v-else-if="todayRes.loading.value" class="muted" role="status">載入中…</p>
       </Card>
 
       <Card v-if="todayRes.data.value && todayRes.data.value.meals.length">
@@ -139,6 +140,7 @@ function reloadToday() {
         <p v-if="trendRes.error.value" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="trendRes.reload()">重試</button>
         </p>
+        <p v-else-if="trendRes.loading.value" class="muted" role="status" data-testid="trend-loading">載入中…</p>
         <template v-else-if="trendRes.data.value">
           <div class="trends">
             <NutrientTrend
@@ -156,7 +158,7 @@ function reloadToday() {
     </div>
 
     <Sheet v-model="draftOpen" title="草稿">
-      <DraftCard v-if="selectedDraft" :event-id="selectedDraft" @changed="reloadToday" />
+      <DraftCard v-if="selectedDraft" :event-id="selectedDraft" @changed="(e) => (e.status !== 'draft' ? reloadToday() : void todayRes.reload())" />
     </Sheet>
     <Sheet v-model="postedOpen" title="修改飲食紀錄">
       <MealForm v-if="selectedPosted" mode="posted" :entry="selectedPosted" @saved="reloadToday" @cancel="postedOpen = false" />

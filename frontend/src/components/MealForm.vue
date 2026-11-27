@@ -7,6 +7,7 @@ import type { DietEntry, EventDoc } from '../lib/events'
 import { showError } from '../lib/notice'
 import Button from './Button.vue'
 import FormField from './FormField.vue'
+import Sheet from './Sheet.vue'
 
 // draft：修改草稿中的一筆，整份 payload 以 PUT 寫回（需 event 與 index）。
 // posted：修改已入帳的紀錄，建立 meal_amendment 後立即確認。
@@ -110,8 +111,6 @@ async function savePosted() {
   if ((form.unit.trim() || null) !== base.unit) set.unit = form.unit.trim() || null
   if (form.note !== (base.note ?? '')) set.note = form.note
   if (!locked.value && (custom.value || nutrientsChanged())) set.nutrients = trimmedNutrients()
-  const payload = { diet: { amendments: [{ target_id: props.entry.id, set }] } }
-  const key = JSON.stringify(set)
   if (Object.keys(set).length === 0) {
     if (pending) {
       await api('POST', `/v1/events/${pending.id}/discard`)
@@ -119,25 +118,39 @@ async function savePosted() {
     }
     return
   }
+  await commitAmendment({ diet: { amendments: [{ target_id: props.entry.id, set }] } })
+}
+
+// 建立（或沿用）修改提案草稿並立即確認；確認失敗時保留草稿，重試不會產生多個
+async function commitAmendment(payload: unknown) {
+  const key = JSON.stringify(payload)
+  const body = { kind: 'meal_amendment', occurred_on: todayTaipei(), note: '', payload }
   if (!pending) {
-    const created = await api<{ id: string }>('POST', '/v1/events', {
-      kind: 'meal_amendment',
-      occurred_on: todayTaipei(),
-      note: '',
-      payload,
-    })
+    const created = await api<{ id: string }>('POST', '/v1/events', body)
     pending = { id: created.id, set: key }
   } else if (pending.set !== key) {
-    await api('PUT', `/v1/events/${pending.id}`, {
-      kind: 'meal_amendment',
-      occurred_on: todayTaipei(),
-      note: '',
-      payload,
-    })
+    await api('PUT', `/v1/events/${pending.id}`, body)
     pending.set = key
   }
   await api('POST', `/v1/events/${pending.id}/confirm`)
   pending = null
+}
+
+const confirmVoid = ref(false)
+async function voidEntry() {
+  const id = props.entry?.id
+  if (saving.value || !id) return
+  saving.value = true
+  try {
+    await commitAmendment({ diet: { amendments: [{ target_id: id, void: true }] } })
+    confirmVoid.value = false
+    emit('saved')
+  } catch (e) {
+    confirmVoid.value = false
+    fail(e)
+  } finally {
+    saving.value = false
+  }
 }
 
 async function submit() {
@@ -200,9 +213,17 @@ async function submit() {
     </FormField>
     <p v-if="errors['']" class="err" role="alert">{{ errors[''] }}</p>
     <div class="actions">
+      <Button v-if="mode === 'posted' && entry?.id" variant="secondary" data-testid="void-open" @click="confirmVoid = true">作廢</Button>
       <Button variant="secondary" @click="emit('cancel')">取消</Button>
       <Button type="submit" :disabled="saving">儲存</Button>
     </div>
+    <Sheet v-model="confirmVoid" title="作廢飲食紀錄">
+      <p class="confirm-text">確定要作廢「{{ form.name }}」？</p>
+      <div class="actions">
+        <Button variant="secondary" @click="confirmVoid = false">取消</Button>
+        <Button :disabled="saving" data-testid="void-confirm" @click="voidEntry">確認作廢</Button>
+      </div>
+    </Sheet>
   </form>
 </template>
 
@@ -239,6 +260,10 @@ async function submit() {
   margin: 0;
   font-size: 14px;
   color: var(--text-muted);
+}
+.confirm-text {
+  margin: 0 0 16px;
+  line-height: 1.6;
 }
 .err {
   margin: 0;

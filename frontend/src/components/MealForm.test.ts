@@ -53,6 +53,45 @@ describe('MealForm', () => {
     expect(w.emitted('saved')).toBeTruthy()
   })
 
+  it('posted：作廢需先確認，確認後建立 void 修改並立即確認，emit saved', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => (path === '/v1/events' ? { id: 'ev7' } : {}))
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' }, attachTo: document.body })
+    await w.find('[data-testid="void-open"]').trigger('click')
+    expect(apiMock).not.toHaveBeenCalled()
+    document.querySelector<HTMLElement>('[data-testid="void-confirm"]')!.click()
+    await flushPromises()
+    expect(apiMock.mock.calls.map((c) => `${c[0]} ${c[1]}`)).toEqual(['POST /v1/events', 'POST /v1/events/ev7/confirm'])
+    const body = apiMock.mock.calls[0][2]
+    expect(body.kind).toBe('meal_amendment')
+    expect(body.payload.diet.amendments).toEqual([{ target_id: 'm1', void: true }])
+    expect(w.emitted('saved')).toBeTruthy()
+    w.unmount()
+  })
+
+  it('posted：作廢 confirm 失敗顯示錯誤、不 emit saved，重試沿用同一草稿', async () => {
+    apiMock
+      .mockResolvedValueOnce({ id: 'ev7' })
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '修改目標已被作廢'))
+      .mockResolvedValueOnce({})
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'posted' }, attachTo: document.body })
+    await w.find('[data-testid="void-open"]').trigger('click')
+    document.querySelector<HTMLElement>('[data-testid="void-confirm"]')!.click()
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('修改目標已被作廢')
+    expect(w.emitted('saved')).toBeFalsy()
+    await w.find('[data-testid="void-open"]').trigger('click')
+    document.querySelector<HTMLElement>('[data-testid="void-confirm"]')!.click()
+    await flushPromises()
+    expect(apiMock.mock.calls.filter((c) => c[1] === '/v1/events')).toHaveLength(1)
+    expect(w.emitted('saved')).toBeTruthy()
+    w.unmount()
+  })
+
+  it('draft 模式沒有作廢按鈕', () => {
+    const w = mount(MealForm, { props: { entry: entry(), mode: 'draft' } })
+    expect(w.find('[data-testid="void-open"]').exists()).toBe(false)
+  })
+
   it('posted：confirm 失敗顯示錯誤、不 emit saved', async () => {
     apiMock
       .mockResolvedValueOnce({ id: 'ev9' })

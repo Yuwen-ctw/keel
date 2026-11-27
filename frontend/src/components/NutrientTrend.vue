@@ -84,10 +84,9 @@ const periodText = (g: SummaryGroup) => (g.from === g.to ? formatDate(g.from) : 
           class="bar"
           :class="[b.cls, { picked: b.g.key === picked }]"
           data-testid="bar"
-          :style="{ height: b.pct + '%' }"
           :aria-label="`${periodText(b.g)} ${formatNutrient(b.g.values[nutrient])} ${meta.unit}`"
           @click="picked = picked === b.g.key ? null : b.g.key"
-        />
+        ><span class="fill" :style="{ height: b.pct + '%' }" /></button>
       </div>
     </div>
     <div v-if="pickedGroup" class="picked-text" data-testid="picked">
@@ -104,10 +103,11 @@ const periodText = (g: SummaryGroup) => (g.from === g.to ? formatDate(g.from) : 
 .plot { position: relative; height: 96px; border-bottom: 1px solid var(--border); }
 .line { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--border-strong); pointer-events: none; }
 .bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 2px; }
-.bar { flex: 1 1 0; min-width: 2px; padding: 0; border: 0; border-radius: 2px 2px 0 0; background: var(--accent); opacity: 0.85; cursor: pointer; }
-.bar.picked { opacity: 1; outline: 2px solid var(--text); outline-offset: 1px; }
-.bar.alert, .bar.lvl-3 { background: var(--danger); opacity: 1; }
-.bar.lvl-1 { background: color-mix(in srgb, var(--danger) 35%, var(--accent)); }
-.bar.lvl-2 { background: color-mix(in srgb, var(--danger) 65%, var(--accent)); }
+.bar { flex: 1 1 0; min-width: 2px; height: 100%; padding: 0; border: 0; background: transparent; display: flex; align-items: flex-end; cursor: pointer; }
+.fill { display: block; width: 100%; border-radius: 2px 2px 0 0; background: var(--accent); opacity: 0.85; }
+.bar.picked .fill { opacity: 1; outline: 2px solid var(--text); outline-offset: 1px; }
+.bar.alert .fill, .bar.lvl-3 .fill { background: var(--danger); opacity: 1; }
+.bar.lvl-1 .fill { background: color-mix(in srgb, var(--danger) 35%, var(--accent)); }
+.bar.lvl-2 .fill { background: color-mix(in srgb, var(--danger) 65%, var(--accent)); }
 .picked-text { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 </style>
