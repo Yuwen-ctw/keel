@@ -67,14 +67,19 @@ function openDetail(t: Template) {
   showDetail.value = true
 }
 
-// 暫停／恢復
+// 暫停／恢復：請求期間停用所有操作，避免同時送出
+const toggling = ref(false)
 async function toggle(t: Template) {
+  if (toggling.value) return
+  toggling.value = true
   actionError.value = ''
   try {
     await api('PUT', `/v1/recurring/${t.id}`, fullBody(t, { status: t.status === 'active' ? 'paused' : 'active' }))
     await list.reload()
   } catch (e) {
     actionError.value = errorMessage(e)
+  } finally {
+    toggling.value = false
   }
 }
 
@@ -179,10 +184,10 @@ async function confirmDelete() {
           <p class="st-sub">{{ cycleText(selected) }}　下次 {{ selected.next_on }}　{{ statusText(selected) }}</p>
           <FinanceLinesBody :finance="finance" />
           <div class="st-actions">
-            <Button v-if="canEditContent" variant="secondary" @click="openContent">修改內容</Button>
-            <Button variant="secondary" @click="openSettings">修改設定</Button>
-            <Button variant="secondary" @click="toggle(selected)">{{ selected.status === 'active' ? '暫停' : '恢復' }}</Button>
-            <Button variant="danger" @click="openDelete">刪除</Button>
+            <Button v-if="canEditContent" variant="secondary" :disabled="toggling" @click="openContent">修改內容</Button>
+            <Button variant="secondary" :disabled="toggling" @click="openSettings">修改設定</Button>
+            <Button variant="secondary" :disabled="toggling" @click="toggle(selected)">{{ toggling ? '處理中…' : selected.status === 'active' ? '暫停' : '恢復' }}</Button>
+            <Button variant="danger" :disabled="toggling" @click="openDelete">刪除</Button>
           </div>
         </template>
         <FinanceLineEditor

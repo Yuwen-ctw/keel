@@ -26,7 +26,7 @@ interface Series {
 interface UnallocatedRow { currency: Currency; cash: string; credit_card: string; budget_total: string; amount: string }
 interface Unallocated {
   by_currency: UnallocatedRow[]; total_twd: string; fx: { value: string; date: string; source: string } | null
-  accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number }
+  accounts: AssetLine[]; incomplete: boolean; missing_fx?: boolean; excluded: { draft_count: number }
 }
 interface Basket {
   account_id: string; name: string; currency: string
@@ -259,7 +259,8 @@ const ratioText = computed(() => {
             </table>
           </div>
           <p v-if="missingBalance" class="warn">部分帳戶無餘額</p>
-          <p v-else-if="unallocated.data.value.incomplete" class="warn">資料不完整<span class="partial">不含缺漏項目</span></p>
+          <p v-if="unallocated.data.value.missing_fx" class="warn">缺少匯率，部分外幣未換算</p>
+          <p v-if="unallocated.data.value.incomplete && !missingBalance && !unallocated.data.value.missing_fx" class="warn">資料不完整<span class="partial">不含缺漏項目</span></p>
           <p v-if="unallocated.data.value.excluded.draft_count > 0" class="muted">
             另有 {{ unallocated.data.value.excluded.draft_count }} 筆草稿未計入
           </p>

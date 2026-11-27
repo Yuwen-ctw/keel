@@ -326,6 +326,28 @@ describe('DraftCard', () => {
     expect(w.text()).not.toContain('currency')
   })
 
+  it('已確認的修改提案：以 before 顯示修改前內容與幣別', async () => {
+    route({
+      '/v1/events/e10': () => ({
+        ...generic(
+          'e10',
+          {
+            amendments: [
+              { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '12' }, before: { amount: '10', currency: 'USD' } },
+              { target: 'expense_line', target_id: 'y', action: 'void', set: {}, before: { amount: '5.5', currency: 'USD', merchant: '超商' } },
+            ],
+          },
+          'amendment',
+        ),
+        status: 'confirmed',
+      }),
+    })
+    const w = await mountCard('e10')
+    expect(w.text()).toContain('金額：US$10 → US$12')
+    expect(w.get('del').text()).toContain('超商')
+    expect(w.get('del').text()).toContain('US$5.50')
+  })
+
   it('捨棄需在 Sheet 內二次確認', async () => {
     let discarded = 0
     route({
