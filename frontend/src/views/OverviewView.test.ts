@@ -469,4 +469,25 @@ describe('OverviewView', () => {
     await flushPromises()
     expect(w.get('[data-testid="y-max"]').text()).toBe('222')
   })
+
+  it('moduleTab 為 diet 時不呼叫財務總覽 API', async () => {
+    const { moduleTab } = await import('../lib/moduleTab')
+    apiMock.mockReset()
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/nutrition/summary')) return { period: 'day', from: '', to: '', groups: [], targets: [] }
+      if (path.startsWith('/v1/diet/meals')) return { entries: [] }
+      if (path.startsWith('/v1/diet/drafts/summary')) return { count: 0, energy: '0' }
+      throw new Error('unexpected ' + path)
+    })
+    moduleTab.value = 'diet'
+    try {
+      mountView()
+      await flushPromises()
+      const paths = apiMock.mock.calls.map((c) => c[1] as string)
+      expect(paths.length).toBeGreaterThan(0)
+      expect(paths.some((p) => p.startsWith('/v1/reports') || p.startsWith('/v1/investments'))).toBe(false)
+    } finally {
+      moduleTab.value = 'finance'
+    }
+  })
 })
