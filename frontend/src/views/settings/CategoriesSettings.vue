@@ -91,8 +91,15 @@ function openManage(c: Cat) {
 watch(showManage, (v) => {
   if (!v) managing.value = null
 })
+// 預算只能合併到同幣別的預算；其他分類沒有幣別（null），不受影響
 const mergeTargets = computed(() =>
-  all.value.filter((c) => c.id !== managing.value?.id && c.status === 'active' && !c.merged_into),
+  all.value.filter(
+    (c) =>
+      c.id !== managing.value?.id &&
+      c.status === 'active' &&
+      !c.merged_into &&
+      (c.currency ?? null) === (managing.value?.currency ?? null),
+  ),
 )
 const targetLabel = (c: Cat) => (c.parent_id ? `${nameOf(c.parent_id)}／${c.name}` : c.name)
 

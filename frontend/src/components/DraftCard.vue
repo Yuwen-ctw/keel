@@ -157,6 +157,7 @@ function fmtValue(target: string, key: string, v: unknown, accountId = '', curre
     return formatPrice(String(v), { currency: accountCurrency(accountId) })
   if (key === 'amount' && (target === 'expense_line' || target === 'income_line' || target === 'budget_entry'))
     return formatMoney(String(v), { currency })
+  if (key === 'amount_from' || key === 'amount_to') return formatMoney(String(v), { currency: accountCurrency(accountId) })
   if (MONEY_KEYS.has(key)) return formatMoney(String(v))
   if (key === 'category_id')
     return categoryLabel(target === 'income_line' ? incomeCats.value : expenseCats.value, String(v))
@@ -190,16 +191,20 @@ const amendRows = computed<AmendRow[]>(() =>
       return { key: `${i}`, label, voided: true, changes: [[...parts, amt].filter(Boolean).join(' ')] }
     }
     const set = a.set ?? {}
-    const acct = String(a.current?.account_id ?? set.account_id ?? '')
     const curBefore = amendCurrency(a, before)
     const curAfter = amendCurrency(a, set)
+    // 轉帳金額的幣別依轉出、轉入帳戶；其餘依明細的帳戶
+    const acctOf = (k: string) =>
+      String(
+        (k === 'amount_from' ? before.from_account_id : k === 'amount_to' ? before.to_account_id : before.account_id ?? set.account_id) ?? '',
+      )
     return {
       key: `${i}`,
       label,
       voided: false,
       changes: Object.keys(set).map(
         (k) =>
-          `${FIELD_LABEL[k] ?? k}：${fmtValue(a.target, k, before[k], acct, curBefore)} → ${fmtValue(a.target, k, set[k], acct, curAfter)}`,
+          `${FIELD_LABEL[k] ?? k}：${fmtValue(a.target, k, before[k], acctOf(k), curBefore)} → ${fmtValue(a.target, k, set[k], acctOf(k), curAfter)}`,
       ),
     }
   }),

@@ -361,6 +361,11 @@ func prepareAmendment(ctx context.Context, tx pgx.Tx, i int, a AmendmentInput, a
 			return pa, err
 		}
 	}
+	if a.Target == "budget_entry" {
+		if err := checkSameBudgetCurrency(ctx, tx, row.lines.BudgetEntries[0].BudgetID, merged.BudgetEntries[0].BudgetID, p); err != nil {
+			return pa, err
+		}
+	}
 	pa.merged = merged
 	return pa, nil
 }
@@ -396,6 +401,23 @@ func checkAmendedExpenseCurrency(ctx context.Context, tx pgx.Tx, a AmendmentInpu
 		return err
 	}
 	return checkBudgetCurrency(ctx, tx, budgetID, e.Currency, field)
+}
+
+// checkSameBudgetCurrency 檢查預算異動改到的預算與原預算同幣別；金額以預算的幣別解讀，跨幣別改預算會改變金額的意義。
+func checkSameBudgetCurrency(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, prefix string) error {
+	if from == to {
+		return nil
+	}
+	var same bool
+	if err := tx.QueryRow(ctx,
+		`SELECT coalesce(a.currency, 'TWD') = coalesce(b.currency, 'TWD')
+		 FROM finance.categories a, finance.categories b WHERE a.id = $1 AND b.id = $2`, from, to).Scan(&same); err != nil {
+		return err
+	}
+	if !same {
+		return apperr.Invalid(prefix+"set.budget_id", "不能把預算異動改到不同幣別的預算，請作廢後重新記錄")
+	}
+	return nil
 }
 
 // lockTargets 依 (資料表, id) 排序後以 FOR UPDATE 鎖住所有修改目標，
@@ -724,6 +746,12 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 		}
 		if list[i].Current, err = snapshot(list[i].Target, row); err != nil {
 			return nil, err
+		}
+		if list[i].Target == "transfer" {
+			// 轉出、轉入金額的幣別由帳戶決定；帳戶不可修改，只供顯示。
+			t := row.lines.Transfers[0]
+			list[i].Current["from_account_id"] = t.FromAccountID
+			list[i].Current["to_account_id"] = t.ToAccountID
 		}
 	}
 	return list, nil

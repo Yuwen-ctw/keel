@@ -93,6 +93,7 @@ function submit(line: unknown) {
       :expense="lineAt(current.kind, current.index)"
       :categories="expenseCats"
       :tags="tagCats"
+      :budgets="budgetCats"
       :saving="saving"
       :errors="formErrors"
       @submit="submit"

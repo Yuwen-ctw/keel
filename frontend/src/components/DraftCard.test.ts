@@ -10,6 +10,7 @@ vi.mock('../lib/api', async (orig) => ({
 import DraftCard from './DraftCard.vue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
+import { formatMoney } from '../lib/money'
 
 const expenseEvent = (status = 'draft') => ({
   id: 'e1',
@@ -264,6 +265,30 @@ describe('DraftCard', () => {
     expect(w.text()).toContain('預算：— → 日常')
     expect(w.text()).not.toContain('acc-usd')
     expect(w.text()).not.toContain('bud1')
+  })
+
+  it('修改提案的轉帳金額依轉出、轉入帳戶幣別顯示', async () => {
+    route({
+      '/v1/events/e9': () =>
+        generic(
+          'e9',
+          {
+            amendments: [
+              {
+                target: 'transfer',
+                target_id: 't',
+                action: 'update',
+                set: { amount_from: '32100', amount_to: '1003' },
+                current: { from_account_id: 'acc-twd', to_account_id: 'acc-usd', amount_from: '32000', amount_to: '1000' },
+              },
+            ],
+          },
+          'amendment',
+        ),
+    })
+    const w = await mountCard('e9')
+    expect(w.text()).toContain(`轉出金額：${formatMoney('32000', { currency: 'TWD' })} → ${formatMoney('32100', { currency: 'TWD' })}`)
+    expect(w.text()).toContain(`轉入金額：${formatMoney('1000', { currency: 'USD' })} → ${formatMoney('1003', { currency: 'USD' })}`)
   })
 
   it('修改提案：金額依明細幣別顯示，幣別欄位標為「幣別」', async () => {

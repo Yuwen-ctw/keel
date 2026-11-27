@@ -7,7 +7,7 @@ import { formatMoney, formatPercent, sumMoney, type Currency } from '../lib/mone
 import Card from '../components/Card.vue'
 import LineChart from '../components/LineChart.vue'
 
-interface AssetLine { account_id: string; name: string; as_of_date: string }
+interface AssetLine { account_id: string; name: string; amount: string | null; as_of_date: string }
 type Source = 'import' | 'computed' | 'live'
 // 某一天的淨值：有快照時讀快照（snapshot），否則即時計算（live）；available 為 false 代表那天沒有資料。
 // 即時計算的一個帳戶：amount 為帳戶幣別，amount_twd 為台幣；缺價格或匯率時為 null。
@@ -25,7 +25,7 @@ interface Series {
 // 未分配依幣別分列（台幣在前）；total_twd 為各幣別換算成台幣後的合計，fx 為換算用的美元匯率（只有台幣時為 null）。
 interface UnallocatedRow { currency: Currency; cash: string; credit_card: string; budget_total: string; amount: string }
 interface Unallocated {
-  by_currency: UnallocatedRow[]; total_twd: string; fx: { rate: string; date: string; source: string } | null
+  by_currency: UnallocatedRow[]; total_twd: string; fx: { value: string; date: string; source: string } | null
   accounts: AssetLine[]; incomplete: boolean; excluded: { draft_count: number }
 }
 interface Basket {
@@ -129,7 +129,8 @@ const nwDrafts = computed(
 const isOver = (s: string) => s.startsWith('-')
 // 計算方式表格的減項：把正數金額顯示為負數（0 仍為 0）。
 const negate = (s: string) => (s.startsWith('-') ? s.slice(1) : '-' + s)
-const showTotal = computed(() => (unallocated.data.value?.by_currency.length ?? 0) > 1)
+const showTotal = computed(() => (unallocated.data.value?.by_currency ?? []).some((r) => r.currency !== 'TWD'))
+const missingBalance = computed(() => (unallocated.data.value?.accounts ?? []).some((a) => a.amount === null))
 const CURRENCY_NAMES: Record<string, string> = { TWD: '台幣', USD: '美元' }
 
 const showHow = ref(false)
@@ -257,7 +258,8 @@ const ratioText = computed(() => {
               </tbody>
             </table>
           </div>
-          <p v-if="unallocated.data.value.incomplete" class="warn">資料不完整<span class="partial">不含缺漏項目</span></p>
+          <p v-if="missingBalance" class="warn">部分帳戶無餘額</p>
+          <p v-else-if="unallocated.data.value.incomplete" class="warn">資料不完整<span class="partial">不含缺漏項目</span></p>
           <p v-if="unallocated.data.value.excluded.draft_count > 0" class="muted">
             另有 {{ unallocated.data.value.excluded.draft_count }} 筆草稿未計入
           </p>

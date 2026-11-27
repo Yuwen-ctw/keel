@@ -706,3 +706,41 @@ func TestAmend_VoidOneSideOfFxMove(t *testing.T) {
 	wantApp(t, err, "invalid", "amendments")
 	testdb.Require(t, contains(err, "32,000"), "message %v", err)
 }
+
+// 預算異動的 budget_id 只能改到同幣別的預算。
+func TestAmend_BudgetEntryCannotChangeCurrency(t *testing.T) {
+	f := setup(t)
+	twd := f.category(categories.KindBudget, "台幣預算")
+	twd2 := f.category(categories.KindBudget, "台幣預算二")
+	usd := f.budgetIn("美元預算", "USD")
+	ev := f.confirmed("2026-09-01", fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"1000","kind":"allocation"}]}`, twd))
+	entry := *readLines(t, ev).BudgetEntries[0].ID
+
+	_, err := f.amendDraft("2026-11-15", one("budget_entry", entry, "update", fmt.Sprintf(`{"budget_id":"%s"}`, usd)))
+	wantApp(t, err, "invalid", "amendments[0].set.budget_id")
+	testdb.Require(t, contains(err, "不能把預算異動改到不同幣別的預算，請作廢後重新記錄"), "message %v", err)
+
+	f.mustAmendDraft("2026-11-15", one("budget_entry", entry, "update", fmt.Sprintf(`{"budget_id":"%s"}`, twd2)))
+	f.mustAmendDraft("2026-11-15", one("budget_entry", entry, "update", `{"amount":"900"}`))
+}
+
+// 草稿期修改提案的轉移 current 附上轉出、轉入帳戶，讓卡片依帳戶幣別顯示金額；修改紀錄不含帳戶。
+func TestAmend_TransferCurrentIncludesAccounts(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	twd := f.account("台幣帳戶", "TWD", accounts.TypeCash)
+	usd := f.account("美元帳戶", "USD", accounts.TypeCash)
+	ev := f.confirmed("2026-09-01", fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"32000","amount_to":"1000","fx_rate":"32"}]}`, twd, usd))
+	am := f.mustAmendDraft("2026-11-15", one("transfer", f.lineID("transfers", ev.ID, ""), "update", `{"note":"x"}`))
+
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	cur := readLines(t, got).Amendments[0].Current
+	testdb.Require(t, cur["from_account_id"] == twd.String() && cur["to_account_id"] == usd.String(), "current %+v", cur)
+
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	cs := f.changes(am.ID)
+	_, has := cs[0].before["from_account_id"]
+	testdb.Require(t, len(cs) == 1 && !has, "changes %+v", cs)
+}

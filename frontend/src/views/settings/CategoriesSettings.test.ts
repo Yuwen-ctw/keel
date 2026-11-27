@@ -24,7 +24,7 @@ function setup(mergeImpl?: () => unknown) {
   apiMock.mockImplementation(async (m: string, path: string, body?: { into?: string }) => {
     if (m === 'GET' && path.startsWith('/v1/categories?kind=expense')) return { items: expense }
     if (m === 'GET' && path.startsWith('/v1/categories?kind=budget'))
-      return { items: [cat('b1', '生活', null, { kind: 'budget', currency: 'TWD' }), cat('b2', '美股', null, { kind: 'budget', currency: 'USD' })] }
+      return { items: [cat('b1', '生活', null, { kind: 'budget', currency: 'TWD' }), cat('b2', '美股', null, { kind: 'budget', currency: 'USD' }), cat('b3', '旅遊', null, { kind: 'budget', currency: 'TWD' })] }
     if (m === 'GET') return { items: [] }
     if (path.endsWith('/merge')) {
       if (mergeImpl) return mergeImpl()
@@ -158,5 +158,27 @@ describe('CategoriesSettings', () => {
     await flushPromises()
     expect(rowOf('生活').find('.cur-badge').exists()).toBe(false)
     expect(rowOf('美股').find('.cur-badge').text()).toBe('USD')
+  })
+
+  const mergeOptions = () => [...field<HTMLSelectElement>('合併到').options].map((o) => o.text)
+
+  it('合併預算時只列同幣別的目標', async () => {
+    setup()
+    await flushPromises()
+    await w.findAll('.st-tab').find((b) => b.text() === '預算')!.trigger('click')
+    await flushPromises()
+    await rowOf('生活').find('[data-testid="manage"]').trigger('click')
+    expect(mergeOptions()).toEqual(['請選擇目標分類', '旅遊'])
+    w.findComponent({ name: 'Sheet' }).vm.$emit('update:modelValue', false)
+    await flushPromises()
+    await rowOf('美股').find('[data-testid="manage"]').trigger('click')
+    expect(mergeOptions()).toEqual(['請選擇目標分類'])
+  })
+
+  it('非預算分類的合併目標不受幣別影響', async () => {
+    setup()
+    await flushPromises()
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    expect(mergeOptions()).toEqual(['請選擇目標分類', '伙食', '伙食／外食', '餐飲'])
   })
 })
