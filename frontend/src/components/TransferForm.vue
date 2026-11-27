@@ -1,0 +1,132 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import Button from './Button.vue'
+import type { Account } from '../lib/catalog'
+import type { TransferLine } from '../lib/financeLines'
+
+const props = defineProps<{
+  line: TransferLine
+  accounts: Account[]
+  saving?: boolean
+  errors?: Record<string, string>
+}>()
+const emit = defineEmits<{
+  submit: [line: TransferLine]
+  cancel: []
+}>()
+
+const form = reactive({
+  from_account_id: props.line.from_account_id,
+  to_account_id: props.line.to_account_id,
+  amount_from: props.line.amount_from,
+  amount_to: props.line.amount_to,
+  fx_rate: props.line.fx_rate ?? '',
+  note: props.line.note,
+})
+const localErrors = ref<Record<string, string>>({})
+
+const fromOptions = computed(() =>
+  props.accounts.filter((a) => a.status !== 'closed' || a.id === form.from_account_id),
+)
+const toOptions = computed(() =>
+  props.accounts.filter((a) => a.status !== 'closed' || a.id === form.to_account_id),
+)
+function currencyOf(id: string): string | undefined {
+  return props.accounts.find((a) => a.id === id)?.currency
+}
+const fromCurrency = computed(() => currencyOf(form.from_account_id))
+const toCurrency = computed(() => currencyOf(form.to_account_id))
+const crossCurrency = computed(
+  () => !!fromCurrency.value && !!toCurrency.value && fromCurrency.value !== toCurrency.value,
+)
+
+// 由同幣別改為跨幣別時，清掉沿用的轉入金額與匯率
+watch(crossCurrency, (now, was) => {
+  if (now && !was) {
+    form.amount_to = ''
+    form.fx_rate = ''
+  }
+})
+
+function err(name: string): string | undefined {
+  return localErrors.value[name] ?? props.errors?.[name]
+}
+
+function submit() {
+  localErrors.value = {}
+  if (form.amount_from.trim() === '') localErrors.value.amount_from = '請輸入金額'
+  if (crossCurrency.value && form.amount_to.trim() === '') localErrors.value.amount_to = '請輸入轉入金額'
+  if (Object.keys(localErrors.value).length) return
+  const amountFrom = form.amount_from.trim()
+  emit('submit', {
+    ...props.line,
+    from_account_id: form.from_account_id,
+    to_account_id: form.to_account_id,
+    amount_from: amountFrom,
+    // 同幣別時轉入金額等於轉出金額、不帶匯率
+    amount_to: crossCurrency.value ? form.amount_to.trim() : amountFrom,
+    fx_rate: crossCurrency.value && form.fx_rate.trim() !== '' ? form.fx_rate.trim() : null,
+    note: form.note,
+  })
+}
+</script>
+
+<template>
+  <form class="form" novalidate @submit.prevent="submit">
+    <label class="field">
+      <span class="lbl">轉出帳戶</span>
+      <select v-model="form.from_account_id" name="from_account_id" :aria-invalid="!!err('from_account_id')">
+        <option v-for="a in fromOptions" :key="a.id" :value="a.id">{{ a.name }}</option>
+      </select>
+      <span v-if="err('from_account_id')" class="err" role="alert">{{ err('from_account_id') }}</span>
+    </label>
+    <label class="field">
+      <span class="lbl">轉入帳戶</span>
+      <select v-model="form.to_account_id" name="to_account_id" :aria-invalid="!!err('to_account_id')">
+        <option v-for="a in toOptions" :key="a.id" :value="a.id">{{ a.name }}</option>
+      </select>
+      <span v-if="err('to_account_id')" class="err" role="alert">{{ err('to_account_id') }}</span>
+    </label>
+    <label class="field">
+      <span class="lbl">轉出金額{{ fromCurrency ? `（${fromCurrency}）` : '' }}</span>
+      <input
+        v-model="form.amount_from"
+        type="text"
+        inputmode="decimal"
+        name="amount_from"
+        :aria-invalid="!!err('amount_from')"
+      />
+      <span v-if="err('amount_from')" class="err" role="alert">{{ err('amount_from') }}</span>
+    </label>
+    <template v-if="crossCurrency">
+      <label class="field">
+        <span class="lbl">轉入金額（{{ toCurrency }}）</span>
+        <input
+          v-model="form.amount_to"
+          type="text"
+          inputmode="decimal"
+          name="amount_to"
+          :aria-invalid="!!err('amount_to')"
+        />
+        <span v-if="err('amount_to')" class="err" role="alert">{{ err('amount_to') }}</span>
+      </label>
+      <label class="field">
+        <span class="lbl">匯率</span>
+        <input v-model="form.fx_rate" type="text" inputmode="decimal" name="fx_rate" :aria-invalid="!!err('fx_rate')" />
+        <span v-if="err('fx_rate')" class="err" role="alert">{{ err('fx_rate') }}</span>
+      </label>
+    </template>
+    <label class="field">
+      <span class="lbl">備註</span>
+      <input v-model="form.note" type="text" name="note" :aria-invalid="!!err('note')" />
+      <span v-if="err('note')" class="err" role="alert">{{ err('note') }}</span>
+    </label>
+    <p v-if="err('')" class="err" role="alert">{{ err('') }}</p>
+    <div class="actions">
+      <Button variant="secondary" @click="emit('cancel')">取消</Button>
+      <Button type="submit" :disabled="saving">儲存</Button>
+    </div>
+  </form>
+</template>
+
+<style scoped src="./lineForm.css"></style>

@@ -17,19 +17,17 @@ export interface ExpenseLine {
 
 const props = defineProps<{
   expense: ExpenseLine
-  occurredOn: string
   categories: Category[]
   tags: Category[]
   saving?: boolean
   errors?: Record<string, string>
 }>()
 const emit = defineEmits<{
-  submit: [value: { expense: ExpenseLine; occurred_on: string }]
+  submit: [line: ExpenseLine]
   cancel: []
 }>()
 
 const form = reactive({
-  occurred_on: props.occurredOn,
   amount: props.expense.amount,
   currency: (props.expense.currency ?? 'TWD') as Currency,
   merchant: props.expense.merchant,
@@ -50,31 +48,22 @@ function err(name: string): string | undefined {
 function submit() {
   localErrors.value = {}
   if (form.amount.trim() === '') localErrors.value.amount = '請輸入金額'
-  if (form.occurred_on.trim() === '') localErrors.value.occurred_on = '請選擇日期'
   if (Object.keys(localErrors.value).length) return
   emit('submit', {
-    occurred_on: form.occurred_on,
-    expense: {
-      ...props.expense,
-      amount: form.amount.trim(),
-      currency: form.currency,
-      merchant: form.merchant,
-      item: form.item,
-      note: form.note,
-      category_id: form.category_id,
-      tag_ids: [...form.tag_ids],
-    },
+    ...props.expense,
+    amount: form.amount.trim(),
+    currency: form.currency,
+    merchant: form.merchant,
+    item: form.item,
+    note: form.note,
+    category_id: form.category_id,
+    tag_ids: [...form.tag_ids],
   })
 }
 </script>
 
 <template>
   <form class="form" novalidate @submit.prevent="submit">
-    <label class="field">
-      <span class="lbl">日期</span>
-      <input v-model="form.occurred_on" type="date" name="occurred_on" :aria-invalid="!!err('occurred_on')" />
-      <span v-if="err('occurred_on')" class="err" role="alert">{{ err('occurred_on') }}</span>
-    </label>
     <label class="field">
       <span class="lbl">金額</span>
       <input v-model="form.amount" type="text" inputmode="decimal" name="amount" :aria-invalid="!!err('amount')" />
@@ -126,68 +115,4 @@ function submit() {
   </form>
 </template>
 
-<style scoped>
-.form {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border: 0;
-  padding: 0;
-  margin: 0;
-}
-.lbl {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-input[type='text'],
-input[type='date'],
-select {
-  min-height: var(--tap);
-  padding: 0 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-input);
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-}
-input[aria-invalid='true'],
-select[aria-invalid='true'] {
-  border-color: var(--danger);
-}
-.err {
-  color: var(--danger);
-  font-size: 13px;
-}
-.tags {
-  flex-direction: row;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.tags .lbl {
-  width: 100%;
-}
-.tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: var(--tap);
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-}
-.tag input {
-  width: 20px;
-  height: 20px;
-}
-.actions {
-  display: flex;
-  gap: 10px;
-  justify-content: flex-end;
-}
-</style>
+<style scoped src="./lineForm.css"></style>

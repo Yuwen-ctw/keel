@@ -83,7 +83,7 @@ func TestGetByID_OtherUserNotFound(t *testing.T) {
 			fmt.Sprintf(`{"expense_category_id":"%s","budget_id":"%s","effective_from":"2026-01-01"}`, exp, bud))},
 		{"instruments", "/v1/instruments", a.instrument("alice", "VT")},
 		{"recurring", "/v1/recurring", a.create("alice", "/v1/recurring", fmt.Sprintf(
-			`{"name":"房租","event_kind":"general","every_months":1,"day_of_month":5,"next_on":"2026-11-05","payload":{"finance":{"expenses":[{"amount":"11000","category_id":"%s"}]}}}`, exp))},
+			`{"from_event_id":"%s","name":"房租","every_months":1,"day_of_month":5,"next_on":"2026-11-05"}`, a.draft("alice", exp, "11000", "2026-11-05")))},
 		{"instructions", "/v1/instructions", a.create("alice", "/v1/instructions", `{"text":"回答要簡短"}`)},
 		{"conversations", "/v1/conversations", a.create("alice", "/v1/conversations", ``)},
 		{"events", "/v1/events", a.draft("alice", exp, "100", "2026-11-01")},

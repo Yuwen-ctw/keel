@@ -22,7 +22,7 @@ func uid(r *http.Request) (uuid.UUID, error) {
 	return p.UserID, nil
 }
 
-// decode 讀取建立與修改的本文；id 由路徑決定，本文不接受 id。
+// decode 讀取修改的本文；id 由路徑決定，本文不接受 id。建立（POST）改用 FromDraftInput。
 func decode(r *http.Request) (Template, error) {
 	var body struct {
 		Name        string                     `json:"name"`
@@ -79,12 +79,12 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	t, err := decode(r)
-	if err != nil {
+	var in FromDraftInput
+	if err := httpx.DecodeJSON(r, &in); err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	out, err := h.Svc.Create(r.Context(), u, t)
+	out, err := h.Svc.CreateFromDraft(r.Context(), u, in)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -116,10 +116,29 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		httpx.WriteError(w, apperr.Invalid("id", "ID 格式不正確"))
+		return
+	}
+	if err := h.Svc.Delete(r.Context(), u, id); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // Register 掛上週期性範本路由。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/recurring", http.HandlerFunc(h.List))
 	authed("GET /v1/recurring/{id}", http.HandlerFunc(h.Get))
 	authed("POST /v1/recurring", http.HandlerFunc(h.Create))
 	authed("PUT /v1/recurring/{id}", http.HandlerFunc(h.Update))
+	authed("DELETE /v1/recurring/{id}", http.HandlerFunc(h.Delete))
 }

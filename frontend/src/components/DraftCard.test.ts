@@ -60,7 +60,7 @@ function route(overrides: Record<string, Handler> = {}) {
     if (path.startsWith('/v1/accounts'))
       return {
         items: [
-          { id: 'acc-usd', name: '美股帳戶', currency: 'USD', status: 'active' },
+          { id: 'acc-usd', name: '美股帳戶', currency: 'USD', status: 'active', type: 'brokerage' },
           { id: 'acc-twd', name: '玉山', currency: 'TWD', status: 'active' },
         ],
       }
@@ -364,6 +364,66 @@ describe('DraftCard', () => {
     ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
     await flushPromises()
     expect(w.emitted('changed')).toBeTruthy()
+  })
+
+  const putRoute = (id: string, event: () => unknown, onPut: (body: any) => void) =>
+    route({
+      [`/v1/events/${id}`]: (method, body) => {
+        if (method === 'PUT') onPut(body)
+        return event()
+      },
+    })
+  const openEditSheet = async (w: ReturnType<typeof mount>) => {
+    await w.findAll('button').find((b) => b.text() === '修改')!.trigger('click')
+    await flushPromises()
+  }
+  const setInput = (name: string, value: string) => {
+    const el = document.body.querySelector(`input[name="${name}"]`) as HTMLInputElement
+    el.value = value
+    el.dispatchEvent(new Event('input'))
+  }
+  const submitForm = async () => {
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+  }
+
+  it('只有收入的草稿可修改：PUT 帶新金額與表單日期', async () => {
+    let putBody: any
+    putRoute('e11', () => generic('e11', { incomes: [{ amount: '50000', category_id: 'inc1', account_id: null, note: '' }] }), (b) => (putBody = b))
+    const w = await mountCard('e11')
+    await openEditSheet(w)
+    setInput('amount', '52000')
+    const date = document.body.querySelector('input[type="date"]') as HTMLInputElement
+    expect(date.value).toBe('2026-11-19')
+    date.value = '2026-11-20'
+    date.dispatchEvent(new Event('input'))
+    await submitForm()
+    expect(putBody.payload.finance.incomes[0].amount).toBe('52000')
+    expect(putBody.occurred_on).toBe('2026-11-20')
+    expect(w.emitted('changed')).toBeTruthy()
+  })
+
+  it('投資交易草稿可修改數量', async () => {
+    let putBody: any
+    putRoute(
+      'e12',
+      () => generic('e12', { trades: [{ account_id: 'acc-usd', symbol: 'VT', quantity: '10', price: '98.5', fee: '', tax: '', note: '' }] }),
+      (b) => (putBody = b),
+    )
+    const w = await mountCard('e12')
+    await openEditSheet(w)
+    setInput('quantity', '12')
+    await submitForm()
+    expect(putBody.payload.finance.trades[0].quantity).toBe('12')
+    expect(putBody.payload.finance.trades[0].symbol).toBe('VT')
+  })
+
+  it('只有餘額快照的草稿不顯示修改表單', async () => {
+    route({ '/v1/events/e13': () => generic('e13', { balances: [{ account_id: 'acc-twd', amount: '100' }] }) })
+    const w = await mountCard('e13')
+    await openEditSheet(w)
+    expect(document.body.querySelector('form')).toBeNull()
+    expect(document.body.textContent).toContain('請在對話中請 AI 修改')
   })
 
   it('USD 交易草稿：手續費與稅以 US$ 顯示小數；修改提案的價格、手續費、稅依帳戶幣別', async () => {
@@ -713,5 +773,110 @@ describe('DraftCard 設定變更', () => {
     await flushPromises()
     expect(apiMock.mock.calls.some((c) => c[1] === '/v1/diet/foods/f1/usage')).toBe(true)
     expect(document.body.textContent).not.toContain('是否以新的營養數值更新')
+  })
+})
+
+describe('DraftCard 存成範本', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+
+  const saveBtn = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('button').find((b) => b.text() === '存成範本')
+  const field = (name: string) => document.body.querySelector(`input[name="${name}"]`) as HTMLInputElement
+  const setField = async (name: string, v: string) => {
+    const el = field(name)
+    el.value = v
+    el.dispatchEvent(new Event('input'))
+    await flushPromises()
+  }
+
+  it('預設名稱、每月幾號、下次日期；改每幾個月會重算下次日期；送出後草稿不變', async () => {
+    const posts: unknown[][] = []
+    route({
+      '/v1/events/e1': () => expenseEvent(),
+      '/v1/recurring': (m, body) => {
+        posts.push([m, '/v1/recurring', body])
+        return { id: 't1' }
+      },
+    })
+    const w = await mountCard()
+    await saveBtn(w)!.trigger('click')
+    await flushPromises()
+    expect(field('name').value).toBe('麥當勞 · 午餐')
+    expect(field('day_of_month').value).toBe('19')
+    expect(field('next_on').value).toBe('2026-12-19')
+    await setField('every_months', '3')
+    expect(field('next_on').value).toBe('2027-02-19')
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(posts).toEqual([
+      ['POST', '/v1/recurring', { from_event_id: 'e1', name: '麥當勞 · 午餐', every_months: 3, day_of_month: 19, next_on: '2027-02-19' }],
+    ])
+    expect(document.body.querySelector('input[name="next_on"]')).toBeNull()
+    expect(w.text()).toContain('待確認')
+  })
+
+  it('使用者改過下次日期後，不再自動重算', async () => {
+    route({ '/v1/events/e1': () => expenseEvent() })
+    const w = await mountCard()
+    await saveBtn(w)!.trigger('click')
+    await flushPromises()
+    await setField('next_on', '2027-01-05')
+    await setField('every_months', '2')
+    expect(field('next_on').value).toBe('2027-01-05')
+  })
+
+  it('後端回 next_on 錯誤時顯示在下次日期欄且 Sheet 不關', async () => {
+    route({
+      '/v1/events/e1': () => expenseEvent(),
+      '/v1/recurring': () => {
+        throw new ApiError(422, 'invalid', '下次日期不可早於今天', 'next_on')
+      },
+    })
+    const w = await mountCard()
+    await saveBtn(w)!.trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(document.body.textContent).toContain('下次日期不可早於今天')
+    expect(field('next_on')).not.toBeNull()
+  })
+
+  it('後端回 from_event_id 錯誤時顯示訊息且 Sheet 不關', async () => {
+    route({
+      '/v1/events/e1': () => expenseEvent(),
+      '/v1/recurring': () => {
+        throw new ApiError(422, 'invalid', '來源草稿已存成範本', 'from_event_id')
+      },
+    })
+    const w = await mountCard()
+    await saveBtn(w)!.trigger('click')
+    await flushPromises()
+    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(document.body.textContent).toContain('來源草稿已存成範本')
+    expect(field('next_on')).not.toBeNull()
+  })
+
+  it('修改提案、已確認、飲食、含餘額的草稿沒有存成範本按鈕', async () => {
+    route({
+      '/v1/events/e2': () => amendEvent(),
+      '/v1/events/e1': () => expenseEvent('confirmed'),
+      '/v1/events/m1': () => ({
+        id: 'm1', kind: 'meal', status: 'draft', occurred_on: '2026-11-19', note: '', source: { type: 'chat', ref: 'c1' },
+        payload: { diet: { entries: [] } },
+      }),
+      '/v1/events/b1': () => ({
+        id: 'b1', kind: 'general', status: 'draft', occurred_on: '2026-11-19', note: '', source: { type: 'chat', ref: 'c1' },
+        payload: { finance: { expenses: expenseEvent().payload.finance.expenses, balances: [{ account_id: 'acc-twd', amount: '100' }] } },
+      }),
+    })
+    for (const id of ['e2', 'e1', 'm1', 'b1']) {
+      const w = await mountCard(id)
+      expect(saveBtn(w), id).toBeUndefined()
+      w.unmount()
+    }
   })
 })

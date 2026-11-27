@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
-import { api } from '../../lib/api'
+import { computed, reactive, ref } from 'vue'
+import { api, ApiError } from '../../lib/api'
 import { errorMessage } from '../../lib/notice'
-import { todayTaipei } from '../../lib/dates'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
+import { editableLines, hasFixedLines, type Finance } from '../../lib/financeLines'
 import Button from '../../components/Button.vue'
 import FormField from '../../components/FormField.vue'
 import Sheet from '../../components/Sheet.vue'
+import FinanceLinesBody from '../../components/FinanceLinesBody.vue'
+import FinanceLineEditor from '../../components/FinanceLineEditor.vue'
 
 interface Template {
   id: string
@@ -19,18 +21,14 @@ interface Template {
   next_on: string
   status: string
 }
-interface EventItem {
-  id: string
-  kind: string
-  occurred_on: string
-  note: string
-}
-
-const KINDS: Record<string, string> = { general: '一般', salary: '薪資' }
 
 const list = useResource(async () => (await api<{ items: Template[] }>('GET', '/v1/recurring')).items)
 const items = computed(() => list.data.value ?? [])
 const actionError = ref('')
+
+const cycleText = (t: Template) =>
+  t.every_months === 1 ? `每月 ${t.day_of_month} 號` : `每 ${t.every_months} 個月 ${t.day_of_month} 號`
+const statusText = (t: Template) => (t.status === 'active' ? '啟用中' : '已暫停')
 
 // PUT 是整份取代，所以每次都帶完整範本
 function fullBody(t: Template, over: Partial<Template>) {
@@ -45,6 +43,30 @@ function fullBody(t: Template, over: Partial<Template>) {
     status: m.status,
   }
 }
+
+// 詳細 Sheet：同一個 Sheet 依模式切換檢視、修改內容、修改設定
+type Mode = 'view' | 'content' | 'settings'
+const showDetail = ref(false)
+const selectedId = ref('')
+const mode = ref<Mode>('view')
+const selected = computed(() => items.value.find((t) => t.id === selectedId.value) ?? null)
+const finance = computed(() => (selected.value?.payload.finance ?? {}) as Finance)
+// payload 沒有可編輯明細，或含餘額／修改提案時，不提供修改內容
+const canEditContent = computed(() => editableLines(finance.value).length > 0 && !hasFixedLines(finance.value))
+const detailTitle = computed(() => {
+  if (mode.value === 'content') return '修改內容'
+  if (mode.value === 'settings') return '修改設定'
+  return selected.value?.name ?? ''
+})
+
+function openDetail(t: Template) {
+  selectedId.value = t.id
+  mode.value = 'view'
+  actionError.value = ''
+  showDetail.value = true
+}
+
+// 暫停／恢復
 async function toggle(t: Template) {
   actionError.value = ''
   try {
@@ -55,159 +77,153 @@ async function toggle(t: Template) {
   }
 }
 
-// 調整下次日期
-const showNext = ref(false)
-const nextTpl = ref<Template | null>(null)
-const nextOn = ref('')
-const nextForm = useFormErrors(['next_on'])
-function openNext(t: Template) {
-  nextTpl.value = t
-  nextOn.value = t.next_on
-  nextForm.clear()
-  showNext.value = true
+// 修改內容：後端錯誤交給編輯表單，由它對應到欄位
+const saving = ref(false)
+const contentError = ref<ApiError | null>(null)
+function openContent() {
+  contentError.value = null
+  mode.value = 'content'
 }
-async function submitNext() {
-  const t = nextTpl.value
+async function submitContent(v: { finance: Finance }) {
+  const t = selected.value
   if (!t) return
-  const ok = await nextForm.run(() => api('PUT', `/v1/recurring/${t.id}`, fullBody(t, { next_on: nextOn.value })))
-  if (ok) {
-    showNext.value = false
-    await list.reload()
-  }
-}
-
-// 新增：先從已入帳事件複製內容
-const showAdd = ref(false)
-const events = ref<EventItem[]>([])
-const eventsLoading = ref(false)
-const eventsError = ref('')
-const sourceId = ref('')
-const payload = ref<Record<string, unknown> | null>(null)
-const f = reactive({ name: '', kind: 'general', every: 1, day: 1, next: '' })
-const addForm = useFormErrors(['name', 'event_kind', 'payload', 'every_months', 'day_of_month', 'next_on', 'source'])
-const eventLabel = (e: EventItem) => `${e.occurred_on}　${e.note || KINDS[e.kind] || e.kind}`
-
-async function loadEvents() {
-  eventsLoading.value = true
-  eventsError.value = ''
+  saving.value = true
+  contentError.value = null
   try {
-    const res = await api<{ items: EventItem[] }>('GET', '/v1/events?status=confirmed&limit=20')
-    events.value = res.items.filter((e) => e.kind in KINDS)
+    await api('PUT', `/v1/recurring/${t.id}`, fullBody(t, { payload: { ...t.payload, finance: v.finance } }))
+    await list.reload()
+    mode.value = 'view'
   } catch (e) {
-    eventsError.value = errorMessage(e)
+    contentError.value = e instanceof ApiError ? e : new ApiError(0, 'unknown', errorMessage(e))
   } finally {
-    eventsLoading.value = false
+    saving.value = false
   }
 }
-function openAdd() {
-  Object.assign(f, { name: '', kind: 'general', every: 1, day: 1, next: todayTaipei() })
-  sourceId.value = ''
-  payload.value = null
-  addForm.clear()
-  showAdd.value = true
-  void loadEvents()
+
+// 修改設定
+const f = reactive({ name: '', every: 1, day: 1, next: '' })
+const settingsForm = useFormErrors(['name', 'every_months', 'day_of_month', 'next_on'])
+function openSettings() {
+  const t = selected.value
+  if (!t) return
+  Object.assign(f, { name: t.name, every: t.every_months, day: t.day_of_month, next: t.next_on })
+  settingsForm.clear()
+  mode.value = 'settings'
 }
-async function pickSource() {
-  payload.value = null
-  const id = sourceId.value
-  if (!id) return
-  addForm.clear()
-  try {
-    const ev = await api<EventItem & { payload?: Record<string, unknown> }>('GET', `/v1/events/${id}`)
-    if (sourceId.value !== id) return
-    payload.value = ev.payload ?? {}
-    if (!f.name) f.name = ev.note || ''
-    if (ev.kind in KINDS) f.kind = ev.kind
-    const d = Number(ev.occurred_on.slice(8, 10))
-    if (d >= 1 && d <= 31) f.day = d
-  } catch (e) {
-    addForm.errors.source = errorMessage(e)
-  }
-}
-watch(sourceId, () => void pickSource())
-async function submitAdd() {
-  addForm.clear()
-  if (!payload.value) {
-    addForm.errors.source = '請先選擇要複製的已入帳事件'
-    return
-  }
-  const body = {
-    name: f.name,
-    event_kind: f.kind,
-    payload: payload.value,
-    every_months: Number(f.every),
-    day_of_month: Number(f.day),
-    next_on: f.next,
-  }
-  const ok = await addForm.run(() => api('POST', '/v1/recurring', body))
+async function submitSettings() {
+  const t = selected.value
+  if (!t) return
+  const over = { name: f.name, every_months: Number(f.every), day_of_month: Number(f.day), next_on: f.next }
+  const ok = await settingsForm.run(() => api('PUT', `/v1/recurring/${t.id}`, fullBody(t, over)))
   if (ok) {
-    showAdd.value = false
     await list.reload()
+    mode.value = 'view'
+  }
+}
+
+// 刪除
+const showDelete = ref(false)
+const deleting = ref(false)
+const deleteError = ref('')
+function openDelete() {
+  deleteError.value = ''
+  showDelete.value = true
+}
+async function confirmDelete() {
+  const t = selected.value
+  if (!t) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await api('DELETE', `/v1/recurring/${t.id}`)
+    showDelete.value = false
+    showDetail.value = false
+    await list.reload()
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'not_found') {
+      // 已在別處刪除：關閉 Sheet 並重新載入列表
+      showDelete.value = false
+      showDetail.value = false
+      await list.reload()
+    } else deleteError.value = errorMessage(e)
+  } finally {
+    deleting.value = false
   }
 }
 </script>
 
 <template>
   <div class="st-page">
-    <div class="st-bar">
-      <p class="st-muted">定期產生草稿的範本，例如房租、訂閱、薪資。</p>
-      <Button data-testid="add-template" @click="openAdd">新增範本</Button>
-    </div>
-
-    <p v-if="actionError" class="st-err" role="alert">{{ actionError }}</p>
     <p v-if="list.error.value" class="st-err" role="alert">
       {{ list.error.value.message }}
       <button type="button" class="st-link" @click="list.reload()">重試</button>
     </p>
     <p v-else-if="!list.data.value" class="st-muted">載入中…</p>
-    <p v-else-if="items.length === 0" class="st-muted">還沒有週期性範本</p>
+    <p v-else-if="items.length === 0" class="st-muted">在草稿卡片上按「存成範本」建立</p>
     <ul v-else class="st-list">
-      <li v-for="t in items" :key="t.id" class="st-row" data-testid="template-row">
-        <div class="st-main">
+      <li v-for="t in items" :key="t.id" class="st-row">
+        <button type="button" class="st-main rowbtn" data-testid="template-row" @click="openDetail(t)">
           <span>{{ t.name }}</span>
-          <span class="st-sub">每 {{ t.every_months }} 個月，{{ t.day_of_month }} 號　下次 {{ t.next_on }}</span>
-        </div>
-        <span class="st-badge" :class="{ off: t.status !== 'active' }">{{ t.status === 'active' ? '啟用中' : '已暫停' }}</span>
-        <button type="button" class="st-link" data-testid="edit-next" :aria-label="`調整 ${t.name} 的下次日期`" @click="openNext(t)">調整日期</button>
-        <button type="button" class="st-link" data-testid="toggle-status" :aria-label="`${t.status === 'active' ? '暫停' : '恢復'} ${t.name}`" @click="toggle(t)">
-          {{ t.status === 'active' ? '暫停' : '恢復' }}
+          <span class="st-sub">{{ cycleText(t) }}　下次 {{ t.next_on }}</span>
         </button>
+        <span class="st-badge" :class="{ off: t.status !== 'active' }">{{ statusText(t) }}</span>
       </li>
     </ul>
 
-    <Sheet v-model="showNext" title="調整下次日期">
-      <form class="st-form" novalidate @submit.prevent="submitNext">
-        <p v-if="nextForm.general.value" class="st-err" role="alert">{{ nextForm.general.value }}</p>
-        <FormField label="下次日期" :error="nextForm.errors.next_on"><input v-model="nextOn" type="date" /></FormField>
-        <Button type="submit" variant="primary" block :disabled="nextForm.busy.value">儲存</Button>
-      </form>
+    <Sheet v-model="showDetail" :title="detailTitle">
+      <template v-if="selected">
+        <template v-if="mode === 'view'">
+          <p v-if="actionError" class="st-err" role="alert">{{ actionError }}</p>
+          <p class="st-sub">{{ cycleText(selected) }}　下次 {{ selected.next_on }}　{{ statusText(selected) }}</p>
+          <FinanceLinesBody :finance="finance" />
+          <div class="st-actions">
+            <Button v-if="canEditContent" variant="secondary" @click="openContent">修改內容</Button>
+            <Button variant="secondary" @click="openSettings">修改設定</Button>
+            <Button variant="secondary" @click="toggle(selected)">{{ selected.status === 'active' ? '暫停' : '恢復' }}</Button>
+            <Button variant="danger" @click="openDelete">刪除</Button>
+          </div>
+        </template>
+        <FinanceLineEditor
+          v-else-if="mode === 'content'"
+          :finance="finance"
+          :occurred-on="null"
+          :saving="saving"
+          :error="contentError"
+          @submit="submitContent"
+          @cancel="mode = 'view'"
+        />
+        <form v-else class="st-form" novalidate @submit.prevent="submitSettings">
+          <p v-if="settingsForm.general.value" class="st-err" role="alert">{{ settingsForm.general.value }}</p>
+          <FormField label="名稱" :error="settingsForm.errors.name"><input v-model="f.name" type="text" maxlength="50" /></FormField>
+          <FormField label="每幾個月" :error="settingsForm.errors.every_months"><input v-model.number="f.every" type="number" min="1" max="12" inputmode="numeric" /></FormField>
+          <FormField label="每月幾號" :error="settingsForm.errors.day_of_month"><input v-model.number="f.day" type="number" min="1" max="31" inputmode="numeric" /></FormField>
+          <FormField label="下次日期" :error="settingsForm.errors.next_on"><input v-model="f.next" type="date" /></FormField>
+          <Button type="submit" variant="primary" block :disabled="settingsForm.busy.value">儲存</Button>
+          <Button variant="secondary" block @click="mode = 'view'">取消</Button>
+        </form>
+      </template>
     </Sheet>
 
-    <Sheet v-model="showAdd" title="新增週期性範本">
-      <form class="st-form" novalidate @submit.prevent="submitAdd">
-        <p v-if="addForm.general.value" class="st-err" role="alert">{{ addForm.general.value }}</p>
-        <FormField label="從已入帳事件複製" :error="addForm.errors.source">
-          <select v-model="sourceId" :disabled="eventsLoading">
-            <option value="">{{ eventsLoading ? '載入中…' : '請選擇事件' }}</option>
-            <option v-for="e in events" :key="e.id" :value="e.id">{{ eventLabel(e) }}</option>
-          </select>
-        </FormField>
-        <p v-if="eventsError" class="st-err" role="alert">
-          {{ eventsError }}
-          <button type="button" class="st-link" @click="loadEvents">重試</button>
-        </p>
-        <p v-else-if="!eventsLoading && events.length === 0" class="st-muted">還沒有可複製的已入帳事件</p>
-        <FormField label="名稱" :error="addForm.errors.name"><input v-model="f.name" type="text" maxlength="50" /></FormField>
-        <FormField label="事件類型" :error="addForm.errors.event_kind">
-          <select v-model="f.kind">
-            <option v-for="(label, k) in KINDS" :key="k" :value="k">{{ label }}</option>
-          </select>
-        </FormField>
-        <FormField label="每幾個月" :error="addForm.errors.every_months"><input v-model.number="f.every" type="number" min="1" max="12" inputmode="numeric" /></FormField>
-        <FormField label="每月幾號" :error="addForm.errors.day_of_month"><input v-model.number="f.day" type="number" min="1" max="31" inputmode="numeric" /></FormField>
-        <FormField label="下次日期" :error="addForm.errors.next_on"><input v-model="f.next" type="date" /></FormField>
-        <Button type="submit" variant="primary" block :disabled="addForm.busy.value">建立</Button>
-      </form>
+    <Sheet v-model="showDelete" title="刪除這個範本？">
+      <p v-if="deleteError" class="st-err" role="alert">{{ deleteError }}</p>
+      <p>已產生的草稿不受影響。</p>
+      <div class="st-actions">
+        <Button variant="danger" :disabled="deleting" @click="confirmDelete">確認刪除</Button>
+        <Button variant="secondary" @click="showDelete = false">取消</Button>
+      </div>
     </Sheet>
   </div>
 </template>
+
+<style scoped>
+.rowbtn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  min-height: var(--tap);
+  justify-content: center;
+}
+</style>
