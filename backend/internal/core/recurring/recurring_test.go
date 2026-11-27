@@ -127,7 +127,7 @@ func (f *fixture) template(uid, id uuid.UUID) recurring.Template {
 	testdb.Require(f.t, err == nil, "list templates: %v", err)
 	for _, x := range list {
 		if x.ID == id {
-			return x
+			return x.Template
 		}
 	}
 	f.t.Fatalf("template %s not found", id)
@@ -681,7 +681,7 @@ func TestCreate_ActiveTemplateLimit(t *testing.T) {
 	var active recurring.Template
 	for _, x := range list {
 		if x.Status == "active" {
-			active = x
+			active = x.Template
 			break
 		}
 	}
@@ -950,4 +950,67 @@ func withoutManual(list []events.Event) []events.Event {
 		}
 	}
 	return out
+}
+
+// 範本引用的分類封存後：只改名稱、週期、狀態不驗證內容；改內容仍擋下。
+func TestUpdate_ArchivedCategoryCanPauseAndRename(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	u := testdb.NewUser(t, f.pool)
+	cat := f.expenseCategory(u)
+	tpl := f.create(u, rent(cat, "2026-11-05"))
+	_, err := f.cat.Archive(ctx, u, cat)
+	testdb.Require(t, err == nil, "archive: %v", err)
+
+	upd := tpl
+	upd.Name, upd.Status, upd.DayOfMonth, upd.NextOn = "舊房租", "paused", 10, "2026-12-10"
+	got, err := f.svc.Update(ctx, u, tpl.ID, upd)
+	testdb.Require(t, err == nil && got.Name == "舊房租" && got.Status == "paused", "pause/rename: %+v %v", got, err)
+
+	upd.Payload = rentPayload(cat, "12000")
+	_, err = f.svc.Update(ctx, u, tpl.ID, upd)
+	wantApp(t, err, "invalid", "")
+}
+
+// 範本列表的 problem：正常為 nil；分類封存為「分類已封存」；分類刪除後為「分類不存在」。
+func TestList_Problem(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	u := testdb.NewUser(t, f.pool)
+	cat := f.expenseCategory(u)
+	other, err := f.cat.Create(ctx, u, categories.CreateInput{Kind: categories.KindExpense, Name: "水電"})
+	testdb.Require(t, err == nil, "create: %v", err)
+	okCat := other.ID
+	tpl := f.create(u, rent(cat, "2026-11-05"))
+	fine := f.create(u, rent(okCat, "2026-11-05"))
+
+	problemOf := func(id uuid.UUID) *recurring.Problem {
+		t.Helper()
+		list, err := f.svc.List(ctx, u)
+		testdb.Require(t, err == nil, "list: %v", err)
+		for _, x := range list {
+			if x.ID == id {
+				return x.Problem
+			}
+		}
+		t.Fatalf("template %s not found", id)
+		return nil
+	}
+	testdb.Require(t, problemOf(tpl.ID) == nil && problemOf(fine.ID) == nil, "正常範本不應有 problem")
+
+	_, err = f.cat.Archive(ctx, u, cat)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	p := problemOf(tpl.ID)
+	testdb.Require(t, p != nil && p.Message == "分類已封存", "archived problem = %+v", p)
+	testdb.Require(t, problemOf(fine.ID) == nil, "其他範本不受影響")
+
+	// 建立範本用的草稿捨棄後，分類就沒有被使用，可以刪除
+	drafts, err := f.ev.List(ctx, u, events.ListFilter{Status: "draft", Limit: 200})
+	testdb.Require(t, err == nil, "list drafts: %v", err)
+	for _, d := range drafts {
+		testdb.Require(t, f.ev.Discard(ctx, u, d.ID) == nil, "discard")
+	}
+	testdb.Require(t, f.cat.Delete(ctx, u, cat) == nil, "delete category")
+	p = problemOf(tpl.ID)
+	testdb.Require(t, p != nil && p.Message == "分類不存在", "deleted problem = %+v", p)
 }
