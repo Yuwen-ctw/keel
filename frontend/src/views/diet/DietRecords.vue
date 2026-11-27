@@ -12,7 +12,6 @@ const PERIODS = [
   { key: 'last', label: '上月' },
   { key: '3m', label: '近三個月' },
   { key: 'year', label: '今年' },
-  { key: 'all', label: '全部' },
   { key: 'custom', label: '自訂' },
 ]
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
@@ -34,9 +33,14 @@ watch(search, (v) => {
 })
 onBeforeUnmount(() => clearTimeout(timer))
 
-const customInvalid = computed(
-  () => filters.period === 'custom' && !!filters.from && !!filters.to && filters.from > filters.to,
-)
+const MAX_DAYS = 400
+const spanDays = (from: string, to: string) => (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 + 1
+const customError = computed(() => {
+  if (filters.period !== 'custom' || !filters.from || !filters.to) return ''
+  if (filters.from > filters.to) return '開始日不可晚於結束日'
+  if (spanDays(filters.from, filters.to) > MAX_DAYS) return `期間不可超過 ${MAX_DAYS} 天`
+  return ''
+})
 
 function range(): { from: string; to: string } {
   const y = Number(today.slice(0, 4))
@@ -52,13 +56,13 @@ function range(): { from: string; to: string } {
       return { from: monthStart(sy, sm), to: today }
     }
     case 'year': return { from: `${y}-01-01`, to: today }
-    case 'custom': return { from: filters.from, to: filters.to }
-    default: return { from: '', to: '' }
+    default: return { from: filters.from, to: filters.to }
   }
 }
 
 const res = useResource(async () => {
-  if (customInvalid.value) return [] as MealEntry[]
+  // 自訂期間需兩端皆有效且未超過上限才查詢，避免無範圍查詢
+  if (filters.period === 'custom' && (customError.value || !filters.from || !filters.to)) return [] as MealEntry[]
   const r = range()
   return listMeals({ from: r.from, to: r.to, q: filters.q })
 })
@@ -76,7 +80,7 @@ const days = computed<Day[]>(() => {
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([date, list]) => {
       const meals = [...list].sort((a, b) => a.eaten_at.localeCompare(b.eaten_at))
-      const sum = (k: 'energy' | 'protein') => String(meals.reduce((s, m) => s + Number(m.nutrients[k]), 0))
+      const sum = (k: 'energy' | 'protein') => String(Math.round(meals.reduce((s, m) => s + Number(m.nutrients[k]), 0) * 1000) / 1000)
       return {
         date,
         label: `${date.slice(5, 7)}/${date.slice(8, 10)}（${weekday(date)}）`,
@@ -113,7 +117,7 @@ function saved() {
       <span>至</span>
       <input v-model="filters.to" type="date" aria-label="迄日" />
     </div>
-    <p v-if="customInvalid" class="err" role="alert">開始日不可晚於結束日</p>
+    <p v-if="customError" class="err" role="alert">{{ customError }}</p>
     <input v-model="search" type="search" class="search" placeholder="搜尋品名、備註" aria-label="搜尋" />
 
     <p v-if="res.error.value" class="err" role="alert">

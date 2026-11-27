@@ -69,6 +69,78 @@ describe('DietRecords', () => {
     expect(w.findAll('[data-testid="day-head"]')).toHaveLength(2)
   })
 
+  it('各期間送出對應的 from/to', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-22T04:00:00Z'))
+    try {
+      const w = mount(DietRecords)
+      await flushPromises()
+      const q = () => new URLSearchParams(mealPaths().at(-1)!.split('?')[1])
+      expect([q().get('from'), q().get('to')]).toEqual(['2026-11-01', '2026-11-22'])
+      const expected: [string, string, string][] = [
+        ['上月', '2026-10-01', '2026-10-31'],
+        ['近三個月', '2026-09-01', '2026-11-22'],
+        ['今年', '2026-01-01', '2026-11-22'],
+      ]
+      for (const [label, from, to] of expected) {
+        await w.findAll('.chip').find((b) => b.text() === label)!.trigger('click')
+        await flushPromises()
+        expect([q().get('from'), q().get('to')]).toEqual([from, to])
+      }
+      expect(w.findAll('.chip').map((b) => b.text())).toEqual(['本月', '上月', '近三個月', '今年', '自訂'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('自訂期間超過 400 天顯示錯誤且不查詢', async () => {
+    const w = mount(DietRecords)
+    await flushPromises()
+    await w.findAll('.chip').find((b) => b.text() === '自訂')!.trigger('click')
+    await flushPromises()
+    const before = mealPaths().length
+    await w.find('input[aria-label="起日"]').setValue('2025-01-01')
+    await w.find('input[aria-label="迄日"]').setValue('2026-02-05')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('400')
+    expect(mealPaths()).toHaveLength(before)
+    await w.find('input[aria-label="迄日"]').setValue('2026-02-04')
+    await flushPromises()
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+    expect(mealPaths()).toHaveLength(before + 1)
+  })
+
+  it('快速連續輸入只送出一次查詢', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(DietRecords)
+      await flushPromises()
+      const before = mealPaths().length
+      const input = w.find('input[type="search"]')
+      for (const v of ['牛', '牛肉', '牛肉麵']) {
+        await input.setValue(v)
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+      expect(mealPaths()).toHaveLength(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('日合計避免浮點誤差', async () => {
+    apiMock.mockImplementation(async () => ({
+      entries: [
+        meal({ id: 'x', eaten_at: '2026-11-26T04:00:00Z' }, '0.1', '0.1'),
+        meal({ id: 'y', eaten_at: '2026-11-26T05:00:00Z' }, '0.2', '0.2'),
+      ],
+    }))
+    const w = mount(DietRecords)
+    await flushPromises()
+    expect(w.find('[data-testid="day-head"]').text()).toContain('熱量 0 · 蛋白質 0 g')
+  })
+
   it('點列開啟修改表單', async () => {
     const w = mount(DietRecords, { attachTo: document.body })
     await flushPromises()
