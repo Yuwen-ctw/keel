@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { ApiError } from '../lib/api'
-import { useAmendmentCommit } from '../lib/amendments'
+import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
 import { useCatalog } from '../lib/catalog'
 import type { IncomeLine } from '../lib/financeLines'
 import { formatMoney, type Currency } from '../lib/money'
-import { errorMessage } from '../lib/notice'
+import { errorMessage, showNotice } from '../lib/notice'
 import Button from './Button.vue'
 import ExpenseForm, { type ExpenseLine } from './ExpenseForm.vue'
 import IncomeForm from './IncomeForm.vue'
@@ -109,6 +109,12 @@ async function run(payload: unknown): Promise<boolean> {
     await amendment.commit('amendment', payload)
     return true
   } catch (e) {
+    if (e instanceof AmendmentAlreadyApplied) {
+      // 上一次的修改其實已生效：關閉並重新載入，讓使用者看到目前的值再決定是否修改
+      showNotice(e.message)
+      done()
+      return false
+    }
     fail(e)
     return false
   } finally {

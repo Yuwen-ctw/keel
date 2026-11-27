@@ -11,6 +11,7 @@ vi.mock('../lib/api', async (orig) => ({
 import FinanceRecords from './FinanceRecords.vue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
+import { notice } from '../lib/notice'
 
 const cats = [
   { id: 'food', kind: 'expense', name: '飲食', parent_id: null, status: 'active', merged_into: null },
@@ -226,5 +227,36 @@ describe('財務紀錄頁修改已入帳的紀錄', () => {
     resolveConfirm({})
     await flushPromises()
     expect(listCalls()).toBe(before)
+  })
+
+  it('確認回應遺失後改內容再存、上一次其實已生效：關閉表單並重新載入列表', async () => {
+    let n = 0
+    confirm = () => {
+      n++
+      throw new Error('network')
+    }
+    apiMock.mockImplementation(async (method: string, path: string) => {
+      if (path.startsWith('/v1/categories?kind=tag')) return { items: tags }
+      if (path.startsWith('/v1/categories?kind=budget')) return { items: [] }
+      if (path.startsWith('/v1/categories')) return { items: cats }
+      if (path === '/v1/accounts') return { items: accts }
+      if (path.startsWith('/v1/expenses')) return page([row()])
+      if (method === 'POST' && path === '/v1/events') return { id: 'am1' }
+      if (path === '/v1/events/am1/confirm') return confirm()
+      if (method === 'PUT' && path === '/v1/events/am1') throw new ApiError(409, 'conflict', '只有草稿可以修改或作廢')
+      if (method === 'GET' && path === '/v1/events/am1') return { id: 'am1', status: 'confirmed' }
+      return {}
+    })
+    const w = await mountView()
+    await setField('amount', '150')
+    await submit()
+    expect(n).toBe(1)
+    const before = listCalls()
+    await setField('amount', '160')
+    await submit()
+    expect(dialog()).toBeNull()
+    expect(listCalls()).toBe(before + 1)
+    expect(notice.value).toContain('上一次的修改已生效')
+    w.unmount()
   })
 })

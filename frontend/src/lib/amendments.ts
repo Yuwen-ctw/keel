@@ -3,6 +3,14 @@ import { todayTaipei } from './dates'
 
 export type AmendmentKind = 'amendment' | 'meal_amendment'
 
+// 上一次的確認其實已成功（回應遺失），之後又改了內容：新的內容沒有送出，畫面應重新載入讓使用者看到已生效的值
+export class AmendmentAlreadyApplied extends Error {
+  constructor() {
+    super('上一次的修改已生效，請重新開啟這筆紀錄再修改')
+    this.name = 'AmendmentAlreadyApplied'
+  }
+}
+
 // 修改已入帳的紀錄：建立修改提案草稿並立即確認。確認失敗時保留草稿，
 // 重試時沿用（內容不同就先更新），不會產生多個；放棄時捨棄保留的草稿。
 // 儲存途中放棄：還沒送出確認就不再確認並捨棄草稿；確認已送出則等結果，成功照常生效、失敗才捨棄。
@@ -43,7 +51,7 @@ export function useAmendmentCommit() {
       const ev = await api<{ status: string }>('GET', `/v1/events/${p.id}`).catch(() => null)
       if (ev?.status !== 'confirmed') throw e
       pending = null
-      throw new Error('上一次的修改已生效，請重新開啟這筆紀錄再修改')
+      throw new AmendmentAlreadyApplied()
     }
   }
 
