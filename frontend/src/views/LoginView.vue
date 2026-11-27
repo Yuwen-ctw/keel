@@ -21,25 +21,28 @@ const router = useRouter()
 const route = useRoute()
 const emulator = ref(false)
 const email = ref('')
-const busy = ref(false)
+// Google 登入回來（網址帶回傳）時一開始就是登入中，直到進入首頁或失敗
+const busy = ref(isGoogleRedirectHash(location.hash))
 // 使用中被後端以 403 forbidden 拒絕時，會帶 ?reason=forbidden 導回來
 const error = ref(route.query.reason === 'forbidden' ? FORBIDDEN_MESSAGE : '')
 
-// 登入後向後端確認身分（允許名單、帳號停用）；通過才進入應用
-async function enter() {
+// 登入後向後端確認身分（允許名單、帳號停用）；通過才進入應用。回傳是否已進入（沒有權限為 false）
+async function enter(): Promise<boolean> {
   try {
-    await api('GET', '/v1/ping')
+    // 確認身分的同時預載總覽頁，縮短進入首頁的等待；預載失敗不影響登入
+    await Promise.all([api('GET', '/v1/ping'), import('./OverviewView.vue').catch(() => {})])
   } catch (e) {
     // 無論哪種失敗都不能留著登入狀態，否則重新整理會略過登入頁
     await signOutAll().catch(() => {})
     if (e instanceof ApiError && e.status === 403 && e.code === 'forbidden') {
       error.value = FORBIDDEN_MESSAGE
-      return
+      return false
     }
     throw e
   }
   resetSession() // 換人登入：不沿用上一位使用者的快取
   await router.replace('/overview')
+  return true
 }
 
 function messageOf(e: unknown): string {
@@ -56,31 +59,35 @@ onMounted(async () => {
     await authReady()
   } catch (e) {
     error.value = messageOf(e) || '無法取得登入設定，請稍後再試'
+    busy.value = false
     return
   }
   emulator.value = isEmulator()
+  let entered = false
   try {
     if (await completeGoogleLogin(hash)) {
       busy.value = true
-      await enter()
+      entered = await enter()
     }
   } catch (e) {
     error.value = messageOf(e)
   } finally {
-    busy.value = false
+    // 成功時維持登入中直到離開登入頁
+    if (!entered) busy.value = false
   }
 })
 
 async function submitEmulator() {
   busy.value = true
   error.value = ''
+  let entered = false
   try {
     await emulatorLogin(email.value.trim())
-    await enter()
+    entered = await enter()
   } catch (e) {
     error.value = messageOf(e)
   } finally {
-    busy.value = false
+    if (!entered) busy.value = false
   }
 }
 
@@ -108,8 +115,11 @@ function google() {
     </form>
     <div v-else class="box">
       <h1 class="brand">Keel</h1>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <Button block :disabled="busy" @click="google">使用 Google 登入</Button>
+      <p v-if="busy" class="pending" role="status"><span class="spinner" aria-hidden="true" />登入中…</p>
+      <template v-else>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <Button block @click="google">使用 Google 登入</Button>
+      </template>
     </div>
   </div>
 </template>
@@ -153,5 +163,32 @@ function google() {
 .error {
   font-size: 13px;
   color: var(--danger);
+}
+.pending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: var(--tap);
+  margin: 0;
+  color: var(--text-muted);
+}
+.spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
 }
 </style>

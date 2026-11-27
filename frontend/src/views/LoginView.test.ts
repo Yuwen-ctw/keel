@@ -23,6 +23,9 @@ const replace = vi.fn()
 const route = vi.hoisted(() => ({ query: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ replace }), useRoute: () => route }))
 
+// 登入時預載總覽頁；測試中不載入真正的頁面
+vi.mock('./OverviewView.vue', () => ({ default: {} }))
+
 import LoginView from './LoginView.vue'
 import { ApiError } from '../lib/api'
 
@@ -134,5 +137,56 @@ describe('LoginView', () => {
     expect(w.text()).toContain('伺服器錯誤')
     expect(auth.signOutAll).toHaveBeenCalled()
     expect(replace).not.toHaveBeenCalled()
+  })
+
+  describe('登入中畫面', () => {
+    const hasGoogleButton = (w: ReturnType<typeof mount>) => w.findAll('button').some((b) => b.text() === '使用 Google 登入')
+
+    it('Google 登入回來：讀取登入設定前就顯示登入中，不出現登入按鈕', async () => {
+      history.replaceState(null, '', '/login#id_token=secret&state=s')
+      auth.authReady.mockReturnValue(new Promise(() => {}))
+      const w = mount(LoginView)
+      await flushPromises()
+      expect(w.text()).toContain('登入中…')
+      expect(hasGoogleButton(w)).toBe(false)
+    })
+
+    it('導向首頁完成前維持登入中', async () => {
+      history.replaceState(null, '', '/login#id_token=secret&state=s')
+      auth.completeGoogleLogin.mockResolvedValue(true)
+      apiMock.mockResolvedValue({})
+      replace.mockReturnValueOnce(new Promise(() => {}))
+      const w = mount(LoginView)
+      await flushPromises()
+      expect(replace).toHaveBeenCalledWith('/overview')
+      expect(w.text()).toContain('登入中…')
+      expect(hasGoogleButton(w)).toBe(false)
+    })
+
+    it('帳號沒有權限：結束登入中，顯示訊息與登入按鈕', async () => {
+      history.replaceState(null, '', '/login#id_token=secret&state=s')
+      auth.completeGoogleLogin.mockResolvedValue(true)
+      apiMock.mockRejectedValue(new ApiError(403, 'forbidden', 'forbidden'))
+      const w = mount(LoginView)
+      await flushPromises()
+      expect(w.text()).toContain('此 Google 帳號沒有使用權限')
+      expect(w.text()).not.toContain('登入中…')
+      expect(hasGoogleButton(w)).toBe(true)
+    })
+
+    it('登入設定載入失敗：顯示錯誤與登入按鈕', async () => {
+      history.replaceState(null, '', '/login#id_token=secret&state=s')
+      auth.authReady.mockRejectedValue(new Error('無法取得登入設定，請稍後再試'))
+      const w = mount(LoginView)
+      await flushPromises()
+      expect(w.text()).not.toContain('登入中…')
+      expect(hasGoogleButton(w)).toBe(true)
+    })
+
+    it('網址沒有回傳：直接顯示登入按鈕', async () => {
+      const w = mount(LoginView)
+      expect(hasGoogleButton(w)).toBe(true)
+      expect(w.text()).not.toContain('登入中…')
+    })
   })
 })
