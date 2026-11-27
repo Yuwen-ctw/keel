@@ -198,12 +198,32 @@ func (h *Handler) Unmerge(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, c)
 }
 
+// Delete 刪除沒有被使用的分類。
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	if err := h.Svc.Delete(r.Context(), u, id); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // Register 掛上所有分類路由。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/categories", http.HandlerFunc(h.List))
 	authed("GET /v1/categories/{id}", http.HandlerFunc(h.Get))
 	authed("POST /v1/categories", http.HandlerFunc(h.Create))
 	authed("PATCH /v1/categories/{id}", http.HandlerFunc(h.Patch))
+	authed("DELETE /v1/categories/{id}", http.HandlerFunc(h.Delete))
 	authed("POST /v1/categories/{id}/merge", http.HandlerFunc(h.Merge))
 	authed("POST /v1/categories/{id}/unmerge", http.HandlerFunc(h.Unmerge))
 }

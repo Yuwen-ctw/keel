@@ -20,6 +20,7 @@ interface Template {
   day_of_month: number
   next_on: string
   status: string
+  problem?: { field: string; message: string } | null
 }
 
 const list = useResource(async () => (await api<{ items: Template[] }>('GET', '/v1/recurring')).items)
@@ -165,6 +166,7 @@ async function confirmDelete() {
         <button type="button" class="st-main rowbtn" data-testid="template-row" @click="openDetail(t)">
           <span>{{ t.name }}</span>
           <span class="st-sub">{{ cycleText(t) }}　下次 {{ t.next_on }}</span>
+          <span v-if="t.problem" class="st-sub rs-problem" data-testid="template-problem">{{ t.problem.message }}</span>
         </button>
         <span class="st-badge" :class="{ off: t.status !== 'active' }">{{ statusText(t) }}</span>
       </li>
@@ -216,6 +218,9 @@ async function confirmDelete() {
 </template>
 
 <style scoped>
+.rs-problem {
+  color: var(--danger);
+}
 .rowbtn {
   border: 0;
   background: transparent;

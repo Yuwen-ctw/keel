@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
@@ -195,6 +196,10 @@ func nullable(v string) *string {
 func (s *Service) writeAll(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev Event, in CreateInput) error {
 	for _, m := range s.Modules {
 		if err := m.WriteDraft(ctx, tx, uid, ev.ID, ev.Kind, in.Payload[m.Name()]); err != nil {
+			// 驗證通過後、寫入前引用的分類或食物剛好被刪除
+			if pe, ok := errors.AsType[*pgconn.PgError](err); ok && pe.Code == "23503" {
+				return apperr.Conflict("引用的項目已被刪除，請重新整理後再試")
+			}
 			return err
 		}
 	}

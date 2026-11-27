@@ -289,8 +289,11 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, t Template) (Te
 	if err := s.checkNextOn(t.NextOn); err != nil {
 		return Template{}, err
 	}
-	if err := s.checkPayload(ctx, uid, t); err != nil {
-		return Template{}, err
+	// 只改名稱、週期、狀態時不驗證內容（引用的分類可能已封存或刪除，列表會顯示原因）。
+	if !unchanged {
+		if err := s.checkPayload(ctx, uid, t); err != nil {
+			return Template{}, err
+		}
 	}
 	payload, err := json.Marshal(t.Payload)
 	if err != nil {
@@ -331,7 +334,41 @@ func (s *Service) Delete(ctx context.Context, uid, id uuid.UUID) error {
 	})
 }
 
-func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Template, error) {
+// Problem 是範本目前無法產生草稿的原因（以目前內容試產生一次得到的驗證錯誤）。
+type Problem struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// ListItem 是列表中的範本，附上目前能否產生草稿。
+type ListItem struct {
+	Template
+	Problem *Problem `json:"problem"`
+}
+
+// List 列出範本，並以目前內容試產生一次草稿（rollback），invalid 錯誤放進 Problem。
+func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]ListItem, error) {
+	list, err := s.list(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ListItem, len(list))
+	for i, t := range list {
+		out[i].Template = t
+		err := s.checkPayload(ctx, uid, t)
+		var ae *apperr.Error
+		switch {
+		case err == nil:
+		case errors.As(err, &ae) && ae.Code == "invalid":
+			out[i].Problem = &Problem{Field: ae.Field, Message: ae.Message}
+		default:
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) list(ctx context.Context, uid uuid.UUID) ([]Template, error) {
 	out := []Template{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM core.recurring_templates ORDER BY created_at, id`)

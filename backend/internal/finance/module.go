@@ -38,13 +38,19 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err := checkKind(kind, l, false); err != nil {
 		return err
 	}
-	if err := l.resolveInstruments(ctx, tx, uid); err != nil {
+	// 草稿目前引用的分類與帳戶：已封存或已關閉也可以保留，只擋新引用。
+	cur, err := readLines(ctx, tx, eventID)
+	if err != nil {
+		return err
+	}
+	existing := cur.refIDs()
+	if err := l.resolveInstruments(ctx, tx, uid, existing); err != nil {
 		return err
 	}
 	if err := l.fillCurrencies(ctx, tx); err != nil {
 		return err
 	}
-	if err := l.Validate(ctx, tx, uid); err != nil {
+	if err := l.Validate(ctx, tx, uid, existing); err != nil {
 		return err
 	}
 	if len(l.Expenses) > 0 {
@@ -89,7 +95,7 @@ func (Module) DraftExpenseTotals(ctx context.Context, tx pgx.Tx) ([]events.Curre
 	})
 }
 
-// Validate 在確認前重新驗證明細（分類可能已在草稿建立後封存），並核對加總：
+// Validate 在確認前重新驗證明細（草稿本身引用的分類與帳戶即使已封存或已關閉也不擋），並核對加總：
 // 薪資事件的預算分配合計必須等於收入合計；任何事件的預算移轉合計必須為 0。
 // 投資交易加上已入帳交易後，持股在任何日期都不得為負。
 // 修改提案則鎖住目標列後重新驗證（目標已被其他修改作廢時回 conflict）。
@@ -101,7 +107,7 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.
 	if err := checkKind(ev.Kind, l, true); err != nil {
 		return err
 	}
-	if err := l.validateLines(ctx, tx, allFields); err != nil {
+	if err := l.validateLines(ctx, tx, allFields, l.refIDs()); err != nil {
 		return err
 	}
 	if err := validateAmendments(ctx, tx, l.Amendments, true); err != nil {
