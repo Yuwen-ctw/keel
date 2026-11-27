@@ -61,7 +61,7 @@ type FoodInput struct {
 	Ingredients []Ingredient    `json:"ingredients,omitempty"`
 }
 
-// Food 是食物庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
+// Food 是食品資料庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
 type Food struct {
 	ID          uuid.UUID        `json:"id"`
 	Kind        string           `json:"kind"`
@@ -78,7 +78,7 @@ type Food struct {
 	Ingredients []IngredientView `json:"ingredients"`
 }
 
-// FoodService 管理食物庫。
+// FoodService 管理食品資料庫。
 type FoodService struct{ Pool *pgxpool.Pool }
 
 // ToBase 把 qty 個 unit 換成基準單位數量。
@@ -665,7 +665,7 @@ func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase
 		return err
 	}
 	rows.Close()
-	// 引用此食物、未作廢的飲食紀錄（含草稿，確認時會依食物庫重算）使用的單位也必須保留。
+	// 引用此食物、未作廢的飲食紀錄（含草稿，確認時會依食品資料庫重算）使用的單位也必須保留。
 	mrows, err := tx.Query(ctx, `SELECT m.unit, count(*) FROM diet.meal_entries m
 		JOIN core.events ev ON ev.id = m.event_id
 		WHERE m.food_id = $1 AND m.voided_at IS NULL AND m.unit IS NOT NULL AND ev.status IN ('draft', 'confirmed')

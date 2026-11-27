@@ -275,7 +275,7 @@ func TestTools_NutritionSummaryPassThrough(t *testing.T) {
 	testdb.Require(t, err == nil && len(meals.Entries) == 1 && meals.Entries[0].Name == "蛋餅", "meals %+v %v", meals, err)
 }
 
-// search_foods 回傳食物庫中符合的食物。
+// search_foods 回傳食品資料庫中符合的食物。
 func TestTools_SearchFoods(t *testing.T) {
 	f := setup(t)
 	_, err := (&diet.FoodService{Pool: f.pool}).Create(f.ctx, f.uid, diet.FoodInput{Kind: "packaged", Name: "肉燥麵", Brand: "統一",
@@ -381,4 +381,20 @@ func TestADKTools_IncludesDietTools(t *testing.T) {
 	for _, n := range []string{"search_foods", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
 		testdb.Require(t, seen[n], "missing tool %s", n)
 	}
+}
+
+// 工具說明：不再用舊名稱「食物庫」；pivot 說明 day 維度與 500 格上限；unallocated 說明 incomplete；查營養不再要求 save: true。
+func TestADKTools_Descriptions(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	desc := map[string]string{}
+	for _, tl := range ts {
+		desc[tl.Name()] = tl.Description()
+		testdb.Require(t, !strings.Contains(tl.Description(), "食物庫"), "%s still says 食物庫", tl.Name())
+	}
+	testdb.Require(t, strings.Contains(desc["pivot"], "day") && strings.Contains(desc["pivot"], "500"), "pivot: %s", desc["pivot"])
+	testdb.Require(t, strings.Contains(desc["unallocated"], "incomplete"), "unallocated: %s", desc["unallocated"])
+	testdb.Require(t, !strings.Contains(desc["lookup_food_nutrition"], "save: true"), "lookup: %s", desc["lookup_food_nutrition"])
+	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "dish"), "lookup: %s", desc["lookup_food_nutrition"])
 }

@@ -68,7 +68,7 @@ type entryInput struct {
 	Note      string           `json:"note"`
 }
 
-// newFoodInput 是草稿提出的新食物；save 為 true 的在確認時寫入食物庫。
+// newFoodInput 是草稿提出的新食物；save 為 true 的在確認時寫入食品資料庫。
 type newFoodInput struct {
 	Ref  string          `json:"ref"`
 	Save bool            `json:"save"`
@@ -479,7 +479,7 @@ func readDraftFoods(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]NewFoo
 }
 
 // ReadDraft 回傳 meal 事件的紀錄（含計算後的營養）與新食物；其他事件回傳 nil。
-// 尚未存入食物庫的新食物，引用它的紀錄以 food_ref 表示。
+// 尚未存入食品資料庫的新食物，引用它的紀錄以 food_ref 表示。
 func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json.RawMessage, error) {
 	var kind, status string
 	err := tx.QueryRow(ctx, `SELECT kind, status FROM core.events WHERE id = $1`, eventID).Scan(&kind, &status)
@@ -501,7 +501,7 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 	}
 	c := Content{Entries: []Entry{}, NewFoods: []NewFood{}}
 	refAt := map[int]string{}
-	// 新食物與 food_ref 只在草稿期間輸出；確認後紀錄已指向食物庫（或維持自由輸入）。
+	// 新食物與 food_ref 只在草稿期間輸出；確認後紀錄已指向食品資料庫（或維持自由輸入）。
 	if status == "draft" {
 		newFoods, stored, err := readDraftFoods(ctx, tx, eventID)
 		if err != nil {
@@ -562,7 +562,7 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, _ uuid.UUID, ev events.Ev
 	return nil
 }
 
-// OnConfirm 依序處理新食物：勾選儲存的寫入食物庫，並把引用它的紀錄指向新食物；
+// OnConfirm 依序處理新食物：勾選儲存的寫入食品資料庫，並把引用它的紀錄指向新食物；
 // 未勾選的不寫入，引用它的紀錄保留份量、單位與營養，food_id 維持空值。
 func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
 	if ev.Kind == KindAmendment {

@@ -1,4 +1,4 @@
-// Package diet 是飲食模組：食物庫、飲食紀錄與營養統計。
+// Package diet 是飲食模組：食品資料庫、飲食紀錄與營養統計。
 package diet
 
 import (

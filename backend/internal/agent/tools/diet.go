@@ -19,8 +19,8 @@ import (
 	"keel/internal/platform/clock"
 )
 
-// 飲食工具：查食物庫、上網查包裝食品營養、建立飲食草稿、查飲食紀錄與營養彙總。
-// 與財務工具相同，只能建立草稿，不能直接寫入食物庫或已入帳的紀錄。
+// 飲食工具：查食品資料庫、上網查包裝食品營養、建立飲食草稿、查飲食紀錄與營養彙總。
+// 與財務工具相同，只能建立草稿，不能直接寫入食品資料庫或已入帳的紀錄。
 
 // NutritionLookup 上網查詢包裝食品與料理的營養成分（另外呼叫一次模型並開啟 Google 搜尋，多個品項一次查）。
 type NutritionLookup interface {
@@ -116,7 +116,7 @@ func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs)
 type MealDraftArgs struct {
 	Note     string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
 	Entries  []map[string]any `json:"entries" jsonschema:"飲食紀錄，至少一筆，格式見工具描述"`
-	NewFoods []map[string]any `json:"new_foods,omitempty" jsonschema:"食物庫沒有、要新增的食物，格式見工具描述"`
+	NewFoods []map[string]any `json:"new_foods,omitempty" jsonschema:"食品資料庫沒有、要新增的食物，格式見工具描述"`
 }
 
 func (tb *Toolbox) now() time.Time {

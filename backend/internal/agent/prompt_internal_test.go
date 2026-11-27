@@ -98,3 +98,20 @@ func TestBasePrompt_OnlyCrossToolRules(t *testing.T) {
 		t.Fatal("basePrompt lacks propose_settings_change")
 	}
 }
+
+// 系統提示含回覆精簡、退款、估算先查與引用規則；不再出現舊名稱與舊規則。
+func TestBasePrompt_Rules(t *testing.T) {
+	for _, want := range []string{
+		"# 回覆", "只補充影響金額或營養的假設", "不描述如何從外觀辨識", "先給結論",
+		"退款", "估算營養前先用 lookup_food_nutrition", "名稱最接近", "核心品項",
+	} {
+		if !strings.Contains(basePrompt, want) {
+			t.Errorf("basePrompt missing %q", want)
+		}
+	}
+	for _, bad := range []string{"食物庫", "在回覆中提醒這是估算", "包裝食品 save: true"} {
+		if strings.Contains(basePrompt, bad) {
+			t.Errorf("basePrompt still contains %q", bad)
+		}
+	}
+}

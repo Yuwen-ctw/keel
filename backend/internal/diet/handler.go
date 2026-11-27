@@ -204,7 +204,7 @@ func (h *Handler) FoodUsage(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]int{"entries": n})
 }
 
-// ReapplyFood 建立 meal_amendment 草稿，讓引用此食物的過去紀錄以目前的食物庫重算。
+// ReapplyFood 建立 meal_amendment 草稿，讓引用此食物的過去紀錄以目前的食品資料庫重算。
 func (h *Handler) ReapplyFood(w http.ResponseWriter, r *http.Request) {
 	u, id, ok := userAndID(w, r)
 	if !ok {
