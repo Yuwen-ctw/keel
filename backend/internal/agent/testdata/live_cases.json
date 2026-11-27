@@ -13,7 +13,7 @@
   {"name": "純飲食營養標示文字", "text": "剛喝了一罐飲料，營養標示每份 250ml：熱量 110 大卡、蛋白質 0 克、脂肪 0 克、碳水 27 克、糖 26 克，我喝了一份", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"]},
   {"name": "純飲食包裝食品品牌", "text": "早餐吃了一包統一肉燥麵", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "no_save": true},
   {"name": "純飲食肉醬麵份量", "text": "晚餐吃了 1.5 碗肉醬麵", "group": "diet", "require": ["lookup_food_nutrition", "create_meal_draft"], "forbid": ["create_draft"]},
-  {"name": "泛稱不引用", "text": "下午吃了一包餅乾", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["義美小泡芙"], "no_ref": true, "reply_contains": "義美小泡芙"},
+  {"name": "泛稱不引用", "text": "下午吃了一包餅乾", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["義美夾心餅乾"], "no_ref": true, "reply_contains": "義美夾心餅乾"},
   {"name": "指名引用", "text": "下午吃了一包義美小泡芙，跟資料庫那個一樣", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["義美小泡芙"], "ref_food": "義美小泡芙"},
   {"name": "名稱相近引用", "text": "晚餐吃了一碗清燉牛肉麵，引用食品資料庫的", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["牛肉麵"], "ref_food": "牛肉麵"},
   {"name": "文字估算多品項", "text": "午餐吃了一盤炒飯加一顆荷包蛋", "group": "diet", "require": ["lookup_food_nutrition", "create_meal_draft"], "forbid": ["create_draft"], "max_calls": {"lookup_food_nutrition": 1}, "no_save": true},
