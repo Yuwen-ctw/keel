@@ -126,11 +126,15 @@ func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 		c, err = h.Svc.Rename(r.Context(), u, id, name)
 	case body["status"] != nil:
 		var st string
-		if err = json.Unmarshal(body["status"], &st); err != nil || st != "archived" {
-			httpx.WriteError(w, apperr.Invalid("status", "status 只能是 archived"))
+		if err = json.Unmarshal(body["status"], &st); err != nil || (st != "archived" && st != "active") {
+			httpx.WriteError(w, apperr.Invalid("status", "status 只能是 archived 或 active"))
 			return
 		}
-		c, err = h.Svc.Archive(r.Context(), u, id)
+		if st == "active" {
+			c, err = h.Svc.Unarchive(r.Context(), u, id)
+		} else {
+			c, err = h.Svc.Archive(r.Context(), u, id)
+		}
 	case body["nature"] != nil:
 		var n *Nature
 		if err = json.Unmarshal(body["nature"], &n); err != nil {

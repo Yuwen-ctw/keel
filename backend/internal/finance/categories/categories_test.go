@@ -221,8 +221,10 @@ func TestAudit_AllActionsLogged(t *testing.T) {
 	testdb.Require(t, err == nil, "unmerge: %v", err)
 	_, err = s.Archive(ctx, uid, a.ID)
 	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = s.Unarchive(ctx, uid, a.ID)
+	testdb.Require(t, err == nil, "unarchive: %v", err)
 	got := changeActions(t, s, uid, a.ID)
-	for _, act := range []string{"create", "set_nature", "merge", "unmerge", "archive"} {
+	for _, act := range []string{"create", "set_nature", "merge", "unmerge", "archive", "unarchive"} {
 		testdb.Require(t, got[act] == 1, "action %s count=%d, all=%v", act, got[act], got)
 	}
 }
@@ -393,4 +395,52 @@ func TestMerge_BudgetCurrencyMismatch(t *testing.T) {
 	var ae *apperr.Error
 	errors.As(err, &ae)
 	testdb.Require(t, strings.Contains(ae.Message, "幣別不同"), "message: %s", ae.Message)
+}
+
+func TestUnarchive_RestoresAndLogs(t *testing.T) {
+	ctx := context.Background()
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindBudget, "預算A", nil, nil)
+	_, err := s.Archive(ctx, uid, a.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	got, err := s.Unarchive(ctx, uid, a.ID)
+	testdb.Require(t, err == nil, "unarchive: %v", err)
+	testdb.Require(t, got.ID == a.ID && got.Status == "active", "got %+v", got)
+	testdb.Require(t, changeActions(t, s, uid, a.ID)["unarchive"] == 1, "unarchive 應記錄一次")
+	_, err = s.Create(ctx, uid, categories.CreateInput{Kind: categories.KindBudget, Name: "預算A"})
+	wantApp(t, err, "conflict", "")
+}
+
+func TestUnarchive_ActiveIsInvalid(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	_, err := s.Unarchive(context.Background(), uid, a.ID)
+	wantApp(t, err, "invalid", "status")
+	var ae *apperr.Error
+	errors.As(err, &ae)
+	testdb.Require(t, ae.Message == "此分類未封存", "message = %q", ae.Message)
+	testdb.Require(t, changeActions(t, s, uid, a.ID)["unarchive"] == 0, "不應記錄 unarchive")
+}
+
+func TestUnarchive_ChildUnderArchivedParent(t *testing.T) {
+	ctx := context.Background()
+	s, uid := setup(t)
+	p := mk(t, s, uid, categories.KindExpense, "P", nil, nil)
+	c := mk(t, s, uid, categories.KindExpense, "C", &p.ID, nil)
+	for _, id := range []uuid.UUID{c.ID, p.ID} {
+		_, err := s.Archive(ctx, uid, id)
+		testdb.Require(t, err == nil, "archive: %v", err)
+	}
+	got, err := s.Unarchive(ctx, uid, c.ID)
+	testdb.Require(t, err == nil && got.Status == "active", "unarchive child: %v %+v", err, got)
+}
+
+func TestUnarchive_OtherUserNotFound(t *testing.T) {
+	ctx := context.Background()
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	_, err := s.Archive(ctx, uid, a.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = s.Unarchive(ctx, testdb.NewUser(t, s.Pool), a.ID)
+	wantApp(t, err, "not_found", "")
 }

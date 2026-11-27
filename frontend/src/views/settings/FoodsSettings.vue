@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { formatNutrient, listFoods } from '../../lib/diet'
+import { formatNutrient, listArchivedFoods, listFoods, type Food } from '../../lib/diet'
 import { useResource } from '../../lib/useResource'
 import Button from '../../components/Button.vue'
 import { useRouter } from 'vue-router'
@@ -9,11 +9,35 @@ import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
 const router = useRouter()
 const q = ref('')
 const foods = useResource(() => listFoods(q.value.trim()))
+// 已封存的食物：展開時才載入
+// 展開狀態記在 sessionStorage，從編輯頁回來時保留（連續解除封存時不必重新展開）
+const ARCHIVED_KEY = 'foods.showArchived'
+function readShowArchived(): boolean {
+  try {
+    return sessionStorage.getItem(ARCHIVED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const showArchived = ref(readShowArchived())
+const archived = useResource<Food[] | null>(() => (showArchived.value ? listArchivedFoods(q.value.trim()) : Promise.resolve(null)))
+function toggleArchived() {
+  showArchived.value = !showArchived.value
+  try {
+    sessionStorage.setItem(ARCHIVED_KEY, showArchived.value ? '1' : '0')
+  } catch {
+    // 無法儲存時只影響回到頁面後的展開狀態
+  }
+  if (showArchived.value) void archived.reload()
+}
 
 let timer: ReturnType<typeof setTimeout> | undefined
 watch(q, () => {
   clearTimeout(timer)
-  timer = setTimeout(() => void foods.reload(), 250)
+  timer = setTimeout(() => {
+    void foods.reload()
+    if (showArchived.value) void archived.reload()
+  }, 250)
 })
 
 const groups = computed(() =>
@@ -51,6 +75,29 @@ const groups = computed(() =>
         </ul>
       </section>
     </template>
+
+    <section class="fs-group" aria-label="已封存">
+      <button type="button" class="st-link fs-toggle" data-testid="archived-toggle" :aria-expanded="showArchived" @click="toggleArchived">
+        已封存
+      </button>
+      <template v-if="showArchived">
+        <p v-if="archived.error.value" class="st-err" role="alert">
+          {{ archived.error.value.message }}
+          <button type="button" class="st-link" @click="archived.reload()">重試</button>
+        </p>
+        <p v-else-if="!archived.data.value" class="st-muted">載入中…</p>
+        <p v-else-if="archived.data.value.length === 0" class="st-muted">無已封存的食物</p>
+        <ul v-else class="st-list">
+          <li v-for="f in archived.data.value" :key="f.id">
+            <router-link :to="`/settings/foods/${f.id}`" class="st-row fs-row" data-testid="archived-food-row">
+              <span class="st-main">
+                <span>{{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template></span>
+              </span>
+            </router-link>
+          </li>
+        </ul>
+      </template>
+    </section>
   </div>
 </template>
 
@@ -74,6 +121,9 @@ const groups = computed(() =>
 .fs-title {
   font-size: 15px;
   font-weight: 700;
+}
+.fs-toggle {
+  align-self: flex-start;
 }
 .fs-row {
   color: inherit;

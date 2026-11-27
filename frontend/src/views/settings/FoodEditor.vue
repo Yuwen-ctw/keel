@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import {
   NUTRIENTS,
   archiveFood,
+  unarchiveFood,
   formatNutrient,
   getFood,
   listFoods,
@@ -167,6 +168,13 @@ async function archive() {
   confirmArchive.value = false
   if (ok) await back()
 }
+
+const isArchived = computed(() => loaded.data.value?.status === 'archived')
+async function unarchive() {
+  if (!props.id) return
+  const id = props.id
+  if (await fe.run(() => unarchiveFood(id))) await back()
+}
 </script>
 
 <template>
@@ -192,6 +200,7 @@ async function archive() {
         </FormField>
         <FormField label="基準單位" :error="fe.errors.base_unit"><input v-model="form.base_unit" type="text" /></FormField>
       </div>
+      <p v-if="isArchived" class="st-muted" data-testid="archived-badge">已封存</p>
       <p v-if="props.id" class="st-sub">{{ SOURCE_LABEL[form.source] ?? form.source }}</p>
 
       <section class="st-section" aria-label="營養素">
@@ -243,7 +252,8 @@ async function archive() {
       </section>
 
       <Button type="submit" variant="primary" block :disabled="fe.busy.value">儲存</Button>
-      <Button v-if="props.id" type="button" variant="secondary" block :disabled="fe.busy.value" data-testid="archive-open" @click="confirmArchive = true">封存</Button>
+      <Button v-if="isArchived" type="button" variant="secondary" block :disabled="fe.busy.value" @click="unarchive">解除封存</Button>
+      <Button v-else-if="props.id" type="button" variant="secondary" block :disabled="fe.busy.value" data-testid="archive-open" @click="confirmArchive = true">封存</Button>
     </form>
 
     <ReapplyPrompt :food-ids="reapplyIds" @done="back" />

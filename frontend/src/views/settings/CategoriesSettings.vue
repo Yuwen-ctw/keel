@@ -81,7 +81,7 @@ async function submitAdd() {
 const managing = ref<Cat | null>(null)
 const showManage = ref(false)
 const form = reactive({ name: '', nature: '', into: '' })
-const mForm = useFormErrors(['name', 'nature', 'into', 'status'])
+const mForm = useFormErrors(['name', 'nature', 'into'])
 function openManage(c: Cat) {
   managing.value = c
   Object.assign(form, { name: c.name, nature: c.nature ?? '', into: '' })
@@ -126,6 +126,7 @@ const merge = () => {
   return act(() => api('POST', `/v1/categories/${managing.value!.id}/merge`, { into: form.into }), true)
 }
 const unmerge = () => act(() => api('POST', `/v1/categories/${managing.value!.id}/unmerge`), true)
+const unarchive = () => act(() => api('PATCH', `/v1/categories/${managing.value!.id}`, { status: 'active' }), true)
 </script>
 
 <template>
@@ -225,6 +226,7 @@ const unmerge = () => act(() => api('POST', `/v1/categories/${managing.value!.id
         </form>
 
         <Button v-if="managing.status === 'active' && !managing.merged_into" variant="danger" :disabled="mForm.busy.value" @click="archive">封存</Button>
+        <Button v-else-if="!managing.merged_into" variant="secondary" :disabled="mForm.busy.value" @click="unarchive">解除封存</Button>
       </div>
     </Sheet>
   </div>

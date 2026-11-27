@@ -122,6 +122,63 @@ describe('CategoriesSettings', () => {
     ])
   })
 
+  it('已封存的分類顯示「解除封存」取代「封存」，送出 PATCH status=active 後關閉面板', async () => {
+    setup()
+    expense[3].status = 'archived'
+    await flushPromises()
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    expect(hasBtn('封存')).toBe(false)
+    btn('解除封存').click()
+    await flushPromises()
+    expect(writes()[0]).toEqual(['PATCH', '/v1/categories/p3', { status: 'active' }])
+    expect(hasBtn('解除封存')).toBe(false)
+  })
+
+  it('解除封存失敗（status 欄位錯誤）時顯示訊息', async () => {
+    setup()
+    expense[3].status = 'archived'
+    await flushPromises()
+    apiMock.mockImplementationOnce(async () => {
+      throw new ApiError(400, 'invalid', '此分類未封存', 'status')
+    })
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    btn('解除封存').click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('此分類未封存')
+  })
+
+  it('解除封存進行中按鈕停用', async () => {
+    setup()
+    expense[3].status = 'archived'
+    await flushPromises()
+    let release!: () => void
+    apiMock.mockImplementationOnce(() => new Promise<void>((r) => (release = r)))
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    btn('解除封存').click()
+    await flushPromises()
+    expect(btn('解除封存').disabled).toBe(true)
+    release()
+    await flushPromises()
+  })
+
+  it('已封存且已合併的分類只顯示「取消合併」', async () => {
+    setup()
+    Object.assign(expense[2], { status: 'archived', merged_into: 'p1' })
+    await flushPromises()
+    await rowOf('餐飲').find('[data-testid="manage"]').trigger('click')
+    expect(hasBtn('取消合併')).toBe(true)
+    expect(hasBtn('解除封存')).toBe(false)
+    expect(hasBtn('封存')).toBe(false)
+  })
+
+  it('使用中的分類沒有「解除封存」', async () => {
+    setup()
+    await flushPromises()
+    await rowOf('交通').find('[data-testid="manage"]').trigger('click')
+    expect(hasBtn('封存')).toBe(true)
+    expect(hasBtn('解除封存')).toBe(false)
+  })
+
   it('新增子分類帶 kind 與 parent_id', async () => {
     setup()
     await flushPromises()

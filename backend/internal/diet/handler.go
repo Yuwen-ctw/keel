@@ -82,7 +82,16 @@ func (h *Handler) ListFoods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	foods, err := h.Foods.Search(r.Context(), u, r.URL.Query().Get("q"), limit)
+	search := h.Foods.Search
+	switch r.URL.Query().Get("archived") {
+	case "", "0":
+	case "1":
+		search = h.Foods.ListArchived
+	default:
+		httpx.WriteError(w, apperr.Invalid("archived", "archived 只能是 0 或 1"))
+		return
+	}
+	foods, err := search(r.Context(), u, r.URL.Query().Get("q"), limit)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -138,6 +147,18 @@ func (h *Handler) UpdateFood(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, f)
+}
+
+func (h *Handler) UnarchiveFood(w http.ResponseWriter, r *http.Request) {
+	u, id, ok := userAndID(w, r)
+	if !ok {
+		return
+	}
+	if err := h.Foods.Unarchive(r.Context(), u, id); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) ArchiveFood(w http.ResponseWriter, r *http.Request) {
@@ -310,6 +331,7 @@ func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/diet/foods/{id}", http.HandlerFunc(h.GetFood))
 	authed("PUT /v1/diet/foods/{id}", http.HandlerFunc(h.UpdateFood))
 	authed("POST /v1/diet/foods/{id}/archive", http.HandlerFunc(h.ArchiveFood))
+	authed("POST /v1/diet/foods/{id}/unarchive", http.HandlerFunc(h.UnarchiveFood))
 	authed("GET /v1/diet/foods/{id}/usage", http.HandlerFunc(h.FoodUsage))
 	authed("POST /v1/diet/foods/{id}/reapply", http.HandlerFunc(h.ReapplyFood))
 	authed("GET /v1/diet/targets", http.HandlerFunc(h.ListTargets))

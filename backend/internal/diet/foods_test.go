@@ -378,3 +378,30 @@ func TestFood_BrandTrimmed(t *testing.T) {
 	got, err := s.Update(ctx, uid, f.ID, in)
 	testdb.Require(t, err == nil && got.Brand == "新品牌", "update brand %q %v", got.Brand, err)
 }
+
+func TestFood_Unarchive(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	f := mustCreate(t, s, ctx, uid, canned())
+	keep := mustCreate(t, s, ctx, uid, noodle())
+	testdb.Require(t, s.Archive(ctx, uid, f.ID) == nil, "archive")
+	arch, err := s.ListArchived(ctx, uid, "", 0)
+	testdb.Require(t, err == nil && len(arch) == 1 && arch[0].ID == f.ID, "archived list 應只有已封存: %v %+v", err, arch)
+	arch, _ = s.ListArchived(ctx, uid, "不存在的字", 0)
+	testdb.Require(t, len(arch) == 0, "archived q filter: %+v", arch)
+
+	testdb.Require(t, s.Unarchive(ctx, uid, f.ID) == nil, "unarchive")
+	testdb.Require(t, s.Unarchive(ctx, uid, f.ID) == nil, "unarchive twice")
+	got, _ := s.Get(ctx, uid, f.ID)
+	testdb.Require(t, got.Status == "active", "status %s", got.Status)
+	arch, _ = s.ListArchived(ctx, uid, "", 0)
+	testdb.Require(t, len(arch) == 0, "archived after unarchive: %+v", arch)
+	res, _ := s.Search(ctx, uid, f.Name, 10)
+	testdb.Require(t, len(res) == 1 && res[0].ID == f.ID, "search after unarchive: %+v", res)
+	res, _ = s.Search(ctx, uid, "", 10)
+	testdb.Require(t, len(res) == 2 && (res[0].ID == keep.ID || res[1].ID == keep.ID), "search all: %+v", res)
+
+	other := testdb.NewUser(t, pool)
+	var ae *apperr.Error
+	err = s.Unarchive(ctx, other, f.ID)
+	testdb.Require(t, errors.As(err, &ae) && ae.Code == "not_found", "other user: %v", err)
+}
