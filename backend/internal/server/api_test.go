@@ -321,3 +321,18 @@ func TestCategoryPatch_ArchiveAndUnarchive(t *testing.T) {
 	rec = a.do("bob", "PATCH", path, `{"status":"active"}`)
 	testdb.Require(t, rec.Code == http.StatusNotFound, "other user = %d %s", rec.Code, rec.Body)
 }
+
+func TestCategoryDelete_API(t *testing.T) {
+	a := newAPI(t)
+	id := a.create("alice", "/v1/categories", `{"kind":"expense","name":"建錯"}`)
+	rec := a.do("bob", "DELETE", "/v1/categories/"+id, "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "other user = %d %s", rec.Code, rec.Body)
+	used := a.create("alice", "/v1/categories", `{"kind":"expense","name":"有草稿"}`)
+	a.draft("alice", used, "10", "2026-11-01")
+	rec = a.do("alice", "DELETE", "/v1/categories/"+used, "")
+	testdb.Require(t, rec.Code == http.StatusConflict && strings.Contains(rec.Body.String(), "有草稿使用此分類"), "used = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "DELETE", "/v1/categories/"+id, "")
+	testdb.Require(t, rec.Code == http.StatusNoContent, "delete = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/categories/"+id, "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "after delete = %d", rec.Code)
+}

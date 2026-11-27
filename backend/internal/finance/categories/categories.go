@@ -328,6 +328,78 @@ func (s *Service) Unarchive(ctx context.Context, uid, id uuid.UUID) (Category, e
 	})
 }
 
+// deleteChecks 依序檢查分類是否仍被使用；任一查詢回 true 就回對應的 conflict 訊息。
+// 已捨棄草稿的引用不算（刪除時一併清掉）。
+var deleteChecks = []struct{ sql, msg string }{
+	{`SELECT EXISTS (SELECT 1 FROM finance.categories WHERE parent_id = $1)`, "有子分類，無法刪除"},
+	{`SELECT EXISTS (SELECT 1 FROM finance.categories WHERE merged_into = $1)`, "有其他分類合併到此分類，無法刪除"},
+	{`SELECT EXISTS (SELECT 1 FROM finance.budget_rules WHERE expense_category_id = $1 OR budget_id = $1)`, "預算規則使用此分類，無法刪除"},
+	{refsWhere(`'confirmed'`), "已有紀錄使用此分類，無法刪除"},
+	{refsWhere(`'draft'`), "有草稿使用此分類，請先確認或捨棄草稿"},
+}
+
+// refsWhere 回傳「指定狀態的事件中有明細引用此分類」的查詢。
+func refsWhere(status string) string {
+	return `SELECT EXISTS (SELECT 1 FROM finance.expense_lines l JOIN core.events e ON e.id = l.event_id
+			WHERE e.status = ` + status + ` AND (l.category_id = $1 OR l.budget_override_id = $1))
+		OR EXISTS (SELECT 1 FROM finance.expense_line_tags l JOIN core.events e ON e.id = l.event_id
+			WHERE e.status = ` + status + ` AND l.tag_id = $1)
+		OR EXISTS (SELECT 1 FROM finance.income_lines l JOIN core.events e ON e.id = l.event_id
+			WHERE e.status = ` + status + ` AND l.category_id = $1)
+		OR EXISTS (SELECT 1 FROM finance.budget_entries l JOIN core.events e ON e.id = l.event_id
+			WHERE e.status = ` + status + ` AND l.budget_id = $1)`
+}
+
+// clearDiscarded 清掉已捨棄草稿中對此分類的引用：標籤列刪除、指定預算設為空、
+// 以此分類為支出分類／收入分類／預算的明細整筆刪除（連同其標籤列）。
+var clearDiscarded = []string{
+	`DELETE FROM finance.expense_line_tags t USING core.events e
+		WHERE e.id = t.event_id AND e.status = 'discarded'
+		  AND (t.tag_id = $1 OR t.expense_line_id IN (SELECT id FROM finance.expense_lines WHERE category_id = $1))`,
+	`UPDATE finance.expense_lines l SET budget_override_id = NULL FROM core.events e
+		WHERE e.id = l.event_id AND e.status = 'discarded' AND l.budget_override_id = $1`,
+	`DELETE FROM finance.expense_lines l USING core.events e
+		WHERE e.id = l.event_id AND e.status = 'discarded' AND l.category_id = $1`,
+	`DELETE FROM finance.income_lines l USING core.events e
+		WHERE e.id = l.event_id AND e.status = 'discarded' AND l.category_id = $1`,
+	`DELETE FROM finance.budget_entries l USING core.events e
+		WHERE e.id = l.event_id AND e.status = 'discarded' AND l.budget_id = $1`,
+}
+
+// Delete 刪除沒有被使用的分類（使用中或已封存皆可）；變更紀錄隨分類刪除。
+func (s *Service) Delete(ctx context.Context, uid, id uuid.UUID) error {
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if err := LockMerges(ctx, tx, uid); err != nil {
+			return err
+		}
+		if _, err := load(ctx, tx, id, true); err != nil {
+			return err
+		}
+		for _, c := range deleteChecks {
+			var used bool
+			if err := tx.QueryRow(ctx, c.sql, id).Scan(&used); err != nil {
+				return err
+			}
+			if used {
+				return apperr.Conflict(c.msg)
+			}
+		}
+		for _, q := range clearDiscarded {
+			if _, err := tx.Exec(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM finance.categories WHERE id = $1`, id); err != nil {
+			var pe *pgconn.PgError
+			if errors.As(err, &pe) && pe.Code == "23503" {
+				return apperr.Conflict("此分類正在使用中，無法刪除")
+			}
+			return err
+		}
+		return nil
+	})
+}
+
 func (s *Service) Merge(ctx context.Context, uid, id, into uuid.UUID) (Category, error) {
 	var out Category
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
