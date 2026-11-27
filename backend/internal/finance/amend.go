@@ -709,9 +709,41 @@ func insertAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, li
 	return nil
 }
 
-// readAmendments 讀回事件的修改項目（依輸入順序），並為每一項附上目標目前的白名單欄位值（current），
-// 讓使用者在確認前看到修改前、後的內容。只有修改提案仍是草稿時才附 current（確認後目標已是修改後的值，
-// 容易被誤認為修改前；修改前的內容請看 core.record_changes）。找不到目標（例如已不可見）時也不附。
+// attachBefore 為已確認修改提案的每一項附上修改紀錄中的修改前內容（before）；
+// 轉帳另附轉出、轉入帳戶（帳戶不可修改，讀目前的值即可）。找不到修改紀錄時不附。
+func attachBefore(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, list []AmendmentInput) error {
+	for i := range list {
+		var raw []byte
+		err := tx.QueryRow(ctx,
+			`SELECT before FROM core.record_changes WHERE event_id=$1 AND target_id=$2 ORDER BY changed_at, id LIMIT 1`,
+			eventID, list[i].TargetID).Scan(&raw)
+		if errors.Is(err, pgx.ErrNoRows) || raw == nil {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &list[i].Before); err != nil {
+			return err
+		}
+		if list[i].Target == "transfer" {
+			var from, to uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT from_account_id, to_account_id FROM finance.transfers WHERE id=$1`, list[i].TargetID).Scan(&from, &to)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				list[i].Before["from_account_id"] = from.String()
+				list[i].Before["to_account_id"] = to.String()
+			}
+		}
+	}
+	return nil
+}
+
+// readAmendments 讀回事件的修改項目（依輸入順序）。草稿時為每一項附上目標目前的白名單欄位值（current），
+// 讓使用者在確認前看到修改前、後的內容；確認後目標已是修改後的值，改附修改紀錄中的修改前內容（before）。
+// 找不到目標（例如已不可見）時都不附。
 func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]AmendmentInput, error) {
 	list, err := collect(ctx, tx,
 		`SELECT target, target_id, action, set_fields FROM finance.amendments WHERE event_id=$1 ORDER BY position, id`, eventID,
@@ -734,7 +766,7 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 		return nil, err
 	}
 	if status != "draft" {
-		return list, nil
+		return list, attachBefore(ctx, tx, eventID, list)
 	}
 	for i := range list {
 		row, found, err := loadTarget(ctx, tx, list[i].Target, list[i].TargetID)

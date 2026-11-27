@@ -36,6 +36,7 @@ type AmendmentInput struct {
 	Action   string                     `json:"action"`            // update|void
 	Set      map[string]json.RawMessage `json:"set"`               // 只用於 update；key 必須在該 Target 的白名單內
 	Current  map[string]any             `json:"current,omitempty"` // 唯讀：讀回時為目標目前的白名單欄位值（與修改紀錄的 before 同格式），輸入時忽略
+	Before   map[string]any             `json:"before,omitempty"`  // 唯讀：已確認時為修改紀錄中的修改前內容（轉帳另附兩個帳戶），輸入時忽略
 }
 
 type ExpenseInput struct {

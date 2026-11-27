@@ -744,3 +744,47 @@ func TestAmend_TransferCurrentIncludesAccounts(t *testing.T) {
 	_, has := cs[0].before["from_account_id"]
 	testdb.Require(t, len(cs) == 1 && !has, "changes %+v", cs)
 }
+
+// 已確認的修改提案讀回時附 before（修改紀錄中的修改前內容），讓卡片顯示修改前的值與幣別。
+func TestAmend_ConfirmedReadsBefore(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s"}]}`, f.food))
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", f.lineID("expense_lines", exp.ID, ""), "update", `{"amount":"150"}`))
+	testdb.Require(t, readLines(t, am).Amendments[0].Before == nil, "draft should not include before")
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	a := readLines(t, got).Amendments[0]
+	testdb.Require(t, a.Current == nil, "current %v", a.Current)
+	testdb.Require(t, a.Before["amount"] == "100" && a.Before["currency"] == "TWD", "before %v", a.Before)
+}
+
+func TestAmend_ConfirmedTransferBefore(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	twd := f.account("台幣帳戶", "TWD", accounts.TypeCash)
+	usd := f.account("美元帳戶", "USD", accounts.TypeCash)
+	ev := f.confirmed("2026-09-01", fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"32000","amount_to":"1000","fx_rate":"32"}]}`, twd, usd))
+	am := f.mustAmendDraft("2026-11-15", one("transfer", f.lineID("transfers", ev.ID, ""), "update", `{"amount_from":"33000","fx_rate":"33"}`))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	b := readLines(t, got).Amendments[0].Before
+	testdb.Require(t, b["amount_from"] == "32000" && b["from_account_id"] == twd.String() && b["to_account_id"] == usd.String(), "before %v", b)
+}
+
+func TestAmend_ConfirmedVoidBefore(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exp := f.confirmed("2026-09-01", fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s","merchant":"全聯"}]}`, f.food))
+	am := f.mustAmendDraft("2026-11-15", one("expense_line", f.lineID("expense_lines", exp.ID, ""), "void", ""))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	b := readLines(t, got).Amendments[0].Before
+	testdb.Require(t, b["amount"] == "100" && b["merchant"] == "全聯" && b["category_id"] == f.food.String(), "before %v", b)
+}
