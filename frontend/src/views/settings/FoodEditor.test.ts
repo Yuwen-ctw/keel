@@ -10,6 +10,8 @@ const push = vi.fn()
 vi.mock('vue-router', () => ({ useRouter: () => ({ push, replace: push }) }))
 
 import FoodEditor from './FoodEditor.vue'
+import ReapplyPrompt from '../../components/ReapplyPrompt.vue'
+import { resetReapplyQueue } from '../../lib/reapplyQueue'
 import { btn, hasBtn } from './testHelpers'
 import { ApiError } from '../../lib/api'
 
@@ -27,6 +29,7 @@ const recipe = {
 const old = { ...noodle, id: 'f-old', name: '舊麵線', status: 'archived' }
 
 let w: VueWrapper
+let prompt: VueWrapper
 let usage = 0
 const calls = (m: string) => apiMock.mock.calls.filter((c) => c[0] === m)
 
@@ -47,10 +50,15 @@ beforeEach(() => {
 })
 afterEach(() => {
   w.unmount()
+  prompt.unmount()
+  resetReapplyQueue()
   document.body.innerHTML = ''
 })
 
 async function mountEditor(id?: string) {
+  const stubs = { DraftCard: { name: 'DraftCard', props: ['eventId'], template: '<div data-testid="dc">{{ eventId }}</div>' } }
+  // 全域詢問視窗（正式環境在 AppShell）
+  prompt = mount(ReapplyPrompt, { attachTo: document.body, global: { stubs } })
   w = mount(FoodEditor, {
     props: { id },
     attachTo: document.body,

@@ -7,6 +7,12 @@ vi.mock('../lib/api', async (orig) => ({
   api: (...a: unknown[]) => apiMock(...a),
 }))
 
+const requestReapply = vi.fn((_ids: string[]) => Promise.resolve())
+vi.mock('../lib/reapplyQueue', async (orig) => ({
+  ...(await orig<typeof import('../lib/reapplyQueue')>()),
+  requestReapply: (ids: string[]) => requestReapply(ids),
+}))
+
 import ReviewView from './ReviewView.vue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
@@ -28,6 +34,7 @@ const ev = (id: string) => ({
 describe('ReviewView', () => {
   beforeEach(() => {
     apiMock.mockReset()
+    requestReapply.mockClear()
     resetCatalog()
   })
 
@@ -112,5 +119,57 @@ describe('ReviewView', () => {
     await w.findAll('button').find((b) => b.text().includes('批次確認'))!.trigger('click')
     await flushPromises()
     expect(catCalls).toBeGreaterThan(before)
+  })
+})
+
+describe('ReviewView 套用到過去紀錄的詢問', () => {
+  const settingsEv = (id: string, foods: string[]) => ({
+    id, kind: 'settings_change', status: 'draft', occurred_on: '2026-11-27', note: '', source: { type: 'chat', ref: 'c' },
+    payload: { settings: { ops: foods.map((f) => ({ op: 'food_update', id: f, food: { name: f } })) } },
+  })
+  const events: Record<string, ReturnType<typeof settingsEv>> = {
+    s1: settingsEv('s1', ['f1']),
+    s2: settingsEv('s2', ['f1']),
+    s3: settingsEv('s3', ['f2']),
+  }
+  beforeEach(() => {
+    apiMock.mockReset()
+    requestReapply.mockClear()
+    resetCatalog()
+    apiMock.mockImplementation(async (method: string, path: string) => {
+      if (path.startsWith('/v1/events?status=draft')) return { items: [{ id: 's1' }, { id: 's2' }, { id: 's3' }], next: '' }
+      if (path.startsWith('/v1/categories')) return { items: [] }
+      if (path.startsWith('/v1/accounts')) return { items: [] }
+      if (path.startsWith('/v1/diet/foods')) return { foods: [] }
+      if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
+      if (method === 'POST' && path === '/v1/events/s3/confirm') throw new ApiError(422, 'invalid', '食品已刪除')
+      const c = /^\/v1\/events\/(\w+)\/confirm$/.exec(path)
+      if (c) return { ...events[c[1]], status: 'confirmed' }
+      const m = /^\/v1\/events\/(\w+)$/.exec(path)
+      if (m) return events[m[1]]
+      return {}
+    })
+  })
+
+  it('批次確認：成功的設定變更草稿的食品一次排入佇列，重複只排一次，失敗的不排', async () => {
+    const w = mount(ReviewView, { attachTo: document.body })
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === '全選')?.trigger('click')
+    for (const box of w.findAll('input[data-select]')) await box.setValue(true)
+    await w.findAll('button').find((b) => b.text().includes('批次確認'))!.trigger('click')
+    await flushPromises()
+    expect(requestReapply).toHaveBeenCalledTimes(1)
+    expect(requestReapply).toHaveBeenCalledWith(['f1'])
+    w.unmount()
+  })
+
+  it('單筆確認後卡片從列表移除：仍排入詢問', async () => {
+    const w = mount(ReviewView, { attachTo: document.body })
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
+    await flushPromises()
+    expect(requestReapply).toHaveBeenCalledWith(['f1'])
+    expect(w.findAll('[data-testid="draft-slot"]')).toHaveLength(2)
+    w.unmount()
   })
 })

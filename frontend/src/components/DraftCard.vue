@@ -7,7 +7,8 @@ import { formatMoney, formatPrice, type Currency } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
-import { describeOp, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
+import { describeOp, foodUpdateIds, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
+import { requestReapply } from '../lib/reapplyQueue'
 import { canSaveAsTemplate, editableLines, type Finance } from '../lib/financeLines'
 import { useFinanceDisplay } from '../lib/financeDisplay'
 import Button from './Button.vue'
@@ -18,7 +19,6 @@ import FinanceLinesBody from './FinanceLinesBody.vue'
 import FinanceLineEditor from './FinanceLineEditor.vue'
 import MealDraftBody from './MealDraftBody.vue'
 import MealForm from './MealForm.vue'
-import ReapplyPrompt from './ReapplyPrompt.vue'
 import type { DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
 
 const props = defineProps<{ eventId: string }>()
@@ -221,8 +221,6 @@ async function sync(next: 'confirmed' | 'discarded'): Promise<void> {
 }
 
 const actionError = ref('')
-// 設定變更確認後，修改過的食物若有紀錄使用，逐一詢問是否套用新的營養數值
-const reapplyIds = ref<string[]>([])
 
 async function act(path: 'confirm' | 'discard'): Promise<void> {
   if (busy.value) return
@@ -230,13 +228,12 @@ async function act(path: 'confirm' | 'discard'): Promise<void> {
   actionError.value = ''
   try {
     await api('POST', `/v1/events/${props.eventId}/${path}`)
-    const foodIds =
-      path === 'confirm' && isSettings.value
-        ? [...new Set(settings.value.ops.filter((op) => op.op === 'food_update' && op.id).map((op) => op.id!))]
-        : []
+    // 設定變更確認後，修改過的食物排入全域詢問：有紀錄使用時逐一詢問是否套用新的營養數值
+    const foodIds = path === 'confirm' && isSettings.value ? foodUpdateIds(settings.value) : []
     if (path === 'confirm' && isSettings.value) reloadCatalog()
+    // 卡片可能在 sync 後被移出列表（待審核頁），先排入佇列
+    if (foodIds.length > 0) void requestReapply(foodIds)
     await sync(path === 'confirm' ? 'confirmed' : 'discarded')
-    if (foodIds.length > 0) reapplyIds.value = foodIds
   } catch (e) {
     if (e instanceof ApiError && e.code === 'conflict') {
       // conflict 不一定代表已不是草稿（例如修改目標已被作廢）：重新讀取確認
@@ -412,7 +409,6 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       </div>
     </template>
 
-    <ReapplyPrompt v-if="isSettings" :food-ids="reapplyIds" />
 
     <Sheet v-model="confirmDiscard" title="捨棄這筆草稿？">
       <p class="muted">捨棄後不會入帳，也無法復原。</p>

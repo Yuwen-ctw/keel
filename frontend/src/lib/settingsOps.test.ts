@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeOp, type SettingsOp, type SettingsPayload } from './settingsOps'
+import { describeOp, foodUpdateIds, type SettingsOp, type SettingsPayload } from './settingsOps'
 
 const s: SettingsPayload = {
   ops: [{ op: 'category_create', ref: 'n1', kind: 'expense', name: '外食', parent_id: 'c-food' }],
@@ -48,5 +48,20 @@ describe('describeOp 飲食', () => {
     expect(describeOp({ op: 'food_update', id: 'f1', food: { name: '麵線' } }, fs)).toBe('修改食物「麵線」')
     expect(describeOp({ op: 'food_update', id: 'f1', food: {}, from_lookup: true }, fs)).toBe('修改食物「麵線」（重新查詢）')
     expect(describeOp({ op: 'food_archive', id: 'f1' }, fs)).toBe('封存食物「麵線」')
+  })
+})
+
+describe('foodUpdateIds', () => {
+  it('只取 food_update 的食品 id，去除重複', () => {
+    const p: SettingsPayload = {
+      ops: [
+        { op: 'food_update', id: 'f1' },
+        { op: 'food_create', ref: 'n1' },
+        { op: 'food_update', id: 'f1' },
+        { op: 'food_update', id: 'f2' },
+      ],
+    }
+    expect(foodUpdateIds(p)).toEqual(['f1', 'f2'])
+    expect(foodUpdateIds(undefined)).toEqual([])
   })
 })

@@ -97,3 +97,8 @@ export function describeOp(op: SettingsOp, s: SettingsPayload): string {
       return op.op
   }
 }
+
+// foodUpdateIds 取出設定變更中修改過的食品（food_update）id，去除重複。
+export function foodUpdateIds(settings: SettingsPayload | undefined): string[] {
+  return [...new Set((settings?.ops ?? []).filter((op) => op.op === 'food_update' && op.id).map((op) => op.id!))]
+}
