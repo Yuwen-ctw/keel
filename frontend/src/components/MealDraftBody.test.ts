@@ -17,7 +17,7 @@ const mealEvent = (): EventDoc => ({
     diet: {
       entries: [
         { id: 'a', eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '牛肉麵', food_id: null, food_ref: 'ref:noodle', quantity: '1.5', unit: '碗', nutrients: nut('650'), source: 'estimate', note: '' },
-        { id: 'b', eaten_at: '2026-11-26T08:05:00+08:00', meal_tag: 'breakfast', name: '豆漿', food_id: 'f1', quantity: '1', unit: '杯', nutrients: nut('120', '8'), source: 'food', note: '' },
+        { id: 'b', eaten_at: '2026-11-26T08:05:00+08:00', meal_tag: 'breakfast', name: '豆漿', food_id: 'f1', food_name: '統一豆漿', quantity: '1', unit: '杯', nutrients: nut('120', '8'), source: 'food', note: '' },
       ],
       new_foods: [
         { ref: 'noodle', save: true, food: { name: '牛肉麵', brand: '老張' } },
@@ -51,7 +51,7 @@ describe('MealDraftBody', () => {
 
   it('取消勾選第一個新食物，emit 的 payload new_foods[0].save 為 false', async () => {
     const w = mount(MealDraftBody, { props: { event: mealEvent(), editable: true } })
-    expect(w.text()).toContain('加入食物庫')
+    expect(w.text()).toContain('加入食品資料庫')
     expect(w.text()).toContain('老張')
     await w.findAll('input[type="checkbox"]')[0].setValue(false)
     const payload = w.emitted('update')![0][0] as { diet: { new_foods: { save: boolean }[]; entries: unknown[] } }
@@ -91,5 +91,93 @@ describe('MealDraftBody', () => {
     }
     const w = mount(MealDraftBody, { props: { event: ev, editable: false } })
     expect(w.text()).toContain('650 → 1,300')
+  })
+})
+
+describe('MealDraftBody 食品資料庫引用', () => {
+  type Payload = { diet: { entries: Record<string, unknown>[]; new_foods: unknown[] } }
+  const twoRefs = (): EventDoc => {
+    const ev = mealEvent()
+    const b = ev.payload!.diet!.entries![1]
+    ev.payload!.diet!.entries!.push({ ...b, id: 'c', name: '豆漿第二杯' })
+    return ev
+  }
+  const expand = async (w: ReturnType<typeof mount>, i: number) => {
+    await w.findAll('[data-testid="meal-row"] button')[i].trigger('click')
+  }
+  const refBox = (w: ReturnType<typeof mount>) => w.find('[data-testid="food-ref"] input[type="checkbox"]')
+
+  it('有 food_id 的紀錄展開後顯示引用勾選框，預設勾選', async () => {
+    const w = mount(MealDraftBody, { props: { event: mealEvent(), editable: true } })
+    expect(w.find('[data-testid="food-ref"]').exists()).toBe(false)
+    await expand(w, 1)
+    expect(w.find('[data-testid="food-ref"]').text()).toContain('引用：食品資料庫／統一豆漿')
+    expect((refBox(w).element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('估算紀錄（沒有 food_id）展開後不顯示引用勾選框', async () => {
+    const w = mount(MealDraftBody, { props: { event: mealEvent(), editable: true } })
+    await expand(w, 0)
+    expect(w.find('[data-testid="food-ref"]').exists()).toBe(false)
+  })
+
+  it('取消勾選：food_id 為 null，營養、份量、來源不變，其他內容原樣', async () => {
+    const ev = mealEvent()
+    const w = mount(MealDraftBody, { props: { event: ev, editable: true } })
+    await expand(w, 1)
+    await refBox(w).setValue(false)
+    const p = w.emitted('update')![0][0] as Payload
+    const e = p.diet.entries[1]
+    expect(e.food_id).toBeNull()
+    expect(e.nutrients).toEqual(ev.payload!.diet!.entries![1].nutrients)
+    expect([e.quantity, e.unit, e.source]).toEqual(['1', '杯', 'food'])
+    expect(p.diet.entries[0]).toEqual(ev.payload!.diet!.entries![0])
+    expect(p.diet.new_foods).toEqual(ev.payload!.diet!.new_foods)
+  })
+
+  it('取消後 props 更新為未引用：勾選框仍在且未勾選；再勾選還原 food_id、不帶 nutrients', async () => {
+    const w = mount(MealDraftBody, { props: { event: mealEvent(), editable: true } })
+    await expand(w, 1)
+    await refBox(w).setValue(false)
+    const unlinked = mealEvent()
+    unlinked.payload!.diet!.entries![1] = { ...unlinked.payload!.diet!.entries![1], food_id: null, food_name: null }
+    await w.setProps({ event: unlinked })
+    expect(w.find('[data-testid="food-ref"]').text()).toContain('統一豆漿')
+    expect((refBox(w).element as HTMLInputElement).checked).toBe(false)
+    await refBox(w).setValue(true)
+    const e = (w.emitted('update')![1][0] as Payload).diet.entries[1]
+    expect(e.food_id).toBe('f1')
+    expect('nutrients' in e).toBe(false)
+  })
+
+  it('重新掛載後未引用的紀錄不顯示引用勾選框', async () => {
+    const ev = mealEvent()
+    ev.payload!.diet!.entries![1] = { ...ev.payload!.diet!.entries![1], food_id: null, food_name: null }
+    const w = mount(MealDraftBody, { props: { event: ev, editable: true } })
+    await expand(w, 1)
+    expect(w.find('[data-testid="food-ref"]').exists()).toBe(false)
+  })
+
+  it('不可編輯時引用勾選框 disabled', async () => {
+    const w = mount(MealDraftBody, { props: { event: mealEvent(), editable: false } })
+    await expand(w, 1)
+    expect(refBox(w).attributes('disabled')).toBeDefined()
+  })
+
+  it('沒有份量或單位的紀錄不顯示引用勾選框', async () => {
+    const ev = mealEvent()
+    ev.payload!.diet!.entries![1] = { ...ev.payload!.diet!.entries![1], unit: null }
+    const w = mount(MealDraftBody, { props: { event: ev, editable: true } })
+    await expand(w, 1)
+    expect(w.find('[data-testid="food-ref"]').exists()).toBe(false)
+  })
+
+  it('兩筆引用同一食品：取消第一筆不影響第二筆', async () => {
+    const w = mount(MealDraftBody, { props: { event: twoRefs(), editable: true } })
+    await expand(w, 1)
+    await refBox(w).setValue(false)
+    const p = w.emitted('update')![0][0] as Payload
+    expect(p.diet.entries[1].food_id).toBeNull()
+    expect(p.diet.entries[2].food_id).toBe('f1')
   })
 })

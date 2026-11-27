@@ -24,6 +24,28 @@ function toggleSave(i: number, save: boolean) {
   emit('update', { ...props.event.payload, diet: { ...diet.value, new_foods: list } })
 }
 
+// 這次顯示期間取消引用的紀錄（以位置為鍵），記住原本的食品才能勾回；重新載入後就不再顯示勾選框。
+const unlinked = reactive<Record<number, { food_id: string; food_name: string }>>({})
+
+function refName(e: DietEntry, i: number): string | null {
+  if (!e.quantity || !e.unit) return null
+  if (e.food_id) return e.food_name ?? ''
+  return unlinked[i]?.food_name ?? null
+}
+
+function toggleRef(i: number, on: boolean) {
+  const list = entries.value.map((e, j) => {
+    if (j !== i) return e
+    if (on) {
+      const { nutrients: _omit, ...rest } = e
+      return { ...rest, food_id: unlinked[i].food_id, food_name: unlinked[i].food_name }
+    }
+    unlinked[i] = { food_id: e.food_id!, food_name: e.food_name ?? '' }
+    return { ...e, food_id: null, food_name: null }
+  })
+  emit('update', { ...props.event.payload, diet: { ...diet.value, entries: list } })
+}
+
 interface AmendRow {
   key: number
   name: string
@@ -96,11 +118,20 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
             <dd>{{ nutrientText(e, n.key) }} {{ n.unit }}</dd>
           </template>
         </dl>
+        <label v-if="open[i] && isDraft && refName(e, i) !== null" class="food" data-testid="food-ref">
+          <input
+            type="checkbox"
+            :checked="!!e.food_id"
+            :disabled="!editable"
+            @change="toggleRef(i, ($event.target as HTMLInputElement).checked)"
+          />
+          <span>引用：食品資料庫／{{ refName(e, i) }}</span>
+        </label>
       </li>
     </ul>
 
     <section v-if="newFoods.length" class="foods">
-      <p class="sub">加入食物庫</p>
+      <p class="sub">加入食品資料庫</p>
       <label v-for="(f, i) in newFoods" :key="f.ref" class="food">
         <input
           type="checkbox"
