@@ -116,6 +116,8 @@ describe('ReportsView 面板', () => {
     expect(btn(w, '日').attributes('aria-pressed')).toBe('true')
     expect(w.get('[data-testid="period"]').text()).toBe('2026/11')
     expect(w.text()).not.toContain('檢視 ›')
+    expect((w.get('select').element as HTMLSelectElement).value).toBe('c1')
+    expect(pivotBodies().at(-1)).toMatchObject({ cols: ['day'], category_ids: ['c1'], from: '2026-11-01' })
   })
 
   it('年表格的格子開面板，檢視 › 切到該年的月表格', async () => {

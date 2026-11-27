@@ -5,6 +5,7 @@ import { shiftMonth } from '../lib/reportPeriods'
 import Card from '../components/Card.vue'
 import PivotTable from '../components/reports/PivotTable.vue'
 import CellPanel from '../components/reports/CellPanel.vue'
+import DayHeatmap from '../components/reports/DayHeatmap.vue'
 import { slashDate, type Mode, type PanelTarget } from '../components/reports/types'
 
 const today = todayTaipei()
@@ -78,6 +79,7 @@ function applyView(v: NonNullable<PanelTarget['view']>) {
         </div>
       </div>
       <PivotTable v-if="mode !== 'day'" :mode="mode" :year="year" :today="today" @open="openPanel" />
+      <DayHeatmap v-else v-model:category="dayCategory" :month="month" :today="today" @open="openPanel" />
     </Card>
     <CellPanel :target="panel" :today="today" @close="panel = null" @view="applyView" />
   </section>
