@@ -145,7 +145,7 @@ describe('OverviewView', () => {
           { currency: 'USD', cash: '600', credit_card: '0', budget_total: '100', amount: '500' },
         ],
         total_twd: '51000',
-        fx: { rate: '32', date: '2026-11-27', source: 'manual' },
+        fx: { value: '32', date: '2026-11-27', source: 'manual' },
       },
     })
     const w = mountView()
@@ -163,6 +163,55 @@ describe('OverviewView', () => {
     const w = mountView()
     await flushPromises()
     expect(w.find('[data-testid="un-total"]').exists()).toBe(false)
+  })
+
+  it('只有美元時也顯示台幣約當合計', async () => {
+    setup({
+      unalloc: {
+        by_currency: [{ currency: 'USD', cash: '600', credit_card: '0', budget_total: '100', amount: '500' }],
+        total_twd: '16000',
+        fx: { value: '32', date: '2026-11-27', source: 'manual' },
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="un-total"]').text()).toContain('16,000')
+  })
+
+  it('有帳戶沒有餘額時顯示「部分帳戶無餘額」', async () => {
+    setup({
+      unalloc: {
+        by_currency: [
+          { currency: 'TWD', cash: '10000', credit_card: '0', budget_total: '0', amount: '10000' },
+          { currency: 'USD', cash: '0', credit_card: '0', budget_total: '0', amount: '0' },
+        ],
+        accounts: [
+          { account_id: 'a', name: '活存', type: 'cash', currency: 'TWD', amount: '10000', amount_twd: '10000', as_of_date: '2026-11-01' },
+          { account_id: 'u', name: '美元活存', type: 'cash', currency: 'USD', amount: null, amount_twd: null, as_of_date: '' },
+        ],
+        incomplete: true,
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    expect(w.text()).toContain('部分帳戶無餘額')
+    expect(w.text()).not.toContain('資料不完整不含缺漏項目')
+  })
+
+  it('帳戶都有餘額但資料不完整（缺匯率）時顯示原本的提示', async () => {
+    setup({
+      unalloc: {
+        by_currency: [
+          { currency: 'TWD', cash: '10000', credit_card: '0', budget_total: '0', amount: '10000' },
+          { currency: 'USD', cash: '600', credit_card: '0', budget_total: '0', amount: '600' },
+        ],
+        incomplete: true,
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    expect(w.text()).toContain('資料不完整')
+    expect(w.text()).not.toContain('部分帳戶無餘額')
   })
 
   it('預算列表的美元預算以 US$ 顯示', async () => {
@@ -370,7 +419,7 @@ describe('OverviewView', () => {
           { currency: 'USD', cash: '600', credit_card: '0', budget_total: '100', amount: '500' },
         ],
         total_twd: '51000',
-        fx: { rate: '32', date: '2026-11-27', source: 'manual' },
+        fx: { value: '32', date: '2026-11-27', source: 'manual' },
       },
     })
     const w = mountView()
@@ -388,7 +437,7 @@ describe('OverviewView', () => {
       unalloc: {
         by_currency: [{ currency: 'USD', cash: '600', credit_card: '0', budget_total: '100', amount: '500' }],
         total_twd: '16000',
-        fx: { rate: '32', date: '2026-11-27', source: 'manual' },
+        fx: { value: '32', date: '2026-11-27', source: 'manual' },
       },
     })
     const w = mountView()

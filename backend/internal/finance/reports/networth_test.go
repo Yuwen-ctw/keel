@@ -398,3 +398,24 @@ func symbolOf(id uuid.UUID) string {
 	s, _ := instSymbols.Load(id)
 	return s.(string)
 }
+
+// 外幣帳戶沒有餘額快照時，該幣別仍列出（金額以有快照的帳戶計算）並標記 incomplete。
+func TestUnallocated_ForeignAccountWithoutSnapshot(t *testing.T) {
+	f := setup(t)
+	f.snapshot("2026-11-01", f.acct("台幣活存", "TWD", accounts.TypeCash), "1000")
+	f.acct("美元活存", "USD", accounts.TypeCash)
+	f.rate("2026-11-18", "32")
+	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
+	testdb.Require(t, err == nil, "unallocated: %v", err)
+	testdb.Require(t, len(u.ByCurrency) == 2 && u.Incomplete, "u %+v", u)
+	deq(t, "USD amount", findCur(t, u, "USD").Amount, "0")
+	deq(t, "TotalTWD", u.TotalTWD, "1000")
+}
+
+func TestUnallocated_TWDAccountWithoutSnapshot(t *testing.T) {
+	f := setup(t)
+	f.acct("台幣活存", "TWD", accounts.TypeCash)
+	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
+	testdb.Require(t, err == nil, "unallocated: %v", err)
+	testdb.Require(t, len(u.ByCurrency) == 1 && u.ByCurrency[0].Currency == "TWD" && u.Incomplete, "u %+v", u)
+}

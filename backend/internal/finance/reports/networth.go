@@ -85,6 +85,7 @@ func validDate(field, v string) (time.Time, error) {
 }
 
 // Unallocated 計算 asOf 當天未分配的錢；外幣缺匯率時該幣別照算，但不計入 TotalTWD 並標記 incomplete。
+// 現金或信用卡帳戶沒有餘額時，該幣別仍列出（以有餘額的帳戶計算）並標記 incomplete。
 func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (Unallocated, error) {
 	if _, err := validDate("as_of", asOf); err != nil {
 		return Unallocated{}, err
@@ -110,10 +111,11 @@ func (s *Service) Unallocated(ctx context.Context, uid uuid.UUID, asOf string) (
 			if broken[l.AccountID] {
 				out.Incomplete = true
 			}
+			u := get(l.Currency) // 沒有餘額快照的帳戶，幣別照樣列出
 			if l.Amount == nil {
+				out.Incomplete = true
 				continue
 			}
-			u := get(l.Currency)
 			if l.Type == string(accounts.TypeCash) {
 				u.Cash = u.Cash.Add(*l.Amount)
 			} else {
