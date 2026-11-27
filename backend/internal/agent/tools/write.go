@@ -146,7 +146,7 @@ func draftInput(kind, on, note string, fin map[string]any, src events.Source) (e
 const msgKindSwitch = "記帳草稿與設定變更草稿的種類不能互換，請捨棄後重建（記帳草稿用 kind 與 finance，設定變更草稿只用 ops）"
 
 // settingsInput 組出設定變更草稿；ops 內容由設定變更模組驗證。
-// 不經過 decimalStrings：ops 沒有金額，指標定義的 sign 必須維持數字 1 或 -1。
+// 不經過 decimalStrings：ops 沒有金額，數字欄位由設定變更模組自行驗證。
 func settingsInput(on, note string, ops []map[string]any, src events.Source) (events.CreateInput, error) {
 	if on == "" {
 		on = clock.TodayTaipei(time.Now())
@@ -410,15 +410,10 @@ const settingsShape = "ops 為依序套用的變更清單（最多 20 項），�
 	"category_create（新增分類：kind=expense|income|budget|tag、name、選填 ref、parent_id、nature；預算可選填 currency=TWD|USD，預設 TWD，子預算沿用上層、不可另給）、" +
 	"category_rename（id、name）、category_merge（id、into）、category_archive（id）、" +
 	"budget_rule_create（新增預算規則：expense_category_id、budget_id、effective_from=YYYY-MM-DD）、" +
-	"metric_create（definition）、metric_update（id、definition）、metric_archive（id）、" +
 	"nutrient_target_set（營養素門檻：nutrient、選填 min、max，字串）、food_create（food、選填 ref）、food_update（id、food、選填 from_lookup）、food_archive（id）；" +
 	"food 格式同 create_meal_draft 的 new_foods[].food，料理 kind=recipe 另給 ingredients=[{food_id, quantity, unit}]，food_id 可寫 ref:<較前面 food_create 的 ref>。" +
 	"分類 ID 欄位（parent_id、分類 op 的 id、into、expense_category_id、budget_id）可寫成 ref:<代稱>，指向同一份清單中較前面 category_create 的 ref；" +
-	"指標的 id 與 definition 內不可用 ref:。" +
 	"同一份清單內，被改名、合併、封存的分類，後面的 op 仍要照該操作後的狀態成立。"
-
-const metricShape = "definition 欄位：kind 為 ratio（比率）或 report（報表）、name、year（只限 report）、numerator 與 denominator（ratio 用）、" +
-	"items（report 用，每項含 name 與 terms）。每個 term 為 {sign: 1 或 -1, source: income、expense 或 transfer_in, filter: {category_ids, tag_ids, natures, account_ids}}，ID 為 UUID 字串。"
 
 const msgNumber = "金額、股數、價格、匯率須以十進位字串傳入，例如 \"350.5\""
 

@@ -1,4 +1,4 @@
-// Package settingsdraft 把設定變更（分類、預算規則、指標定義）掛進事件生命週期：
+// Package settingsdraft 把設定變更（分類、預算規則、營養素門檻、食物庫）掛進事件生命週期：
 // AI 提出 settings_change 草稿，使用者確認後在同一個交易內依序套用全部變更。
 // 草稿內容存在 core.events.content；確認時改寫為套用紀錄（套用前名稱、代稱對應的實際 ID）。
 package settingsdraft
@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
-	"keel/internal/analytics/metrics"
 	"keel/internal/core/events"
 	"keel/internal/diet"
 	"keel/internal/finance/budgetrules"
@@ -53,7 +52,6 @@ type Op struct {
 	ExpenseCategoryID string          `json:"expense_category_id,omitempty"`
 	BudgetID          string          `json:"budget_id,omitempty"`
 	EffectiveFrom     string          `json:"effective_from,omitempty"`
-	Definition        json.RawMessage `json:"definition,omitempty"`
 	Nutrient          string          `json:"nutrient,omitempty"`
 	Min               *string         `json:"min,omitempty"`
 	Max               *string         `json:"max,omitempty"`
@@ -61,17 +59,16 @@ type Op struct {
 	FromLookup        bool            `json:"from_lookup,omitempty"`
 }
 
-// Content 是 ReadDraft 回傳的內容；草稿時 Names/Metrics 依目前資料計算，已確認時為確認當下寫入的紀錄。
+// Content 是 ReadDraft 回傳的內容；草稿時 Names 依目前資料計算，已確認時為確認當下寫入的紀錄。
 type Content struct {
-	Ops     []Op                          `json:"ops"`
-	Names   map[string]string             `json:"names"`   // 分類、指標 ID → 名稱；ref 解析後的 ID 也在內
-	Refs    map[string]string             `json:"refs"`    // 代稱 → 實際 ID（只在已確認時有值）
-	Metrics map[string]metrics.Definition `json:"metrics"` // metric_update 目標的修改前定義
-	Applied bool                          `json:"applied"`
+	Ops     []Op              `json:"ops"`
+	Names   map[string]string `json:"names"` // 分類、食物 ID → 名稱；ref 解析後的 ID 也在內
+	Refs    map[string]string `json:"refs"`  // 代稱 → 實際 ID（只在已確認時有值）
+	Applied bool              `json:"applied"`
 }
 
 func newContent(ops []Op) Content {
-	return Content{Ops: ops, Names: map[string]string{}, Refs: map[string]string{}, Metrics: map[string]metrics.Definition{}}
+	return Content{Ops: ops, Names: map[string]string{}, Refs: map[string]string{}}
 }
 
 // Module 把設定變更掛進事件生命週期。
@@ -93,9 +90,6 @@ var opSpecs = map[string]opSpec{
 	"category_merge":     {required: []string{"id", "into"}},
 	"category_archive":   {required: []string{"id"}},
 	"budget_rule_create": {required: []string{"expense_category_id", "budget_id", "effective_from"}},
-	"metric_create":      {required: []string{"definition"}},
-	"metric_update":      {required: []string{"id", "definition"}},
-	"metric_archive":     {required: []string{"id"}},
 
 	"nutrient_target_set": {required: []string{"nutrient"}, optional: []string{"min", "max"}},
 	"food_create":         {required: []string{"food"}, optional: []string{"ref"}},
@@ -113,7 +107,7 @@ func (o Op) fields() []string {
 		{"ref", o.Ref != ""}, {"kind", o.Kind != ""}, {"name", o.Name != ""}, {"parent_id", o.ParentID != ""},
 		{"nature", o.Nature != nil}, {"currency", o.Currency != nil}, {"id", o.ID != ""}, {"into", o.Into != ""},
 		{"expense_category_id", o.ExpenseCategoryID != ""}, {"budget_id", o.BudgetID != ""},
-		{"effective_from", o.EffectiveFrom != ""}, {"definition", !emptyJSON(o.Definition)},
+		{"effective_from", o.EffectiveFrom != ""},
 		{"nutrient", o.Nutrient != ""}, {"min", o.Min != nil}, {"max", o.Max != nil},
 		{"food", !emptyJSON(o.Food)}, {"from_lookup", o.FromLookup},
 	} {
@@ -147,8 +141,7 @@ func (o Op) categoryRefs() []struct{ field, value string } {
 	return out
 }
 
-func isMetricOp(op string) bool { return strings.HasPrefix(op, "metric_") }
-func isFoodOp(op string) bool   { return strings.HasPrefix(op, "food_") }
+func isFoodOp(op string) bool { return strings.HasPrefix(op, "food_") }
 
 // substituteFoodRefs 把 food JSON 內食材 food_id 的 ref:<代稱> 換成 lookup 回傳的 ID 字串；
 // 找不到代稱時回 ops[i].food.ingredients[j].food_id 的 invalid。其餘結構問題原樣留給 DecodeFoodInput 回報。
@@ -214,28 +207,6 @@ func opField(i int, field string) string {
 	return fmt.Sprintf("ops[%d].%s", i, field)
 }
 
-// definitionInput 是指標定義可接受的欄位（與指標服務的定義格式相同，不含 id、status）。
-type definitionInput struct {
-	Kind        string         `json:"kind"`
-	Name        string         `json:"name"`
-	Year        *int           `json:"year"`
-	Numerator   []metrics.Term `json:"numerator"`
-	Denominator []metrics.Term `json:"denominator"`
-	Items       []metrics.Item `json:"items"`
-}
-
-// parseDefinition 嚴格解碼指標定義；內容驗證交給指標服務。
-func parseDefinition(raw json.RawMessage) (metrics.Definition, error) {
-	var in definitionInput
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || dec.More() {
-		return metrics.Definition{}, errors.New("bad definition")
-	}
-	return metrics.Definition{Kind: in.Kind, Name: in.Name, Year: in.Year,
-		Numerator: in.Numerator, Denominator: in.Denominator, Items: in.Items}, nil
-}
-
 // parse 嚴格解碼 payload 並檢查格式：op 種類、必填與不可出現的欄位、ID 格式、代稱規則。
 // 不查資料庫；資料相關的檢查在 apply。
 func parse(payload json.RawMessage) ([]Op, error) {
@@ -260,15 +231,22 @@ func parse(payload json.RawMessage) ([]Op, error) {
 	refs := map[string]bool{}
 	foodRefs := map[string]bool{}
 	for i, raw := range in.Ops {
+		// 先只讀 op 種類：未知種類（含已移除的 metric_*）回 ops[i].op，不被其專屬欄位的未知欄位錯誤蓋過。
+		var head struct {
+			Op string `json:"op"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return nil, apperr.Invalid(opField(i, ""), "設定變更格式錯誤（含未知欄位或型別不符）")
+		}
+		spec, ok := opSpecs[head.Op]
+		if !ok {
+			return nil, apperr.Invalid(opField(i, "op"), "未知的設定變更種類")
+		}
 		var o Op
 		d := json.NewDecoder(bytes.NewReader(raw))
 		d.DisallowUnknownFields()
 		if err := d.Decode(&o); err != nil || d.More() {
 			return nil, apperr.Invalid(opField(i, ""), "設定變更格式錯誤（含未知欄位或型別不符）")
-		}
-		spec, ok := opSpecs[o.Op]
-		if !ok {
-			return nil, apperr.Invalid(opField(i, "op"), "未知的設定變更種類")
 		}
 		allowed := map[string]bool{}
 		for _, f := range append(append([]string{}, spec.required...), spec.optional...) {
@@ -293,11 +271,6 @@ func parse(payload json.RawMessage) ([]Op, error) {
 				}
 			} else if _, err := uuid.Parse(r.value); err != nil {
 				return nil, apperr.Invalid(opField(i, r.field), "ID 格式不正確")
-			}
-		}
-		if isMetricOp(o.Op) && o.ID != "" {
-			if _, err := uuid.Parse(o.ID); err != nil {
-				return nil, apperr.Invalid(opField(i, "id"), "指標 ID 格式不正確（指標不支援代稱）")
 			}
 		}
 		if isFoodOp(o.Op) && o.ID != "" {
@@ -344,12 +317,6 @@ func parse(payload json.RawMessage) ([]Op, error) {
 				foodRefs[o.Ref] = true
 			} else {
 				refs[o.Ref] = true
-			}
-		}
-		if !emptyJSON(o.Definition) {
-			if _, err := parseDefinition(o.Definition); err != nil {
-				return nil, apperr.Invalid(opField(i, "definition"),
-					"指標定義格式錯誤：只能包含 kind、name、year、numerator、denominator、items")
 			}
 		}
 		ops[i] = o
@@ -428,7 +395,7 @@ func (m Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUI
 }
 
 // ReadDraft 回傳設定變更的內容；不是設定變更事件時回傳 nil。
-// 已確認時回傳確認當下寫入的套用紀錄；其餘依目前資料附上名稱與指標定義。
+// 已確認時回傳確認當下寫入的套用紀錄；其餘依目前資料附上名稱。
 func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json.RawMessage, error) {
 	kind, status, raw, err := readEvent(ctx, tx, eventID)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/agent"
-	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/nutrition"
 	"keel/internal/analytics/pivot"
@@ -246,7 +245,6 @@ func New(pool *pgxpool.Pool, v auth.Verifier, opts ...Option) http.Handler {
 	(&reports.Handler{Svc: &reports.Service{Pool: pool}}).Register(r.Authed)
 	(&expenses.Handler{Svc: &expenses.Service{Pool: pool}}).Register(r.Authed)
 	(&incomes.Handler{Svc: &incomes.Service{Pool: pool}}).Register(r.Authed)
-	(&metrics.Handler{Svc: &metrics.Service{Pool: pool}}).Register(r.Authed)
 	(&pivot.Handler{Svc: &pivot.Service{Pool: pool}}).Register(r.Authed)
 	(&networth.Handler{Svc: &networth.Service{Pool: pool, Valuer: &reports.Service{Pool: pool}}}).Register(r.Authed)
 	// 路由樣式改動時，嚴格限制若悄悄失效會是安全漏洞：啟動即失敗。

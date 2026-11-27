@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/nutrition"
 	"keel/internal/analytics/pivot"
@@ -41,7 +40,6 @@ type Toolbox struct {
 	BudgetRules *budgetrules.Service
 	Events      *events.Service
 	Reports     *reports.Service
-	Metrics     *metrics.Service
 	PivotSvc    *pivot.Service
 	NetWorthSvc *networth.Service
 	Attachments *chat.AttachmentService // 需要 blob 儲存，由呼叫端設定；查詢工具不使用
@@ -71,7 +69,6 @@ func New(pool *pgxpool.Pool, ev *events.Service, uid, messageID uuid.UUID) *Tool
 		BudgetRules: &budgetrules.Service{Pool: pool},
 		Events:      ev,
 		Reports:     &reports.Service{Pool: pool},
-		Metrics:     &metrics.Service{Pool: pool},
 		PivotSvc:    &pivot.Service{Pool: pool},
 		NetWorthSvc: &networth.Service{Pool: pool, Valuer: &reports.Service{Pool: pool}},
 		Foods:       &diet.FoodService{Pool: pool},

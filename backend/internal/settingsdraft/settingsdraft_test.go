@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
-	"keel/internal/analytics/metrics"
 	"keel/internal/core/events"
 	"keel/internal/diet"
 	"keel/internal/finance/budgetrules"
@@ -33,7 +32,6 @@ type fixture struct {
 	ev    *events.Service
 	cat   *categories.Service
 	rules *budgetrules.Service
-	met   *metrics.Service
 	uid   uuid.UUID
 }
 
@@ -45,7 +43,6 @@ func setup(t *testing.T) *fixture {
 		ev:    &events.Service{Pool: pool, Modules: server.EventModules(pool)},
 		cat:   &categories.Service{Pool: pool},
 		rules: &budgetrules.Service{Pool: pool},
-		met:   &metrics.Service{Pool: pool},
 		uid:   testdb.NewUser(t, pool),
 	}
 }
@@ -62,21 +59,6 @@ func (f *fixture) getCat(id uuid.UUID) categories.Category {
 	c, err := f.cat.Get(f.ctx, f.uid, id)
 	testdb.Require(f.t, err == nil, "get category: %v", err)
 	return c
-}
-
-// ratio 回傳以 expense 分類為分子、income 分類為分母的比率定義 JSON。
-func ratio(name string, exp, inc uuid.UUID) string {
-	return fmt.Sprintf(`{"kind":"ratio","name":%q,"numerator":[{"sign":1,"source":"expense","filter":{"category_ids":[%q]}}],`+
-		`"denominator":[{"sign":1,"source":"income","filter":{"category_ids":[%q]}}]}`, name, exp, inc)
-}
-
-func (f *fixture) metric(name string, exp, inc uuid.UUID) metrics.Definition {
-	f.t.Helper()
-	var d metrics.Definition
-	testdb.Require(f.t, json.Unmarshal([]byte(ratio(name, exp, inc)), &d) == nil, "decode def")
-	out, err := f.met.Create(f.ctx, f.uid, d)
-	testdb.Require(f.t, err == nil, "create metric: %v", err)
-	return out
 }
 
 func (f *fixture) createAs(uid uuid.UUID, kind, payload string) (events.Event, error) {
@@ -175,49 +157,6 @@ func TestCreate_EachOpApplies(t *testing.T) {
 		f.mustConfirm(ev.ID)
 		rs, _ = f.rules.List(f.ctx, f.uid)
 		testdb.Require(t, len(rs) == 1 && rs[0].ExpenseCategoryID == e.ID && rs[0].BudgetID == b.ID && rs[0].EffectiveFrom == "2026-12-01", "rules: %+v", rs)
-	})
-	t.Run("metric_create", func(t *testing.T) {
-		f := setup(t)
-		e := f.category(categories.KindExpense, "外食")
-		i := f.category(categories.KindIncome, "薪資")
-		ev := f.mustPropose(`[{"op":"metric_create","definition":` + ratio("外食比", e.ID, i.ID) + `}]`)
-		count := func() int {
-			var n int
-			err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
-				return tx.QueryRow(f.ctx, `SELECT count(*) FROM analytics.metric_definitions WHERE name='外食比'`).Scan(&n)
-			})
-			testdb.Require(t, err == nil, "count: %v", err)
-			return n
-		}
-		testdb.Require(t, count() == 0, "draft must not apply")
-		f.mustConfirm(ev.ID)
-		testdb.Require(t, count() == 1, "metric created")
-	})
-	t.Run("metric_update", func(t *testing.T) {
-		f := setup(t)
-		e := f.category(categories.KindExpense, "外食")
-		i := f.category(categories.KindIncome, "薪資")
-		m := f.metric("外食比", e.ID, i.ID)
-		ev := f.mustPropose(fmt.Sprintf(`[{"op":"metric_update","id":%q,"definition":%s}]`, m.ID, ratio("餐費比", e.ID, i.ID)))
-		got, _ := f.met.Get(f.ctx, f.uid, m.ID)
-		testdb.Require(t, got.Name == "外食比", "draft must not apply")
-		c := contentOf(t, ev)
-		testdb.Require(t, c.Metrics[m.ID.String()].Name == "外食比", "draft shows current definition: %+v", c.Metrics)
-		f.mustConfirm(ev.ID)
-		got, _ = f.met.Get(f.ctx, f.uid, m.ID)
-		testdb.Require(t, got.Name == "餐費比", "updated: %+v", got)
-	})
-	t.Run("metric_archive", func(t *testing.T) {
-		f := setup(t)
-		e := f.category(categories.KindExpense, "外食")
-		i := f.category(categories.KindIncome, "薪資")
-		m := f.metric("外食比", e.ID, i.ID)
-		ev := f.mustPropose(fmt.Sprintf(`[{"op":"metric_archive","id":%q}]`, m.ID))
-		got, _ := f.met.Get(f.ctx, f.uid, m.ID)
-		testdb.Require(t, got.Status == "active", "draft must not apply")
-		f.mustConfirm(ev.ID)
-		got, _ = f.met.Get(f.ctx, f.uid, m.ID)
-		testdb.Require(t, got.Status == "archived", "archived: %+v", got)
 	})
 }
 
@@ -338,24 +277,6 @@ func TestReadDraft_DraftShowsCurrentNames(t *testing.T) {
 	testdb.Require(t, c.Names[a.ID.String()] == "吃", "names follow current data: %+v", c.Names)
 }
 
-func TestNames_IncludeDefinitionCategories(t *testing.T) {
-	f := setup(t)
-	e := f.category(categories.KindExpense, "外食")
-	i := f.category(categories.KindIncome, "薪資")
-	ev := f.mustPropose(`[{"op":"metric_create","definition":` + ratio("外食比", e.ID, i.ID) + `}]`)
-	c := contentOf(t, ev)
-	testdb.Require(t, c.Names[e.ID.String()] == "外食" && c.Names[i.ID.String()] == "薪資", "draft names: %+v", c.Names)
-
-	got := f.mustConfirm(ev.ID)
-	c = contentOf(t, got)
-	testdb.Require(t, c.Names[e.ID.String()] == "外食" && c.Names[i.ID.String()] == "薪資", "confirmed names: %+v", c.Names)
-
-	m := f.metric("甲", e.ID, i.ID)
-	f2 := f.mustPropose(fmt.Sprintf(`[{"op":"metric_update","id":%q,"definition":%s}]`, m.ID, ratio("乙", e.ID, i.ID)))
-	c = contentOf(t, f.mustConfirm(f2.ID))
-	testdb.Require(t, c.Names[e.ID.String()] == "外食" && c.Names[i.ID.String()] == "薪資", "update names: %+v", c.Names)
-}
-
 func TestContentImmutableAfterConfirm(t *testing.T) {
 	f := setup(t)
 	a := f.category(categories.KindExpense, "餐飲")
@@ -400,12 +321,6 @@ func TestValidation(t *testing.T) {
 
 	_, err = f.propose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"X","bogus":1}]`, a.ID))
 	wantApp(t, err, "invalid", "ops[0]")
-
-	_, err = f.propose(`[{"op":"metric_create","definition":{"kind":"ratio","name":"x","bogus":1}}]`)
-	wantApp(t, err, "invalid", "ops[0].definition")
-
-	_, err = f.propose(`[{"op":"metric_create","definition":{"kind":"ratio","name":"x","numerator":[],"denominator":[]}}]`)
-	wantApp(t, err, "invalid", "ops[0].definition.numerator")
 
 	// 服務本身的驗證錯誤也帶上 op 位置。
 	_, err = f.propose(`[{"op":"category_create","kind":"expense","name":"  "}]`)
@@ -561,4 +476,46 @@ func TestSettings_FoodArchive(t *testing.T) {
 	wantApp(t, err, "invalid", "ops[0].id")
 	_, err = f.propose(`[{"op":"food_archive","id":"ref:x"}]`)
 	wantApp(t, err, "invalid", "ops[0].id")
+}
+
+// 指標功能已移除：新草稿帶 metric_ 操作一律以未知種類拒絕。
+func TestPropose_RejectsMetricOps(t *testing.T) {
+	f := setup(t)
+	id := uuid.New().String()
+	for _, ops := range []string{
+		`[{"op":"metric_create","definition":{"kind":"ratio","name":"x"}}]`,
+		`[{"op":"metric_update","id":"` + id + `","definition":{"kind":"ratio","name":"x"}}]`,
+		`[{"op":"metric_archive","id":"` + id + `"}]`,
+	} {
+		_, err := f.propose(ops)
+		wantApp(t, err, "invalid", "ops[0].op")
+		var ae *apperr.Error
+		_ = errors.As(err, &ae)
+		testdb.Require(t, ae.Message == "未知的設定變更種類", "message: %s", ae.Message)
+	}
+}
+
+// 移除前留下的含指標操作事件（已捨棄、已確認）仍可讀取，op 原樣保留。
+func TestReadDraft_LegacyMetricOps(t *testing.T) {
+	f := setup(t)
+	su := testdb.Superuser(t, f.pool)
+	insert := func(status, content string) uuid.UUID {
+		var id uuid.UUID
+		confirmed := "NULL"
+		if status == "confirmed" {
+			confirmed = "now()"
+		}
+		err := su.QueryRow(f.ctx, `INSERT INTO core.events (user_id, kind, status, occurred_on, confirmed_at, content)
+			VALUES ($1, 'settings_change', $2, current_date, `+confirmed+`, $3::jsonb) RETURNING id`, f.uid, status, content).Scan(&id)
+		testdb.Require(t, err == nil, "insert event: %v", err)
+		return id
+	}
+	discarded := insert("discarded", fmt.Sprintf(`{"ops":[{"op":"metric_update","id":%q,"definition":{"kind":"ratio","name":"x"}}]}`, uuid.New()))
+	confirmed := insert("confirmed", `{"ops":[{"op":"metric_create","definition":{"kind":"ratio","name":"儲蓄率"}}],"names":{},"refs":{},"metrics":{},"applied":true}`)
+	for id, want := range map[uuid.UUID]string{discarded: "metric_update", confirmed: "metric_create"} {
+		ev, err := f.ev.Get(f.ctx, f.uid, id)
+		testdb.Require(t, err == nil, "get %s: %v", want, err)
+		c := contentOf(t, ev)
+		testdb.Require(t, len(c.Ops) == 1 && c.Ops[0].Op == want, "ops: %+v", c.Ops)
+	}
 }

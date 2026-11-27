@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
-	"keel/internal/analytics/metrics"
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/pivot"
 	"keel/internal/core/events"
@@ -260,31 +259,6 @@ func (tb *Toolbox) NetWorthChange(ctx context.Context, args RangeArgs) (networth
 
 func (tb *Toolbox) Unallocated(ctx context.Context, args AsOfArgs) (reports.Unallocated, error) {
 	res, err := tb.Reports.Unallocated(ctx, tb.UserID, args.AsOf)
-	return res, appErr(err)
-}
-
-type ListMetricsResult struct {
-	Metrics []metrics.Definition `json:"metrics"`
-}
-
-func (tb *Toolbox) ListMetrics(ctx context.Context, _ NoArgs) (ListMetricsResult, error) {
-	ds, err := tb.Metrics.List(ctx, tb.UserID)
-	return ListMetricsResult{Metrics: ds}, appErr(err)
-}
-
-type EvaluateMetricArgs struct {
-	ID     string `json:"id" jsonschema:"指標定義 ID（UUID），由 list_metrics 取得"`
-	From   string `json:"from,omitempty" jsonschema:"起始日期，格式 YYYY-MM-DD；與 to 都省略時，有年度的報表取該年度，其餘取全部歷史"`
-	To     string `json:"to,omitempty" jsonschema:"結束日期，格式 YYYY-MM-DD"`
-	Period string `json:"period,omitempty" jsonschema:"分組：month、year 或 total（預設）"`
-}
-
-func (tb *Toolbox) EvaluateMetric(ctx context.Context, args EvaluateMetricArgs) (metrics.EvalResult, error) {
-	id, err := parseID("id", args.ID)
-	if err != nil {
-		return metrics.EvalResult{}, err
-	}
-	res, err := tb.Metrics.Evaluate(ctx, tb.UserID, id, metrics.EvalQuery{From: args.From, To: args.To, Period: args.Period})
 	return res, appErr(err)
 }
 

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
-	"keel/internal/analytics/metrics"
 	"keel/internal/diet"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
@@ -65,7 +64,7 @@ func activeCategory(ctx context.Context, tx pgx.Tx, field string, id uuid.UUID, 
 	return c, nil
 }
 
-// applier 依序套用 ops，並記下套用前的名稱、指標定義與代稱對應。
+// applier 依序套用 ops，並記下套用前的名稱與代稱對應。
 type applier struct {
 	m    Module
 	ctx  context.Context
@@ -126,59 +125,6 @@ func (a *applier) categoryName(id uuid.UUID) error {
 	}
 	a.name(id, n)
 	return nil
-}
-
-// definitionRefIDs 收集指標定義內所有項目篩選用到的分類與標籤 ID（顯示名稱用）。
-func definitionRefIDs(d metrics.Definition) []uuid.UUID {
-	var out []uuid.UUID
-	collect := func(ts []metrics.Term) {
-		for _, t := range ts {
-			out = append(out, t.Filter.CategoryIDs...)
-			out = append(out, t.Filter.TagIDs...)
-		}
-	}
-	collect(d.Numerator)
-	collect(d.Denominator)
-	for _, it := range d.Items {
-		collect(it.Terms)
-	}
-	return out
-}
-
-// definitionNames 記下指標定義內分類與標籤目前的名稱；看不到的略過。
-func (a *applier) definitionNames(d metrics.Definition) error {
-	for _, id := range definitionRefIDs(d) {
-		if err := a.categoryName(id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// metric 讀取指標定義並記下名稱；找不到回 ops[i].id 的 invalid。
-func (a *applier) metric(i int, v string) (metrics.Definition, error) {
-	id, err := uuid.Parse(v)
-	if err != nil {
-		return metrics.Definition{}, apperr.Invalid(opField(i, "id"), "指標 ID 格式不正確")
-	}
-	d, err := metrics.GetTx(a.ctx, a.tx, id)
-	var ae *apperr.Error
-	if errors.As(err, &ae) && ae.Code == "not_found" {
-		return d, apperr.Invalid(opField(i, "id"), "指標定義不存在")
-	}
-	if err != nil {
-		return d, err
-	}
-	a.name(id, d.Name)
-	return d, nil
-}
-
-func (a *applier) definition(i int, o Op) (metrics.Definition, error) {
-	d, err := parseDefinition(o.Definition)
-	if err != nil {
-		return d, apperr.Invalid(opField(i, "definition"), "指標定義格式錯誤：只能包含 kind、name、year、numerator、denominator、items")
-	}
-	return d, nil
 }
 
 // foodName 記下食物目前的名稱；看不到時略過。
@@ -308,45 +254,6 @@ func (a *applier) op(i int, o Op) error {
 		if _, err := a.m.BudgetRules.CreateTx(ctx, tx, uid, exp, bud, o.EffectiveFrom); err != nil {
 			return opErr(i, "", err)
 		}
-	case "metric_create":
-		d, err := a.definition(i, o)
-		if err != nil {
-			return err
-		}
-		if err := a.definitionNames(d); err != nil {
-			return err
-		}
-		out, err := metrics.CreateTx(ctx, tx, uid, d)
-		if err != nil {
-			return opErr(i, "definition", err)
-		}
-		a.name(out.ID, out.Name)
-	case "metric_update":
-		cur, err := a.metric(i, o.ID)
-		if err != nil {
-			return err
-		}
-		if _, ok := a.out.Metrics[cur.ID.String()]; !ok {
-			a.out.Metrics[cur.ID.String()] = cur
-		}
-		d, err := a.definition(i, o)
-		if err != nil {
-			return err
-		}
-		if err := a.definitionNames(d); err != nil {
-			return err
-		}
-		if _, err := metrics.UpdateTx(ctx, tx, uid, cur.ID, d); err != nil {
-			return opErr(i, "definition", err)
-		}
-	case "metric_archive":
-		cur, err := a.metric(i, o.ID)
-		if err != nil {
-			return err
-		}
-		if _, err := metrics.ArchiveTx(ctx, tx, uid, cur.ID); err != nil {
-			return opErr(i, "", err)
-		}
 	case "nutrient_target_set":
 		t := diet.Target{Nutrient: o.Nutrient}
 		for _, x := range []struct {
@@ -406,7 +313,7 @@ func (a *applier) op(i int, o Op) error {
 	return nil
 }
 
-// apply 依序套用 ops，回傳套用紀錄（套用前名稱、代稱對應、修改前的指標定義）；任一項失敗即回錯誤，由呼叫端回滾。
+// apply 依序套用 ops，回傳套用紀錄（套用前名稱、代稱對應）；任一項失敗即回錯誤，由呼叫端回滾。
 // 有分類變更時先取得使用者的合併鎖，再鎖任何分類列：合併必須如此（見 categories.LockMerges），
 // 改名、封存也一併序列化，避免與設定頁的並行合併以相反順序互等。
 func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op) (Content, error) {
@@ -427,30 +334,17 @@ func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op) (
 	return a.out, nil
 }
 
-// current 依目前資料組出草稿的顯示內容：各 ID 目前的名稱、metric_update 目標目前的定義。
+// current 依目前資料組出草稿的顯示內容：各 ID 目前的名稱。
+// 已移除功能留下的未知 op（例如 metric_*）不查名稱，原樣保留。
 func current(ctx context.Context, tx pgx.Tx, ops []Op) (Content, error) {
 	c := newContent(ops)
-	var catIDs, metricIDs, updateIDs, foodIDs []uuid.UUID
+	var catIDs, foodIDs []uuid.UUID
 	for _, o := range ops {
 		if isFoodOp(o.Op) {
 			if id, err := uuid.Parse(o.ID); err == nil {
 				foodIDs = append(foodIDs, id)
 			}
 			foodIDs = append(foodIDs, ingredientIDs(o.Food)...)
-			continue
-		}
-		if isMetricOp(o.Op) {
-			if !emptyJSON(o.Definition) {
-				if d, err := parseDefinition(o.Definition); err == nil {
-					catIDs = append(catIDs, definitionRefIDs(d)...)
-				}
-			}
-			if id, err := uuid.Parse(o.ID); err == nil {
-				metricIDs = append(metricIDs, id)
-				if o.Op == "metric_update" {
-					updateIDs = append(updateIDs, id)
-				}
-			}
 			continue
 		}
 		for _, r := range o.categoryRefs() {
@@ -464,7 +358,6 @@ func current(ctx context.Context, tx pgx.Tx, ops []Op) (Content, error) {
 		ids []uuid.UUID
 	}{
 		{`SELECT id, name FROM finance.categories WHERE id = ANY($1)`, catIDs},
-		{`SELECT id, name FROM analytics.metric_definitions WHERE id = ANY($1)`, metricIDs},
 		{`SELECT id, name FROM diet.foods WHERE id = ANY($1)`, foodIDs},
 	} {
 		if len(q.ids) == 0 {
@@ -487,17 +380,6 @@ func current(ctx context.Context, tx pgx.Tx, ops []Op) (Content, error) {
 		if err := rows.Err(); err != nil {
 			return c, err
 		}
-	}
-	for _, id := range updateIDs {
-		d, err := metrics.GetTx(ctx, tx, id)
-		var ae *apperr.Error
-		if errors.As(err, &ae) && ae.Code == "not_found" {
-			continue
-		}
-		if err != nil {
-			return c, err
-		}
-		c.Metrics[id.String()] = d
 	}
 	return c, nil
 }

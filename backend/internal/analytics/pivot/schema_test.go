@@ -9,16 +9,6 @@ import (
 	"keel/internal/platform/testdb"
 )
 
-func TestSchema_MetricTablesInAnalytics(t *testing.T) {
-	f := setup(t)
-	var inAnalytics, inFinance bool
-	err := f.pool.QueryRow(f.ctx, `
-SELECT to_regclass('analytics.metric_definitions') IS NOT NULL
-   AND to_regclass('analytics.metric_definition_changes') IS NOT NULL,
-       to_regclass('finance.metric_definitions') IS NOT NULL`).Scan(&inAnalytics, &inFinance)
-	testdb.Require(t, err == nil && inAnalytics && !inFinance, "analytics=%v finance=%v err=%v", inAnalytics, inFinance, err)
-}
-
 func TestSchema_DraftViewsExcludePostedAndVoided(t *testing.T) {
 	f := setup(t)
 	food := f.category(categories.KindExpense, "伙食", nil)

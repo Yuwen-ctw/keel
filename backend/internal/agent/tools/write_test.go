@@ -433,12 +433,6 @@ func TestProposeSettingsChange_CreatesDraft(t *testing.T) {
 	res, err = f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{Ops: catOps("餐飲")})
 	testdb.Require(t, err == nil && res.Event.OccurredOn != "", "default date: %+v %v", res.Event, err)
 
-	// 指標 definition 的 sign 數字（float64）要原樣通過。
-	def := map[string]any{"kind": "ratio", "name": "儲蓄率",
-		"numerator":   []any{map[string]any{"sign": float64(1), "source": "income"}},
-		"denominator": []any{map[string]any{"sign": float64(1), "source": "income"}}}
-	_, err = f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{Ops: []map[string]any{{"op": "metric_create", "definition": def}}})
-	testdb.Require(t, err == nil, "metric op: %v", err)
 }
 
 func TestProposeSettingsChange_ErrorHasOpIndex(t *testing.T) {
