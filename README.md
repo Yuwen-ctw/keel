@@ -390,6 +390,6 @@ curl localhost:8081/chat/x                                        # 前端路由
 | `POST /api/v1/diet/foods/{id}/reapply` | 將食物目前的營養素重新套用到引用它的紀錄 |
 | `GET /api/v1/diet/targets` | 列出營養素門檻，回 `{"targets": [...]}` |
 | `PUT /api/v1/diet/targets/{nutrient}` | 設定單一營養素的門檻；`min`、`max` 都必須出現，為十進位字串或 `null`，兩者皆 `null` 即刪除 |
-| `GET /api/v1/diet/meals?from=&to=&q=&include_drafts=` | 飲食紀錄清單，回 `{"entries": [...]}` |
+| `GET /api/v1/diet/meals?from=&to=&q=&include_drafts=` | 飲食紀錄清單（`from`、`to` 必填，最長 400 天），回 `{"entries": [...]}` |
 | `GET /api/v1/diet/drafts/summary` | 飲食草稿摘要 |
 | `GET /api/v1/nutrition/summary?from=&to=&period=` | 營養彙總；`period` 為 `day`、`week` 或 `month` |

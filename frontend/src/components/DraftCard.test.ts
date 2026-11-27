@@ -646,4 +646,70 @@ describe('DraftCard 設定變更', () => {
     expect(w.text()).toContain('650 → 1,300')
     expect(w.findAll('button').some((b) => b.text() === '修改')).toBe(false)
   })
+  it('設定變更確認後，修改的食物有紀錄使用時逐一詢問；「更新」建立修改提案並顯示草稿卡片', async () => {
+    let confirmed = false
+    const foodEvent = () => ({
+      id: 'e5', kind: 'settings_change', status: confirmed ? 'confirmed' : 'draft', occurred_on: '2026-11-27', note: '',
+      source: { type: 'chat', ref: 'c1' },
+      payload: { settings: { ops: [
+        { op: 'food_update', id: 'f1', food: { name: '麵線' } },
+        { op: 'food_update', id: 'f2', food: { name: '豆漿' } },
+        { op: 'food_archive', id: 'f9' },
+        { op: 'food_update', id: 'f3', food: { name: '蛋餅' } },
+      ] } },
+    })
+    const usage: Record<string, number> = { f1: 2, f2: 0, f3: 1 }
+    route({
+      '/v1/events/e5/confirm': () => {
+        confirmed = true
+        return foodEvent()
+      },
+      '/v1/events/e5': () => foodEvent(),
+      '/v1/diet/foods/f1/usage': () => ({ entries: usage.f1 }),
+      '/v1/diet/foods/f2/usage': () => ({ entries: usage.f2 }),
+      '/v1/diet/foods/f3/usage': () => ({ entries: usage.f3 }),
+      '/v1/diet/foods/f3/reapply': () => ({ id: 'r3', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-27', note: '' }),
+      '/v1/events/r3': () => ({
+        id: 'r3', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-27', note: '',
+        payload: { diet: { amendments: [{ target_id: 'a', set: {}, current: { name: '蛋餅', nutrients: nut }, preview: { name: '蛋餅', nutrients: nut } }] } },
+      }),
+    })
+    const w = await mountCard('e5')
+    expect(document.body.textContent).not.toContain('是否以新的營養數值更新')
+    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('共有 2 筆紀錄使用此食物，是否以新的營養數值更新？')
+    const btnText = (t: string) => [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t)!
+    btnText('不更新').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain('共有 1 筆紀錄使用此食物，是否以新的營養數值更新？')
+    btnText('更新').click()
+    await flushPromises()
+    const posts = apiMock.mock.calls.filter((c) => c[0] === 'POST').map((c) => c[1])
+    expect(posts).toEqual(['/v1/events/e5/confirm', '/v1/diet/foods/f3/reapply'])
+    expect(apiMock.mock.calls.some((c) => c[1] === '/v1/diet/foods/f9/usage')).toBe(false)
+    expect(document.body.textContent).toContain('飲食修改提案')
+  })
+
+  it('設定變更確認後，修改的食物都沒有紀錄使用時不詢問', async () => {
+    let confirmed = false
+    const foodEvent = () => ({
+      id: 'e6', kind: 'settings_change', status: confirmed ? 'confirmed' : 'draft', occurred_on: '2026-11-27', note: '',
+      source: { type: 'chat', ref: 'c1' },
+      payload: { settings: { ops: [{ op: 'food_update', id: 'f1', food: { name: '麵線' } }] } },
+    })
+    route({
+      '/v1/events/e6/confirm': () => {
+        confirmed = true
+        return foodEvent()
+      },
+      '/v1/events/e6': () => foodEvent(),
+      '/v1/diet/foods/f1/usage': () => ({ entries: 0 }),
+    })
+    const w = await mountCard('e6')
+    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
+    await flushPromises()
+    expect(apiMock.mock.calls.some((c) => c[1] === '/v1/diet/foods/f1/usage')).toBe(true)
+    expect(document.body.textContent).not.toContain('是否以新的營養數值更新')
+  })
 })

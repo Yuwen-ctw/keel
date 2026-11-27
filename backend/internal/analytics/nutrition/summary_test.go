@@ -106,10 +106,17 @@ func TestSummary_WeekAverageIncludesEmptyDays(t *testing.T) {
 
 func TestSummary_PartialWeekAtEdge(t *testing.T) {
 	e := newEnv(t)
+	e.target("energy", "", "800")
+	e.target("protein", "50", "")
+	e.meal("2026-11-24T12:00:00+08:00", "5000", "0", true) // 區間外，不計
+	e.meal("2026-11-27T12:00:00+08:00", "1000", "0", true)
 	r := e.summary("2026-11-26", "2026-11-30", "week")
 	testdb.Require(t, len(r.Groups) == 2, "%+v", r.Groups)
 	a, b := r.Groups[0], r.Groups[1]
 	testdb.Require(t, a.Key == "2026-11-23" && a.From == "2026-11-26" && a.To == "2026-11-29" && a.Days == 4, "%+v", a)
+	// 平均以交集的 4 天為分母（1000 ÷ 4），超標與不足的天數也只在這 4 天內計算
+	testdb.Require(t, a.RecordedDays == 1 && a.Values.Energy.Equal(dec("250")), "%+v", a)
+	testdb.Require(t, a.Breaches["energy"].Over == 1 && a.Breaches["protein"].Under == 4, "%+v", a.Breaches)
 	testdb.Require(t, b.Key == "2026-11-30" && b.Days == 1, "%+v", b)
 }
 
@@ -164,7 +171,7 @@ func TestSummary_VoidedExcluded(t *testing.T) {
 	e := newEnv(t)
 	e.meal("2026-11-25T12:00:00+08:00", "500", "0", true)
 	e.meal("2026-11-25T18:00:00+08:00", "300", "0", true)
-	list, err := (&diet.MealService{Pool: e.pool}).List(e.ctx, e.uid, diet.MealQuery{})
+	list, err := (&diet.MealService{Pool: e.pool}).List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30"})
 	testdb.Require(t, err == nil && len(list) == 2, "list %+v %v", list, err)
 	amend := fmt.Sprintf(`{"amendments":[{"target_id":%q,"void":true}]}`, list[0].ID)
 	ev, err := e.ev.CreateDraft(e.ctx, e.uid, events.CreateInput{Kind: "meal_amendment", OccurredOn: "2026-11-25",

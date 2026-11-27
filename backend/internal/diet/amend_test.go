@@ -384,3 +384,40 @@ func TestReapply_MoreThan500Entries(t *testing.T) {
 	})
 	testdb.Require(t, err == nil && n == 750, "updated %d %v", n, err)
 }
+
+// 食物的單位被飲食紀錄（已入帳或草稿、未作廢）使用時，不能從單位中移除或改名；作廢後即可。
+func TestFood_UpdateRejectsUnitInUseByMeals(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	es := e.confirmedMeal(fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"麵線","food_id":%q,"quantity":"1","unit":"把"`, nd.ID))))
+	e.draft("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"麵線","food_id":%q,"quantity":"2","unit":"把"`, nd.ID))))
+
+	in := noodle()
+	in.Units = []diet.Unit{{Name: "束", Amount: dec("90")}}
+	_, err := e.fs.Update(e.ctx, e.uid, nd.ID, in)
+	invalidField(t, err, "units")
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Message == "此單位「把」已被 2 筆飲食紀錄使用", "message %v", err)
+
+	// 基準單位被使用時改基準單位，錯誤在 base_unit
+	e.confirmedMeal(fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"麵線","food_id":%q,"quantity":"50","unit":"g"`, nd.ID))))
+	in2 := noodle()
+	in2.BaseUnit = "kg"
+	_, err = e.fs.Update(e.ctx, e.uid, nd.ID, in2)
+	invalidField(t, err, "base_unit")
+
+	// 單位保留時可以修改
+	in3 := noodle()
+	in3.Nutrients = diet.Nutrients{Energy: dec("360")}
+	_, err = e.fs.Update(e.ctx, e.uid, nd.ID, in3)
+	testdb.Require(t, err == nil, "update keeping units: %v", err)
+
+	// 作廢的紀錄不算
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"void":true}]`, es[0].ID))
+	_, err = e.fs.Update(e.ctx, e.uid, nd.ID, in)
+	var ae2 *apperr.Error
+	testdb.Require(t, errors.As(err, &ae2) && ae2.Message == "此單位「把」已被 1 筆飲食紀錄使用", "after void %v", err)
+}

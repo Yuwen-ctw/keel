@@ -367,3 +367,14 @@ func TestRecipe_EditableWithArchivedIngredient(t *testing.T) {
 	_, err = s.Create(ctx, uid, recipeIn("新料理", "1", diet.Ingredient{FoodID: nd.ID, Quantity: dec("1"), Unit: "把"}))
 	invalidField(t, err, "ingredients[0].food_id")
 }
+
+func TestFood_BrandTrimmed(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	in := canned()
+	in.Brand = "  好食 "
+	f := mustCreate(t, s, ctx, uid, in)
+	testdb.Require(t, f.Brand == "好食", "create brand %q", f.Brand)
+	in.Brand = " 新品牌  "
+	got, err := s.Update(ctx, uid, f.ID, in)
+	testdb.Require(t, err == nil && got.Brand == "新品牌", "update brand %q %v", got.Brand, err)
+}

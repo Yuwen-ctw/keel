@@ -445,13 +445,13 @@ func EffectiveLimit(limit int) int {
 	return min(limit, maxLimit)
 }
 
-// DraftSummary 回傳該使用者草稿事件的筆數（不含飲食草稿，只算財務相關），與各模組回報、依幣別合併的草稿支出合計。
+// DraftSummary 回傳該使用者所有草稿事件的筆數（含飲食草稿），與各模組回報、依幣別合併的草稿支出合計。
 func (s *Service) DraftSummary(ctx context.Context, uid uuid.UUID) (DraftSummary, error) {
 	out := DraftSummary{ExpenseTotals: []CurrencyAmount{}}
 	sums := map[string]decimal.Decimal{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM core.events
-			WHERE status = 'draft' AND kind NOT IN ('meal', 'meal_amendment')`).Scan(&out.Count); err != nil {
+			WHERE status = 'draft'`).Scan(&out.Count); err != nil {
 			return err
 		}
 		for _, m := range s.Modules {

@@ -193,4 +193,65 @@ describe('MealForm', () => {
     ])
     expect(calls[2][2].payload.diet.amendments[0].set).toEqual({ name: '魚肉麵' })
   })
+  const draftEvent = (entries: DietEntry[]): EventDoc => ({
+    id: 'e1', kind: 'meal', status: 'draft', occurred_on: '2026-11-26', note: '', source: { type: 'chat', ref: 'c1' },
+    payload: { diet: { entries, new_foods: [] } },
+  })
+
+  it('draft：沒有食物的紀錄改份量（單位不變），九項營養素依新舊份量等比例換算', async () => {
+    apiMock.mockResolvedValue({})
+    const event = draftEvent([entry({ food_id: null, quantity: '3', unit: '片', source: 'estimate' })])
+    const w = mount(MealForm, { props: { entry: event.payload!.diet!.entries![0], mode: 'draft', event, index: 0 } })
+    await field(w, 'quantity').setValue('1')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const a = apiMock.mock.calls[0][2].payload.diet.entries[0]
+    expect(a.quantity).toBe('1')
+    expect(a.nutrients).toEqual({
+      energy: '216.6667', protein: '3.3333', fat: '1.6667', saturated_fat: '0.3333', trans_fat: '0',
+      carbohydrate: '13.3333', sugar: '1', sodium: '66.6667', fiber: '0.6667',
+    })
+    expect(a.source).toBe('estimate')
+  })
+
+  it('draft：沒有食物的紀錄改份量同時改單位，不換算營養素', async () => {
+    apiMock.mockResolvedValue({})
+    const event = draftEvent([entry({ food_id: null, quantity: '1', unit: '碗' })])
+    const w = mount(MealForm, { props: { entry: event.payload!.diet!.entries![0], mode: 'draft', event, index: 0 } })
+    await field(w, 'quantity').setValue('2')
+    await field(w, 'unit').setValue('盤')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.mock.calls[0][2].payload.diet.entries[0].nutrients.energy).toBe('650')
+  })
+
+  it('draft：手動改過營養素時，以手動值為準，不換算', async () => {
+    apiMock.mockResolvedValue({})
+    const event = draftEvent([entry({ food_id: null, quantity: '1', unit: '碗' })])
+    const w = mount(MealForm, { props: { entry: event.payload!.diet!.entries![0], mode: 'draft', event, index: 0 } })
+    await field(w, 'quantity').setValue('2')
+    await field(w, 'nutrient_energy').setValue('900')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const a = apiMock.mock.calls[0][2].payload.diet.entries[0]
+    expect(a.nutrients.energy).toBe('900')
+    expect(a.nutrients.protein).toBe('10')
+  })
+
+  it('draft：改第一筆的日期時，occurred_on 改為該筆的台北日期；改其他筆不變', async () => {
+    apiMock.mockResolvedValue({})
+    const event = draftEvent([entry({ id: 'a' }), entry({ id: 'b', name: '豆漿' })])
+    const w = mount(MealForm, { props: { entry: event.payload!.diet!.entries![0], mode: 'draft', event, index: 0 } })
+    await field(w, 'eaten_at').setValue('2026-11-25T23:30')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.mock.calls[0][2].occurred_on).toBe('2026-11-25')
+
+    apiMock.mockClear()
+    const w2 = mount(MealForm, { props: { entry: event.payload!.diet!.entries![1], mode: 'draft', event, index: 1 } })
+    await field(w2, 'eaten_at').setValue('2026-11-24T08:00')
+    await w2.find('form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.mock.calls[0][2].occurred_on).toBe('2026-11-26')
+  })
 })

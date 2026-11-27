@@ -39,9 +39,9 @@ func TestMeals_ListIncludesDraftsWhenAsked(t *testing.T) {
 	e.confirmedMeal(mealAt("2026-11-26T12:30:00+08:00", "牛肉麵", "700"))
 	e.draft("meal", mealAt("2026-11-26T18:30:00+08:00", "草稿便當", "800"))
 	ms := &diet.MealService{Pool: e.pool}
-	got, err := ms.List(e.ctx, e.uid, diet.MealQuery{})
+	got, err := ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30"})
 	testdb.Require(t, err == nil && len(got) == 1 && got[0].Name == "牛肉麵" && got[0].EventStatus == "confirmed", "no drafts: %+v %v", got, err)
-	got, err = ms.List(e.ctx, e.uid, diet.MealQuery{IncludeDrafts: true})
+	got, err = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", IncludeDrafts: true})
 	testdb.Require(t, err == nil && len(got) == 2 && got[1].EventStatus == "draft", "with drafts: %+v %v", got, err)
 }
 
@@ -52,13 +52,13 @@ func TestMeals_ListFilters(t *testing.T) {
 	ms := &diet.MealService{Pool: e.pool}
 	got, _ := ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-26", To: "2026-11-26"})
 	testdb.Require(t, len(got) == 1 && got[0].Name == "沙拉" && got[0].EatenOn == "2026-11-26", "range %+v", got)
-	got, _ = ms.List(e.ctx, e.uid, diet.MealQuery{Q: "beef"})
+	got, _ = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", Q: "beef"})
 	testdb.Require(t, len(got) == 1 && got[0].Name == "Beef Noodle", "q %+v", got)
-	got, _ = ms.List(e.ctx, e.uid, diet.MealQuery{Q: "_x"})
+	got, _ = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", Q: "_x"})
 	testdb.Require(t, len(got) == 2, "note match %+v", got)
-	got, _ = ms.List(e.ctx, e.uid, diet.MealQuery{Q: "%"})
+	got, _ = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", Q: "%"})
 	testdb.Require(t, len(got) == 0, "escape %% %+v", got)
-	_, err := ms.List(e.ctx, e.uid, diet.MealQuery{From: "11/26"})
+	_, err := ms.List(e.ctx, e.uid, diet.MealQuery{From: "11/26", To: "2026-11-30"})
 	invalidField(t, err, "from")
 }
 
@@ -77,11 +77,11 @@ func TestMeals_ListBackslashIsLiteral(t *testing.T) {
 	e.confirmedMeal(mealAt("2026-11-26T12:00:00+08:00", `a\b`, "100"))
 	e.confirmedMeal(mealAt("2026-11-26T13:00:00+08:00", `plain`, "100"))
 	ms := &diet.MealService{Pool: e.pool}
-	got, err := ms.List(e.ctx, e.uid, diet.MealQuery{Q: `\`})
+	got, err := ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", Q: `\`})
 	testdb.Require(t, err == nil && len(got) == 1 && got[0].Name == `a\b`, "q-backslash: %+v %v", got, err)
-	got, err = ms.List(e.ctx, e.uid, diet.MealQuery{Q: `a\`})
+	got, err = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", Q: `a\`})
 	testdb.Require(t, err == nil && len(got) == 1 && got[0].Name == `a\b`, "q-a-backslash: %+v %v", got, err)
-	got, err = ms.List(e.ctx, e.uid, diet.MealQuery{Q: `p\`})
+	got, err = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", Q: `p\`})
 	testdb.Require(t, err == nil && len(got) == 0, "q-p-backslash: %+v %v", got, err)
 }
 
@@ -91,7 +91,7 @@ func TestMeals_ListExcludesVoided(t *testing.T) {
 	e.confirmedMeal(mealAt("2026-11-26T13:00:00+08:00", "保留", "100"))
 	e.amend(fmt.Sprintf(`[{"target_id":%q,"void":true}]`, en.ID))
 	ms := &diet.MealService{Pool: e.pool}
-	got, err := ms.List(e.ctx, e.uid, diet.MealQuery{IncludeDrafts: true})
+	got, err := ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", IncludeDrafts: true})
 	testdb.Require(t, err == nil && len(got) == 1 && got[0].Name == "保留", "%+v %v", got, err)
 }
 
@@ -102,4 +102,22 @@ func TestMeals_DraftSummaryCountsEventsNotEntries(t *testing.T) {
 		`{"eaten_at":"2026-11-26T12:05:00+08:00","source":"estimate","name":"B","nutrients":{"energy":"200"}}]}`)
 	s, err := (&diet.MealService{Pool: e.pool}).DraftSummary(e.ctx, e.uid)
 	testdb.Require(t, err == nil && s.Count == 1 && s.Energy.Equal(dec("500")), "%+v %v", s, err)
+}
+
+func TestMeals_ListRequiresBoundedRange(t *testing.T) {
+	e := newMealEnv(t)
+	ms := &diet.MealService{Pool: e.pool}
+	_, err := ms.List(e.ctx, e.uid, diet.MealQuery{})
+	invalidField(t, err, "from")
+	_, err = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01"})
+	invalidField(t, err, "to")
+	_, err = ms.List(e.ctx, e.uid, diet.MealQuery{To: "2026-11-01"})
+	invalidField(t, err, "from")
+	_, err = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-02", To: "2026-11-01"})
+	invalidField(t, err, "from")
+	// 含首尾 400 天可以，401 天不行
+	_, err = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2025-10-23", To: "2026-11-26"})
+	testdb.Require(t, err == nil, "400 days: %v", err)
+	_, err = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2025-10-22", To: "2026-11-26"})
+	invalidField(t, err, "to")
 }

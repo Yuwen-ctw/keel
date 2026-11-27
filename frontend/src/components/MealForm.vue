@@ -2,7 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { fromTaipeiLocal, todayTaipei, toTaipeiLocal } from '../lib/dates'
-import { MEAL_TAG_LABEL, NUTRIENTS, type Nutrients } from '../lib/diet'
+import { MEAL_TAG_LABEL, NUTRIENTS, scaleDecimal, type Nutrients } from '../lib/diet'
 import type { DietEntry, EventDoc } from '../lib/events'
 import { showError } from '../lib/notice'
 import Button from './Button.vue'
@@ -85,12 +85,27 @@ async function saveDraft() {
       edited.food_id = null
       edited.food_ref = null
       edited.source = 'user'
+    } else if (
+      !hasFood &&
+      base.quantity &&
+      edited.quantity &&
+      edited.quantity !== base.quantity &&
+      edited.unit === base.unit
+    ) {
+      // 沒有引用食物、未手動改營養素、單位不變：營養素依新舊份量等比例換算（與後端修改提案規則相同）
+      const q = edited.quantity
+      const old = base.quantity
+      edited.nutrients = Object.fromEntries(
+        NUTRIENTS.map((n) => [n.key, scaleDecimal(String(base.nutrients[n.key]), q, old)]),
+      ) as Nutrients
     }
   }
   const entries = (diet.entries ?? []).map((x, i) => (i === props.index ? edited : x))
+  // 事件的 occurred_on 等於第一筆紀錄的台北日期
+  const occurredOn = props.index === 0 ? toTaipeiLocal(edited.eaten_at).slice(0, 10) || ev.occurred_on : ev.occurred_on
   await api('PUT', `/v1/events/${ev.id}`, {
     kind: ev.kind,
-    occurred_on: ev.occurred_on,
+    occurred_on: occurredOn,
     note: ev.note,
     source: ev.source,
     payload: { ...ev.payload, diet: { ...diet, entries } },

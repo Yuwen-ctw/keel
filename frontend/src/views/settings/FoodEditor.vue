@@ -5,21 +5,18 @@ import {
   NUTRIENTS,
   archiveFood,
   formatNutrient,
-  foodUsage,
   getFood,
   listFoods,
-  reapplyFood,
   saveFood,
   type Food,
   type FoodInput,
   type NutrientKey,
 } from '../../lib/diet'
-import { showError } from '../../lib/notice'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
 import Button from '../../components/Button.vue'
-import DraftCard from '../../components/DraftCard.vue'
 import FormField from '../../components/FormField.vue'
+import ReapplyPrompt from '../../components/ReapplyPrompt.vue'
 import Sheet from '../../components/Sheet.vue'
 import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
 
@@ -131,14 +128,8 @@ const removeIngredient = (i: number) => form.ingredients.splice(i, 1)
 
 const fe = useFormErrors(['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', 'ingredients'])
 
-// 儲存後詢問是否把新的營養數值套用到過去的紀錄
-const ask = ref(false)
-const usage = ref(0)
-const applying = ref(false)
-const draftId = ref<string | null>(null)
-watch(ask, (open) => {
-  if (!open) void back()
-})
+// 儲存後詢問是否把新的營養數值套用到過去的紀錄；處理完回列表
+const reapplyIds = ref<string[]>([])
 
 async function submit() {
   const nutrients = isRecipe.value
@@ -162,37 +153,19 @@ async function submit() {
   const ok = await fe.run(() => saveFood(props.id ?? null, input))
   if (!ok) return
   if (props.id) {
-    try {
-      usage.value = await foodUsage(props.id)
-    } catch {
-      usage.value = 0
-    }
-    if (usage.value > 0) {
-      draftId.value = null
-      ask.value = true
-      return
-    }
+    reapplyIds.value = [props.id]
+    return
   }
   await back()
 }
 
-async function reapply() {
-  if (!props.id) return
-  applying.value = true
-  try {
-    draftId.value = (await reapplyFood(props.id)).id
-  } catch (e) {
-    showError(e)
-    ask.value = false
-  } finally {
-    applying.value = false
-  }
-}
-
+const confirmArchive = ref(false)
 async function archive() {
   if (!props.id) return
   const id = props.id
-  if (await fe.run(() => archiveFood(id))) await back()
+  const ok = await fe.run(() => archiveFood(id))
+  confirmArchive.value = false
+  if (ok) await back()
 }
 </script>
 
@@ -270,18 +243,17 @@ async function archive() {
       </section>
 
       <Button type="submit" variant="primary" block :disabled="fe.busy.value">儲存</Button>
-      <Button v-if="props.id" type="button" variant="secondary" block :disabled="fe.busy.value" @click="archive">封存</Button>
+      <Button v-if="props.id" type="button" variant="secondary" block :disabled="fe.busy.value" data-testid="archive-open" @click="confirmArchive = true">封存</Button>
     </form>
 
-    <Sheet v-model="ask" title="更新過去的紀錄">
-      <DraftCard v-if="draftId" :event-id="draftId" />
-      <template v-else>
-        <p class="fe-ask">共有 {{ usage }} 筆紀錄使用此食物，是否以新的營養數值更新？</p>
-        <div class="fe-ask-actions">
-          <Button type="button" variant="secondary" @click="ask = false">不更新</Button>
-          <Button type="button" variant="primary" :disabled="applying" @click="reapply">更新</Button>
-        </div>
-      </template>
+    <ReapplyPrompt :food-ids="reapplyIds" @done="back" />
+
+    <Sheet v-model="confirmArchive" title="封存食物">
+      <p class="fe-ask">確定要封存「{{ loaded.data.value?.name ?? form.name }}」？</p>
+      <div class="fe-ask-actions">
+        <Button type="button" variant="secondary" @click="confirmArchive = false">取消</Button>
+        <Button type="button" variant="primary" :disabled="fe.busy.value" data-testid="archive-confirm" @click="archive">確認封存</Button>
+      </div>
     </Sheet>
   </div>
 </template>

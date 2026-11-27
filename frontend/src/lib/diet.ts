@@ -114,8 +114,8 @@ export interface SummaryResult {
 }
 
 export interface MealQuery {
-  from?: string
-  to?: string
+  from: string
+  to: string
   q?: string
   includeDrafts?: boolean
 }
@@ -125,6 +125,41 @@ export function formatNutrient(v: string): string {
   return formatMoney(v)
 }
 
+// 十進位字串 → [整數值, 小數位數]；格式不符回傳 null
+function parseDecimal(s: string): [bigint, number] | null {
+  const m = /^(-?)(\d*)(?:\.(\d*))?$/.exec(s.trim())
+  if (!m || (m[2] === '' && !m[3])) return null
+  const frac = m[3] ?? ''
+  const v = BigInt((m[2] || '0') + frac)
+  return [m[1] === '-' ? -v : v, frac.length]
+}
+
+// value × num ÷ den，以 BigInt 精確計算，四捨五入（half away from zero）到小數 4 位並去掉尾端 0。
+// 任一值格式不符或 den 為 0 時回傳原值。
+export function scaleDecimal(value: string, num: string, den: string): string {
+  const v = parseDecimal(value)
+  const n = parseDecimal(num)
+  const d = parseDecimal(den)
+  if (!v || !n || !d || d[0] === 0n) return value
+  const SCALE = 4
+  // 結果 ×10^SCALE = V·N·10^(dScale+SCALE) / (D·10^(vScale+nScale))
+  let top = v[0] * n[0] * 10n ** BigInt(d[1] + SCALE)
+  let bottom = d[0] * 10n ** BigInt(v[1] + n[1])
+  if (bottom < 0n) {
+    top = -top
+    bottom = -bottom
+  }
+  const neg = top < 0n
+  const abs = neg ? -top : top
+  let q = abs / bottom
+  if ((abs % bottom) * 2n >= bottom) q += 1n
+  const digits = q.toString().padStart(SCALE + 1, '0')
+  const int = digits.slice(0, -SCALE)
+  const frac = digits.slice(-SCALE).replace(/0+$/, '')
+  const out = frac ? `${int}.${frac}` : int
+  return neg && q !== 0n ? `-${out}` : out
+}
+
 function qs(params: Record<string, string | undefined>): string {
   const p = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) if (v) p.set(k, v)
@@ -132,7 +167,7 @@ function qs(params: Record<string, string | undefined>): string {
   return s ? `?${s}` : ''
 }
 
-export async function listMeals(q: MealQuery = {}): Promise<MealEntry[]> {
+export async function listMeals(q: MealQuery): Promise<MealEntry[]> {
   const query = qs({ from: q.from, to: q.to, q: q.q, include_drafts: q.includeDrafts ? 'true' : undefined })
   return (await api<{ entries: MealEntry[] }>('GET', `/v1/diet/meals${query}`)).entries
 }

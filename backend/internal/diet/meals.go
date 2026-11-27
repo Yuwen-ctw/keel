@@ -60,20 +60,31 @@ func checkDate(field, v string) error {
 	return nil
 }
 
+// maxListDays 是飲食紀錄查詢區間的天數上限（含首尾）。
+const maxListDays = 400
+
 // List 依 eaten_at 排序回傳紀錄；未作廢，草稿僅在 IncludeDrafts 時包含。
+// from 與 to 必填，區間含首尾最長 400 天。
 func (s *MealService) List(ctx context.Context, uid uuid.UUID, q MealQuery) ([]MealEntry, error) {
-	if q.From != "" {
-		if err := checkDate("from", q.From); err != nil {
-			return nil, err
-		}
+	if q.From == "" {
+		return nil, apperr.Invalid("from", "請提供起始日期")
 	}
-	if q.To != "" {
-		if err := checkDate("to", q.To); err != nil {
-			return nil, err
-		}
+	if q.To == "" {
+		return nil, apperr.Invalid("to", "請提供結束日期")
 	}
-	if q.From != "" && q.To != "" && q.From > q.To {
+	if err := checkDate("from", q.From); err != nil {
+		return nil, err
+	}
+	if err := checkDate("to", q.To); err != nil {
+		return nil, err
+	}
+	from, _ := time.Parse("2006-01-02", q.From)
+	to, _ := time.Parse("2006-01-02", q.To)
+	if from.After(to) {
 		return nil, apperr.Invalid("from", "起始日期不得晚於結束日期")
+	}
+	if int(to.Sub(from).Hours()/24)+1 > maxListDays {
+		return nil, apperr.Invalid("to", "查詢區間最長 400 天")
 	}
 	out := []MealEntry{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
@@ -85,8 +96,8 @@ SELECT m.id, m.event_id, e.status, m.eaten_at, to_char((m.eaten_at AT TIME ZONE 
 FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id
 WHERE m.voided_at IS NULL
   AND (e.status = 'confirmed' OR ($1 AND e.status = 'draft'))
-  AND ($2 = '' OR (m.eaten_at AT TIME ZONE 'Asia/Taipei')::date >= $2::date)
-  AND ($3 = '' OR (m.eaten_at AT TIME ZONE 'Asia/Taipei')::date <= $3::date)
+  AND (m.eaten_at AT TIME ZONE 'Asia/Taipei')::date >= $2::date
+  AND (m.eaten_at AT TIME ZONE 'Asia/Taipei')::date <= $3::date
   AND ($4 = '' OR m.name ILIKE '%' || $4 || '%' OR COALESCE(m.note, '') ILIKE '%' || $4 || '%')
 ORDER BY m.eaten_at, m.position, m.id`,
 			q.IncludeDrafts, q.From, q.To, likeEscape(q.Q))

@@ -365,7 +365,7 @@ func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (
 		return uuid.Nil, err
 	}
 	n := foodNutrients(in)
-	args := append([]any{uid, in.Kind, strings.TrimSpace(in.Name), in.Brand, in.BaseAmount, strings.TrimSpace(in.BaseUnit)}, nutrientValues(n)...)
+	args := append([]any{uid, in.Kind, strings.TrimSpace(in.Name), strings.TrimSpace(in.Brand), in.BaseAmount, strings.TrimSpace(in.BaseUnit)}, nutrientValues(n)...)
 	args = append(args, in.Source, urls(in), in.LookedUpAt)
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `INSERT INTO diet.foods (user_id, kind, name, brand, base_amount, base_unit,
@@ -422,7 +422,7 @@ func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInpu
 		return Food{}, err
 	}
 	n := foodNutrients(in)
-	args := append([]any{id, in.Kind, strings.TrimSpace(in.Name), in.Brand, in.BaseAmount, strings.TrimSpace(in.BaseUnit)}, nutrientValues(n)...)
+	args := append([]any{id, in.Kind, strings.TrimSpace(in.Name), strings.TrimSpace(in.Brand), in.BaseAmount, strings.TrimSpace(in.BaseUnit)}, nutrientValues(n)...)
 	args = append(args, in.Source, urls(in), in.LookedUpAt)
 	if _, err := tx.Exec(ctx, `UPDATE diet.foods SET kind=$2, name=$3, brand=$4, base_amount=$5, base_unit=$6,
 		energy=$7, protein=$8, fat=$9, saturated_fat=$10, trans_fat=$11, carbohydrate=$12, sugar=$13, sodium=$14, fiber=$15,
@@ -557,7 +557,7 @@ func existingIngredientIDs(ctx context.Context, tx pgx.Tx, recipeID uuid.UUID) (
 	return out, rows.Err()
 }
 
-// checkUnitsStillUsable 確認料理正在使用的單位，在新的基準單位與換算單位中仍然存在。
+// checkUnitsStillUsable 確認料理與飲食紀錄正在使用的單位，在新的基準單位與換算單位中仍然存在。
 func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase string, in FoodInput) error {
 	valid := map[string]bool{strings.TrimSpace(in.BaseUnit): true}
 	for _, u := range in.Units {
@@ -582,5 +582,32 @@ func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase
 			return apperr.Invalid(field, "此單位「"+unit+"」已被料理「"+recipe+"」使用")
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	// 引用此食物、未作廢的飲食紀錄（含草稿，確認時會依食物庫重算）使用的單位也必須保留。
+	mrows, err := tx.Query(ctx, `SELECT m.unit, count(*) FROM diet.meal_entries m
+		JOIN core.events ev ON ev.id = m.event_id
+		WHERE m.food_id = $1 AND m.voided_at IS NULL AND m.unit IS NOT NULL AND ev.status IN ('draft', 'confirmed')
+		GROUP BY m.unit ORDER BY m.unit`, id)
+	if err != nil {
+		return err
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var unit string
+		var n int
+		if err := mrows.Scan(&unit, &n); err != nil {
+			return err
+		}
+		if !valid[unit] {
+			field := "units"
+			if unit == oldBase {
+				field = "base_unit"
+			}
+			return apperr.Invalid(field, "此單位「"+unit+"」已被 "+itoa(n)+" 筆飲食紀錄使用")
+		}
+	}
+	return mrows.Err()
 }

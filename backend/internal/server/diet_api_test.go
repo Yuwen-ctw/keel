@@ -122,7 +122,7 @@ func TestDietAPI_MealsAndDraftSummary(t *testing.T) {
 	rec := a.do("alice", "GET", "/v1/diet/meals?from=2026-11-26&to=2026-11-26", "")
 	testdb.Require(t, rec.Code == http.StatusOK && rec.Body.String() == "{\"entries\":[]}\n", "no drafts %d %s", rec.Code, rec.Body)
 	for _, v := range []string{"true", "1"} {
-		rec = a.do("alice", "GET", "/v1/diet/meals?include_drafts="+v, "")
+		rec = a.do("alice", "GET", "/v1/diet/meals?from=2026-11-26&to=2026-11-26&include_drafts="+v, "")
 		var list struct {
 			Entries []map[string]any `json:"entries"`
 		}
@@ -132,8 +132,12 @@ func TestDietAPI_MealsAndDraftSummary(t *testing.T) {
 		testdb.Require(t, e["eaten_at"] == "2026-11-26T08:00:00+08:00" && e["eaten_on"] == "2026-11-26" &&
 			e["nutrients"].(map[string]any)["energy"] == "300", "entry %v", e)
 	}
-	rec = a.do("alice", "GET", "/v1/diet/meals?include_drafts=maybe", "")
+	rec = a.do("alice", "GET", "/v1/diet/meals?from=2026-11-26&to=2026-11-26&include_drafts=maybe", "")
 	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "include_drafts", "bad bool %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/meals?to=2026-11-26", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "from", "missing from %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/diet/meals?from=2025-01-01&to=2026-11-26", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "to", "too long %d %s", rec.Code, rec.Body)
 
 	rec = a.do("alice", "GET", "/v1/diet/drafts/summary", "")
 	testdb.Require(t, rec.Code == http.StatusOK && rec.Body.String() == "{\"count\":1,\"energy\":\"300\"}\n", "summary %s", rec.Body)

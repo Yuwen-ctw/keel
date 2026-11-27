@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./api', () => ({ api: vi.fn() }))
 import { api } from './api'
-import { formatNutrient, listFoods, listMeals, NUTRIENTS, setTarget } from './diet'
+import { formatNutrient, listFoods, listMeals, NUTRIENTS, scaleDecimal, setTarget } from './diet'
 
 const mocked = vi.mocked(api)
 beforeEach(() => mocked.mockReset())
@@ -38,5 +38,17 @@ describe('API', () => {
     mocked.mockResolvedValue({})
     await setTarget('sodium', null, '2300')
     expect(mocked).toHaveBeenCalledWith('PUT', '/v1/diet/targets/sodium', { min: null, max: '2300' })
+  })
+})
+
+describe('scaleDecimal', () => {
+  it('以字串精確等比例換算，四捨五入到小數 4 位並去掉尾端 0', () => {
+    expect(scaleDecimal('650', '1.5', '1')).toBe('975')
+    expect(scaleDecimal('0.1', '3', '1')).toBe('0.3')
+    expect(scaleDecimal('10', '1', '3')).toBe('3.3333')
+    expect(scaleDecimal('20', '2', '3')).toBe('13.3333')
+    expect(scaleDecimal('2', '1', '3')).toBe('0.6667')
+    expect(scaleDecimal('0', '2', '1')).toBe('0')
+    expect(scaleDecimal('12.5', '0.5', '2.5')).toBe('2.5')
   })
 })

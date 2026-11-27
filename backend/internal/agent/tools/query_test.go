@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -271,6 +272,11 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	schema.Properties, schema.Required = nil, nil
 	testdb.Require(t, json.Unmarshal([]byte(params), &schema) == nil, "schema %s", params)
 	testdb.Require(t, schema.Properties["min_amount"].Type == "string" && len(schema.Required) == 2, "search_records schema %s", params)
+	params = jsonOf(t, find("search_meals").(declarer).Declaration().ParametersJsonSchema)
+	schema.Properties, schema.Required = nil, nil
+	testdb.Require(t, json.Unmarshal([]byte(params), &schema) == nil, "schema %s", params)
+	slices.Sort(schema.Required)
+	testdb.Require(t, slices.Equal(schema.Required, []string{"from", "to"}), "search_meals schema %s", params)
 
 	// 經由 ADK 執行：模型給的參數轉成 Go 型別、結果轉成 map；錯誤原樣回傳。
 	res, err := find("list_categories").(runner).Run(fakeCtx{}, map[string]any{})

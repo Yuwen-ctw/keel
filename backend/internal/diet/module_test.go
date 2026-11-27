@@ -237,7 +237,7 @@ func TestFinanceRejectsLinesInMeal(t *testing.T) {
 	invalidField(t, err, "expenses")
 }
 
-func TestDraftSummary_ExcludesMeal(t *testing.T) {
+func TestDraftSummary_IncludesMeal(t *testing.T) {
 	e := newMealEnv(t)
 	cat, err := (&categories.Service{Pool: e.pool}).Create(e.ctx, e.uid, categories.CreateInput{Kind: categories.KindExpense, Name: "餐飲"})
 	testdb.Require(t, err == nil, "category: %v", err)
@@ -248,5 +248,6 @@ func TestDraftSummary_ExcludesMeal(t *testing.T) {
 	e.draft("meal", `{"entries":[`+entry(`"name":"便當","nutrients":{"energy":"800"}`)+`]}`)
 	s, err := e.ev.DraftSummary(e.ctx, e.uid)
 	testdb.Require(t, err == nil, "summary: %v", err)
-	testdb.Require(t, s.Count == 1, "count %d", s.Count)
+	testdb.Require(t, s.Count == 2, "count %d", s.Count)
+	testdb.Require(t, len(s.ExpenseTotals) == 1 && s.ExpenseTotals[0].Amount.String() == "100", "totals %+v", s.ExpenseTotals)
 }
