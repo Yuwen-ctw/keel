@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { getFood, type Food, type FoodInput } from '../lib/diet'
-import { foodCreateDetail, foodUpdateDiff, type DetailLine, type SettingsOp } from '../lib/settingsOps'
+import { getFood, type Food } from '../lib/diet'
+import { foodCreateDetail, foodUpdateDiff, type DetailLine, type FoodNameOf, type SettingsOp } from '../lib/settingsOps'
 
-const props = defineProps<{ op: SettingsOp; status: string }>()
+const props = defineProps<{ op: SettingsOp; status: string; foodName: FoodNameOf }>()
 
 // food_update 且仍是草稿時讀取目前值以比對；失敗、已套用、已捨棄時只列新值
 const needsCurrent = props.op.op === 'food_update' && props.status === 'draft' && !!props.op.id
@@ -17,15 +17,17 @@ if (needsCurrent) {
 }
 
 const lines = computed<DetailLine[]>(() => {
-  const food = (props.op.food ?? {}) as FoodInput
-  return props.op.op === 'food_update' ? foodUpdateDiff(current.value, food) : foodCreateDetail(food)
+  const food = props.op.food ?? {}
+  return props.op.op === 'food_update'
+    ? foodUpdateDiff(current.value, food, !!props.op.from_lookup, props.foodName)
+    : foodCreateDetail(food, props.foodName)
 })
 </script>
 
 <template>
-  <p v-if="loading" class="muted">載入中…</p>
+  <p v-if="loading" class="muted" role="status" aria-live="polite">載入中…</p>
   <dl v-else class="detail">
-    <div v-for="l in lines" :key="l.label" class="line">
+    <div v-for="(l, i) in lines" :key="i + l.label" class="line">
       <dt>{{ l.label }}</dt>
       <dd>{{ l.value }}</dd>
     </div>

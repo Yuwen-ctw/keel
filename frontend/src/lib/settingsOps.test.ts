@@ -84,11 +84,50 @@ describe('食品明細', () => {
     expect(lines).toContainEqual({ label: '來源', value: '估算' })
   })
   const current = { ...input, id: 'f1', owner: 'me' as const, aliases: '', category: '', description: '', status: 'active', ingredients: [] }
+  const withUser = { ...current, source: 'user' }
   it('foodUpdateDiff 只列有變動的欄位', () => {
     const next = { ...input, nutrients: { ...nutrients, energy: '400' } }
-    expect(foodUpdateDiff(current, next)).toEqual([{ label: '熱量', value: '350 kcal → 400 kcal' }])
+    expect(foodUpdateDiff(withUser, next)).toEqual([{ label: '熱量', value: '350 kcal → 400 kcal' }])
   })
   it('foodUpdateDiff 沒有目前值時等同新增', () => {
     expect(foodUpdateDiff(null, input)).toEqual(foodCreateDetail(input))
+  })
+  it('整筆取代：品牌被清空、換算單位被移除', () => {
+    const cur = { ...withUser, brand: '好吃牌' }
+    const next = { ...input, source: 'user', units: [] }
+    expect(foodUpdateDiff(cur, next)).toEqual([
+      { label: '品牌', value: '好吃牌 → —' },
+      { label: '換算單位', value: '1 包 = 50 g → —' },
+    ])
+  })
+  it('整筆取代：op.food 沒帶的欄位視為清空，營養素缺值為 0', () => {
+    const cur = { ...withUser, brand: '好吃牌' }
+    const lines = foodUpdateDiff(cur, { name: '餅乾', base_amount: '100', base_unit: 'g', nutrients: { protein: '5' } })
+    expect(lines).toContainEqual({ label: '品牌', value: '好吃牌 → —' })
+    expect(lines).toContainEqual({ label: '熱量', value: '350 kcal → 0 kcal' })
+    expect(lines).toContainEqual({ label: '蛋白質', value: '0 g → 5 g' })
+    expect(lines).toContainEqual({ label: '換算單位', value: '1 包 = 50 g → —' })
+  })
+  it('來源一律改為使用者修正，重新查詢時保留輸入的來源', () => {
+    expect(foodUpdateDiff(current, input)).toEqual([{ label: '來源', value: '估算 → 使用者修正' }])
+    expect(foodUpdateDiff(current, input, true)).toEqual([])
+    expect(foodUpdateDiff(current, { ...input, source: 'label' }, true)).toEqual([{ label: '來源', value: '估算 → 營養標示' }])
+  })
+  const recipe = {
+    kind: 'recipe' as const, name: '蛋炒飯', brand: '', base_amount: '1', base_unit: '份',
+    source: 'user', ingredients: [{ food_id: 'ref:egg', quantity: '2', unit: '顆' }],
+  }
+  const foodName = (id: string) => (id === 'ref:egg' ? '雞蛋' : id === 'r1' ? '白飯' : id)
+  it('組合在新增明細列出食材與用量，不列營養素', () => {
+    const lines = foodCreateDetail(recipe, foodName)
+    expect(lines).toContainEqual({ label: '食材', value: '雞蛋 2 顆' })
+    expect(lines.some((l) => l.label === '熱量')).toBe(false)
+  })
+  it('組合食材變動出現在差異', () => {
+    const cur = {
+      ...withUser, kind: 'recipe' as const, base_amount: '1', base_unit: '份', units: [],
+      ingredients: [{ food_id: 'r1', name: '白飯', quantity: '200', unit: 'g' }],
+    }
+    expect(foodUpdateDiff(cur, recipe, false, foodName)).toContainEqual({ label: '食材', value: '白飯 200 g → 雞蛋 2 顆' })
   })
 })

@@ -5,6 +5,7 @@ export interface SettingsOp {
   op: string
   ref?: string
   kind?: string
+  units?: { name: string; amount: string }[] | null
   name?: string
   parent_id?: string | null
   nature?: string
@@ -55,16 +56,21 @@ export function makeNameOf(s: SettingsPayload, extra?: (id: string) => string | 
   }
 }
 
-export function describeOp(op: SettingsOp, s: SettingsPayload): string {
+// 食材 ID：ref:<代稱> 取同草稿 food_create 的名稱，其餘查 names
+export function makeFoodNameOf(s: SettingsPayload): (id: string) => string {
   const nameOf = makeNameOf(s)
-  // 食材 ID：ref:<代稱> 取同草稿 food_create 的名稱，其餘查 names
-  const foodNameOf = (id: string): string => {
+  return (id) => {
     if (id.startsWith('ref:')) {
       const f = s.ops.find((o) => o.op === 'food_create' && o.ref === id.slice(4))
       if (f?.food?.name) return f.food.name
     }
     return nameOf(id)
   }
+}
+
+export function describeOp(op: SettingsOp, s: SettingsPayload): string {
+  const nameOf = makeNameOf(s)
+  const foodNameOf = makeFoodNameOf(s)
   if (op.op.startsWith('metric_')) return '指標變更（此功能已移除）'
   switch (op.op) {
     case 'category_create': {
@@ -114,45 +120,69 @@ export interface DetailLine {
   value: string
 }
 
-type FoodFields = Partial<Omit<FoodInput, 'nutrients'>> & { nutrients?: Partial<FoodInput['nutrients']> }
+type FoodFields = SettingsFood
+// 食材 ID → 顯示名稱
+export type FoodNameOf = (id: string) => string
 
-// 各欄位的顯示文字
-function fieldTexts(f: FoodFields): DetailLine[] {
+const EMPTY = '—'
+
+// 各欄位的顯示文字；full 為 true 時空值也列出（用於比對）
+function fieldTexts(f: FoodFields, foodName: FoodNameOf, full: boolean): DetailLine[] {
   const lines: DetailLine[] = []
-  if (f.brand) lines.push({ label: '品牌', value: f.brand })
+  const add = (label: string, value: string) => {
+    if (value || full) lines.push({ label, value: value || EMPTY })
+  }
+  add('品牌', f.brand ?? '')
   if (f.base_amount != null || f.base_unit != null)
-    lines.push({ label: '基準量', value: `${f.base_amount ?? ''} ${f.base_unit ?? ''}`.trim() })
-  for (const n of NUTRIENTS)
-    lines.push({ label: n.label, value: `${formatNutrient(f.nutrients?.[n.key] ?? '0')} ${n.unit}` })
-  const units = (f.units ?? []).map((u) => `1 ${u.name} = ${u.amount} ${f.base_unit ?? ''}`.trim())
-  if (units.length) lines.push({ label: '換算單位', value: units.join('、') })
-  if (f.source) lines.push({ label: '來源', value: SOURCE_LABEL[f.source] ?? f.source })
+    add('基準量', `${f.base_amount ?? ''} ${f.base_unit ?? ''}`.trim())
+  if (f.kind !== 'recipe')
+    for (const n of NUTRIENTS)
+      lines.push({ label: n.label, value: `${formatNutrient(f.nutrients?.[n.key] ?? '0')} ${n.unit}` })
+  add('換算單位', (f.units ?? []).map((u) => `1 ${u.name} = ${u.amount} ${f.base_unit ?? ''}`.trim()).join('、'))
+  add('食材', (f.ingredients ?? []).map((i) => `${foodName(i.food_id)} ${i.quantity} ${i.unit}`).join('、'))
+  add('來源', f.source ? (SOURCE_LABEL[f.source] ?? f.source) : '')
   return lines
 }
 
-// 新增食品：列出品牌、基準量、九種營養素、換算單位與來源
-export function foodCreateDetail(food: FoodInput | FoodFields): DetailLine[] {
-  return fieldTexts(food)
+const idName: FoodNameOf = (id) => id
+
+// 新增食品：列出品牌、基準量、九種營養素、換算單位、組合的食材與來源
+export function foodCreateDetail(food: FoodInput | SettingsFood, foodName: FoodNameOf = idName): DetailLine[] {
+  return fieldTexts(food, foodName, false)
 }
 
-// 修改食品：只列有變動的欄位，value 為「舊值 → 新值」；current 為 null 時等同新增
-export function foodUpdateDiff(current: Food | null, next: FoodInput | FoodFields): DetailLine[] {
-  if (!current) return foodCreateDetail(next)
-  const before = new Map(fieldTexts(current).map((l) => [l.label, l.value]))
-  const after = fieldTexts({
-    ...next,
-    // 新值沒帶的欄位沿用目前值，不算變動
-    brand: next.brand ?? current.brand,
+// 修改食品：後端整筆取代，這裡依後端實際會存的值比對，只列有變動的欄位，
+// value 為「舊值 → 新值」；current 為 null 時等同新增
+export function foodUpdateDiff(
+  current: Food | null,
+  next: FoodInput | SettingsFood,
+  fromLookup = false,
+  foodName: FoodNameOf = idName,
+): DetailLine[] {
+  if (!current) return foodCreateDetail(next, foodName)
+  const kind = next.kind === 'packaged' || next.kind === 'dish' ? 'food' : (next.kind ?? current.kind)
+  const stored: FoodFields = {
+    kind,
+    brand: (next.brand ?? '').trim(),
     base_amount: next.base_amount ?? current.base_amount,
     base_unit: next.base_unit ?? current.base_unit,
-    nutrients: { ...current.nutrients, ...next.nutrients },
-    units: next.units ?? current.units,
-    source: next.source ?? current.source,
-  })
+    nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, next.nutrients?.[n.key] ?? '0'])),
+    units: next.units ?? [],
+    ingredients: next.ingredients ?? [],
+    source: fromLookup ? (next.source ?? current.source) : 'user',
+  }
+  const old: FoodFields = {
+    ...current,
+    ingredients: current.ingredients,
+  }
+  const names = (id: string) => current.ingredients.find((i) => i.food_id === id)?.name ?? foodName(id)
+  const before = new Map(fieldTexts(old, names, true).map((l) => [l.label, l.value]))
+  const after = new Map(fieldTexts(stored, foodName, true).map((l) => [l.label, l.value]))
   const out: DetailLine[] = []
-  for (const l of after) {
-    const old = before.get(l.label)
-    if (old !== l.value) out.push({ label: l.label, value: `${old ?? '—'} → ${l.value}` })
+  for (const label of new Set([...before.keys(), ...after.keys()])) {
+    const b = before.get(label) ?? EMPTY
+    const a = after.get(label) ?? EMPTY
+    if (a !== b) out.push({ label, value: `${b} → ${a}` })
   }
   return out
 }

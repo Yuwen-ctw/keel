@@ -7,7 +7,7 @@ import { formatMoney, formatPrice, type Currency } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
-import { describeOp, foodUpdateIds, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
+import { describeOp, foodUpdateIds, makeFoodNameOf, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
 import { requestReapply } from '../lib/reapplyQueue'
 import { canSaveAsTemplate, editableLines, type Finance } from '../lib/financeLines'
 import { useFinanceDisplay } from '../lib/financeDisplay'
@@ -384,7 +384,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
                 <span class="change">{{ r.text }}</span>
                 <span class="chev" aria-hidden="true">{{ expandedRows[r.key] ? '▴' : '▾' }}</span>
               </button>
-              <SettingsFoodDetail v-if="expandedRows[r.key]" :op="r.op" :status="ev.status" />
+              <SettingsFoodDetail v-if="expandedRows[r.key]" :op="r.op" :status="ev.status" :food-name="makeFoodNameOf(settings)" />
             </template>
             <span v-else class="change">{{ r.text }}</span>
           </li>
