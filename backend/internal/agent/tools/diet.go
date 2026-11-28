@@ -22,14 +22,14 @@ import (
 // 飲食工具：查食品資料庫與衛福部食品、上網查連鎖店與包裝食品營養、建立飲食草稿、查飲食紀錄與營養彙總。
 // 與財務工具相同，只能建立草稿，不能直接寫入食品資料庫或已入帳的紀錄。
 
-// NutritionLookup 上網查詢包裝食品與料理的營養成分（另外呼叫一次模型並開啟 Google 搜尋，多個品項一次查）。
+// NutritionLookup 上網查詢連鎖店、店家與包裝食品的營養成分（另外呼叫一次模型並開啟 Google 搜尋，多個品項一次查）。
 type NutritionLookup interface {
 	// 回傳的 LookupBatch 與 items 同序同長度；LLMCall 是這次模型呼叫的用量（沒呼叫模型時為 nil），由工具箱收集後連到回覆。
 	Lookup(ctx context.Context, uid, convID uuid.UUID, items []LookupItem) (LookupBatch, *chat.LLMCall, error)
 }
 
 // LookupResult 是一個品項的查詢結果；Found 為 false 時 Food 為 nil，由模型改以推估。
-// 包裝食品的 Food.Source 為 official 或 database，料理一律為 estimate。
+// 包裝食品的 Food.Source 為 official 或 database，店家品項（dish）一律為 estimate。
 type LookupResult struct {
 	Found bool            `json:"found"`
 	Food  *diet.FoodInput `json:"food,omitempty"`
@@ -39,7 +39,7 @@ type LookupResult struct {
 // mealShape 是飲食草稿內容的格式說明，create_meal_draft 與 replace_draft 共用。
 const mealShape = "entries 每筆：eaten_at（如 2026-11-26T12:30:00+08:00，省略為現在）、meal_tag=breakfast|lunch|dinner|snack、name、" +
 	"food_id 或 food_ref=ref:<new_foods 的 ref>（引用時須給 quantity、unit，營養由程式換算）、否則直接給 nutrients、source=label|official|database|estimate|user、note。" +
-	"components 每項：name、food_id（我的或衛福部食品，可省略）、quantity、unit（衛福部食品用 g）、沒有 food_id 時給 nutrients 與 source；有 components 時該筆不給 food_id、food_ref、nutrients。" +
+	"components 每項：name、food_id（我的或衛福部食品，可省略）、quantity、unit（衛福部食品用 g）、沒有 food_id 時給 nutrients 與 source；components 的 source=label|official|database|estimate|user|tfda（tfda 只限 food_id 是衛福部食品），有 food_id 時 source 可省略。有 components 時該筆不給 food_id、food_ref、nutrients、source（程式設為 breakdown），quantity、unit 仍可給，表示幾份（例如 1 盤），可省略。" +
 	"new_foods 每項：ref、save、food（kind=food、name、brand、base_amount、base_unit、nutrients、source、source_urls、units=[{name, amount（等於多少 base_unit）}]）。" +
 	"nutrients 鍵：energy（kcal）、protein、fat、saturated_fat、trans_fat、carbohydrate、sugar、sodium（mg）、fiber，未知為 0。數值一律字串。"
 
@@ -54,7 +54,7 @@ type FoodsResult struct {
 	Foods []diet.Food `json:"foods"`
 }
 
-// SearchFoods 依名稱或品牌搜尋使用中的食物（含換算單位、每基準量營養、料理的食材名稱）。
+// SearchFoods 依名稱或品牌搜尋使用中的食物（含換算單位、每基準量營養、組合的食材名稱）。
 func (tb *Toolbox) SearchFoods(ctx context.Context, args SearchFoodsArgs) (FoodsResult, error) {
 	foods, err := tb.Foods.Search(ctx, tb.UserID, args.Q, args.Limit, "mine")
 	if err != nil {
@@ -128,7 +128,7 @@ const maxLookupItems = 8
 // LookupItem 是要查營養的一個品項。
 type LookupItem struct {
 	Query string `json:"query" jsonschema:"品名；包裝食品含品牌，例如 統一肉燥麵、牛肉麵"`
-	Kind  string `json:"kind" jsonschema:"packaged（包裝食品）或 dish（料理、外食）"`
+	Kind  string `json:"kind" jsonschema:"packaged（包裝食品）或 dish（連鎖店或店家品項）"`
 }
 
 // LookupFoodArgs 是 lookup_food_nutrition 的參數。
@@ -141,7 +141,7 @@ type LookupBatch struct {
 	Results []LookupResult `json:"results"`
 }
 
-// LookupFoodNutrition 上網查包裝食品與料理的營養（多個品項一次查）；查不到的品項 found=false。
+// LookupFoodNutrition 上網查連鎖店、店家與包裝食品的營養（多個品項一次查）；查不到的品項 found=false。
 func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs) (LookupBatch, error) {
 	if len(args.Items) == 0 || len(args.Items) > maxLookupItems {
 		return LookupBatch{}, apperr.Invalid("items", "品項需為 1～8 個")

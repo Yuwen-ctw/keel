@@ -466,6 +466,7 @@ func TestMealShapeMentionsComponents(t *testing.T) {
 		desc[tl.Name()] = tl.Description()
 	}
 	d := desc["create_meal_draft"]
+	testdb.Require(t, strings.Contains(d, "tfda") && strings.Contains(d, "breakdown") && strings.Contains(d, "幾份"), "create_meal_draft components format: %s", d)
 	testdb.Require(t, strings.Contains(d, "components") && strings.Contains(d, "kind=food") && !strings.Contains(d, "kind=packaged|dish"), "create_meal_draft: %s", d)
 	testdb.Require(t, strings.Contains(desc["search_tfda_foods"], "衛福部") && strings.Contains(desc["search_tfda_foods"], "components"), "search_tfda_foods: %s", desc["search_tfda_foods"])
 	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "連鎖店") && strings.Contains(desc["lookup_food_nutrition"], "search_tfda_foods"), "lookup: %s", desc["lookup_food_nutrition"])

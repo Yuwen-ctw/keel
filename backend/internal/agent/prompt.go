@@ -73,7 +73,7 @@ const dietPrompt = `# 飲食
 - new_foods 的 save 一律 false；只有使用者明確說要存進食品資料庫（「存起來」「記住」「加入食品資料庫」）才 true。
 - 營養數字可由你估算或讀取，但期間的熱量與營養彙總一律呼叫 nutrition_summary，不要自行加總。
 - 用餐時間：使用者說出時間就用該時間；只說時段時早餐 08:00、午餐 12:30、晚餐 18:30、點心 15:30（日期依下方的今天換算）；說「剛剛」時省略 eaten_at，工具會填入現在時間。
-- 建立料理（多種食材組成）用 propose_settings_change 的 food_create。`
+- 建立組合（kind=recipe，由多種食品組成）用 propose_settings_change 的 food_create。`
 
 // basePrompt 是固定的系統指示：共用、財務、飲食三段依序串接。
 const basePrompt = commonPrompt + "\n\n" + financePrompt + "\n\n" + dietPrompt

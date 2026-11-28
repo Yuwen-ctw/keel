@@ -411,7 +411,7 @@ const settingsShape = "ops 為依序套用的變更清單（最多 20 項），�
 	"category_rename（id、name）、category_merge（id、into）、category_archive（id）、" +
 	"budget_rule_create（新增預算規則：expense_category_id、budget_id、effective_from=YYYY-MM-DD）、" +
 	"nutrient_target_set（營養素門檻：nutrient、選填 min、max，字串）、food_create（food、選填 ref）、food_update（id、food、選填 from_lookup）、food_archive（id）；" +
-	"food 格式同 create_meal_draft 的 new_foods[].food，料理 kind=recipe 另給 ingredients=[{food_id, quantity, unit}]，food_id 可寫 ref:<較前面 food_create 的 ref>。" +
+	"food 格式同 create_meal_draft 的 new_foods[].food，組合 kind=recipe 另給 ingredients=[{food_id, quantity, unit}]，food_id 可寫 ref:<較前面 food_create 的 ref>。" +
 	"分類 ID 欄位（parent_id、分類 op 的 id、into、expense_category_id、budget_id）可寫成 ref:<代稱>，指向同一份清單中較前面 category_create 的 ref；" +
 	"同一份清單內，被改名、合併、封存的分類，後面的 op 仍要照該操作後的狀態成立。"
 
