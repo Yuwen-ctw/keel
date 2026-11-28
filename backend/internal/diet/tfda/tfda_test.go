@@ -83,6 +83,7 @@ func TestParseCSVErrors(t *testing.T) {
 		"負數":    build("D4", func(n string) (bool, string) { return false, map[bool]string{true: "-1", false: "1"}[n == "粗脂肪"] }, ""),
 	}
 	ids := map[string]string{"重複分析項": "D1", "缺粗蛋白": "D2", "非數值": "D3", "負數": "D4"}
+	analytes := map[string]string{"重複分析項": "鈉", "缺粗蛋白": "粗蛋白", "非數值": "鈉", "負數": "粗脂肪"}
 	for name, csv := range cases {
 		_, err := ParseCSV(strings.NewReader(csv))
 		if err == nil {
@@ -92,6 +93,21 @@ func TestParseCSVErrors(t *testing.T) {
 		if !strings.Contains(err.Error(), ids[name]) {
 			t.Errorf("%s：錯誤訊息未含整合編號：%v", name, err)
 		}
+		if !strings.Contains(err.Error(), analytes[name]) {
+			t.Errorf("%s：錯誤訊息未含分析項：%v", name, err)
+		}
+	}
+	// 兩個問題樣品（故意倒序給）：兩者都要列出，且依整合編號排序。
+	multi := build("Z9", func(n string) (bool, string) { return false, map[bool]string{true: "abc", false: "1"}[n == "鈉"] }, "") +
+		strings.TrimPrefix(build("B2", func(n string) (bool, string) { return n == "粗蛋白", "1" }, ""), head)
+	_, err := ParseCSV(strings.NewReader(multi))
+	if err == nil {
+		t.Fatal("兩個問題樣品：預期錯誤")
+	}
+	msg := err.Error()
+	i2, i9 := strings.Index(msg, "B2"), strings.Index(msg, "Z9")
+	if i2 < 0 || i9 < 0 || i2 > i9 {
+		t.Errorf("應列出 B2 與 Z9 且依序排列：%v", err)
 	}
 	if _, err := ParseCSV(strings.NewReader(build("OK", ok, ""))); err != nil {
 		t.Errorf("合法資料不應失敗：%v", err)
@@ -131,5 +147,12 @@ func TestEmbedded(t *testing.T) {
 	}
 	if len(foods) != 2213 {
 		t.Errorf("嵌入資料筆數 = %d，預期 2213", len(foods))
+	}
+	cats := map[string]bool{}
+	for _, f := range foods {
+		cats[f.Category] = true
+	}
+	if len(cats) != 18 {
+		t.Errorf("嵌入資料分類數 = %d，預期 18", len(cats))
 	}
 }

@@ -67,6 +67,16 @@ func run(in, out string) error {
 	return nil
 }
 
+// readZipFile 讀出 ZIP 內單一檔案。
+func readZipFile(f *zip.File) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
+}
+
 // firstCSV 取出 ZIP 內第一個 .csv。
 func firstCSV(data []byte) ([]byte, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -77,12 +87,7 @@ func firstCSV(data []byte) ([]byte, error) {
 		if !strings.EqualFold(".csv", f.Name[max(0, len(f.Name)-4):]) {
 			continue
 		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-		defer rc.Close()
-		return io.ReadAll(rc)
+		return readZipFile(f)
 	}
 	return nil, fmt.Errorf("ZIP 內找不到 .csv")
 }
