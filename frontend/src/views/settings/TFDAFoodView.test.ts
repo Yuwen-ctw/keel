@@ -37,12 +37,6 @@ describe('TFDAFoodView', () => {
     expect(w.findAll('button')).toHaveLength(0)
   })
 
-  it('返回連到食品資料庫', async () => {
-    w = mount(TFDAFoodView, { props: { id: 't1' }, global: { stubs: { RouterLink: RouterLinkStub } } })
-    await flushPromises()
-    expect(w.findComponent(RouterLinkStub).props('to')).toBe('/settings/foods')
-  })
-
   it('id 改變時重新載入', async () => {
     w = mount(TFDAFoodView, { props: { id: 't1' }, global: { stubs: { RouterLink: RouterLinkStub } } })
     await flushPromises()

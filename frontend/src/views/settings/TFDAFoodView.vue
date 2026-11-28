@@ -10,7 +10,6 @@ watch(() => props.id, () => void food.reload())
 
 <template>
   <div class="st-page">
-    <router-link to="/settings/foods" class="st-link tv-back">返回</router-link>
     <p v-if="food.error.value" class="st-err" role="alert">
       {{ food.error.value.message }}
       <button type="button" class="st-link" @click="food.reload()">重試</button>
