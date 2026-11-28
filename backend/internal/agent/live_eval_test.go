@@ -178,7 +178,9 @@ func (r *toolRecorder) GenerateContent(ctx context.Context, req *model.LLMReques
 					if p.FunctionCall != nil {
 						r.mu.Lock()
 						r.calls = append(r.calls, p.FunctionCall.Name)
-						r.steps[stepIdx] = append(r.steps[stepIdx], p.FunctionCall.Name)
+						if stepIdx < len(r.steps) {
+							r.steps[stepIdx] = append(r.steps[stepIdx], p.FunctionCall.Name)
+						}
 						if r.lastArgs == nil {
 							r.lastArgs = map[string]string{}
 						}
@@ -368,13 +370,13 @@ func TestLiveEval(t *testing.T) {
 				t.Logf("[%s #%d] 回覆失敗：%v 工具=%v", c.Name, i+1, err, r.tools)
 			}
 			r.ok = err == nil && passes(c, r.tools)
-			if err == nil {
+			// 有後續輪次時，案例層級的斷言改檢查最後一輪。
+			if err == nil && len(c.Turns) == 0 {
 				for _, why := range checkCase(ctx, t, ev, uid, c, r.tools, res) {
 					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
 					r.ok = false
 				}
 			}
-			prev := r.tokens
 			if len(attIDs) > 0 {
 				r.image = true
 				first := firstOf(steps)
@@ -394,10 +396,18 @@ func TestLiveEval(t *testing.T) {
 					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
 					r.ok = false
 				}
-				prev = sumTokens(ctx, t, pool, uid, conv.ID)
 			}
+			svc.WaitIdle() // 背景補圖片描述的用量也要算進來
+			if err == nil {
+				r.tokens = sumTokens(ctx, t, pool, uid, conv.ID)
+			}
+			prev := r.tokens
 			results[c.Name] = append(results[c.Name], r)
-			for _, tn := range c.Turns {
+			for ti, tn := range c.Turns {
+				if err != nil { // 第一則失敗，對話已不可靠，後續輪次直接記為失敗
+					results[c.Name+"/"+tn.Name] = append(results[c.Name+"/"+tn.Name], evalRun{err: err})
+					continue
+				}
 				tc := liveCase{Name: c.Name + "/" + tn.Name, Group: c.Group, Require: tn.Require, Forbid: tn.Forbid}
 				rec.take()
 				rec.takeSteps()
@@ -419,6 +429,12 @@ func TestLiveEval(t *testing.T) {
 				tr.ok = err == nil && passes(tc, tr.tools)
 				if !tr.ok && err == nil {
 					t.Logf("[%s #%d] 未通過：工具=%v require=%v forbid=%v", tc.Name, i+1, tr.tools, tn.Require, tn.Forbid)
+				}
+				if err == nil && ti == len(c.Turns)-1 {
+					for _, why := range checkCase(ctx, t, ev, uid, c, tr.tools, tres) {
+						t.Logf("[%s #%d] 未通過：%s", tc.Name, i+1, why)
+						tr.ok = false
+					}
 				}
 				results[tc.Name] = append(results[tc.Name], tr)
 			}
@@ -633,7 +649,7 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	for _, m := range meals {
 		for _, e := range m.Entries {
 			anyComponents = anyComponents || len(e.Components) > 0
-			if c.NoComponentRef != "" && e.FoodName != nil && *e.FoodName == c.NoComponentRef {
+			if c.NoComponentRef != "" && e.FoodID != nil && e.FoodName != nil && *e.FoodName == c.NoComponentRef {
 				noRefHit = true
 			}
 			for _, cp := range e.Components {
@@ -643,7 +659,7 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 				if cp.FoodID != nil && *cp.FoodName == c.ComponentRefFood {
 					compRef = true
 				}
-				if c.NoComponentRef != "" && *cp.FoodName == c.NoComponentRef {
+				if c.NoComponentRef != "" && cp.FoodID != nil && *cp.FoodName == c.NoComponentRef {
 					noRefHit = true
 				}
 			}

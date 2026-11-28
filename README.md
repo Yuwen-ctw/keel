@@ -291,7 +291,7 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
 
 - `seed_foods`：回覆前為使用者建立的食品；寫字串是料理（1 碗、500 kcal），寫物件 `{name, brand, base_amount, base_unit}` 則用指定的品牌與基準（350 kcal）。
 - `images`：`testdata` 內的圖片檔名，上傳後隨第一則訊息送出。
-- `turns`：第一則之後的後續輪次（`name`、`text`、`require`、`forbid`），各以 `<案例名>/<輪次名>` 另列一列結果。
+- `turns`：第一則之後的後續輪次（`name`、`text`、`require`、`forbid`），各以 `<案例名>/<輪次名>` 另列一列結果。第一則與中間輪次只檢查各自的 `require`、`forbid`；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`reply_contains`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step` 與 `description_any`、`description_none` 仍檢查第一則；第一則失敗時其餘輪次直接記為失敗。
 - `first_step`：第一則回覆的第一步必須呼叫的工具。
 - `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
 - `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
