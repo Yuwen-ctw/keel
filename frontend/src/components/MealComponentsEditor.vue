@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import {
   formatNutrient,
+  componentFor,
   isPositiveDecimal,
-  listFoods,
   NUTRIENTS,
+  replacementAmount,
   saveAsRecipe,
   scaleComponent,
   scaleDecimal,
@@ -16,6 +17,7 @@ import {
 import { errorMessage } from '../lib/notice'
 import { SOURCE_LABEL } from '../views/settings/foodLabels'
 import Button from './Button.vue'
+import FoodPicker from './FoodPicker.vue'
 import FormField from './FormField.vue'
 import NutrientGrid from './NutrientGrid.vue'
 
@@ -71,10 +73,19 @@ function toggleRow(i: number) {
   openRows.value = isOpen(i) ? openRows.value.filter((x) => x !== i) : [...openRows.value, i]
 }
 
+// 替換後用量待確認的列（以位置記，同展開狀態由父層保存）；修改用量或再次替換後解除
+const reviewRows = defineModel<number[]>('reviewRows', { default: () => [] })
+const needsReview = (i: number) => reviewRows.value.includes(i)
+function setReview(i: number, on: boolean) {
+  const rest = reviewRows.value.filter((x) => x !== i)
+  if (on || rest.length !== reviewRows.value.length) reviewRows.value = on ? [...rest, i] : rest
+}
+
 const QTY_ERROR = '請輸入大於 0 的數量'
 
 function onQuantity(r: Row, value: string) {
   r.qty = value
+  setReview(rows.value.indexOf(r), false)
   if (!isPositiveDecimal(value)) {
     r.error = QTY_ERROR
     return
@@ -97,7 +108,9 @@ function commitQuantity(r: Row) {
 
 function remove(i: number) {
   rows.value.splice(i, 1)
-  openRows.value = openRows.value.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x))
+  const shift = (list: number[]) => list.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x))
+  openRows.value = shift(openRows.value)
+  if (reviewRows.value.length) reviewRows.value = shift(reviewRows.value)
   publish()
 }
 
@@ -108,35 +121,50 @@ function append(c: MealComponent) {
   closeAdd()
 }
 
-// 加一項：搜尋（我的與衛福部）或手動輸入
+// 加一項：搜尋（我的與衛福部）或手動輸入；替換：同一個搜尋面板。同時只開一個面板
 const adding = ref<'none' | 'search' | 'manual'>('none')
-const q = ref('')
-const results = ref<Food[]>([])
-let timer: ReturnType<typeof setTimeout> | undefined
-let searchSeq = 0
-watch(q, (v) => {
-  clearTimeout(timer)
-  const mine = ++searchSeq
-  if (!v.trim()) {
-    results.value = []
-    return
-  }
-  timer = setTimeout(async () => {
-    try {
-      const list = await listFoods(v.trim(), 8, 'all')
-      if (mine === searchSeq) results.value = list
-    } catch {
-      if (mine === searchSeq) results.value = []
-    }
-  }, 250)
-})
+const replacing = ref<number | null>(null) // 正在替換的列（Row.key）
 
 function closeAdd() {
   adding.value = 'none'
-  q.value = ''
-  results.value = []
-  searchSeq++
-  clearTimeout(timer)
+}
+
+function openAdd() {
+  replacing.value = null
+  adding.value = 'search'
+}
+
+function openReplace(r: Row) {
+  closeAdd()
+  replacing.value = replacing.value === r.key ? null : r.key
+}
+
+const root = ref<HTMLElement | null>(null)
+
+// 換成食品 f：原單位在 f 可用時保留用量，否則改用加一項的預設用量並標示待確認（聚焦、全選用量框）
+function replace(r: Row, f: Food) {
+  if (props.disabled) return
+  const quantity = r.error === '' ? r.qty.trim() : r.comp.quantity
+  const fallback = { quantity: f.owner === 'tfda' ? '100' : f.base_amount, unit: f.base_unit }
+  const amount = replacementAmount(f, quantity, r.comp.unit, fallback)
+  const c = componentFor(r.comp, f, amount.quantity, amount.unit)
+  if (!c) return
+  const i = rows.value.indexOf(r)
+  r.comp = c
+  r.qty = c.quantity
+  r.error = ''
+  r.dirty = false
+  r.origin = { quantity: c.quantity, nutrients: c.nutrients }
+  replacing.value = null
+  setReview(i, amount.needsReview)
+  publish()
+  if (amount.needsReview) {
+    void nextTick(() => {
+      const el = root.value?.querySelector<HTMLInputElement>('[data-row-key="' + r.key + '"]')
+      el?.focus()
+      el?.select()
+    })
+  }
 }
 
 function pick(f: Food) {
@@ -232,7 +260,7 @@ async function submitRecipe() {
 </script>
 
 <template>
-  <div class="mce">
+  <div ref="root" class="mce">
     <ul class="mce-rows">
       <li v-for="(r, i) in rows" :key="r.key" class="mce-row" data-testid="component-row">
         <div class="mce-line">
@@ -253,6 +281,8 @@ async function submitRecipe() {
               inputmode="decimal"
               :aria-label="`${r.comp.name} 用量`"
               :aria-invalid="!!r.error"
+              :data-row-key="r.key"
+              :data-review="needsReview(i) || undefined"
               :disabled="disabled"
               @input="onQuantity(r, ($event.target as HTMLInputElement).value)"
               @change="commitQuantity(r)"
@@ -262,6 +292,17 @@ async function submitRecipe() {
           </span>
           <span class="mce-chip">{{ SOURCE_LABEL[r.comp.source] ?? r.comp.source }}</span>
           <span class="mce-num">{{ formatNutrient(r.comp.nutrients.energy) }} kcal</span>
+          <button
+            type="button"
+            class="mce-x"
+            data-testid="component-replace"
+            :aria-label="`替換 ${r.comp.name}`"
+            :aria-expanded="replacing === r.key"
+            :disabled="disabled"
+            @click="openReplace(r)"
+          >
+            ⇄
+          </button>
           <button
             type="button"
             class="mce-x"
@@ -275,6 +316,15 @@ async function submitRecipe() {
         </div>
         <p v-if="r.error" class="mce-err" role="alert">{{ r.error }}</p>
         <NutrientGrid v-if="isOpen(i)" class="mce-grid" data-testid="component-nutrients" :nutrients="r.comp.nutrients" />
+        <FoodPicker
+          v-if="replacing === r.key"
+          class="mce-replace"
+          :page-size="8"
+          :label="`替換 ${r.comp.name}`"
+          :disabled="disabled"
+          @pick="replace(r, $event)"
+          @cancel="replacing = null"
+        />
       </li>
     </ul>
 
@@ -298,27 +348,17 @@ async function submitRecipe() {
         type="button"
         class="mce-add"
         :disabled="disabled"
-        @click="adding = 'search'"
+        @click="openAdd"
       >
         ＋ 加一項
       </button>
     </template>
 
-    <section v-else-if="adding === 'search'" class="mce-panel" aria-label="加一項">
-      <input v-model="q" type="search" placeholder="搜尋食品" aria-label="搜尋食品" :disabled="disabled" @keydown.enter.prevent />
-      <ul v-if="results.length" class="mce-results">
-        <li v-for="f in results" :key="f.id">
-          <button type="button" class="mce-pick" data-testid="food-pick" :disabled="disabled" @click="pick(f)">
-            <span>{{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template></span>
-            <span v-if="f.owner === 'tfda'" class="mce-chip" data-testid="tfda-tag">衛福部</span>
-          </button>
-        </li>
-      </ul>
-      <div class="mce-actions">
-        <Button variant="secondary" @click="closeAdd">取消</Button>
+    <FoodPicker v-else-if="adding === 'search'" :page-size="8" label="加一項" :disabled="disabled" @pick="pick" @cancel="closeAdd">
+      <template #actions>
         <Button variant="secondary" :disabled="disabled" @click="openManual">手動輸入</Button>
-      </div>
-    </section>
+      </template>
+    </FoodPicker>
 
     <section v-else class="mce-panel" aria-label="手動輸入">
       <FormField label="名稱" :error="manualErrors.name">
@@ -499,29 +539,6 @@ async function submitRecipe() {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
 }
-.mce-results {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-.mce-pick {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-height: var(--tap);
-  padding: 0 4px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
 .mce-pair {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -551,6 +568,13 @@ input {
   background: var(--bg);
   color: var(--text);
   font: inherit;
+}
+input[data-review='true'] {
+  border-color: var(--warn-text);
+  background: var(--warn-bg);
+}
+.mce-replace {
+  margin-top: 4px;
 }
 input[aria-invalid='true'] {
   border-color: var(--danger);

@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
 import MealDraftBody from './MealDraftBody.vue'
 import type { EventDoc } from '../lib/events'
 
@@ -366,6 +372,31 @@ describe('MealDraftBody 拆解明細', () => {
     const parts = w.findAll('[data-testid="component-row"]')
     expect(parts[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
     expect(parts[1].find('[data-testid="component-nutrients"]').exists()).toBe(true)
+  })
+
+  it('替換後用量待確認的標示在寫回重建後仍保留', async () => {
+    vi.useFakeTimers()
+    apiMock.mockResolvedValue({
+      foods: [{ id: 't5', name: '橄欖油', owner: 'tfda', brand: '', base_amount: '100', base_unit: 'ml', units: [], source: 'tfda', nutrients: cnut('880') }],
+      has_more: false,
+    })
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
+    const part = () => w.findAll('[data-testid="component-row"]')[1]
+    await part().find('[data-testid="component-replace"]').trigger('click')
+    await part().find('input[type="search"]').setValue('橄欖油')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    await part().find('[data-testid="food-pick"]').trigger('click')
+    expect(part().find('input').attributes('data-review')).toBe('true')
+    await w.setProps({ editable: false })
+    await w.setProps({ editable: true })
+    expect(part().find('input').attributes('data-review')).toBe('true')
+    vi.useRealTimers()
+  })
+
+  it('寫回中（不可編輯）替換鈕停用', () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: false } })
+    expect(w.find('[data-testid="component-replace"]').attributes('disabled')).toBeDefined()
   })
 
   it('不可編輯時明細用量停用', () => {
