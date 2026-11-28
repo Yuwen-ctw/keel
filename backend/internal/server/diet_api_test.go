@@ -56,7 +56,7 @@ func TestDietAPI_FoodRoundTrip(t *testing.T) {
 	decode(t, rec.Body.Bytes(), &arch)
 	testdb.Require(t, rec.Code == http.StatusOK && arch.Status == "archived", "archived get %d %s", rec.Code, rec.Body)
 	rec = a.do("alice", "GET", "/v1/diet/foods?q=燕麥", "")
-	testdb.Require(t, rec.Body.String() == "{\"foods\":[]}\n", "archived still searchable: %s", rec.Body)
+	testdb.Require(t, rec.Body.String() == "{\"foods\":[],\"has_more\":false}\n", "archived still searchable: %s", rec.Body)
 
 	rec = a.do("alice", "POST", "/v1/diet/foods", `{"kind":"packaged","name":"x","nutrients":{"energy":"-1"}}`)
 	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "nutrients.energy", "bad nutrient %d %s", rec.Code, rec.Body)
@@ -204,7 +204,7 @@ func TestDietAPI_FoodUnarchive(t *testing.T) {
 	rec = a.do("alice", "POST", "/v1/diet/foods/"+id+"/unarchive", "")
 	testdb.Require(t, rec.Code == http.StatusNoContent, "unarchive = %d %s", rec.Code, rec.Body)
 	rec = a.do("alice", "GET", "/v1/diet/foods?archived=1", "")
-	testdb.Require(t, rec.Body.String() == "{\"foods\":[]}\n", "archived after unarchive %s", rec.Body)
+	testdb.Require(t, rec.Body.String() == "{\"foods\":[],\"has_more\":false}\n", "archived after unarchive %s", rec.Body)
 	rec = a.do("alice", "GET", "/v1/diet/foods?q=燕麥奶", "")
 	decode(t, rec.Body.Bytes(), &list)
 	testdb.Require(t, len(list.Foods) == 1 && list.Foods[0].ID == id, "searchable after unarchive %s", rec.Body)
@@ -226,4 +226,15 @@ func TestDietAPI_FoodDelete(t *testing.T) {
 	testdb.Require(t, rec.Code == http.StatusNoContent, "delete = %d %s", rec.Code, rec.Body)
 	rec = a.do("alice", "GET", "/v1/diet/foods/"+id, "")
 	testdb.Require(t, rec.Code == http.StatusNotFound, "after delete = %d", rec.Code)
+}
+
+func TestDietAPI_FoodsPaging(t *testing.T) {
+	a := newAPI(t)
+	a.create("alice", "/v1/diet/foods", dietFoodBody)
+	rec := a.do("alice", "GET", "/v1/diet/foods?q=燕麥&limit=1", "")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"has_more":false`), "paging %d %s", rec.Code, rec.Body)
+	for _, bad := range []string{"-1", "x"} {
+		rec = a.do("alice", "GET", "/v1/diet/foods?q=燕麥&offset="+bad, "")
+		testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "offset", "offset %s = %d %s", bad, rec.Code, rec.Body)
+	}
 }

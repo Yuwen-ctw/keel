@@ -418,7 +418,7 @@ gcloud storage buckets add-iam-policy-binding gs://$BLOB_BUCKET \
 
 | 方法與路徑 | 說明 |
 | --- | --- |
-| `GET /api/v1/diet/foods?q=&limit=` | 搜尋食物庫 |
+| `GET /api/v1/diet/foods?q=&limit=&offset=&scope=` | 搜尋食品資料庫：自己的食品名稱含關鍵字時排在衛福部前，名稱開頭符合的優先；`scope` 為 `mine`（預設）、`all`、`tfda`；`offset` 為起始筆數，回傳 `has_more` 表示還有下一頁 |
 | `POST /api/v1/diet/foods` | 新增食物 |
 | `GET /api/v1/diet/foods/{id}` | 取得單筆食物 |
 | `PUT /api/v1/diet/foods/{id}` | 更新食物 |
