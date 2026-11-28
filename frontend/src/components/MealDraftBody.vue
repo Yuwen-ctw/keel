@@ -4,6 +4,7 @@ import { MEAL_TAG_LABEL, NUTRIENTS, draftEntryInput, formatNutrient, type MealCo
 import { timeTaipei } from '../lib/dates'
 import type { DietAmendment, DietEntry, DietSnapshot, EventDoc } from '../lib/events'
 import MealComponentsEditor from './MealComponentsEditor.vue'
+import NutrientGrid from './NutrientGrid.vue'
 
 const props = defineProps<{ event: EventDoc; editable: boolean }>()
 const emit = defineEmits<{ update: [payload: Record<string, unknown>] }>()
@@ -14,6 +15,9 @@ const newFoods = computed(() => diet.value.new_foods ?? [])
 const isDraft = computed(() => props.event.status === 'draft')
 
 const open = reactive<Record<number, boolean>>({})
+// 明細的展開狀態放在這裡：寫回後明細編輯器會重建
+const totalOpen = reactive<Record<number, boolean>>({})
+const openParts = reactive<Record<number, number[]>>({})
 
 function quantityText(e: { quantity?: string | null; unit?: string | null }): string {
   if (!e.quantity) return ''
@@ -168,6 +172,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
     <ul v-if="entries.length" class="rows">
       <li v-for="(e, i) in entries" :key="i" class="entry" data-testid="meal-row">
         <button type="button" class="line" :aria-expanded="!!open[i]" @click="open[i] = !open[i]">
+          <span v-if="!e.components?.length || refName(e, i) !== null" class="caret" aria-hidden="true">{{ open[i] ? '▾' : '▸' }}</span>
           <span class="time">{{ timeTaipei(e.eaten_at) }}</span>
           <span v-if="e.meal_tag" class="chip">{{ MEAL_TAG_LABEL[e.meal_tag] ?? e.meal_tag }}</span>
           <span class="name">{{ e.name }}</span>
@@ -183,14 +188,13 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
           :model-value="e.components"
           :entry-name="e.name"
           :disabled="!editable || !isDraft"
+          :total-open="!!totalOpen[i]"
+          :open-rows="openParts[i] ?? []"
+          @update:total-open="totalOpen[i] = $event"
+          @update:open-rows="openParts[i] = $event"
           @update:model-value="setComponents(i, $event)"
         />
-        <dl v-if="open[i]" class="grid">
-          <template v-for="n in NUTRIENTS" :key="n.key">
-            <dt>{{ n.label }}</dt>
-            <dd>{{ nutrientText(e, n.key) }} {{ n.unit }}</dd>
-          </template>
-        </dl>
+        <NutrientGrid v-if="open[i] && !e.components?.length" :nutrients="e.nutrients" />
         <label v-if="open[i] && refName(e, i) !== null" class="food" data-testid="food-ref">
           <input
             type="checkbox"
@@ -287,19 +291,9 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
   background: var(--warn-bg);
   color: var(--warn-text);
 }
-.grid {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px 16px;
-  margin: 4px 0 0;
-  font-size: 14px;
-}
-.grid dt {
+.caret {
+  font-size: 12px;
   color: var(--text-muted);
-}
-.grid dd {
-  margin: 0;
-  text-align: right;
 }
 .parts {
   margin: 4px 0 4px 12px;

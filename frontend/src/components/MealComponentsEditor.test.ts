@@ -186,6 +186,45 @@ describe('MealComponentsEditor', () => {
     expect(w.emitted('update:modelValue')).toBeUndefined()
   })
 
+  it('點某一項展開該項九種營養素，再點收合', async () => {
+    w = mountEditor()
+    const toggle = rows(w)[0].find('[data-testid="component-toggle"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(rows(w)[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    const grid = rows(w)[0].find('[data-testid="component-nutrients"]').text()
+    expect(grid).toContain('膳食纖維')
+    expect(grid).toContain('1.5 g')
+    expect(rows(w)[1].find('[data-testid="component-nutrients"]').exists()).toBe(false)
+    await toggle.trigger('click')
+    expect(rows(w)[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
+  })
+
+  it('點合計展開合計的九種營養素，用量變更時跟著更新', async () => {
+    w = mountEditor()
+    const head = w.find('[data-testid="components-total"]')
+    expect(w.find('[data-testid="components-total-nutrients"]').exists()).toBe(false)
+    await head.trigger('click')
+    expect(head.attributes('aria-expanded')).toBe('true')
+    const grid = () => w!.find('[data-testid="components-total-nutrients"]').text()
+    expect(grid()).toContain('飽和脂肪')
+    expect(grid()).toContain('130.7 kcal')
+    expect(grid()).toContain('蛋白質1.7 g')
+    await rows(w)[0].find('input').setValue('300')
+    expect(grid()).toContain('165.2 kcal')
+  })
+
+  it('刪除一項後，其後已展開的項目仍保持展開', async () => {
+    w = mountEditor()
+    await rows(w)[2].find('[data-testid="component-toggle"]').trigger('click')
+    await rows(w)[0].find('[data-testid="component-remove"]').trigger('click')
+    expect(rows(w)).toHaveLength(2)
+    expect(rows(w)[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
+    expect(rows(w)[1].find('[data-testid="component-nutrients"]').exists()).toBe(true)
+    expect(lastModel(w)).toHaveLength(2)
+  })
+
   it('已有 30 項時不顯示加一項', () => {
     const many = Array.from({ length: 30 }, (_, i) => ({ ...comps()[0], id: 'c' + i }))
     w = mountEditor(many)

@@ -17,6 +17,7 @@ import { errorMessage } from '../lib/notice'
 import { SOURCE_LABEL } from '../views/settings/foodLabels'
 import Button from './Button.vue'
 import FormField from './FormField.vue'
+import NutrientGrid from './NutrientGrid.vue'
 
 const props = defineProps<{ modelValue: MealComponent[]; entryName: string; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [list: MealComponent[]]; invalid: [invalid: boolean] }>()
@@ -58,6 +59,18 @@ watch(invalid, (v) => emit('invalid', v))
 
 const total = computed(() => sumComponents(rows.value.map((r) => r.comp)))
 
+// 展開狀態可由父層保存：草稿卡片寫回後會重建編輯器，展開的營養素不收合
+const totalOpen = defineModel<boolean>('totalOpen', { default: false })
+const openRows = defineModel<number[]>('openRows', { default: () => [] })
+
+function isOpen(i: number): boolean {
+  return openRows.value.includes(i)
+}
+
+function toggleRow(i: number) {
+  openRows.value = isOpen(i) ? openRows.value.filter((x) => x !== i) : [...openRows.value, i]
+}
+
 const QTY_ERROR = '請輸入大於 0 的數量'
 
 function onQuantity(r: Row, value: string) {
@@ -84,6 +97,7 @@ function commitQuantity(r: Row) {
 
 function remove(i: number) {
   rows.value.splice(i, 1)
+  openRows.value = openRows.value.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x))
   publish()
 }
 
@@ -222,7 +236,16 @@ async function submitRecipe() {
     <ul class="mce-rows">
       <li v-for="(r, i) in rows" :key="r.key" class="mce-row" data-testid="component-row">
         <div class="mce-line">
-          <span class="mce-name">{{ r.comp.name }}</span>
+          <button
+            type="button"
+            class="mce-name mce-toggle"
+            data-testid="component-toggle"
+            :aria-expanded="isOpen(i)"
+            @click="toggleRow(i)"
+          >
+            <span class="mce-caret" aria-hidden="true">{{ isOpen(i) ? '▾' : '▸' }}</span>
+            <span>{{ r.comp.name }}</span>
+          </button>
           <span class="mce-qty">
             <input
               :value="r.qty"
@@ -251,14 +274,23 @@ async function submitRecipe() {
           </button>
         </div>
         <p v-if="r.error" class="mce-err" role="alert">{{ r.error }}</p>
+        <NutrientGrid v-if="isOpen(i)" class="mce-grid" data-testid="component-nutrients" :nutrients="r.comp.nutrients" />
       </li>
     </ul>
 
-    <p class="mce-total" data-testid="components-total">
+    <button
+      type="button"
+      class="mce-total mce-toggle"
+      data-testid="components-total"
+      :aria-expanded="totalOpen"
+      @click="totalOpen = !totalOpen"
+    >
+      <span class="mce-caret" aria-hidden="true">{{ totalOpen ? '▾' : '▸' }}</span>
       <span>合計</span>
       <span>{{ formatNutrient(total.energy) }} kcal</span>
       <span>蛋白質 {{ formatNutrient(total.protein) }} g</span>
-    </p>
+    </button>
+    <NutrientGrid v-if="totalOpen" class="mce-grid" data-testid="components-total-nutrients" :nutrients="total" />
 
     <template v-if="adding === 'none'">
       <button
@@ -366,10 +398,30 @@ async function submitRecipe() {
   align-items: center;
   gap: 4px 8px;
 }
+.mce-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mce-caret {
+  font-size: 12px;
+  color: var(--text-muted);
+}
 .mce-name {
   flex: 1 1 6em;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.mce-grid {
+  margin-left: 18px;
 }
 .mce-qty {
   display: inline-flex;
@@ -418,10 +470,9 @@ async function submitRecipe() {
   font-size: 13px;
 }
 .mce-total {
-  display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin: 0;
+  width: 100%;
   font-size: 14px;
   font-weight: 600;
 }
