@@ -88,6 +88,7 @@ function remove(i: number) {
 }
 
 function append(c: MealComponent) {
+  if (props.disabled) return
   rows.value.push(rowOf(c))
   publish()
   closeAdd()
@@ -196,7 +197,7 @@ function openRecipe() {
 }
 
 async function submitRecipe() {
-  if (recipeSaving.value || invalid.value) return
+  if (recipeSaving.value || invalid.value || props.disabled) return
   const name = recipeName.value.trim()
   if (name === '') {
     recipeError.value = '請輸入組合名稱'
@@ -272,10 +273,10 @@ async function submitRecipe() {
     </template>
 
     <section v-else-if="adding === 'search'" class="mce-panel" aria-label="加一項">
-      <input v-model="q" type="search" placeholder="搜尋食品" aria-label="搜尋食品" @keydown.enter.prevent />
+      <input v-model="q" type="search" placeholder="搜尋食品" aria-label="搜尋食品" :disabled="disabled" @keydown.enter.prevent />
       <ul v-if="results.length" class="mce-results">
         <li v-for="f in results" :key="f.id">
-          <button type="button" class="mce-pick" data-testid="food-pick" @click="pick(f)">
+          <button type="button" class="mce-pick" data-testid="food-pick" :disabled="disabled" @click="pick(f)">
             <span>{{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template></span>
             <span v-if="f.owner === 'tfda'" class="mce-chip" data-testid="tfda-tag">衛福部</span>
           </button>
@@ -283,7 +284,7 @@ async function submitRecipe() {
       </ul>
       <div class="mce-actions">
         <Button variant="secondary" @click="closeAdd">取消</Button>
-        <Button variant="secondary" @click="openManual">手動輸入</Button>
+        <Button variant="secondary" :disabled="disabled" @click="openManual">手動輸入</Button>
       </div>
     </section>
 
@@ -320,7 +321,7 @@ async function submitRecipe() {
       </div>
       <div class="mce-actions">
         <Button variant="secondary" @click="closeAdd">取消</Button>
-        <Button @click="addManual">加入</Button>
+        <Button :disabled="disabled" @click="addManual">加入</Button>
       </div>
     </section>
 
@@ -330,12 +331,12 @@ async function submitRecipe() {
       </FormField>
       <div class="mce-actions">
         <Button variant="secondary" :disabled="recipeSaving" @click="recipeOpen = false">取消</Button>
-        <Button :disabled="recipeSaving" @click="submitRecipe">儲存</Button>
+        <Button :disabled="recipeSaving || disabled" @click="submitRecipe">儲存</Button>
       </div>
     </section>
     <div v-else class="mce-recipe">
       <span v-if="recipeSaved" class="mce-done" role="status">已加入食品資料庫</span>
-      <Button variant="secondary" :disabled="invalid" @click="openRecipe">存成組合</Button>
+      <Button variant="secondary" :disabled="invalid || disabled" @click="openRecipe">存成組合</Button>
     </div>
   </div>
 </template>

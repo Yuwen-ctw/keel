@@ -58,10 +58,13 @@ const components = ref<MealComponent[]>(base.components ?? [])
 const componentsInvalid = ref(false)
 // 份量換算的基準：最後一次手動編輯後的明細與當時的份量；份量變動時明細依新舊份量等比例換算（與後端修改提案規則相同）
 let anchor = { list: components.value, quantity: base.quantity ?? '' }
+// 目前明細所對應的份量（最後一次有效的份量）；份量欄暫時無效時，手動編輯的明細仍以它為基準
+let shownQuantity = base.quantity ?? ''
 
 function onComponents(list: MealComponent[]) {
   components.value = list
-  anchor = { list, quantity: form.quantity.trim() }
+  const q = form.quantity.trim()
+  anchor = { list, quantity: isPositiveDecimal(q) ? q : shownQuantity }
 }
 
 watch(
@@ -70,6 +73,7 @@ watch(
     const q = v.trim()
     if (!hasComponents || !isPositiveDecimal(q) || !isPositiveDecimal(anchor.quantity) || form.unit.trim() !== (base.unit ?? '')) return
     const old = anchor.quantity
+    shownQuantity = q
     components.value =
       q === old
         ? [...anchor.list]
@@ -257,6 +261,7 @@ async function submit() {
       <MealComponentsEditor
         :model-value="components"
         :entry-name="form.name.trim() || base.name"
+        :disabled="saving"
         @update:model-value="onComponents"
         @invalid="componentsInvalid = $event"
       />

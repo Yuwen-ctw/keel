@@ -164,6 +164,37 @@ describe('MealComponentsEditor', () => {
     expect(button(w, '＋ 加一項')!.attributes('disabled')).toBeDefined()
   })
 
+  it('加一項面板開著時變成 disabled：搜尋、選取、手動輸入、加入都停用，存成組合也停用', async () => {
+    vi.useFakeTimers()
+    apiMock.mockResolvedValue({ foods: [tfdaFood()] })
+    w = mountEditor()
+    await button(w, '＋ 加一項')!.trigger('click')
+    await w.find('input[type="search"]').setValue('洋蔥')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    await w.setProps({ disabled: true })
+    expect(w.find('input[type="search"]').attributes('disabled')).toBeDefined()
+    expect(w.find('[data-testid="food-pick"]').attributes('disabled')).toBeDefined()
+    expect(button(w, '手動輸入')!.attributes('disabled')).toBeDefined()
+    expect(button(w, '存成組合')!.attributes('disabled')).toBeDefined()
+    await w.find('[data-testid="food-pick"]').trigger('click')
+    expect(rows(w)).toHaveLength(3)
+    await w.setProps({ disabled: false })
+    await button(w, '手動輸入')!.trigger('click')
+    await w.setProps({ disabled: true })
+    expect(button(w, '加入')!.attributes('disabled')).toBeDefined()
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('已有 30 項時不顯示加一項', () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...comps()[0], id: 'c' + i }))
+    w = mountEditor(many)
+    expect(button(w, '＋ 加一項')).toBeUndefined()
+    w.unmount()
+    w = mountEditor(many.slice(0, 29))
+    expect(button(w, '＋ 加一項')).toBeDefined()
+  })
+
   it('父層傳入新的明細時重新顯示', async () => {
     w = mountEditor()
     await w.setProps({ modelValue: comps().slice(0, 2) })

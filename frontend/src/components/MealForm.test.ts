@@ -21,7 +21,9 @@ const entry = (over: Partial<DietEntry> = {}): DietEntry => ({
 const field = (w: ReturnType<typeof mount>, name: string) => w.find(`[name="${name}"]`)
 
 describe('MealForm', () => {
-  beforeEach(() => apiMock.mockReset())
+  beforeEach(() => {
+    apiMock.mockReset()
+  })
 
   it('有 food_id：營養素 disabled，按「改成自訂營養」後可編輯，set 含 nutrients', async () => {
     apiMock.mockResolvedValue({ id: 'new' })
@@ -343,6 +345,27 @@ describe('MealForm', () => {
       await flushPromises()
       expect(apiMock).not.toHaveBeenCalled()
       expect(w.emitted('saved')).toBeFalsy()
+    })
+
+    it('份量清空後手動改明細，再填新份量：以清空前的份量為基準換算', async () => {
+      apiMock.mockImplementation(async (_m: string, path: string) => (path === '/v1/events' ? { id: 'ev9' } : {}))
+      const w = mount(MealForm, { props: { entry: dish(), mode: 'posted' } })
+      await field(w, 'quantity').setValue('')
+      await w.findAll('[data-testid="component-row"]')[0].find('input').setValue('300')
+      await field(w, 'quantity').setValue('2')
+      const inputs = w.findAll('[data-testid="component-row"] input')
+      expect((inputs[0].element as HTMLInputElement).value).toBe('600')
+      expect((inputs[1].element as HTMLInputElement).value).toBe('20')
+    })
+
+    it('送出中明細編輯停用', async () => {
+      apiMock.mockImplementation(() => new Promise(() => {}))
+      const w = mount(MealForm, { props: { entry: dish(), mode: 'posted' } })
+      await w.findAll('[data-testid="component-row"]')[0].find('input').setValue('300')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.find('[data-testid="component-row"] input').attributes('disabled')).toBeDefined()
+      expect(w.findAll('button').find((b) => b.text() === '存成組合')!.attributes('disabled')).toBeDefined()
     })
 
     it('draft：PUT 的紀錄帶 components、不帶 nutrients 與 source', async () => {

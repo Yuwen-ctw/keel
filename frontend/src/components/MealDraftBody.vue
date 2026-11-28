@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { MEAL_TAG_LABEL, NUTRIENTS, draftEntryInput, formatNutrient, type MealComponent } from '../lib/diet'
 import { timeTaipei } from '../lib/dates'
 import type { DietAmendment, DietEntry, DietSnapshot, EventDoc } from '../lib/events'
@@ -39,6 +39,15 @@ function toggleSave(i: number, save: boolean) {
     newFoods.value.map((f, j) => (j === i ? { ...f, save } : f)),
   )
 }
+
+// 寫回結束（可再編輯）時重建明細編輯：寫回失敗、資料沒變時也回到伺服器的內容，畫面只跟著資料變
+const rebuild = ref(0)
+watch(
+  () => props.editable,
+  (v, old) => {
+    if (v && !old) rebuild.value++
+  },
+)
 
 function setComponents(i: number, components: MealComponent[]) {
   send(entries.value.map((e, j) => (j === i ? { ...e, components } : e)))
@@ -149,6 +158,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
         </button>
         <MealComponentsEditor
           v-if="e.components?.length"
+          :key="rebuild"
           class="parts"
           :model-value="e.components"
           :entry-name="e.name"

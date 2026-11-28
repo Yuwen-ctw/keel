@@ -295,6 +295,15 @@ describe('MealDraftBody 拆解明細', () => {
     expect(sent.diet.new_foods[0].save).toBe(false)
   })
 
+  it('寫回結束後（例如失敗、資料沒變）明細回到 props 的內容', async () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
+    await w.find('[data-testid="component-row"] input').setValue('300')
+    await w.setProps({ editable: false })
+    await w.setProps({ editable: true })
+    expect((w.find('[data-testid="component-row"] input').element as HTMLInputElement).value).toBe('150')
+    expect(w.find('[data-testid="components-total"]').text()).toContain('122.9 kcal')
+  })
+
   it('不可編輯時明細用量停用', () => {
     const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: false } })
     expect(w.find('[data-testid="component-row"] input').attributes('disabled')).toBeDefined()
