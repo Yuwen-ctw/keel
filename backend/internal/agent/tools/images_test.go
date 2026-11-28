@@ -204,3 +204,26 @@ func TestViewImages_QueuesParts(t *testing.T) {
 	testdb.Require(t, len(parts) == 1 && parts[0].InlineData != nil && bytes.Equal(parts[0].InlineData.Data, tinyPNG), "parts %+v", parts)
 	testdb.Require(t, len(f.tb.TakePendingImages()) == 0, "取過後應為空")
 }
+
+func TestViewImages_DuplicateRejected(t *testing.T) {
+	f := setup(t)
+	upload := f.viewSetup()
+	a := upload(f.uid)
+	f.send(f.uid, f.conv, a)
+	_, err := f.tb.ViewImages(f.ctx, view(a, a))
+	wantCode(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "同一張圖片不可重複"), "message %v", err)
+	testdb.Require(t, len(f.tb.TakePendingImages()) == 0, "不應有待附加圖片")
+}
+
+func TestViewImages_CurrentMessageRejected(t *testing.T) {
+	f := setup(t)
+	upload := f.viewSetup()
+	a := upload(f.uid)
+	f.send(f.uid, f.conv, a)
+	f.tb.CurrentAttachments = []uuid.UUID{a}
+	_, err := f.tb.ViewImages(f.ctx, view(a))
+	wantCode(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "這則訊息的圖片已附上，不必重看"), "message %v", err)
+	testdb.Require(t, len(f.tb.TakePendingImages()) == 0, "不應有待附加圖片")
+}

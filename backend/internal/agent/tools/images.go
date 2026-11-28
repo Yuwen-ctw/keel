@@ -106,6 +106,12 @@ func (tb *Toolbox) ViewImages(ctx context.Context, args ViewImagesArgs) (ViewIma
 		if err != nil {
 			return ViewImagesResult{}, notHere
 		}
+		if slices.Contains(ids[:i], id) {
+			return ViewImagesResult{}, apperr.Invalid("attachment_ids", "同一張圖片不可重複")
+		}
+		if slices.Contains(tb.CurrentAttachments, id) {
+			return ViewImagesResult{}, apperr.Invalid("attachment_ids", "這則訊息的圖片已附上，不必重看")
+		}
 		ids[i] = id
 	}
 	if tb.Attachments == nil || tb.ConversationID == uuid.Nil {
