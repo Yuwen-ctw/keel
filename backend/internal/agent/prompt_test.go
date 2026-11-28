@@ -75,3 +75,16 @@ func TestReply_DietPromptBreakdown(t *testing.T) {
 	}
 	testdb.Require(t, !strings.Contains(sys, "估算營養前先用 lookup_food_nutrition 上網查"), "old rule still present")
 }
+
+// 重新產生改用替換，並說明草稿清單是系統附加的資料。
+func TestPrompt_ReplaceForRegenerate(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "記帳")
+	f.model.Steps = []agenttest.Step{{Text: "好的"}}
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	sys := systemText(f.model.Requests[0])
+	for _, want := range []string{"用 replace_draft 整份替換，不先捨棄再新建", "助理訊息後的草稿清單是系統附加的資料"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}

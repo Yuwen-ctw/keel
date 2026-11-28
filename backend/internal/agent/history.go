@@ -1,0 +1,132 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"keel/internal/chat"
+)
+
+// draftBrief 是歷史訊息引用的事件目前的種類與狀態。
+type draftBrief struct{ Kind, Status string }
+
+// historyContext 是組裝歷史文字所需的資料，與訊息在同一個交易內讀取。
+type historyContext struct {
+	drafts map[uuid.UUID]draftBrief
+	owner  map[uuid.UUID]uuid.UUID // 事件 id → 最後引用它的訊息 id
+	descs  map[uuid.UUID]string    // 附件描述
+}
+
+// loadHistoryContext 以一次查詢取得歷史訊息引用的所有事件目前的種類與狀態。
+func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) (historyContext, error) {
+	hc := historyContext{
+		drafts: map[uuid.UUID]draftBrief{},
+		owner:  map[uuid.UUID]uuid.UUID{},
+		descs:  map[uuid.UUID]string{},
+	}
+	lastSeq := map[uuid.UUID]int64{}
+	var ids []uuid.UUID
+	for _, m := range history {
+		if m.Role != "assistant" {
+			continue
+		}
+		for _, id := range m.EventIDs {
+			seq, seen := lastSeq[id]
+			if !seen {
+				ids = append(ids, id)
+			}
+			if !seen || m.Seq >= seq {
+				lastSeq[id] = m.Seq
+				hc.owner[id] = m.ID
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return hc, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id, kind, status FROM core.events WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return hc, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var b draftBrief
+		if err := rows.Scan(&id, &b.Kind, &b.Status); err != nil {
+			return hc, err
+		}
+		hc.drafts[id] = b
+	}
+	return hc, rows.Err()
+}
+
+// historyText 是訊息帶進模型的文字；助理訊息最後附上它是最後引用者的草稿目前狀態。
+func historyText(m chat.Message, hc historyContext) string {
+	text := baseHistoryText(m)
+	if m.Role != "assistant" {
+		return text
+	}
+	var lines []string
+	for _, id := range m.EventIDs {
+		if hc.owner[id] != m.ID {
+			continue
+		}
+		b, ok := hc.drafts[id]
+		if !ok {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- %s｜%s｜%s", id, kindLabel(b.Kind), statusLabel(b)))
+	}
+	if len(lines) == 0 {
+		return text
+	}
+	return text + "\n［本則回覆的草稿（系統資料）］\n" + strings.Join(lines, "\n")
+}
+
+func baseHistoryText(m chat.Message) string {
+	if m.Content != "" {
+		return m.Content
+	}
+	if n := len(m.AttachmentIDs); n > 0 {
+		return fmt.Sprintf("（傳送了 %d 張圖片）", n)
+	}
+	return "（空白訊息）"
+}
+
+func kindLabel(kind string) string {
+	switch kind {
+	case "general", "salary":
+		return "記帳"
+	case "amendment", "meal_amendment":
+		return "修改提案"
+	case "meal":
+		return "飲食"
+	case "settings_change":
+		return "設定變更"
+	case "snapshot_revision":
+		return "快照修正"
+	}
+	return kind
+}
+
+func statusLabel(b draftBrief) string {
+	switch b.Status {
+	case "draft":
+		return "待確認"
+	case "confirmed":
+		switch b.Kind {
+		case "settings_change":
+			return "已套用"
+		case "snapshot_revision":
+			return "已更新"
+		}
+		return "已入帳"
+	case "discarded":
+		return "已捨棄"
+	}
+	return b.Status
+}

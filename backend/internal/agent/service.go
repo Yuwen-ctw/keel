@@ -149,6 +149,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 
 	// 使用者訊息在自己的交易中提交後才呼叫模型，模型失敗時訊息仍保存。
 	var history []chat.Message
+	var hc historyContext
 	var insts []chat.Instruction
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
@@ -158,6 +159,9 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 			}
 		}
 		if history, err = chat.RecentMessages(ctx, tx, convID, historySize); err != nil {
+			return err
+		}
+		if hc, err = loadHistoryContext(ctx, tx, history); err != nil {
 			return err
 		}
 		if insts, err = chat.ActiveInstructions(ctx, tx); err != nil {
@@ -197,7 +201,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		timeout = replyTimeout
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
-	final, calls, err := s.run(rctx, uid, llm, tb, prompt, history, userContent(text, atts), emit)
+	final, calls, err := s.run(rctx, uid, llm, tb, prompt, history, hc, userContent(text, atts), emit)
 	// 工具額外發出的模型呼叫（營養查詢）與回覆的呼叫一起記錄，成功或失敗都算。
 	calls = append(calls, tb.SideCalls()...)
 	cancel()
@@ -322,7 +326,7 @@ func (s *Service) now() time.Time {
 // 每次回覆建立新的記憶體 session，依序放入最近的歷史訊息（只帶文字），
 // 再以 runner.Run 送出本次訊息。串流模式下 ADK 先送出 Partial 文字片段，
 // 每次模型呼叫結束後再送出一個非 Partial 的完整回應；只有後者計入回覆文字，避免重複。
-func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *tools.Toolbox, prompt string, history []chat.Message, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
+func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *tools.Toolbox, prompt string, history []chat.Message, hc historyContext, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
 	var calls []chat.LLMCall // 每次模型呼叫的用量；失敗時也回傳已發生的呼叫
 	tls, err := tb.ADKTools()
 	if err != nil {
@@ -351,10 +355,10 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *too
 		ev := session.NewEvent(ctx, "history")
 		if m.Role == "assistant" {
 			ev.Author = agentName
-			ev.Content = genai.NewContentFromText(historyText(m), genai.RoleModel)
+			ev.Content = genai.NewContentFromText(historyText(m, hc), genai.RoleModel)
 		} else {
 			ev.Author = "user"
-			ev.Content = genai.NewContentFromText(historyText(m), genai.RoleUser)
+			ev.Content = genai.NewContentFromText(historyText(m, hc), genai.RoleUser)
 		}
 		if err := sessions.AppendEvent(ctx, sess, ev); err != nil {
 			return "", calls, err
@@ -430,16 +434,6 @@ func modelText(c *genai.Content) string {
 		}
 	}
 	return sb.String()
-}
-
-func historyText(m chat.Message) string {
-	if m.Content != "" {
-		return m.Content
-	}
-	if n := len(m.AttachmentIDs); n > 0 {
-		return fmt.Sprintf("（傳送了 %d 張圖片）", n)
-	}
-	return "（空白訊息）"
 }
 
 // userContent 是本次送給模型的使用者內容：文字加上每個附件的 inline 圖片。
@@ -605,6 +599,16 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 			older = append(older, m)
 		}
 	}
+	var hc historyContext
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		hc, err = loadHistoryContext(ctx, tx, older)
+		return err
+	})
+	if err != nil {
+		log.Printf("agent summary conversation=%s code=%s", conv.ID, errCode(err))
+		return
+	}
 	var sb strings.Builder
 	sb.WriteString("先前摘要：\n")
 	if conv.Summary != "" {
@@ -619,7 +623,7 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 		if m.Role == "assistant" {
 			who = "助理"
 		}
-		sb.WriteString("\n" + who + "：" + historyText(m))
+		sb.WriteString("\n" + who + "：" + historyText(m, hc))
 	}
 	out, call, err := s.generate(ctx, summaryPrompt, []*genai.Content{genai.NewContentFromText(sb.String(), genai.RoleUser)})
 	s.storeSideUsage(ctx, uid, conv.ID, "summary", call)

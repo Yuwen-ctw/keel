@@ -1,0 +1,64 @@
+package agent
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"keel/internal/chat"
+)
+
+func hctx(drafts map[uuid.UUID]draftBrief, owner map[uuid.UUID]uuid.UUID) historyContext {
+	return historyContext{drafts: drafts, owner: owner, descs: map[uuid.UUID]string{}}
+}
+
+func TestHistoryText_DraftLines(t *testing.T) {
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	m := chat.Message{ID: uuid.New(), Role: "assistant", Content: "好了", EventIDs: []uuid.UUID{a, b, c}}
+	hc := hctx(
+		map[uuid.UUID]draftBrief{
+			a: {"meal", "draft"}, b: {"general", "confirmed"}, c: {"settings_change", "discarded"},
+		},
+		map[uuid.UUID]uuid.UUID{a: m.ID, b: m.ID, c: m.ID},
+	)
+	want := "好了\n［本則回覆的草稿（系統資料）］\n- " + a.String() + "｜飲食｜待確認\n- " + b.String() + "｜記帳｜已入帳\n- " + c.String() + "｜設定變更｜已捨棄"
+	if got := historyText(m, hc); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestHistoryText_DraftOnlyOnLastMessage(t *testing.T) {
+	e := uuid.New()
+	ma := chat.Message{ID: uuid.New(), Role: "assistant", Content: "A", EventIDs: []uuid.UUID{e}}
+	mb := chat.Message{ID: uuid.New(), Role: "assistant", Content: "B", EventIDs: []uuid.UUID{e}}
+	hc := hctx(map[uuid.UUID]draftBrief{e: {"meal", "draft"}}, map[uuid.UUID]uuid.UUID{e: mb.ID})
+	if got := historyText(ma, hc); got != "A" {
+		t.Fatalf("A got %q", got)
+	}
+	if got := historyText(mb, hc); !strings.Contains(got, e.String()) {
+		t.Fatalf("B got %q", got)
+	}
+}
+
+func TestHistoryText_UnknownEventSkipped(t *testing.T) {
+	e := uuid.New()
+	m := chat.Message{ID: uuid.New(), Role: "assistant", Content: "好", EventIDs: []uuid.UUID{e}}
+	hc := hctx(map[uuid.UUID]draftBrief{}, map[uuid.UUID]uuid.UUID{e: m.ID})
+	if got := historyText(m, hc); got != "好" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHistoryText_ConfirmedWording(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	m := chat.Message{ID: uuid.New(), Role: "assistant", Content: "x", EventIDs: []uuid.UUID{a, b}}
+	hc := hctx(
+		map[uuid.UUID]draftBrief{a: {"settings_change", "confirmed"}, b: {"snapshot_revision", "confirmed"}},
+		map[uuid.UUID]uuid.UUID{a: m.ID, b: m.ID},
+	)
+	got := historyText(m, hc)
+	if !strings.Contains(got, "設定變更｜已套用") || !strings.Contains(got, "快照修正｜已更新") {
+		t.Fatalf("got %q", got)
+	}
+}

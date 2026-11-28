@@ -755,3 +755,28 @@ func TestReply_DiscardOnlyFailureNoInterruptedMessage(t *testing.T) {
 	testdb.Require(t, res.AssistantMessage.ID == uuid.Nil, "assistant %+v", res.AssistantMessage)
 	testdb.Require(t, len(res.Affected) == 1 && res.Affected[0] == id, "affected %v", res.Affected)
 }
+
+// 歷史中的草稿狀態取自目前資料：確認後下一輪請求顯示已入帳。
+func TestReply_HistoryDraftStatusIsCurrent(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	f.setTitle(f.conv.ID, "午餐")
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}, {Text: "好"}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil && len(res.AssistantMessage.EventIDs) == 1, "reply 1: %v %+v", err, res.AssistantMessage)
+	id := res.AssistantMessage.EventIDs[0]
+
+	_, err = f.ev.Confirm(f.ctx, f.uid, id)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "謝謝", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+
+	req := f.model.Requests[len(f.model.Requests)-1]
+	var found bool
+	for _, c := range req.Contents {
+		if c.Role == "model" && strings.Contains(textOf(c), id.String()+"｜記帳｜已入帳") {
+			found = true
+		}
+	}
+	testdb.Require(t, found, "history lacks confirmed draft line: %v", req.Contents)
+}
