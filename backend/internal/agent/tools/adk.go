@@ -43,7 +43,7 @@ func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R
 		start := time.Now()
 		r, err := fn(ctx, args)
 		tb.logCall(name, err, time.Since(start))
-		return r, forModel(err)
+		return r, tb.limitRepeats(name, forModel(err))
 	})
 	if err != nil {
 		b.err = fmt.Errorf("build tool %s: %w", name, err)
@@ -131,4 +131,28 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 		return nil, b.err
 	}
 	return b.tools, nil
+}
+
+// maxSameError 是同一個工具在同一次回覆中回傳同樣錯誤訊息的次數上限；第 3 次起改回停止重試的指示。
+const maxSameError = 3
+
+// limitRepeats 計算同一工具的同一則錯誤訊息在本次回覆出現的次數（Toolbox 每次回覆各一個），
+// 第 maxSameError 次起回傳要求停止重試的錯誤，避免模型一再送出同樣的參數直到耗盡呼叫上限。
+// 工具可能平行執行，計數受 mu 保護。
+func (tb *Toolbox) limitRepeats(name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	key := name + "\x00" + err.Error()
+	tb.mu.Lock()
+	if tb.errRepeats == nil {
+		tb.errRepeats = map[string]int{}
+	}
+	tb.errRepeats[key]++
+	n := tb.errRepeats[key]
+	tb.mu.Unlock()
+	if n < maxSameError {
+		return err
+	}
+	return &apperr.Error{Code: "invalid", Message: fmt.Sprintf("同樣的錯誤已出現 %d 次（%s），請停止重試，向使用者說明無法建立的原因", n, err.Error())}
 }

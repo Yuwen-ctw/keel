@@ -59,9 +59,10 @@ type Toolbox struct {
 
 	Shown    []uuid.UUID // 這次回覆要顯示成卡片的事件（建立或修改的草稿；存在 assistant 訊息的 event_ids）
 	Affected []uuid.UUID // 這次回覆影響的所有事件（含捨棄的草稿；只通知前端重新讀取），包含 Shown
-	mu       sync.Mutex  // 保護 Shown、Affected、sideCalls 與 pendingImages：同一步的多個工具呼叫會平行執行
+	mu       sync.Mutex  // 保護 Shown、Affected、sideCalls、errRepeats 與 pendingImages：同一步的多個工具呼叫會平行執行
 
 	sideCalls     []chat.LLMCall // 工具額外發出的模型呼叫（營養查詢），由 agent 連到這次回覆
+	errRepeats    map[string]int // 工具名稱加錯誤訊息 -> 本次回覆已出現次數
 	pendingImages []*genai.Part  // view_images 排入、下一次模型呼叫要附上的圖片
 }
 
