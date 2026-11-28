@@ -253,7 +253,7 @@ func TestDailyTokenLimitFromEnv(t *testing.T) {
 			return ""
 		}
 	}
-	for v, want := range map[string]int64{"": 1_000_000, "0": 0, "250000": 250_000, " 42 ": 42} {
+	for v, want := range map[string]int64{"": 500_000, "0": 0, "250000": 250_000, " 42 ": 42} {
 		got, err := agent.DailyTokenLimitFromEnv(env(v))
 		testdb.Require(t, err == nil && got == want, "%q: got %d %v, want %d", v, got, err, want)
 	}
@@ -323,4 +323,34 @@ func TestReply_LookupUsageKeptOnFailure(t *testing.T) {
 	testdb.Require(t, err != nil, "want error")
 	rows := f.usage(f.conv.ID)
 	testdb.Require(t, len(rows) == 1 && rows[0].kind == "food_lookup" && rows[0].userMsg != nil && *rows[0].userMsg == res.UserMessage.ID, "rows %+v", rows)
+}
+
+// 今日用量：本人自台北今天 00:00 起的計費 token 與每日上限；昨天與他人的用量不計。
+func TestTodayUsage(t *testing.T) {
+	f := setup(t)
+	f.svc.DailyTokenLimit = limit(1000)
+	f.seedUsage(f.uid, f.conv.ID, 300)
+	stranger := testdb.NewUser(t, f.pool)
+	f.seedUsage(stranger, f.newConv(stranger).ID, 500)
+	// 台北昨天 23:59 的用量。fixedNow 為台北 2026-11-19 09:00。
+	yesterday := f.newConv(f.uid)
+	f.seedUsage(f.uid, yesterday.ID, 200)
+	su := testdb.Superuser(t, f.pool)
+	_, err := su.Exec(f.ctx, `UPDATE chat.llm_usage SET created_at = $1 WHERE conversation_id = $2`,
+		time.Date(2026, 11, 18, 15, 59, 0, 0, time.UTC), yesterday.ID)
+	testdb.Require(t, err == nil, "backdate: %v", err)
+
+	got, err := f.svc.TodayUsage(f.ctx, f.uid)
+	testdb.Require(t, err == nil && got == (agent.TodayUsage{Used: 300, Limit: 1000}), "usage %+v %v", got, err)
+
+	f.svc.DailyTokenLimit = limit(0)
+	got, err = f.svc.TodayUsage(f.ctx, f.uid)
+	testdb.Require(t, err == nil && got == (agent.TodayUsage{Used: 300, Limit: 0}), "unlimited %+v %v", got, err)
+
+	// 上限設定錯誤：回 internal。
+	t.Setenv("KEEL_AI_DAILY_TOKENS", "abc")
+	bad := &agent.Service{Pool: f.pool, Now: func() time.Time { return fixedNow }}
+	_, err = bad.TodayUsage(f.ctx, f.uid)
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Code == "internal" && ae.Message == "AI 用量上限設定錯誤", "err %v", err)
 }

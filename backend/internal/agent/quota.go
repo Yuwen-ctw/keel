@@ -20,12 +20,12 @@ import (
 
 const (
 	envDailyTokens     = "KEEL_AI_DAILY_TOKENS"
-	defaultDailyTokens = 1_000_000
+	defaultDailyTokens = 500_000
 	msgDailyLimit      = "今日 AI 用量已達上限，明天 00:00 重置"
 )
 
 // DailyTokenLimitFromEnv 讀取 KEEL_AI_DAILY_TOKENS：每位使用者每天（Asia/Taipei 換日）的 AI token 上限。
-// 未設定時為 1,000,000；0 表示不限制；負數或非整數回錯誤。
+// 未設定時為 500,000；0 表示不限制；負數或非整數回錯誤。
 func DailyTokenLimitFromEnv(getenv func(string) string) (int64, error) {
 	v := strings.TrimSpace(getenv(envDailyTokens))
 	if v == "" {
@@ -84,23 +84,56 @@ func (s *Service) dailyLimit() (int64, error) {
 	return s.envLimit, s.envLimitErr
 }
 
-// checkDailyLimit 在呼叫模型前檢查使用者今天（Asia/Taipei）的 token 用量：已達上限回 rate_limited。
-// 同時送出的多則訊息都會在各自檢查時通過，所以實際用量可能略超過上限（每次回覆另有模型呼叫次數與時間上限）。
-func (s *Service) checkDailyLimit(ctx context.Context, uid uuid.UUID) error {
+// TodayUsage 是使用者今天（Asia/Taipei）的 AI 用量：Used 為計費 token（見 chat.BillableTokens），Limit 為每日上限，0 表示不限制。
+type TodayUsage struct {
+	Used  int64 `json:"used"`
+	Limit int64 `json:"limit"`
+}
+
+// configuredLimit 回傳每日上限；設定錯誤時回 internal「AI 用量上限設定錯誤」。
+func (s *Service) configuredLimit() (int64, error) {
 	limit, err := s.dailyLimit()
 	if err != nil {
 		log.Printf("agent daily_limit code=config_error")
-		return &apperr.Error{Code: "internal", Message: "AI 用量上限設定錯誤", Cause: err}
+		return 0, &apperr.Error{Code: "internal", Message: "AI 用量上限設定錯誤", Cause: err}
+	}
+	return limit, nil
+}
+
+// usedToday 回傳使用者自 now 所在的台北日期 00:00 起的計費 token。
+func (s *Service) usedToday(ctx context.Context, uid uuid.UUID, now time.Time) (used int64, err error) {
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		used, err = chat.TokensSince(ctx, tx, uid, startOfTaipeiDay(now))
+		return err
+	})
+	return used, err
+}
+
+// TodayUsage 回傳使用者今天的用量與每日上限。
+func (s *Service) TodayUsage(ctx context.Context, uid uuid.UUID) (TodayUsage, error) {
+	limit, err := s.configuredLimit()
+	if err != nil {
+		return TodayUsage{}, err
+	}
+	used, err := s.usedToday(ctx, uid, s.now())
+	if err != nil {
+		return TodayUsage{}, err
+	}
+	return TodayUsage{Used: used, Limit: limit}, nil
+}
+
+// checkDailyLimit 在呼叫模型前檢查使用者今天（Asia/Taipei）的計費 token：已達上限回 rate_limited。
+// 同時送出的多則訊息都會在各自檢查時通過，所以實際用量可能略超過上限（每次回覆另有模型呼叫次數與時間上限）。
+func (s *Service) checkDailyLimit(ctx context.Context, uid uuid.UUID) error {
+	limit, err := s.configuredLimit()
+	if err != nil {
+		return err
 	}
 	if limit == 0 {
 		return nil
 	}
 	now := s.now()
-	var used int64
-	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
-		used, err = chat.TokensSince(ctx, tx, uid, startOfTaipeiDay(now))
-		return err
-	})
+	used, err := s.usedToday(ctx, uid, now)
 	if err != nil {
 		return err
 	}

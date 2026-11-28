@@ -38,6 +38,26 @@ const defaultHeartbeat = 15 * time.Second
 
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/conversations/{id}/messages", http.HandlerFunc(h.PostMessage))
+	authed("GET /v1/ai/usage/today", http.HandlerFunc(h.GetTodayUsage))
+}
+
+// GetTodayUsage 回傳使用者今天的 AI 用量與每日上限（見 TodayUsage）。
+func (h *Handler) GetTodayUsage(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.FromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, apperr.Unauthorized())
+		return
+	}
+	if h.Svc == nil {
+		httpx.WriteError(w, &apperr.Error{Code: "internal", Message: "AI 服務未設定"})
+		return
+	}
+	u, err := h.Svc.TodayUsage(r.Context(), p.UserID)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, u)
 }
 
 type postMessageBody struct {

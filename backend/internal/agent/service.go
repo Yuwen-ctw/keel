@@ -81,7 +81,7 @@ type Service struct {
 	// ReplyTimeout 是一次回覆的時間上限；0 表示預設 3 分鐘。
 	ReplyTimeout time.Duration
 	// DailyTokenLimit 是每位使用者每天（Asia/Taipei 換日）的 token 上限，0 表示不限制；
-	// nil 時依 KEEL_AI_DAILY_TOKENS（見 DailyTokenLimitFromEnv，預設 1,000,000）。
+	// nil 時依 KEEL_AI_DAILY_TOKENS（見 DailyTokenLimitFromEnv，預設 500,000）。
 	DailyTokenLimit *int64
 	envLimitOnce    sync.Once
 	envLimit        int64

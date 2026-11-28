@@ -298,3 +298,23 @@ func (f *fixture) userCategory(t *testing.T, h http.Handler) uuid.UUID {
 	testdb.Require(t, err == nil, "category: %v", err)
 	return c.ID
 }
+
+func TestHandler_TodayUsage(t *testing.T) {
+	f, h := devFixture(t)
+	f.svc.DailyTokenLimit = limit(1000)
+	conv := createConv(t, h)
+	uid := userID(t, f, h)
+	id, _ := uuid.Parse(conv)
+	f.seedUsage(uid, id, 300)
+
+	req := httptest.NewRequest("GET", "/v1/ai/usage/today", nil)
+	req.Header.Set("Authorization", "Bearer test:alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	testdb.Require(t, rec.Code == 200 && strings.TrimSpace(rec.Body.String()) == `{"used":300,"limit":1000}`, "status %d %s", rec.Code, rec.Body)
+
+	req = httptest.NewRequest("GET", "/v1/ai/usage/today", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	testdb.Require(t, rec.Code == 401, "unauthenticated status %d", rec.Code)
+}
