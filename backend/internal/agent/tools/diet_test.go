@@ -50,7 +50,7 @@ func TestTools_CreateMealDraftOccurredOn(t *testing.T) {
 	testdb.Require(t, ev.Source == events.Source{Type: "chat", Ref: f.tb.MessageID.String()}, "source %+v", ev.Source)
 	c := dietOf(t, ev)
 	testdb.Require(t, len(c.Entries) == 2 && c.Entries[1].Nutrients.Energy.String() == "400", "entries %s", ev.Payload[diet.ModuleName])
-	testdb.Require(t, len(f.tb.Shown) == 1 && f.tb.Shown[0] == ev.ID, "touched %v", f.tb.Shown)
+	testdb.Require(t, len(f.tb.Shown) == 1 && f.tb.Shown[0] == ev.ID, "shown %v", f.tb.Shown)
 
 	// 沒有紀錄或時間格式錯誤：invalid，不建立事件。
 	_, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{})
