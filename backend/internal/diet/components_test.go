@@ -278,3 +278,15 @@ func TestDraftDecodeErrorMessagesNeutral(t *testing.T) {
 		t.Errorf("message %q", ae.Message)
 	}
 }
+
+// 份量為 0 時，訊息指示模型改給最小合理用量；明細與紀錄的說法一致。
+func TestQuantityZeroMessageIsActionable(t *testing.T) {
+	e := newMealEnv(t)
+	const want = "份量必須大於 0；無法估計時給最小合理用量（例如調味料 5 g）"
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"炒青菜","components":[{"name":"醬油","quantity":"0","unit":"g","nutrients":{"energy":"5"},"source":"estimate"}]`))))
+	invalidMsg(t, err, "entries[0].components[0].quantity", want)
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"炒青菜","quantity":"0","unit":"盤","nutrients":{"energy":"5"},"source":"estimate"`))))
+	invalidMsg(t, err, "entries[0].quantity", want)
+}

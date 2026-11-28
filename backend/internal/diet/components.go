@@ -113,7 +113,7 @@ func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field stri
 		}
 		r := componentRow{id: uuid.New(), quantity: c.Quantity}
 		if !c.Quantity.IsPositive() {
-			return nil, total, apperr.Invalid(cf+".quantity", "份量必須大於 0")
+			return nil, total, apperr.Invalid(cf+".quantity", msgQuantityPositive)
 		}
 		r.unit = strings.TrimSpace(c.Unit)
 		if n := utf8.RuneCountInString(r.unit); n < 1 || n > maxUnitLen {

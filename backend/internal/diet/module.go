@@ -327,7 +327,7 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 		}
 		if e.Quantity != nil {
 			if !e.Quantity.IsPositive() {
-				return nil, apperr.Invalid(field+".quantity", "份量必須大於 0")
+				return nil, apperr.Invalid(field+".quantity", msgQuantityPositive)
 			}
 			q := *e.Quantity
 			r.quantity = &q
@@ -704,3 +704,6 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 	}
 	return nil
 }
+
+// msgQuantityPositive 是份量不為正數時的訊息；模型常在無法估計時給 0，所以指示它改給最小合理用量。
+const msgQuantityPositive = "份量必須大於 0；無法估計時給最小合理用量（例如調味料 5 g）"
