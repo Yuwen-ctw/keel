@@ -37,7 +37,7 @@ const zero = (): Record<NutrientKey, string> =>
   Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Record<NutrientKey, string>
 
 const form = reactive({
-  kind: 'packaged',
+  kind: 'packaged' as FoodInput['kind'],
   name: '',
   brand: '',
   base_amount: '100',

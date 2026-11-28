@@ -47,8 +47,12 @@ export interface FoodIngredient {
 }
 export interface Food {
   id: string
-  kind: string
+  kind: 'food' | 'recipe'
+  owner: 'me' | 'tfda'
   name: string
+  aliases: string[]
+  category: string
+  description: string
   brand: string
   base_amount: string
   base_unit: string
@@ -61,7 +65,7 @@ export interface Food {
   ingredients: FoodIngredient[]
 }
 export interface FoodInput {
-  kind: string
+  kind: 'food' | 'recipe'
   name: string
   brand: string
   base_amount: string
@@ -72,6 +76,18 @@ export interface FoodInput {
   looked_up_at: string | null
   units: FoodUnit[]
   ingredients?: { food_id: string; quantity: string; unit: string }[]
+}
+
+export interface MealComponent {
+  id?: string
+  name: string
+  food_id: string | null
+  food_name?: string | null
+  owner?: 'me' | 'tfda' | null
+  quantity: string
+  unit: string
+  nutrients: Nutrients
+  source: string
 }
 
 export interface MealEntry {
@@ -88,6 +104,7 @@ export interface MealEntry {
   nutrients: Nutrients
   source: string
   note: string | null
+  components: MealComponent[]
 }
 
 export interface Target {
@@ -189,8 +206,8 @@ export function nutritionSummary(from: string, to: string, period: string): Prom
   return api('GET', `/v1/nutrition/summary${qs({ from, to, period })}`)
 }
 
-export async function listFoods(q = '', limit?: number): Promise<Food[]> {
-  const query = qs({ q, limit: limit ? String(limit) : undefined })
+export async function listFoods(q = '', limit?: number, scope: 'mine' | 'all' | 'tfda' = 'mine'): Promise<Food[]> {
+  const query = qs({ q, limit: limit ? String(limit) : undefined, scope: scope === 'mine' ? undefined : scope })
   return (await api<{ foods: Food[] }>('GET', `/v1/diet/foods${query}`)).foods
 }
 
@@ -233,4 +250,46 @@ export async function listTargets(): Promise<Target[]> {
 
 export function setTarget(key: NutrientKey, min: string | null, max: string | null): Promise<Target> {
   return api('PUT', `/v1/diet/targets/${key}`, { min, max })
+}
+
+// 十進位字串精確相加（BigInt，對齊小數位後相加並去掉尾端 0）
+function addDecimals(values: string[]): string {
+  const parsed = values.map(parseDecimal).filter((p): p is [bigint, number] => p !== null)
+  const scale = parsed.reduce((m, p) => Math.max(m, p[1]), 0)
+  const total = parsed.reduce((sum, [v, sc]) => sum + v * 10n ** BigInt(scale - sc), 0n)
+  const neg = total < 0n
+  const digits = (neg ? -total : total).toString().padStart(scale + 1, '0')
+  const int = digits.slice(0, digits.length - scale)
+  const frac = digits.slice(digits.length - scale).replace(/0+$/, '')
+  const out = frac ? `${int}.${frac}` : int
+  return neg ? `-${out}` : out
+}
+
+// 明細各營養素加總
+export function sumComponents(list: MealComponent[]): Nutrients {
+  const out = {} as Nutrients
+  for (const { key } of NUTRIENTS) out[key] = addDecimals(list.map((c) => c.nutrients[key]))
+  return out
+}
+
+// 依基準食品與新份量重算明細：營養素 = 基準營養素 × 新份量 ÷ 基準份量
+export function scaleComponent(c: MealComponent, base: Food, quantity: string): MealComponent {
+  const nutrients = {} as Nutrients
+  for (const { key } of NUTRIENTS) nutrients[key] = scaleDecimal(base.nutrients[key], quantity, base.base_amount)
+  return { ...c, food_id: base.id, quantity, unit: base.base_unit, nutrients, source: base.source }
+}
+
+// 將拆解明細存成組合（食品）
+export function saveAsRecipe(name: string, components: MealComponent[]): Promise<Food> {
+  return api('POST', '/v1/diet/foods/from-components', {
+    name,
+    components: components.map((c) => ({
+      name: c.name,
+      food_id: c.food_id,
+      quantity: c.quantity,
+      unit: c.unit,
+      nutrients: c.nutrients,
+      source: c.source,
+    })),
+  })
 }

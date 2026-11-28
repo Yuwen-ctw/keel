@@ -1,5 +1,6 @@
 // 設定變更草稿：把後端的 op 轉成白話描述
 import { formatNutrient, NUTRIENTS } from './diet'
+import { FOOD_KIND_TEXT } from '../views/settings/foodLabels'
 export interface SettingsOp {
   op: string
   ref?: string
@@ -31,7 +32,6 @@ export interface SettingsPayload {
   applied?: boolean
 }
 
-const FOOD_KIND_TEXT: Record<string, string> = { packaged: '包裝食品', recipe: '我的料理', dish: '外食' }
 const KIND_TEXT: Record<string, string> = { expense: '支出', income: '收入', budget: '預算', tag: '標籤' }
 
 // 名稱查詢：`ref:<代稱>` 取同草稿 category_create 的名稱；其餘查 names

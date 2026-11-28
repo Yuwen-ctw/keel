@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./api', () => ({ api: vi.fn() }))
 import { api } from './api'
-import { formatNutrient, listFoods, listMeals, NUTRIENTS, scaleDecimal, setTarget } from './diet'
+import { formatNutrient, listFoods, listMeals, NUTRIENTS, saveAsRecipe, scaleComponent, scaleDecimal, setTarget, sumComponents, type Food, type MealComponent, type Nutrients } from './diet'
 
 const mocked = vi.mocked(api)
 beforeEach(() => mocked.mockReset())
@@ -56,5 +56,66 @@ describe('scaleDecimal', () => {
     expect(scaleDecimal('2', '1', '3')).toBe('0.6667')
     expect(scaleDecimal('0', '2', '1')).toBe('0')
     expect(scaleDecimal('12.5', '0.5', '2.5')).toBe('2.5')
+  })
+})
+
+const nut = (o: Partial<Nutrients>): Nutrients => ({
+  energy: '0', protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0',
+  carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0', ...o,
+})
+const comp = (o: Partial<MealComponent>): MealComponent => ({
+  name: 'x', food_id: null, quantity: '1', unit: '份', nutrients: nut({}), source: 'estimate', ...o,
+})
+
+describe('listFoods scope', () => {
+  it('帶 scope=all', async () => {
+    mocked.mockResolvedValue({ foods: [] })
+    await listFoods('', 20, 'all')
+    expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/foods?limit=20&scope=all')
+  })
+  it('預設 mine 不帶 scope', async () => {
+    mocked.mockResolvedValue({ foods: [] })
+    await listFoods()
+    expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/foods')
+  })
+})
+
+describe('sumComponents', () => {
+  it('精確加總各營養素', () => {
+    const r = sumComponents([
+      comp({ nutrients: nut({ energy: '34.5', sodium: '0.1' }) }),
+      comp({ nutrients: nut({ energy: '88.4', sodium: '0.2' }) }),
+      comp({ nutrients: nut({ energy: '5', sodium: '0.0003' }) }),
+    ])
+    expect(r.energy).toBe('127.9')
+    expect(r.sodium).toBe('0.3003')
+    expect(r.protein).toBe('0')
+  })
+  it('空陣列全為 0', () => {
+    expect(sumComponents([]).energy).toBe('0')
+  })
+})
+
+describe('scaleComponent', () => {
+  it('依基準食品與新份量換算', () => {
+    const base = { base_amount: '100', base_unit: 'g', nutrients: nut({ energy: '250' }), id: 'f1', name: '雞胸', source: 'tfda' } as Food
+    const r = scaleComponent(comp({ name: '雞胸', food_id: 'f1' }), base, '150')
+    expect(r.quantity).toBe('150')
+    expect(r.nutrients.energy).toBe('375')
+    expect(r.unit).toBe('g')
+    expect(r.source).toBe('tfda')
+    expect(r.food_id).toBe('f1')
+  })
+})
+
+describe('saveAsRecipe', () => {
+  it('POST from-components', async () => {
+    mocked.mockResolvedValue({ id: 'r1' })
+    const c = comp({ name: '飯', food_id: 'f1' })
+    await saveAsRecipe('便當', [c])
+    expect(mocked).toHaveBeenCalledWith('POST', '/v1/diet/foods/from-components', {
+      name: '便當',
+      components: [{ name: '飯', food_id: 'f1', quantity: '1', unit: '份', nutrients: c.nutrients, source: 'estimate' }],
+    })
   })
 })
