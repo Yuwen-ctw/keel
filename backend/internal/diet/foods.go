@@ -104,16 +104,24 @@ func NutrientsFor(f Food, qty decimal.Decimal, unit string) (Nutrients, error) {
 }
 
 var (
-	foodKinds   = map[string]bool{"packaged": true, "recipe": true, "dish": true}
+	foodKinds   = map[string]bool{"food": true, "recipe": true}
 	foodSources = map[string]bool{"label": true, "official": true, "database": true, "estimate": true, "user": true}
 )
+
+// normalizeKind 把舊的種類（packaged 包裝食品、dish 外食）轉成 food，其餘原樣回傳。
+func normalizeKind(k string) string {
+	if k == "packaged" || k == "dish" {
+		return "food"
+	}
+	return k
+}
 
 var errCycle = func() error { return apperr.Invalid("ingredients", "料理不能直接或間接包含自己") }
 
 // validateFoodInput 檢查不需要資料庫的欄位規則。
 func validateFoodInput(in FoodInput) error {
 	if !foodKinds[in.Kind] {
-		return apperr.Invalid("kind", "種類必須是 packaged、recipe 或 dish")
+		return apperr.Invalid("kind", "種類必須是 food 或 recipe")
 	}
 	if !foodSources[in.Source] {
 		return apperr.Invalid("source", "來源不正確")
@@ -359,6 +367,7 @@ func urls(in FoodInput) []string {
 
 // CreateFoodTx 在交易內新增食物並回傳 id。
 func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (uuid.UUID, error) {
+	in.Kind = normalizeKind(in.Kind)
 	if err := validateFoodInput(in); err != nil {
 		return uuid.Nil, err
 	}
@@ -397,6 +406,7 @@ func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInpu
 	if !fromLookup {
 		in.Source = "user"
 	}
+	in.Kind = normalizeKind(in.Kind)
 	if err := validateFoodInput(in); err != nil {
 		return Food{}, err
 	}

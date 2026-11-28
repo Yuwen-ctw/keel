@@ -188,7 +188,7 @@ func parseNewFoods(in []newFoodInput) ([]*draftFood, map[string]*draftFood, erro
 	return list, byRef, nil
 }
 
-// parseFood 解碼並驗證一個新食物定義；只接受 packaged 或 dish，且不可有 ingredients。
+// parseFood 解碼並驗證一個新食物定義；接受 packaged、dish、food 並統一為 food，且不可有 ingredients。
 func parseFood(raw json.RawMessage, field string) (FoodInput, error) {
 	if emptyJSON(raw) {
 		return FoodInput{}, apperr.Invalid(field, "缺少食物定義")
@@ -200,8 +200,8 @@ func parseFood(raw json.RawMessage, field string) (FoodInput, error) {
 	if in.Ingredients != nil {
 		return FoodInput{}, apperr.Invalid(field, "食物定義格式錯誤")
 	}
-	if in.Kind != "packaged" && in.Kind != "dish" {
-		return FoodInput{}, apperr.Invalid(field+".kind", "草稿只能新增包裝食品（packaged）或外食（dish）")
+	if in.Kind = normalizeKind(in.Kind); in.Kind != "food" {
+		return FoodInput{}, apperr.Invalid(field+".kind", "草稿只能新增食品（food）")
 	}
 	in.Name, in.Brand, in.BaseUnit = strings.TrimSpace(in.Name), strings.TrimSpace(in.Brand), strings.TrimSpace(in.BaseUnit)
 	for i := range in.Units {
