@@ -19,7 +19,7 @@ const comps = (): MealComponent[] => [
   { id: 'c3', name: '沙拉油', food_id: null, food_name: null, owner: null, quantity: '10', unit: 'g', nutrients: nut('88.4', '0'), source: 'estimate' },
 ]
 const tfdaFood = (over: Partial<Food> = {}): Food => ({
-  id: 't9', kind: 'food', owner: 'tfda', name: '洋蔥', aliases: [], category: '蔬菜類', description: '', brand: '',
+  id: 't9', kind: 'food', owner: 'tfda', name: '洋蔥', aliases: '', category: '蔬菜類', description: '', brand: '',
   base_amount: '100', base_unit: 'g', nutrients: nut('42', '1'), source: 'tfda', source_urls: [], looked_up_at: null,
   status: 'active', units: [], ingredients: [], ...over,
 })

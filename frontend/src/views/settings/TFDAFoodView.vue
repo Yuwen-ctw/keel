@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import { NUTRIENTS, formatNutrient, getFood } from '../../lib/diet'
 import { useResource } from '../../lib/useResource'
 
 const props = defineProps<{ id: string }>()
 const food = useResource(() => getFood(props.id))
+// 後端的俗名是逗號分隔字串
+const aliases = computed(() =>
+  (food.data.value?.aliases ?? '')
+    .split(',')
+    .map((a) => a.trim())
+    .filter((a) => a),
+)
 watch(() => props.id, () => void food.reload())
 </script>
 
@@ -18,9 +25,9 @@ watch(() => props.id, () => void food.reload())
     <template v-else>
       <h1 class="tv-name">{{ food.data.value.name }}</h1>
       <dl class="tv-meta">
-        <template v-if="food.data.value.aliases.length">
+        <template v-if="aliases.length">
           <dt>俗名</dt>
-          <dd>{{ food.data.value.aliases.join('、') }}</dd>
+          <dd>{{ aliases.join('、') }}</dd>
         </template>
         <template v-if="food.data.value.category">
           <dt>分類</dt>

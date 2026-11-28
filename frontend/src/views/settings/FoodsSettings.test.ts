@@ -12,7 +12,7 @@ import FoodsSettings from './FoodsSettings.vue'
 
 const nut = { energy: '100', protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' }
 const food = (id: string, name: string, status = 'active') => ({
-  id, kind: 'food', owner: 'me', aliases: [], category: '', description: '', name, brand: '', base_amount: '100', base_unit: 'g', nutrients: nut,
+  id, kind: 'food', owner: 'me', aliases: '', category: '', description: '', name, brand: '', base_amount: '100', base_unit: 'g', nutrients: nut,
   source: 'label', source_urls: [], looked_up_at: null, status, units: [], ingredients: [],
 })
 

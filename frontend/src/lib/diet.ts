@@ -52,7 +52,7 @@ export interface Food {
   kind: 'food' | 'recipe'
   owner: 'me' | 'tfda'
   name: string
-  aliases: string[]
+  aliases: string
   category: string
   description: string
   brand: string
