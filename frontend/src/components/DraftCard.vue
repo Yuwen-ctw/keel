@@ -581,7 +581,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
   margin-top: 14px;
 }
 .actions > :first-child {
-  flex: 1;
+  flex: 1 0 auto;
 }
 .sheet-actions {
   display: flex;

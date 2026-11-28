@@ -29,6 +29,7 @@ withDefaults(
   align-items: center;
   justify-content: center;
   gap: 6px;
+  white-space: nowrap;
 }
 .btn.block {
   flex: 1;
