@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/genai"
 
 	"keel/internal/chat"
 	"keel/internal/platform/apperr"
@@ -78,4 +79,64 @@ func (tb *Toolbox) NoteImages(ctx context.Context, args NoteImagesArgs) (NoteIma
 		return NoteImagesResult{}, err
 	}
 	return NoteImagesResult{Saved: len(args.Notes)}, nil
+}
+
+// maxViewImages 是 view_images 一次可重看的圖片數上限。
+const maxViewImages = 4
+
+// ViewImagesArgs 是 view_images 的參數。
+type ViewImagesArgs struct {
+	AttachmentIDs []string `json:"attachment_ids" jsonschema:"要重看的圖片附件 ID，1～4 個"`
+}
+
+// ViewImagesResult 是 view_images 的結果。
+type ViewImagesResult struct {
+	Attached int `json:"attached"`
+}
+
+// ViewImages 讀取本對話訊息中的圖片，排入下一次模型呼叫（由 TakePendingImages 取出）。
+func (tb *Toolbox) ViewImages(ctx context.Context, args ViewImagesArgs) (ViewImagesResult, error) {
+	if n := len(args.AttachmentIDs); n == 0 || n > maxViewImages {
+		return ViewImagesResult{}, apperr.Invalid("attachment_ids", "圖片需為 1～4 個")
+	}
+	notHere := apperr.Invalid("attachment_ids", "只能重看本對話中的圖片")
+	ids := make([]uuid.UUID, len(args.AttachmentIDs))
+	for i, s := range args.AttachmentIDs {
+		id, err := uuid.Parse(s)
+		if err != nil {
+			return ViewImagesResult{}, notHere
+		}
+		ids[i] = id
+	}
+	if tb.Attachments == nil || tb.ConversationID == uuid.Nil {
+		return ViewImagesResult{}, notHere
+	}
+	var ok bool
+	err := db.WithUserTx(ctx, tb.Pool, tb.UserID, func(tx pgx.Tx) (err error) {
+		ok, err = chat.AttachmentsInConversation(ctx, tx, tb.ConversationID, ids)
+		return err
+	})
+	if err != nil {
+		return ViewImagesResult{}, err
+	}
+	if !ok {
+		return ViewImagesResult{}, notHere
+	}
+	parts, err := tb.Attachments.ModelParts(ctx, tb.UserID, ids)
+	if err != nil {
+		return ViewImagesResult{}, err
+	}
+	tb.mu.Lock()
+	tb.pendingImages = append(tb.pendingImages, parts...)
+	tb.mu.Unlock()
+	return ViewImagesResult{Attached: len(parts)}, nil
+}
+
+// TakePendingImages 取出並清空待附加的圖片 part（BeforeModelCallback 使用）。
+func (tb *Toolbox) TakePendingImages() []*genai.Part {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	parts := tb.pendingImages
+	tb.pendingImages = nil
+	return parts
 }

@@ -342,6 +342,13 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *too
 		// 使用者自訂指示或摘要中的大括號會出錯。
 		InstructionProvider: func(agent.ReadonlyContext) (string, error) { return prompt, nil },
 		Tools:               tls,
+		// view_images 排入的圖片以一則使用者內容附在下一次模型呼叫的最後；只附一次，不進 session，下一則訊息不再帶。
+		BeforeModelCallbacks: []llmagent.BeforeModelCallback{func(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+			if parts := tb.TakePendingImages(); len(parts) > 0 {
+				req.Contents = append(req.Contents, &genai.Content{Role: genai.RoleUser, Parts: parts})
+			}
+			return nil, nil
+		}},
 	})
 	if err != nil {
 		return "", calls, err

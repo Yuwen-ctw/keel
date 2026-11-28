@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"keel/internal/auth/authtest"
 	"keel/internal/blob"
@@ -141,4 +143,88 @@ func TestAttachmentDescriptions_OtherUserHidden(t *testing.T) {
 		return err
 	})
 	testdb.Require(t, err == nil && len(got) == 0 && !ok, "other user got %v ok=%v err=%v", got, ok, err)
+}
+
+// sendIn 以 uid 在對話 cid 新增一則引用 ids 的使用者訊息。
+func sendIn(t *testing.T, pool *pgxpool.Pool, uid, cid uuid.UUID, ids ...uuid.UUID) {
+	t.Helper()
+	err := db.WithUserTx(context.Background(), pool, uid, func(tx pgx.Tx) error {
+		_, err := chat.AppendMessage(context.Background(), tx, uid, cid, "user", "看圖", ids, nil)
+		return err
+	})
+	testdb.Require(t, err == nil, "append: %v", err)
+}
+
+func TestAttachmentsInConversation(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	ctx := context.Background()
+	cs := &chat.Service{Pool: s.Pool}
+	conv, err := cs.CreateConversation(ctx, uid, "a")
+	testdb.Require(t, err == nil, "conv: %v", err)
+	other, err := cs.CreateConversation(ctx, uid, "b")
+	testdb.Require(t, err == nil, "conv: %v", err)
+	upload := func() uuid.UUID {
+		a, err := s.Upload(ctx, uid, bytes.NewReader(pngBytes))
+		testdb.Require(t, err == nil, "upload: %v", err)
+		return a.ID
+	}
+	sent, unsent, elsewhere := upload(), upload(), upload()
+	sendIn(t, s.Pool, uid, conv.ID, sent)
+	sendIn(t, s.Pool, uid, other.ID, elsewhere)
+	in := func(ids ...uuid.UUID) bool {
+		var ok bool
+		err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+			ok, err = chat.AttachmentsInConversation(ctx, tx, conv.ID, ids)
+			return err
+		})
+		testdb.Require(t, err == nil, "in conversation: %v", err)
+		return ok
+	}
+	testdb.Require(t, in(sent), "被本對話引用應為 true")
+	testdb.Require(t, in(sent, sent), "重複的 id 仍為 true")
+	testdb.Require(t, !in(unsent), "未送出應為 false")
+	testdb.Require(t, !in(elsewhere), "另一對話應為 false")
+	testdb.Require(t, !in(sent, unsent), "部分不在本對話應為 false")
+}
+
+func TestModelParts_LocalInline(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	ctx := context.Background()
+	a, err := s.Upload(ctx, uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	parts, err := s.ModelParts(ctx, uid, []uuid.UUID{a.ID})
+	testdb.Require(t, err == nil && len(parts) == 1, "parts %v err %v", parts, err)
+	p := parts[0]
+	testdb.Require(t, p.InlineData != nil && bytes.Equal(p.InlineData.Data, pngBytes) && p.InlineData.MIMEType == "image/png", "part %+v", p)
+}
+
+// uriStore 是實作 blob.URIer 的假儲存區。
+type uriStore struct{ blob.Local }
+
+func (uriStore) URI(key string) string { return "gs://bucket/attachments/" + key }
+
+func TestModelParts_URIStore(t *testing.T) {
+	pool := testdb.New(t)
+	uid := testdb.NewUser(t, pool)
+	s := &chat.AttachmentService{Pool: pool, Blob: uriStore{blob.Local{Dir: t.TempDir()}}}
+	ctx := context.Background()
+	a, err := s.Upload(ctx, uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	b, err := s.Upload(ctx, uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	parts, err := s.ModelParts(ctx, uid, []uuid.UUID{b.ID, a.ID})
+	testdb.Require(t, err == nil && len(parts) == 2, "parts %v err %v", parts, err)
+	for _, p := range parts {
+		testdb.Require(t, p.InlineData == nil && p.FileData != nil && strings.HasPrefix(p.FileData.FileURI, "gs://bucket/attachments/") && p.FileData.MIMEType == "image/png", "part %+v", p)
+	}
+	testdb.Require(t, parts[0].FileData.FileURI != parts[1].FileData.FileURI, "兩張應不同")
+}
+
+func TestModelParts_OtherUserNotFound(t *testing.T) {
+	s, uid, other := attSetup(t)
+	ctx := context.Background()
+	a, err := s.Upload(ctx, uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	_, err = s.ModelParts(ctx, other, []uuid.UUID{a.ID})
+	wantApp(t, err, "not_found", "")
 }

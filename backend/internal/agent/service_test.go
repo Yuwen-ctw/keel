@@ -900,3 +900,51 @@ func TestReply_BackfillSkippedAtDailyLimit(t *testing.T) {
 	testdb.Require(t, len(f.model.Requests) == 1, "requests %d", len(f.model.Requests))
 	testdb.Require(t, f.attDescription(att.ID) == "", "description %q", f.attDescription(att.ID))
 }
+
+// hasImagePart 回報請求中是否有任何圖片 part。
+func hasImagePart(req *model.LLMRequest) bool {
+	for _, c := range req.Contents {
+		for _, p := range c.Parts {
+			if p.InlineData != nil || p.FileData != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestReply_ViewImagesAttachesToNextCall(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "截圖")
+	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	f.model.Steps = []agenttest.Step{
+		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": att.ID.String(), "description": "雞腿便當"}}}),
+		{Text: "好的"},
+		call("view_images", map[string]any{"attachment_ids": []any{att.ID.String()}}),
+		{Text: "重看後是雞腿便當"},
+		{Text: "第三輪"},
+	}
+	noop := func(agent.Delta) {}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這張", []uuid.UUID{att.ID}, noop)
+	testdb.Require(t, err == nil, "reply1: %v", err)
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "重看一次", nil, noop)
+	testdb.Require(t, err == nil && res.AssistantMessage.Content == "重看後是雞腿便當", "reply2: %+v %v", res.AssistantMessage, err)
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "謝謝", nil, noop)
+	testdb.Require(t, err == nil, "reply3: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 5, "requests %d", len(f.model.Requests))
+
+	testdb.Require(t, !hasImagePart(f.model.Requests[2]), "呼叫 view_images 之前不應帶圖片")
+	req := f.model.Requests[3]
+	last := req.Contents[len(req.Contents)-1]
+	var found bool
+	for _, p := range last.Parts {
+		if p.InlineData != nil && p.InlineData.MIMEType == "image/png" && bytes.Equal(p.InlineData.Data, pngBytes) {
+			found = true
+		}
+	}
+	testdb.Require(t, found && last.Role == genai.RoleUser, "last content %+v", last)
+	prev := req.Contents[len(req.Contents)-2]
+	testdb.Require(t, len(prev.Parts) > 0 && prev.Parts[0].FunctionResponse != nil && prev.Parts[0].FunctionResponse.Name == "view_images", "圖片應接在工具結果之後 %+v", prev)
+	testdb.Require(t, !hasImagePart(f.model.Requests[4]), "下一則訊息不應帶圖片")
+}

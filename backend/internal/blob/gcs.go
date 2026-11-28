@@ -121,3 +121,8 @@ func (g GCS) WriteMarker(ctx context.Context, value string) error {
 	}
 	return err
 }
+
+// URI 回傳附件物件的 gs:// 位置，供 Vertex AI 直接讀取。
+func (g GCS) URI(key string) string {
+	return "gs://" + g.Bucket + "/" + GCSPrefix + key
+}

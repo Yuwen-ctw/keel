@@ -108,3 +108,99 @@ func TestNoteImages_InvalidText(t *testing.T) {
 	wantCode(t, err, "invalid")
 	testdb.Require(t, f.description(a) == "", "不應寫入")
 }
+
+// viewSetup 讓 Toolbox 使用與上傳相同的附件服務，回傳上傳函式。
+func (f *fixture) viewSetup() func(uid uuid.UUID) uuid.UUID {
+	f.t.Helper()
+	s := &chat.AttachmentService{Pool: f.pool, Blob: blob.Local{Dir: f.t.TempDir()}}
+	f.tb.Attachments = s
+	return func(uid uuid.UUID) uuid.UUID {
+		a, err := s.Upload(f.ctx, uid, bytes.NewReader(tinyPNG))
+		testdb.Require(f.t, err == nil, "upload: %v", err)
+		return a.ID
+	}
+}
+
+// send 以 uid 在對話 convID 新增一則引用 ids 的使用者訊息。
+func (f *fixture) send(uid, convID uuid.UUID, ids ...uuid.UUID) {
+	f.t.Helper()
+	err := db.WithUserTx(f.ctx, f.pool, uid, func(tx pgx.Tx) error {
+		_, err := chat.AppendMessage(f.ctx, tx, uid, convID, "user", "看圖", ids, nil)
+		return err
+	})
+	testdb.Require(f.t, err == nil, "append: %v", err)
+}
+
+func view(ids ...uuid.UUID) tools.ViewImagesArgs {
+	s := make([]string, len(ids))
+	for i, id := range ids {
+		s[i] = id.String()
+	}
+	return tools.ViewImagesArgs{AttachmentIDs: s}
+}
+
+func wantNotInConversation(t *testing.T, err error) {
+	t.Helper()
+	wantCode(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "只能重看本對話中的圖片"), "message %v", err)
+}
+
+func TestViewImages_UnsentAttachmentRejected(t *testing.T) {
+	f := setup(t)
+	upload := f.viewSetup()
+	_, err := f.tb.ViewImages(f.ctx, view(upload(f.uid)))
+	wantNotInConversation(t, err)
+	_, err = f.tb.ViewImages(f.ctx, tools.ViewImagesArgs{AttachmentIDs: []string{"not-a-uuid"}})
+	wantNotInConversation(t, err)
+	testdb.Require(t, len(f.tb.TakePendingImages()) == 0, "不應有待附加圖片")
+}
+
+func TestViewImages_OtherConversationRejected(t *testing.T) {
+	f := setup(t)
+	upload := f.viewSetup()
+	mine := upload(f.uid)
+	f.send(f.uid, f.newConversation(f.uid), mine)
+	_, err := f.tb.ViewImages(f.ctx, view(mine))
+	wantNotInConversation(t, err)
+
+	other := testdb.NewUser(t, f.pool)
+	theirs := upload(other)
+	f.send(other, f.newConversation(other), theirs)
+	_, err = f.tb.ViewImages(f.ctx, view(theirs))
+	wantNotInConversation(t, err)
+
+	ok := upload(f.uid)
+	f.send(f.uid, f.conv, ok)
+	_, err = f.tb.ViewImages(f.ctx, view(ok, mine))
+	wantNotInConversation(t, err)
+	testdb.Require(t, len(f.tb.TakePendingImages()) == 0, "不應有待附加圖片")
+}
+
+func TestViewImages_TooMany(t *testing.T) {
+	f := setup(t)
+	upload := f.viewSetup()
+	ids := make([]uuid.UUID, 5)
+	for i := range ids {
+		ids[i] = upload(f.uid)
+	}
+	f.send(f.uid, f.conv, ids...)
+	_, err := f.tb.ViewImages(f.ctx, view(ids...))
+	wantCode(t, err, "invalid")
+	testdb.Require(t, strings.Contains(err.Error(), "圖片需為 1～4 個"), "message %v", err)
+	_, err = f.tb.ViewImages(f.ctx, view())
+	wantCode(t, err, "invalid")
+	res, err := f.tb.ViewImages(f.ctx, view(ids[:4]...))
+	testdb.Require(t, err == nil && res.Attached == 4, "4 個應可: %+v %v", res, err)
+}
+
+func TestViewImages_QueuesParts(t *testing.T) {
+	f := setup(t)
+	upload := f.viewSetup()
+	a := upload(f.uid)
+	f.send(f.uid, f.conv, a)
+	res, err := f.tb.ViewImages(f.ctx, view(a))
+	testdb.Require(t, err == nil && res.Attached == 1, "res %+v err %v", res, err)
+	parts := f.tb.TakePendingImages()
+	testdb.Require(t, len(parts) == 1 && parts[0].InlineData != nil && bytes.Equal(parts[0].InlineData.Data, tinyPNG), "parts %+v", parts)
+	testdb.Require(t, len(f.tb.TakePendingImages()) == 0, "取過後應為空")
+}

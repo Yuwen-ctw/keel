@@ -194,3 +194,9 @@ func TestGCS_ObjectsLiveUnderPrefix(t *testing.T) {
 		t.Fatal("object under prefix should be deleted")
 	}
 }
+
+func TestGCS_URI(t *testing.T) {
+	if got := (blob.GCS{Bucket: "b"}).URI("k"); got != "gs://b/attachments/k" {
+		t.Fatalf("URI = %q", got)
+	}
+}

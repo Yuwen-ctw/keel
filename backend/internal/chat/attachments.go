@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/genai"
 
 	"keel/internal/blob"
 	"keel/internal/platform/apperr"
@@ -316,4 +317,50 @@ func AttachmentDescriptions(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (ma
 		out[id] = d
 	}
 	return out, rows.Err()
+}
+
+// AttachmentsInConversation 回報 ids 是否全部被該對話的訊息引用（在使用者的 RLS 交易內，看不到別人的訊息）。
+func AttachmentsInConversation(ctx context.Context, tx pgx.Tx, convID uuid.UUID, ids []uuid.UUID) (bool, error) {
+	if len(ids) == 0 {
+		return false, nil
+	}
+	var missing bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM unnest($2::uuid[]) AS want(id)
+			WHERE NOT EXISTS (SELECT 1 FROM chat.messages m WHERE m.conversation_id = $1 AND want.id = ANY (m.attachment_ids)))`,
+		convID, ids).Scan(&missing)
+	if err != nil {
+		return false, err
+	}
+	return !missing, nil
+}
+
+// ModelParts 依序回傳附件給模型的 part：儲存區實作 URIer 時為 genai.NewPartFromURI，否則讀出內容為 genai.NewPartFromBytes。
+// 任一不屬於此使用者即回 not_found。
+func (s *AttachmentService) ModelParts(ctx context.Context, uid uuid.UUID, ids []uuid.UUID) ([]*genai.Part, error) {
+	u, ok := s.Blob.(blob.URIer)
+	if !ok {
+		loaded, err := s.Load(ctx, uid, ids)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*genai.Part, len(loaded))
+		for i, a := range loaded {
+			out[i] = genai.NewPartFromBytes(a.Data, a.ContentType)
+		}
+		return out, nil
+	}
+	atts, keys, err := s.meta(ctx, uid, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*genai.Part, 0, len(ids))
+	for _, id := range ids {
+		a, ok := atts[id]
+		if !ok {
+			return nil, apperr.NotFound("找不到附件")
+		}
+		out = append(out, genai.NewPartFromURI(u.URI(keys[id]), a.ContentType))
+	}
+	return out, nil
 }
