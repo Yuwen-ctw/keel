@@ -245,6 +245,7 @@ type entryRow struct {
 // 已封存的食物不能新引用，但此草稿原本就引用的可以保留。
 func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[string]*draftFood, existing map[uuid.UUID]bool) ([]entryRow, error) {
 	rows := make([]entryRow, 0, len(in))
+	cache := foodCache{} // 同一食品在多筆紀錄與明細中只載入一次
 	for i, e := range in {
 		field := "entries[" + itoa(i) + "]"
 		var r entryRow
@@ -290,7 +291,7 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 		var food *Food
 		switch {
 		case e.FoodID != nil:
-			f, err := LoadFoodTx(ctx, tx, *e.FoodID)
+			f, err := cache.load(ctx, tx, *e.FoodID)
 			var ae *apperr.Error
 			if errors.As(err, &ae) && ae.Code == "not_found" {
 				return nil, apperr.Invalid(field+".food_id", "找不到這個食物")
@@ -330,7 +331,7 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 			}
 			r.nutrients = n
 		} else if len(e.Components) > 0 {
-			cs, total, err := buildComponents(ctx, tx, field+".components", e.Components, existing)
+			cs, total, err := buildComponents(ctx, tx, cache, field+".components", e.Components, existing)
 			if err != nil {
 				return nil, err
 			}

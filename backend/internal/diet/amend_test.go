@@ -441,16 +441,26 @@ func TestAmend_MissingTargetKeepsIndex(t *testing.T) {
 	invalidField(t, err, "amendments[1].target_id")
 }
 
-// 同一提案先作廢、再修改同一筆：確認時回 conflict，且整個提案不生效。
+// 同一提案先作廢、再修改同一筆：草稿時就回 conflict（與確認時相同地串接）。
 func TestAmend_VoidThenUpdateSameEntryConflicts(t *testing.T) {
 	e := newMealEnv(t)
 	_, en := spaghettiMeal(t, e)
-	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"void":true},{"target_id":%q,"set":{"name":"改名"}}]`, en.ID, en.ID))
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"void":true},{"target_id":%q,"set":{"name":"改名"}}]`, en.ID, en.ID))
+	testdb.Require(t, isConflict(err), "want conflict, got %v", err)
+}
+
+// 草稿之後目標被另一個提案作廢：確認時回 conflict，且整個提案不生效。
+func TestAmend_TargetVoidedAfterDraftRollsBack(t *testing.T) {
+	e := newMealEnv(t)
+	es := e.confirmedMeal(`{"entries":[` + entry(`"name":"麵","quantity":"1","unit":"碗","nutrients":{"energy":"600"}`) + `,` +
+		entry(`"name":"湯","quantity":"1","unit":"碗","nutrients":{"energy":"100"}`) + `]}`)
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"2"}},{"target_id":%q,"set":{"name":"改名"}}]`, es[0].ID, es[1].ID))
 	testdb.Require(t, err == nil, "draft: %v", err)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"void":true}]`, es[1].ID))
 	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
 	testdb.Require(t, isConflict(err), "want conflict, got %v", err)
-	_, ok := e.posted(en.ID)
-	testdb.Require(t, ok, "void should be rolled back")
+	r, ok := e.posted(es[0].ID)
+	testdb.Require(t, ok && dec(r.energy).Equal(dec("600")), "first amendment should be rolled back: %+v", r)
 }
 
 // 同一提案修改同一筆兩次：第二次以第一次的結果為基礎。
@@ -611,9 +621,90 @@ func TestAmendNutrientsOnBreakdownNeedsClear(t *testing.T) {
 	e := newMealEnv(t)
 	en, _, _ := breakdownEntry(t, e)
 	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"nutrients":{"energy":"300"}}}]`, en.ID))
-	invalidField(t, err, "amendments[0].set.nutrients")
+	invalidMsg(t, err, "amendments[0].set.components", clearMsg)
 	_, err = e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[]}}]`, en.ID))
-	invalidField(t, err, "amendments[0].set.components")
+	invalidMsg(t, err, "amendments[0].set.components", clearMsg)
+}
+
+const clearMsg = "有明細的紀錄改為直接營養時必須同時指定 nutrients 與空陣列的 components"
+
+// 草稿驗證與確認相同地串接同一筆的修改：先給明細、再只給 nutrients，草稿時就回 invalid。
+func TestAmendDraftChainsComponentsThenNutrients(t *testing.T) {
+	e := newMealEnv(t)
+	en := freeMeal(e)
+	cabbage, _ := tfdaVeg(t, e)
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[{"name":"高麗菜","food_id":%q,"quantity":"100","unit":"g"}]}},
+		{"target_id":%q,"set":{"nutrients":{"energy":"300"}}}]`, en.ID, cabbage, en.ID))
+	invalidMsg(t, err, "amendments[1].set.components", clearMsg)
+}
+
+// 同一提案先取代明細、再改份量：預覽與確認都以取代後的明細等比例換算。
+func TestAmendReplaceThenQuantityChains(t *testing.T) {
+	e := newMealEnv(t)
+	en, cabbage, _ := breakdownEntry(t, e)
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[{"name":"高麗菜","food_id":%q,"quantity":"200","unit":"g"}]}},
+		{"target_id":%q,"set":{"quantity":"2"}}]`, en.ID, cabbage, en.ID))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	var v amendView
+	testdb.Require(t, json.Unmarshal(ev.Payload["diet"], &v) == nil && len(v.Amendments) == 2, "payload %s", ev.Payload["diet"])
+	testdb.Require(t, dec(energyOf(v.Amendments[1].Preview)).Equal(dec("92")) && dec(energyOf(v.Amendments[1].Current)).Equal(dec("127.9")),
+		"preview %+v", v.Amendments[1])
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	cs := e.currentComponents(en.ID)
+	testdb.Require(t, len(cs) == 1 && dec(cs[0].Quantity).Equal(dec("400")) && dec(cs[0].Nutrients["energy"]).Equal(dec("92")), "components %+v", cs)
+	testdb.Require(t, e.replacedComponents(en.ID) == 4, "replaced %d", e.replacedComponents(en.ID))
+	r, _ := e.posted(en.ID)
+	testdb.Require(t, dec(r.energy).Equal(dec("92")), "energy %s", r.energy)
+}
+
+// 份量與目前相同：明細不重寫（id 不變、沒有被取代的列）。
+func TestAmendSameQuantityKeepsComponents(t *testing.T) {
+	e := newMealEnv(t)
+	en, _, _ := breakdownEntry(t, e)
+	ids := func() []string {
+		var out []string
+		err := db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+			rows, err := tx.Query(e.ctx, `SELECT id::text FROM diet.meal_entry_components WHERE entry_id = $1 AND replaced_at IS NULL ORDER BY position`, en.ID)
+			if err != nil {
+				return err
+			}
+			out, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			return err
+		})
+		testdb.Require(t, err == nil, "ids: %v", err)
+		return out
+	}
+	before := ids()
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"1.0","note":"同份量"}}]`, en.ID))
+	after := ids()
+	testdb.Require(t, len(after) == 3 && strings.Join(after, ",") == strings.Join(before, ","), "before %v after %v", before, after)
+	testdb.Require(t, e.replacedComponents(en.ID) == 0, "replaced %d", e.replacedComponents(en.ID))
+}
+
+// 改份量的預覽保留原明細 id；確認後換成新 id，舊列保留。
+func TestAmendScalePreviewKeepsIDs(t *testing.T) {
+	e := newMealEnv(t)
+	en, _, _ := breakdownEntry(t, e)
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"2"}}]`, en.ID))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	a := readAmendView(t, ev).Amendments[0]
+	cur, _ := a.Current["components"].([]any)
+	pre, _ := a.Preview["components"].([]any)
+	testdb.Require(t, len(cur) == 3 && len(pre) == 3, "view %+v", a)
+	for i := range cur {
+		c, _ := cur[i].(map[string]any)
+		p, _ := pre[i].(map[string]any)
+		testdb.Require(t, c["id"] == p["id"], "id %d: %v vs %v", i, c["id"], p["id"])
+	}
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	b := readAmendView(t, got).Amendments[0]
+	bc, _ := b.Before["components"].([]any)
+	ac, _ := b.Preview["components"].([]any)
+	b0, _ := bc[0].(map[string]any)
+	a0, _ := ac[0].(map[string]any)
+	testdb.Require(t, len(ac) == 3 && b0["id"] != a0["id"], "confirmed before %v after %v", b0, a0)
 }
 
 func TestAmendQuantityScalesComponents(t *testing.T) {

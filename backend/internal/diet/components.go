@@ -72,8 +72,8 @@ type componentRow struct {
 }
 
 // buildComponents 驗證明細並計算各項營養，回傳明細列與營養加總；field 為錯誤欄位前綴（例如 entries[0].components）。
-// 指向的食品必須是使用中，或在 existing 中（此草稿原本就引用的）。
-func buildComponents(ctx context.Context, tx pgx.Tx, field string, in []ComponentInput, existing map[uuid.UUID]bool) ([]componentRow, Nutrients, error) {
+// 指向的食品必須是使用中，或在 existing 中（此草稿原本就引用的）；foods 在同一個交易內快取載入的食品。
+func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field string, in []ComponentInput, existing map[uuid.UUID]bool) ([]componentRow, Nutrients, error) {
 	var total Nutrients
 	if len(in) > maxComponents {
 		return nil, total, apperr.Invalid(field, "一筆紀錄的明細最多 30 項")
@@ -91,7 +91,7 @@ func buildComponents(ctx context.Context, tx pgx.Tx, field string, in []Componen
 		}
 		var food *Food
 		if c.FoodID != nil {
-			f, err := LoadFoodTx(ctx, tx, *c.FoodID)
+			f, err := foods.load(ctx, tx, *c.FoodID)
 			var ae *apperr.Error
 			if errors.As(err, &ae) && ae.Code == "not_found" {
 				return nil, total, apperr.Invalid(cf+".food_id", "找不到這個食物")
