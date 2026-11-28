@@ -53,6 +53,9 @@ type Delta struct{ Text string }
 type ReplyResult struct {
 	UserMessage, AssistantMessage chat.Message
 	Model                         string
+	// Shown 是這次回覆要顯示成卡片的事件（同 assistant 訊息的 event_ids）；
+	// Affected 是影響的所有事件（含捨棄的草稿），前端據此重新讀取。成功與失敗都會設定。
+	Shown, Affected []uuid.UUID
 }
 
 // interruptedText 是回覆中途失敗、但已有草稿時保存的 assistant 訊息內容。
@@ -198,15 +201,16 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	// 工具額外發出的模型呼叫（營養查詢）與回覆的呼叫一起記錄，成功或失敗都算。
 	calls = append(calls, tb.SideCalls()...)
 	cancel()
+	res.Shown, res.Affected = tb.Shown, tb.Affected
 	keep := context.WithoutCancel(ctx)
 	if err != nil {
 		log.Printf("agent reply conversation=%s code=%s duration=%s", convID, errCode(err), time.Since(start).Round(time.Millisecond))
 		// 工具在各自的交易中已提交：回覆失敗時仍以固定文字的 assistant 訊息連到這些草稿，
 		// 讓使用者看得到、重試時不會重複建立。不保存模型的部分文字。
-		if len(tb.Touched) > 0 {
+		if len(tb.Shown) > 0 {
 			serr := db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 				var err error
-				res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", interruptedText, nil, tb.Touched)
+				res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", interruptedText, nil, tb.Shown)
 				return err
 			})
 			if serr != nil {
@@ -220,7 +224,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
 	if strings.TrimSpace(final) == "" {
 		final = emptyReplyText
-		if len(tb.Touched) > 0 {
+		if len(tb.Shown) > 0 {
 			final += emptyDraftsText
 		}
 	}
@@ -228,7 +232,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	// 模型已完成：用戶端此時斷線也要保存 assistant 訊息與它建立的草稿 ID。
 	err = db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
-		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Touched)
+		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Shown)
 		return err
 	})
 	if err != nil {

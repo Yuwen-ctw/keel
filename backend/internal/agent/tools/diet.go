@@ -349,7 +349,7 @@ func (tb *Toolbox) CreateMealDraft(ctx context.Context, args MealDraftArgs) (Dra
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 

@@ -722,3 +722,36 @@ func TestReply_TitleAndSummaryUseDefault(t *testing.T) {
 	c, err := f.svc.Chat.GetConversation(f.ctx, f.uid, conv.ID)
 	testdb.Require(t, err == nil && c.Title == "午餐記帳" && c.Model == "b", "conversation %+v %v", c, err)
 }
+
+// 先建立草稿（第一則回覆），回傳草稿 ID。
+func (f *fixture) draftFromFirstReply(t *testing.T) uuid.UUID {
+	t.Helper()
+	food := f.category("伙食")
+	f.setTitle(f.conv.ID, "午餐")
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil && len(res.AssistantMessage.EventIDs) == 1, "first reply: %v %+v", err, res.AssistantMessage)
+	return res.AssistantMessage.EventIDs[0]
+}
+
+// 捨棄舊草稿的回覆不把它存進訊息，只放在 Affected。
+func TestReply_DiscardNotStoredOnMessage(t *testing.T) {
+	f := setup(t)
+	id := f.draftFromFirstReply(t)
+	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": id.String()}), {Text: "已捨棄"}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "不要了", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(res.AssistantMessage.EventIDs) == 0, "event ids %v", res.AssistantMessage.EventIDs)
+	testdb.Require(t, len(res.Shown) == 0 && len(res.Affected) == 1 && res.Affected[0] == id, "shown %v affected %v", res.Shown, res.Affected)
+}
+
+// 只捨棄草稿後模型失敗：沒有要顯示的事件，不保存中斷訊息，但 Affected 仍帶出。
+func TestReply_DiscardOnlyFailureNoInterruptedMessage(t *testing.T) {
+	f := setup(t)
+	id := f.draftFromFirstReply(t)
+	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": id.String()}), {Err: errors.New("model down")}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "不要了", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil, "want error")
+	testdb.Require(t, res.AssistantMessage.ID == uuid.Nil, "assistant %+v", res.AssistantMessage)
+	testdb.Require(t, len(res.Affected) == 1 && res.Affected[0] == id, "affected %v", res.Affected)
+}

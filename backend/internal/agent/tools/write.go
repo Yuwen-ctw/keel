@@ -81,13 +81,33 @@ type ProposeAmendmentArgs struct {
 	Amendments []AmendmentArg `json:"amendments" jsonschema:"要修改的已入帳明細，至少一項"`
 }
 
-// touch 記錄這次回覆建立或影響的事件（不重複）。ADK 會以多個 goroutine 平行執行同一步的工具呼叫，因此加鎖。
-func (tb *Toolbox) touch(id uuid.UUID) {
+// show 記錄這次回覆建立或修改、要顯示成卡片的事件，同時算作影響的事件（皆不重複、保持首次出現順序）。
+// ADK 會以多個 goroutine 平行執行同一步的工具呼叫，因此加鎖。
+func (tb *Toolbox) show(id uuid.UUID) {
 	tb.mu.Lock()
 	defer tb.mu.Unlock()
-	if !slices.Contains(tb.Touched, id) {
-		tb.Touched = append(tb.Touched, id)
+	if !slices.Contains(tb.Shown, id) {
+		tb.Shown = append(tb.Shown, id)
 	}
+	if !slices.Contains(tb.Affected, id) {
+		tb.Affected = append(tb.Affected, id)
+	}
+}
+
+// affect 只記錄影響的事件（例如捨棄的草稿），不顯示成卡片。
+func (tb *Toolbox) affect(id uuid.UUID) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	if !slices.Contains(tb.Affected, id) {
+		tb.Affected = append(tb.Affected, id)
+	}
+}
+
+// unshow 把事件從顯示清單移除（已捨棄的草稿不再顯示）；仍留在影響清單。
+func (tb *Toolbox) unshow(id uuid.UUID) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	tb.Shown = slices.DeleteFunc(tb.Shown, func(x uuid.UUID) bool { return x == id })
 }
 
 func (tb *Toolbox) source() events.Source {
@@ -176,7 +196,7 @@ func (tb *Toolbox) ProposeSettingsChange(ctx context.Context, args ProposeSettin
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 
@@ -190,7 +210,7 @@ func (tb *Toolbox) CreateDraft(ctx context.Context, args DraftArgs) (DraftResult
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev, PossibleDuplicates: tb.possibleDuplicates(ctx, ev)}, nil
 }
 
@@ -321,7 +341,7 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 
@@ -337,7 +357,8 @@ func (tb *Toolbox) DiscardDraft(ctx context.Context, args DiscardDraftArgs) (Dra
 	if err := tb.Events.Discard(ctx, tb.UserID, id); err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(id)
+	tb.unshow(id)
+	tb.affect(id)
 	ev, err := tb.Events.Get(ctx, tb.UserID, id)
 	if err != nil {
 		return DraftResult{}, appErr(err)
@@ -402,7 +423,7 @@ func (tb *Toolbox) createAmendment(ctx context.Context, kind, module string, arg
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 
@@ -481,7 +502,7 @@ func (tb *Toolbox) ProposeSnapshotRevision(ctx context.Context, args ProposeSnap
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 

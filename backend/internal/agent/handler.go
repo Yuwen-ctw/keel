@@ -136,10 +136,11 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, err) // 驗證錯誤、用量上限或使用者訊息保存失敗
 			return
 		}
-		// 中途失敗時仍附上已建立或修改的草稿 ID；有保存「回覆中斷」訊息時一併送出。
+		// 中途失敗時仍附上顯示與影響的事件 ID；有保存「回覆中斷」訊息時一併送出。
 		data := map[string]any{
-			"error":     map[string]string{"code": "internal", "message": streamErrorText(err, res.Model)},
-			"event_ids": eventIDs(res.AssistantMessage),
+			"error":           map[string]string{"code": "internal", "message": streamErrorText(err, res.Model)},
+			"event_ids":       idsOrEmpty(res.Affected),
+			"shown_event_ids": idsOrEmpty(res.Shown),
 		}
 		if res.AssistantMessage.ID != uuid.Nil {
 			data["message"] = res.AssistantMessage
@@ -147,14 +148,14 @@ func (h *Handler) PostMessage(w http.ResponseWriter, r *http.Request) {
 		send("error", data)
 		return
 	}
-	send("done", map[string]any{"message": res.AssistantMessage, "event_ids": eventIDs(res.AssistantMessage)})
+	send("done", map[string]any{"message": res.AssistantMessage, "event_ids": idsOrEmpty(res.Affected)})
 }
 
-func eventIDs(m chat.Message) []uuid.UUID {
-	if m.EventIDs == nil {
+func idsOrEmpty(ids []uuid.UUID) []uuid.UUID {
+	if ids == nil {
 		return []uuid.UUID{}
 	}
-	return m.EventIDs
+	return ids
 }
 
 // streamErrorText 依錯誤類型選固定訊息，不含錯誤內容：模型不存在（404）時提示改選其他模型，

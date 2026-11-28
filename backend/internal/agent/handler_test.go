@@ -190,6 +190,8 @@ func TestSSE_ErrorEventCarriesEventIDs(t *testing.T) {
 	testdb.Require(t, last.Name == "error", "last %v", last)
 	ids, ok := last.Data["event_ids"].([]any)
 	testdb.Require(t, ok && len(ids) == 1, "event_ids %v", last.Data)
+	shownIDs, ok := last.Data["shown_event_ids"].([]any)
+	testdb.Require(t, ok && len(shownIDs) == 1 && shownIDs[0] == ids[0], "shown_event_ids %v", last.Data)
 	m, ok := last.Data["message"].(map[string]any)
 	testdb.Require(t, ok && m["role"] == "assistant" && m["content"] == "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。", "message %v", last.Data["message"])
 }
@@ -206,6 +208,8 @@ func TestSSE_ModelRejectsRequest(t *testing.T) {
 	testdb.Require(t, e["message"] == "AI 無法處理這則訊息（可能是圖片太大或格式不支援）", "error %v", e)
 	ids, ok := last.Data["event_ids"].([]any)
 	testdb.Require(t, ok && len(ids) == 0, "event_ids %v", last.Data)
+	shownIDs, ok := last.Data["shown_event_ids"].([]any)
+	testdb.Require(t, ok && len(shownIDs) == 0, "shown_event_ids %v", last.Data)
 	_, has := last.Data["message"]
 	testdb.Require(t, !has && !strings.Contains(rec.Body.String(), "secret"), "body %s", rec.Body)
 }
@@ -239,4 +243,58 @@ func TestSSE_DailyTokenLimit(t *testing.T) {
 	testdb.Require(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"), "content-type %q", rec.Header().Get("Content-Type"))
 	testdb.Require(t, rec.Header().Get("Retry-After") == "54000", "retry-after %q", rec.Header().Get("Retry-After"))
 	testdb.Require(t, strings.Contains(rec.Body.String(), `"rate_limited"`) && strings.Contains(rec.Body.String(), "今日 AI 用量已達上限，明天 00:00 重置"), "body %s", rec.Body)
+}
+
+// 先經 HTTP 建立草稿，回傳對話與草稿 ID。
+func draftViaHTTP(t *testing.T, f *fixture, h http.Handler) (conv, id string, food uuid.UUID) {
+	t.Helper()
+	conv = createConv(t, h)
+	food = f.userCategory(t, h)
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}}
+	evs := parseSSE(t, post(h, conv, "test:alice", `{"text":"記午餐"}`).Body.String())
+	done := evs[len(evs)-1]
+	testdb.Require(t, done.Name == "done", "last %v", done)
+	ids := done.Data["event_ids"].([]any)
+	testdb.Require(t, len(ids) == 1, "event_ids %v", ids)
+	return conv, ids[0].(string), food
+}
+
+// done 的 event_ids 含捨棄的草稿，message.event_ids 不含。
+func TestStream_DoneCarriesAffected(t *testing.T) {
+	f, h := devFixture(t)
+	conv, id, _ := draftViaHTTP(t, f, h)
+	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": id}), {Text: "已捨棄"}}
+	evs := parseSSE(t, post(h, conv, "test:alice", `{"text":"不要了"}`).Body.String())
+	last := evs[len(evs)-1]
+	testdb.Require(t, last.Name == "done", "last %v", last)
+	ids, ok := last.Data["event_ids"].([]any)
+	testdb.Require(t, ok && len(ids) == 1 && ids[0] == id, "event_ids %v", last.Data["event_ids"])
+	msgIDs, _ := last.Data["message"].(map[string]any)["event_ids"].([]any)
+	testdb.Require(t, len(msgIDs) == 0, "message.event_ids %v", msgIDs)
+}
+
+// error 事件同時帶 shown_event_ids 與 event_ids；沒有事件時兩者皆為空陣列（見 TestSSE_ModelRejectsRequest）。
+func TestStream_ErrorCarriesShownAndAffected(t *testing.T) {
+	f, h := devFixture(t)
+	conv, id, food := draftViaHTTP(t, f, h)
+	f.model.Steps = []agenttest.Step{
+		call("discard_draft", map[string]any{"id": id}),
+		call("create_draft", lunchArgs(food, "2026-11-20")),
+		{Err: errors.New("model down")},
+	}
+	evs := parseSSE(t, post(h, conv, "test:alice", `{"text":"改記"}`).Body.String())
+	last := evs[len(evs)-1]
+	testdb.Require(t, last.Name == "error", "last %v", last)
+	shown, _ := last.Data["shown_event_ids"].([]any)
+	affected, _ := last.Data["event_ids"].([]any)
+	testdb.Require(t, len(shown) == 1 && shown[0] != id, "shown %v", shown)
+	testdb.Require(t, len(affected) == 2 && affected[0] == id && affected[1] == shown[0], "affected %v", affected)
+}
+
+// 在 handler 登入的使用者（test:alice）名下建立「伙食」分類。
+func (f *fixture) userCategory(t *testing.T, h http.Handler) uuid.UUID {
+	t.Helper()
+	c, err := (&categories.Service{Pool: f.pool}).Create(f.ctx, userID(t, f, h), categories.CreateInput{Kind: categories.KindExpense, Name: "伙食"})
+	testdb.Require(t, err == nil, "category: %v", err)
+	return c.ID
 }
