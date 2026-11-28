@@ -386,10 +386,15 @@ gcloud storage buckets add-iam-policy-binding gs://<span data-v="BUCKET"></span>
 
 # 每日排程要列出與刪除孤兒附件
 gcloud storage buckets add-iam-policy-binding gs://<span data-v="BUCKET"></span> \
-  --member="serviceAccount:<span data-v="JOB_SA"></span>" --role=roles/storage.objectUser</code></pre>
+  --member="serviceAccount:<span data-v="JOB_SA"></span>" --role=roles/storage.objectUser
+
+# Vertex AI 服務代理要能讀附件（AI 重看圖片時以 gs:// 位置附上）；服務代理可能尚未建立，先建立
+gcloud beta services identity create --service=aiplatform.googleapis.com --project=<span data-v="PROJECT_ID"></span>
+gcloud storage buckets add-iam-policy-binding gs://<span data-v="BUCKET"></span>   --member="serviceAccount:service-<span data-v="PROJECT_NUMBER"></span>@gcp-sa-aiplatform.iam.gserviceaccount.com" --role=roles/storage.objectViewer</code></pre>
 <ol class="only-console">
 <li><strong>Cloud Storage → 值區（Buckets）→ 建立</strong>：名稱 <code><span data-v="BUCKET"></span></code>；位置類型「區域」選 <code><span data-v="REGION"></span></code>；儲存空間級別「標準」；勾選<strong>強制禁止公開存取</strong>；存取控制選<strong>統一</strong>。</li>
 <li>進入值區 → <strong>權限 → 授予存取權</strong>：主體 <code>keel-api</code> 與 <code>keel-job</code>，角色 <strong>Storage 物件使用者（Storage Object User）</strong>。</li>
+<li>同一個頁面再授予一次存取權：主體 <code>service-<span data-v="PROJECT_NUMBER"></span>@gcp-sa-aiplatform.iam.gserviceaccount.com</code>（Vertex AI 服務代理），角色 <strong>Storage 物件檢視者（Storage Object Viewer）</strong>；AI 重看對話中先前的圖片時由 Vertex AI 直接讀取附件。服務代理要在專案內用過 Vertex AI 才會出現，找不到時先在 Cloud Shell 執行 <code>gcloud beta services identity create --service=aiplatform.googleapis.com --project=<span data-v="PROJECT_ID"></span></code>。</li>
 </ol>
 <p><strong>一個值區只給一個環境（資料庫）使用。</strong>每日排程會刪除「資料庫裡沒有對應資料列」的檔案；若兩個資料庫共用值區，會把對方的附件當成孤兒刪掉。因此：</p>
 <ul>

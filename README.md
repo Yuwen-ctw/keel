@@ -369,9 +369,10 @@ curl localhost:8081/chat/x                                        # 前端路由
 
 ### 附件 bucket 給 Vertex AI 讀取
 
-AI 重看對話中先前的圖片時，以 `gs://` 位置附上附件，由 Vertex AI 直接讀取，因此 Vertex AI 服務代理需有附件 bucket 的讀取權限（`$PROJECT_NUMBER` 為專案編號）：
+AI 重看對話中先前的圖片時，以 `gs://` 位置附上附件，由 Vertex AI 直接讀取，因此 Vertex AI 服務代理需有附件 bucket 的讀取權限（`$PROJECT_NUMBER` 為專案編號）。服務代理可能尚未建立，先建立再授權：
 
 ```bash
+gcloud beta services identity create --service=aiplatform.googleapis.com --project=$PROJECT_ID
 gcloud storage buckets add-iam-policy-binding gs://$BLOB_BUCKET \
   --member="serviceAccount:service-$PROJECT_NUMBER@gcp-sa-aiplatform.iam.gserviceaccount.com" \
   --role="roles/storage.objectViewer"
