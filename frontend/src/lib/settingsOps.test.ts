@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeOp, foodUpdateIds, type SettingsOp, type SettingsPayload } from './settingsOps'
+import { describeOp, foodCreateDetail, foodUpdateDiff, foodUpdateIds, type SettingsOp, type SettingsPayload } from './settingsOps'
 
 const s: SettingsPayload = {
   ops: [{ op: 'category_create', ref: 'n1', kind: 'expense', name: '外食', parent_id: 'c-food' }],
@@ -66,5 +66,29 @@ describe('foodUpdateIds', () => {
     }
     expect(foodUpdateIds(p)).toEqual(['f1', 'f2'])
     expect(foodUpdateIds(undefined)).toEqual([])
+  })
+})
+
+describe('食品明細', () => {
+  const nutrients = { energy: '350', protein: '', fat: '', saturated_fat: '', trans_fat: '', carbohydrate: '', sugar: '', sodium: '', fiber: '' }
+  const input = {
+    kind: 'food' as const, name: '餅乾', brand: '', base_amount: '100', base_unit: 'g', nutrients,
+    source: 'estimate', source_urls: [], looked_up_at: null, units: [{ name: '包', amount: '50' }],
+  }
+  it('foodCreateDetail 列出基準量、營養素、換算單位與來源', () => {
+    const lines = foodCreateDetail(input)
+    expect(lines).toContainEqual({ label: '基準量', value: '100 g' })
+    expect(lines).toContainEqual({ label: '熱量', value: '350 kcal' })
+    expect(lines).toContainEqual({ label: '鈉', value: '0 mg' })
+    expect(lines).toContainEqual({ label: '換算單位', value: '1 包 = 50 g' })
+    expect(lines).toContainEqual({ label: '來源', value: '估算' })
+  })
+  const current = { ...input, id: 'f1', owner: 'me' as const, aliases: '', category: '', description: '', status: 'active', ingredients: [] }
+  it('foodUpdateDiff 只列有變動的欄位', () => {
+    const next = { ...input, nutrients: { ...nutrients, energy: '400' } }
+    expect(foodUpdateDiff(current, next)).toEqual([{ label: '熱量', value: '350 kcal → 400 kcal' }])
+  })
+  it('foodUpdateDiff 沒有目前值時等同新增', () => {
+    expect(foodUpdateDiff(null, input)).toEqual(foodCreateDetail(input))
   })
 })

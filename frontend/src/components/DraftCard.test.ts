@@ -859,6 +859,72 @@ describe('DraftCard 設定變更', () => {
   })
 })
 
+describe('DraftCard 設定變更的食品明細', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+  const n = (energy: string) => ({ energy, protein: '', fat: '', saturated_fat: '', trans_fat: '', carbohydrate: '', sugar: '', sodium: '', fiber: '' })
+  const foodBody = (energy: string) => ({
+    kind: 'food', name: '餅乾', brand: '', base_amount: '100', base_unit: 'g', nutrients: n(energy),
+    source: 'estimate', source_urls: [], looked_up_at: null, units: [],
+  })
+  const ev = (id: string, status: string, op: object) => ({
+    id, kind: 'settings_change', status, occurred_on: '2026-11-28', note: '',
+    payload: { settings: { ops: [op] } },
+  })
+  const toggle = (w: Awaited<ReturnType<typeof mountCard>>) => w.find('button[aria-expanded]')
+
+  it('food_create 點擊後顯示熱量', async () => {
+    route({ '/v1/events/s1': () => ev('s1', 'draft', { op: 'food_create', food: foodBody('350') }) })
+    const w = await mountCard('s1')
+    expect(toggle(w).attributes('aria-expanded')).toBe('false')
+    expect(w.text()).not.toContain('350 kcal')
+    await toggle(w).trigger('click')
+    expect(toggle(w).attributes('aria-expanded')).toBe('true')
+    expect(w.text()).toContain('350 kcal')
+  })
+
+  it('food_update 載入中顯示載入狀態，完成後顯示差異', async () => {
+    let resolve!: (v: unknown) => void
+    route({
+      '/v1/events/s2': () => ev('s2', 'draft', { op: 'food_update', id: 'f1', food: foodBody('400') }),
+      '/v1/diet/foods/f1': () => new Promise((r) => (resolve = r)),
+    })
+    const w = await mountCard('s2')
+    await toggle(w).trigger('click')
+    expect(w.text()).toContain('載入中')
+    resolve({ ...foodBody('350'), id: 'f1', owner: 'me', aliases: '', category: '', description: '', status: 'active', ingredients: [] })
+    await flushPromises()
+    expect(w.text()).not.toContain('載入中')
+    expect(w.text()).toContain('350 kcal → 400 kcal')
+  })
+
+  it('food_update 讀取失敗時只列新值', async () => {
+    route({
+      '/v1/events/s3': () => ev('s3', 'draft', { op: 'food_update', id: 'f1', food: foodBody('400') }),
+      '/v1/diet/foods/f1': () => {
+        throw new Error('boom')
+      },
+    })
+    const w = await mountCard('s3')
+    await toggle(w).trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('400 kcal')
+    expect(w.text()).not.toContain('→ 400')
+  })
+
+  it('已套用的 food_update 不讀取目前值', async () => {
+    route({ '/v1/events/s4': () => ev('s4', 'confirmed', { op: 'food_update', id: 'f1', food: foodBody('400') }) })
+    const w = await mountCard('s4')
+    await toggle(w).trigger('click')
+    await flushPromises()
+    expect(apiMock.mock.calls.some((c) => c[1] === '/v1/diet/foods/f1')).toBe(false)
+    expect(w.text()).toContain('400 kcal')
+  })
+})
+
 describe('DraftCard 存成範本', () => {
   beforeEach(() => {
     apiMock.mockReset()

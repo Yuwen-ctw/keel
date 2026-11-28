@@ -1,5 +1,6 @@
 // 設定變更草稿：把後端的 op 轉成白話描述
-import { FOOD_KIND_TEXT, formatNutrient, NUTRIENTS } from './diet'
+import { FOOD_KIND_TEXT, formatNutrient, NUTRIENTS, type Food, type FoodInput } from './diet'
+import { SOURCE_LABEL } from '../views/settings/foodLabels'
 export interface SettingsOp {
   op: string
   ref?: string
@@ -22,6 +23,12 @@ export interface SettingsOp {
 export interface SettingsFood {
   kind?: string
   name?: string
+  brand?: string
+  base_amount?: string
+  base_unit?: string
+  nutrients?: Partial<FoodInput['nutrients']>
+  source?: string
+  units?: { name: string; amount: string }[] | null
   ingredients?: { food_id: string; quantity: string; unit: string }[] | null
 }
 export interface SettingsPayload {
@@ -100,4 +107,52 @@ export function describeOp(op: SettingsOp, s: SettingsPayload): string {
 // foodUpdateIds 取出設定變更中修改過的食品（food_update）id，去除重複。
 export function foodUpdateIds(settings: SettingsPayload | undefined): string[] {
   return [...new Set((settings?.ops ?? []).filter((op) => op.op === 'food_update' && op.id).map((op) => op.id!))]
+}
+
+export interface DetailLine {
+  label: string
+  value: string
+}
+
+type FoodFields = Partial<Omit<FoodInput, 'nutrients'>> & { nutrients?: Partial<FoodInput['nutrients']> }
+
+// 各欄位的顯示文字
+function fieldTexts(f: FoodFields): DetailLine[] {
+  const lines: DetailLine[] = []
+  if (f.brand) lines.push({ label: '品牌', value: f.brand })
+  if (f.base_amount != null || f.base_unit != null)
+    lines.push({ label: '基準量', value: `${f.base_amount ?? ''} ${f.base_unit ?? ''}`.trim() })
+  for (const n of NUTRIENTS)
+    lines.push({ label: n.label, value: `${formatNutrient(f.nutrients?.[n.key] ?? '0')} ${n.unit}` })
+  const units = (f.units ?? []).map((u) => `1 ${u.name} = ${u.amount} ${f.base_unit ?? ''}`.trim())
+  if (units.length) lines.push({ label: '換算單位', value: units.join('、') })
+  if (f.source) lines.push({ label: '來源', value: SOURCE_LABEL[f.source] ?? f.source })
+  return lines
+}
+
+// 新增食品：列出品牌、基準量、九種營養素、換算單位與來源
+export function foodCreateDetail(food: FoodInput | FoodFields): DetailLine[] {
+  return fieldTexts(food)
+}
+
+// 修改食品：只列有變動的欄位，value 為「舊值 → 新值」；current 為 null 時等同新增
+export function foodUpdateDiff(current: Food | null, next: FoodInput | FoodFields): DetailLine[] {
+  if (!current) return foodCreateDetail(next)
+  const before = new Map(fieldTexts(current).map((l) => [l.label, l.value]))
+  const after = fieldTexts({
+    ...next,
+    // 新值沒帶的欄位沿用目前值，不算變動
+    brand: next.brand ?? current.brand,
+    base_amount: next.base_amount ?? current.base_amount,
+    base_unit: next.base_unit ?? current.base_unit,
+    nutrients: { ...current.nutrients, ...next.nutrients },
+    units: next.units ?? current.units,
+    source: next.source ?? current.source,
+  })
+  const out: DetailLine[] = []
+  for (const l of after) {
+    const old = before.get(l.label)
+    if (old !== l.value) out.push({ label: l.label, value: `${old ?? '—'} → ${l.value}` })
+  }
+  return out
 }
