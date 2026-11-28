@@ -22,7 +22,7 @@ func TestLimitRepeats(t *testing.T) {
 	}
 	for i := 3; i <= 4; i++ {
 		got := tb.limitRepeats("create_meal_draft", e)
-		if got == nil || !strings.Contains(got.Error(), "請停止重試，向使用者說明無法建立的原因") || !strings.Contains(got.Error(), "份量必須大於 0") {
+		if got == nil || !strings.Contains(got.Error(), "請停止重試，向使用者說明無法完成的原因") || !strings.Contains(got.Error(), "份量必須大於 0") {
 			t.Fatalf("call %d should stop: %v", i, got)
 		}
 	}

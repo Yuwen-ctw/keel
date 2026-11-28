@@ -224,9 +224,16 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		}
 		// 已發生的模型呼叫照樣記錄用量；有「回覆中斷」訊息時連到它。
 		s.storeReplyUsage(keep, uid, convID, &res, calls)
+		// 附件已保存：背景補上圖片描述（同樣受每日上限限制），重試時才有描述可用。
+		if len(atts) > 0 {
+			s.goBackground(convID, func(bctx context.Context) {
+				s.describeMissing(bctx, uid, convID, atts)
+			})
+		}
 		return res, err
 	}
 	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
+	final = stripDraftList(final)
 	if strings.TrimSpace(final) == "" {
 		final = emptyReplyText
 		if len(tb.Shown) > 0 {

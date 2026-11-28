@@ -154,5 +154,5 @@ func (tb *Toolbox) limitRepeats(name string, err error) error {
 	if n < maxSameError {
 		return err
 	}
-	return &apperr.Error{Code: "invalid", Message: fmt.Sprintf("同樣的錯誤已出現 %d 次（%s），請停止重試，向使用者說明無法建立的原因", n, err.Error())}
+	return &apperr.Error{Code: "invalid", Message: fmt.Sprintf("同樣的錯誤已出現 %d 次（%s），請停止重試，向使用者說明無法完成的原因", n, err.Error())}
 }
