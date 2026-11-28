@@ -471,3 +471,19 @@ func TestMealShapeMentionsComponents(t *testing.T) {
 	testdb.Require(t, strings.Contains(desc["search_tfda_foods"], "衛福部") && strings.Contains(desc["search_tfda_foods"], "components"), "search_tfda_foods: %s", desc["search_tfda_foods"])
 	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "連鎖店") && strings.Contains(desc["lookup_food_nutrition"], "search_tfda_foods"), "lookup: %s", desc["lookup_food_nutrition"])
 }
+
+// propose_amendment 說明 meal_entry 的 components：格式同 mealShape、整份取代、改直接營養要同時給 nutrients 與 components: []、只改 quantity 時明細等比例縮放。
+func TestProposeAmendmentMentionsComponents(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	var d string
+	for _, tl := range ts {
+		if tl.Name() == "propose_amendment" {
+			d = tl.Description()
+		}
+	}
+	for _, s := range []string{"components", "格式同 create_meal_draft", "整份取代", "components: []", "等比例"} {
+		testdb.Require(t, strings.Contains(d, s), "propose_amendment 缺少 %q：%s", s, d)
+	}
+}
