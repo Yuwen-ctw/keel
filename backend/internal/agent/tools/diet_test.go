@@ -594,3 +594,33 @@ func TestTools_CreateMealDraftEmptyNutrientsNotDefaulted(t *testing.T) {
 	_, has := comp["source"]
 	testdb.Require(t, !has, "caller component mutated: %v", comp)
 }
+
+// 替換飲食草稿時，空的 finance、ops 與明確指飲食的 kind 不算種類互換；實際的互換指出是哪個欄位。
+func TestTools_ReplaceMealDraftToleratesEmptyFields(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{mealEntry("2026-11-26T12:30:00+08:00", "牛肉麵", "650")}})
+	testdb.Require(t, err == nil, "create: %v", err)
+	id := res.Event.ID.String()
+	next := f.toolbox(f.uid, f.conv)
+	entries := []map[string]any{mealEntry("2026-11-26T12:30:00+08:00", "肉醬麵", "700")}
+
+	for name, a := range map[string]tools.ReplaceDraftArgs{
+		"空 finance":      {ID: id, Entries: entries, Finance: map[string]any{}},
+		"空 ops":          {ID: id, Entries: entries, Ops: []map[string]any{}},
+		"kind 別名":        {ID: id, Entries: entries, Kind: "meal_draft"},
+		"kind 有 entries": {ID: id, Entries: entries, Kind: "general"},
+	} {
+		_, err := next.ReplaceDraft(f.ctx, a)
+		testdb.Require(t, err == nil, "%s: %v", name, err)
+	}
+
+	for field, a := range map[string]tools.ReplaceDraftArgs{
+		"finance": {ID: id, Entries: entries, Finance: map[string]any{"x": 1}},
+		"ops":     {ID: id, Entries: entries, Ops: catOps("x")},
+		"kind":    {ID: id, Kind: "general", NewFoods: []map[string]any{}},
+	} {
+		_, err := next.ReplaceDraft(f.ctx, a)
+		wantCode(t, err, "invalid")
+		testdb.Require(t, strings.Contains(err.Error(), field), "%s msg: %v", field, err)
+	}
+}

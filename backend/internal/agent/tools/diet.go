@@ -468,10 +468,20 @@ func (tb *Toolbox) NutritionSummary(ctx context.Context, args NutritionSummaryAr
 // msgDietKindSwitch 是替換飲食草稿時內容種類不符的訊息。
 const msgDietKindSwitch = "飲食草稿只能以 entries、new_foods 替換；記帳、設定變更與飲食草稿的種類不能互換，請捨棄後重建"
 
-// replaceMealInput 組出替換飲食草稿的內容；不可帶 finance、ops 或其他 kind。
+// mealKindAliases 是替換飲食草稿時，模型可能帶的、明確指飲食草稿的 kind 寫法。
+var mealKindAliases = map[string]bool{diet.KindMeal: true, "meal_draft": true, "diet": true, "food": true}
+
+// replaceMealInput 組出替換飲食草稿的內容。空的 finance、ops 視為沒帶；
+// 帶了實際內容的 finance、ops，或不是飲食的 kind（沒帶 entries 時），才算種類互換，並指出是哪個欄位。
 func (tb *Toolbox) replaceMealInput(args ReplaceDraftArgs) (events.CreateInput, error) {
-	if (args.Kind != "" && args.Kind != diet.KindMeal) || args.Finance != nil || args.Ops != nil {
-		return events.CreateInput{}, apperr.Invalid("entries", msgDietKindSwitch)
+	if len(args.Finance) > 0 {
+		return events.CreateInput{}, apperr.Invalid("finance", "目前草稿是飲食草稿，不能帶 finance；"+msgDietKindSwitch)
+	}
+	if len(args.Ops) > 0 {
+		return events.CreateInput{}, apperr.Invalid("ops", "目前草稿是飲食草稿，不能帶 ops；"+msgDietKindSwitch)
+	}
+	if k := strings.ToLower(strings.TrimSpace(args.Kind)); k != "" && !mealKindAliases[k] && len(args.Entries) == 0 {
+		return events.CreateInput{}, apperr.Invalid("kind", "目前草稿是飲食草稿，kind 不能是 "+args.Kind+"（可省略）；"+msgDietKindSwitch)
 	}
 	return tb.mealInput(args.Note, args.Entries, args.NewFoods)
 }
