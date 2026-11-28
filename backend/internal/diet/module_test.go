@@ -60,15 +60,28 @@ func (e *mealEnv) foodCount() int {
 }
 
 type entryOut struct {
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	FoodID     *string           `json:"food_id"`
+	FoodRef    *string           `json:"food_ref"`
+	Quantity   *string           `json:"quantity"`
+	Unit       *string           `json:"unit"`
+	Nutrients  map[string]string `json:"nutrients"`
+	Source     string            `json:"source"`
+	FoodName   *string           `json:"food_name"`
+	Components []componentOut    `json:"components"`
+}
+
+type componentOut struct {
 	ID        string            `json:"id"`
 	Name      string            `json:"name"`
 	FoodID    *string           `json:"food_id"`
-	FoodRef   *string           `json:"food_ref"`
-	Quantity  *string           `json:"quantity"`
-	Unit      *string           `json:"unit"`
+	FoodName  *string           `json:"food_name"`
+	Owner     *string           `json:"owner"`
+	Quantity  string            `json:"quantity"`
+	Unit      string            `json:"unit"`
 	Nutrients map[string]string `json:"nutrients"`
 	Source    string            `json:"source"`
-	FoodName  *string           `json:"food_name"`
 }
 
 type mealOut struct {

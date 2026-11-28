@@ -1,0 +1,190 @@
+package diet_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"keel/internal/diet"
+	"keel/internal/platform/apperr"
+	"keel/internal/platform/testdb"
+)
+
+// invalidMsg 檢查 invalid 錯誤的欄位與訊息。
+func invalidMsg(t *testing.T, err error, field, msg string) {
+	t.Helper()
+	invalidField(t, err, field)
+	var ae *apperr.Error
+	errors.As(err, &ae)
+	if ae.Message != msg {
+		t.Fatalf("want message %q, got %q", msg, ae.Message)
+	}
+}
+
+// tfdaVeg 插入衛福部食品高麗菜（23 kcal／100 g）與大豆油（884 kcal／100 g）。
+func tfdaVeg(t *testing.T, e *mealEnv) (cabbage, oil uuid.UUID) {
+	t.Helper()
+	return tfdaFood(t, e.pool, "高麗菜", "甘藍", "23"), tfdaFood(t, e.pool, "大豆油", "", "884")
+}
+
+// breakdownMeal 是含三項明細（高麗菜 150 g、大豆油 10 g、手動醬油）的炒高麗菜草稿內容。
+func breakdownMeal(cabbage, oil uuid.UUID) string {
+	return fmt.Sprintf(`{"entries":[%s]}`, entry(fmt.Sprintf(`"name":"炒高麗菜","quantity":"1","unit":"盤","components":[
+		{"name":"高麗菜","food_id":%q,"quantity":"150","unit":"g"},
+		{"name":"大豆油","food_id":%q,"quantity":"10","unit":"g"},
+		{"name":"醬油","quantity":"1","unit":"小匙","nutrients":{"energy":"5"},"source":"estimate"}]`, cabbage, oil)))
+}
+
+func TestDraftWithComponentsSumsNutrients(t *testing.T) {
+	e := newMealEnv(t)
+	cabbage, oil := tfdaVeg(t, e)
+	ev := e.draft("meal", breakdownMeal(cabbage, oil))
+	got, err := e.ev.Get(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	m := readMeal(t, got)
+	testdb.Require(t, len(m.Entries) == 1, "entries %+v", m.Entries)
+	g := m.Entries[0]
+	testdb.Require(t, dec(g.Nutrients["energy"]).Equal(dec("127.9")), "energy %s", g.Nutrients["energy"])
+	testdb.Require(t, g.Source == "breakdown" && g.FoodID == nil, "entry %+v", g)
+	testdb.Require(t, len(g.Components) == 3, "components %+v", g.Components)
+	c0, c1, c2 := g.Components[0], g.Components[1], g.Components[2]
+	testdb.Require(t, c0.Name == "高麗菜" && c0.FoodName != nil && *c0.FoodName == "高麗菜" && c0.Owner != nil && *c0.Owner == "tfda" &&
+		c0.Source == "tfda" && dec(c0.Nutrients["energy"]).Equal(dec("34.5")) && dec(c0.Quantity).Equal(dec("150")) && c0.Unit == "g",
+		"c0 %+v", c0)
+	testdb.Require(t, c1.Name == "大豆油" && dec(c1.Nutrients["energy"]).Equal(dec("88.4")), "c1 %+v", c1)
+	testdb.Require(t, c2.Name == "醬油" && c2.FoodID == nil && c2.FoodName == nil && c2.Owner == nil && c2.Source == "estimate" &&
+		dec(c2.Nutrients["energy"]).Equal(dec("5")), "c2 %+v", c2)
+}
+
+func TestComponentsExclusiveWithFood(t *testing.T) {
+	e := newMealEnv(t)
+	cabbage, _ := tfdaVeg(t, e)
+	comp := fmt.Sprintf(`"components":[{"name":"高麗菜","food_id":%q,"quantity":"150","unit":"g"}]`, cabbage)
+	newFood := `,"new_foods":[{"ref":"x","food":{"kind":"food","name":"x","base_amount":"1","base_unit":"份","nutrients":{},"source":"estimate"}}]`
+	for _, c := range []struct{ extra, tail string }{
+		{fmt.Sprintf(`"food_id":%q,"quantity":"100","unit":"g"`, cabbage), ""},
+		{`"food_ref":"ref:x"`, newFood},
+		{`"nutrients":{"energy":"10"}`, ""},
+	} {
+		payload := fmt.Sprintf(`{"entries":[%s]%s}`, entry(`"name":"炒高麗菜",`+c.extra+`,`+comp), c.tail)
+		_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", payload))
+		invalidField(t, err, "entries[0].components")
+	}
+}
+
+func TestComponentUnknownUnit(t *testing.T) {
+	e := newMealEnv(t)
+	cabbage, _ := tfdaVeg(t, e)
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"炒高麗菜","components":[{"name":"高麗菜","food_id":%q,"quantity":"150","unit":"克"}]`, cabbage)))))
+	invalidMsg(t, err, "entries[0].components[0].unit", "這個食物沒有這個單位")
+}
+
+func TestComponentWithoutFoodNeedsNutrients(t *testing.T) {
+	e := newMealEnv(t)
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"炒青菜","components":[{"name":"醬油","quantity":"1","unit":"小匙","source":"estimate"}]`))))
+	invalidField(t, err, "entries[0].components[0].nutrients")
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"炒青菜","components":[{"name":"醬油","quantity":"1","unit":"小匙","nutrients":{"energy":"5"}}]`))))
+	invalidField(t, err, "entries[0].components[0].source")
+}
+
+func TestComponentUnitTooLong(t *testing.T) {
+	e := newMealEnv(t)
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"炒青菜","components":[{"name":"醬油","quantity":"1","unit":"`+strings.Repeat("匙", 21)+`","nutrients":{"energy":"5"},"source":"estimate"}]`))))
+	invalidField(t, err, "entries[0].components[0].unit")
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"炒青菜","components":[{"name":"醬油","quantity":"1","unit":" ","nutrients":{"energy":"5"},"source":"estimate"}]`))))
+	invalidField(t, err, "entries[0].components[0].unit")
+}
+
+func TestComponentLimit(t *testing.T) {
+	e := newMealEnv(t)
+	items := make([]string, 31)
+	for i := range items {
+		items[i] = fmt.Sprintf(`{"name":"項目%d","quantity":"1","unit":"份","nutrients":{"energy":"1"},"source":"estimate"}`, i)
+	}
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"大雜燴","components":[`+strings.Join(items, ",")+`]`))))
+	invalidMsg(t, err, "entries[0].components", "一筆紀錄的明細最多 30 項")
+}
+
+func TestEmptyComponentsMeansNone(t *testing.T) {
+	e := newMealEnv(t)
+	ev := e.draft("meal", fmt.Sprintf(`{"entries":[%s]}`, entry(`"name":"便當","components":[],"nutrients":{"energy":"800"}`)))
+	g := readMeal(t, ev).Entries[0]
+	testdb.Require(t, g.Source == "estimate" && dec(g.Nutrients["energy"]).Equal(dec("800")) && g.Components != nil && len(g.Components) == 0,
+		"entry %+v", g)
+}
+
+func TestDraftEntryReferencesTFDAFood(t *testing.T) {
+	e := newMealEnv(t)
+	cabbage, _ := tfdaVeg(t, e)
+	ev := e.draft("meal", fmt.Sprintf(`{"entries":[{"eaten_at":"2026-11-26T12:30:00+08:00","name":"燙高麗菜","food_id":%q,"quantity":"200","unit":"g"}]}`, cabbage))
+	g := readMeal(t, ev).Entries[0]
+	testdb.Require(t, g.Source == "tfda" && dec(g.Nutrients["energy"]).Equal(dec("46")) && g.FoodName != nil && *g.FoodName == "高麗菜",
+		"entry %+v", g)
+}
+
+func TestConfirmDraftWithArchivedTFDAComponent(t *testing.T) {
+	e := newMealEnv(t)
+	cabbage, oil := tfdaVeg(t, e)
+	payload := breakdownMeal(cabbage, oil)
+	ev := e.draft("meal", payload)
+	su := testdb.Superuser(t, e.pool)
+	_, err := su.Exec(context.Background(), `UPDATE diet.foods SET status = 'archived' WHERE id = $1`, cabbage)
+	testdb.Require(t, err == nil, "archive: %v", err)
+
+	_, err = e.ev.ReplaceDraft(e.ctx, e.uid, ev.ID, e.input("meal", payload))
+	testdb.Require(t, err == nil, "replace draft: %v", err)
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	testdb.Require(t, len(readMeal(t, got).Entries[0].Components) == 3, "confirmed %+v", readMeal(t, got))
+
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", payload))
+	invalidField(t, err, "entries[0].components[0].food_id")
+}
+
+func TestMealsListIncludesComponents(t *testing.T) {
+	e := newMealEnv(t)
+	cabbage, oil := tfdaVeg(t, e)
+	ev := e.draft("meal", breakdownMeal(cabbage, oil))
+	_, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	e.draft("meal", mealAt("2026-11-26T18:30:00+08:00", "便當", "800"))
+	got, err := (&diet.MealService{Pool: e.pool}).List(e.ctx, e.uid, diet.MealQuery{From: "2026-11-01", To: "2026-11-30", IncludeDrafts: true})
+	testdb.Require(t, err == nil && len(got) == 2, "list %+v %v", got, err)
+	cs := got[0].Components
+	testdb.Require(t, got[0].Source == "breakdown" && len(cs) == 3 && cs[0].Name == "高麗菜" && cs[0].Owner != nil && *cs[0].Owner == "tfda" &&
+		cs[2].Name == "醬油", "components %+v", cs)
+	testdb.Require(t, got[1].Components != nil && len(got[1].Components) == 0, "plain entry components %+v", got[1].Components)
+}
+
+func TestNewFoodsKindAlias(t *testing.T) {
+	e := newMealEnv(t)
+	ev := e.draft("meal", `{"entries":[{"eaten_at":"2026-11-26T15:00:00+08:00","name":"能量棒","food_ref":"ref:bar","quantity":"1","unit":"條"}],
+		"new_foods":[{"ref":"bar","save":true,"food":{"kind":"packaged","name":"能量棒","base_amount":"1","base_unit":"條","nutrients":{"energy":"200"},"source":"label"}}]}`)
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	g := readMeal(t, got).Entries[0]
+	testdb.Require(t, g.FoodID != nil, "entry %+v", g)
+	f, err := e.fs.Get(e.ctx, e.uid, uuid.MustParse(*g.FoodID))
+	testdb.Require(t, err == nil && f.Kind == "food" && f.Name == "能量棒", "food %+v %v", f, err)
+}
+
+// 卡片把讀到的明細原樣送回（含唯讀的 id、food_name、owner）：接受並忽略。
+func TestComponentReadOnlyFieldsIgnored(t *testing.T) {
+	e := newMealEnv(t)
+	cabbage, _ := tfdaVeg(t, e)
+	ev := e.draft("meal", fmt.Sprintf(`{"entries":[%s]}`, entry(fmt.Sprintf(`"name":"燙青菜","components":[
+		{"id":%q,"name":"高麗菜","food_id":%q,"food_name":"亂寫","owner":"me","quantity":"100","unit":"g","nutrients":{"energy":"999"}}]`,
+		uuid.New(), cabbage))))
+	c := readMeal(t, ev).Entries[0].Components[0]
+	testdb.Require(t, *c.FoodName == "高麗菜" && *c.Owner == "tfda" && dec(c.Nutrients["energy"]).Equal(dec("23")), "component %+v", c)
+}

@@ -38,6 +38,9 @@ const (
 
 var mealTags = map[string]bool{"breakfast": true, "lunch": true, "dinner": true, "snack": true}
 
+// entrySources 是沒有明細的紀錄可用的來源（同明細）；breakdown 只由程式為有明細的紀錄設定。
+var entrySources = componentSources
+
 // Module 把飲食紀錄掛進事件生命週期。
 type Module struct{}
 
@@ -66,6 +69,8 @@ type entryInput struct {
 	Nutrients json.RawMessage  `json:"nutrients,omitempty"`
 	Source    string           `json:"source"`
 	Note      string           `json:"note"`
+	// Components 是拆解明細；非空時紀錄營養為明細加總，不可同時有 food_id、food_ref、nutrients。
+	Components []ComponentInput `json:"components,omitempty"`
 }
 
 // newFoodInput 是草稿提出的新食物；save 為 true 的在確認時寫入食品資料庫。
@@ -92,18 +97,19 @@ func foodOf(in FoodInput) Food {
 
 // Entry 是 ReadDraft 回傳的一筆飲食紀錄。
 type Entry struct {
-	ID        uuid.UUID        `json:"id"`
-	EatenAt   string           `json:"eaten_at"`
-	MealTag   *string          `json:"meal_tag"`
-	Name      string           `json:"name"`
-	FoodID    *uuid.UUID       `json:"food_id"`
-	FoodRef   *string          `json:"food_ref"`
-	FoodName  *string          `json:"food_name"` // 引用食品目前的名稱；沒有 food_id 時為 null
-	Quantity  *decimal.Decimal `json:"quantity"`
-	Unit      *string          `json:"unit"`
-	Nutrients Nutrients        `json:"nutrients"`
-	Source    string           `json:"source"`
-	Note      string           `json:"note"`
+	ID         uuid.UUID        `json:"id"`
+	EatenAt    string           `json:"eaten_at"`
+	MealTag    *string          `json:"meal_tag"`
+	Name       string           `json:"name"`
+	FoodID     *uuid.UUID       `json:"food_id"`
+	FoodRef    *string          `json:"food_ref"`
+	FoodName   *string          `json:"food_name"` // 引用食品目前的名稱；沒有 food_id 時為 null
+	Quantity   *decimal.Decimal `json:"quantity"`
+	Unit       *string          `json:"unit"`
+	Nutrients  Nutrients        `json:"nutrients"`
+	Source     string           `json:"source"`
+	Note       string           `json:"note"`
+	Components []Component      `json:"components"`
 }
 
 // NewFood 是 ReadDraft 回傳的一個草稿新食物。
@@ -230,6 +236,8 @@ type entryRow struct {
 	nutrients Nutrients
 	source    string
 	note      *string
+	// components 非空時 nutrients 為其加總、source 為 breakdown。
+	components []componentRow
 }
 
 // buildEntries 驗證紀錄並計算營養。引用的食物一律在使用者的交易內載入（RLS 擋住他人的食物）；
@@ -274,6 +282,9 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 		if e.FoodID != nil && ref != "" {
 			return nil, apperr.Invalid(field+".food_ref", "food_id 與 food_ref 只能擇一")
 		}
+		if len(e.Components) > 0 && (e.FoodID != nil || ref != "" || !emptyJSON(e.Nutrients)) {
+			return nil, apperr.Invalid(field+".components", "有明細時不可同時指定 food_id、food_ref 或 nutrients")
+		}
 
 		var food *Food
 		switch {
@@ -317,6 +328,12 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 				return nil, err
 			}
 			r.nutrients = n
+		} else if len(e.Components) > 0 {
+			cs, total, err := buildComponents(ctx, tx, field+".components", e.Components, existing)
+			if err != nil {
+				return nil, err
+			}
+			r.components, r.nutrients = cs, total
 		} else if !emptyJSON(e.Nutrients) {
 			n, err := ParseNutrients(e.Nutrients, field+".nutrients")
 			if err != nil {
@@ -336,8 +353,10 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 		if r.source == "" && food != nil {
 			r.source = food.Source
 		}
-		if !foodSources[r.source] {
-			return nil, apperr.Invalid(field+".source", "來源必須是 label、official、database、estimate 或 user")
+		if len(r.components) > 0 {
+			r.source = "breakdown"
+		} else if !entrySources[r.source] {
+			return nil, apperr.Invalid(field+".source", "來源必須是 label、official、database、estimate、user 或 tfda")
 		}
 		note := strings.TrimSpace(e.Note)
 		if utf8.RuneCountInString(note) > maxNoteLen {
@@ -351,9 +370,11 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 	return rows, nil
 }
 
-// draftFoodIDs 回傳此草稿目前紀錄引用的食物 id。
+// draftFoodIDs 回傳此草稿目前紀錄與明細引用的食物 id。
 func draftFoodIDs(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (map[uuid.UUID]bool, error) {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT food_id FROM diet.meal_entries WHERE event_id = $1 AND food_id IS NOT NULL`, eventID)
+	rows, err := tx.Query(ctx, `SELECT food_id FROM diet.meal_entries WHERE event_id = $1 AND food_id IS NOT NULL
+		UNION SELECT c.food_id FROM diet.meal_entry_components c JOIN diet.meal_entries m ON m.id = c.entry_id
+		WHERE m.event_id = $1 AND c.food_id IS NOT NULL AND c.replaced_at IS NULL`, eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -368,8 +389,12 @@ func draftFoodIDs(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (map[uuid.U
 	return out, nil
 }
 
-// deleteDraft 清掉此草稿的飲食紀錄與新食物（RLS 只允許刪除草稿事件的列）。
+// deleteDraft 清掉此草稿的飲食紀錄（先刪明細）與新食物（RLS 只允許刪除草稿事件的列）。
 func deleteDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM diet.meal_entry_components
+		WHERE entry_id IN (SELECT id FROM diet.meal_entries WHERE event_id = $1)`, eventID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM diet.meal_entries WHERE event_id = $1`, eventID); err != nil {
 		return err
 	}
@@ -443,9 +468,14 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	for i, r := range rows {
 		args := append([]any{uid, eventID, i, r.eatenAt, r.mealTag, r.name, r.foodID, r.quantity, r.unit}, nutrientValues(r.nutrients)...)
 		args = append(args, r.source, r.note)
-		if _, err := tx.Exec(ctx, `INSERT INTO diet.meal_entries (user_id, event_id, position, eaten_at, meal_tag, name,
+		var id uuid.UUID
+		if err := tx.QueryRow(ctx, `INSERT INTO diet.meal_entries (user_id, event_id, position, eaten_at, meal_tag, name,
 			food_id, quantity, unit, energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber,
-			source, note) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`, args...); err != nil {
+			source, note) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,
+			args...).Scan(&id); err != nil {
+			return err
+		}
+		if err := insertComponents(ctx, tx, uid, id, r.components); err != nil {
 			return err
 		}
 	}
@@ -540,6 +570,18 @@ func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	rows.Close()
+	ids := make([]uuid.UUID, len(c.Entries))
+	for i, e := range c.Entries {
+		ids[i] = e.ID
+	}
+	comps, err := loadComponents(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range c.Entries {
+		c.Entries[i].Components = componentsOf(comps, c.Entries[i].ID)
 	}
 	return json.Marshal(c)
 }
