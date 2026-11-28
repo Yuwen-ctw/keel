@@ -142,3 +142,17 @@ func TestBasePrompt_ImageRules(t *testing.T) {
 		}
 	}
 }
+
+// 追問與更正草稿時先讀再改，不從頭重建；泛稱不引用自己的食品；note_images 只記這則訊息的圖片。
+func TestBasePrompt_FollowUpRules(t *testing.T) {
+	for _, want := range []string{
+		"先用 get_event 讀出目前內容", "再以 replace_draft 送出整份內容", "照原樣保留", "不要替換草稿",
+		"追問與更正不要為此重看圖片",
+		"即使自己的食品名稱包含這個字也不引用", "比泛稱更具體", "選衛福部食品",
+		"note_images 只用在這則訊息附上的圖片", "不要再記錄",
+	} {
+		if !strings.Contains(basePrompt, want) {
+			t.Errorf("basePrompt missing %q", want)
+		}
+	}
+}
