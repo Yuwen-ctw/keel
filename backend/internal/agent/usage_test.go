@@ -126,6 +126,64 @@ func TestReply_UsageRecordedOnFailure(t *testing.T) {
 	testdb.Require(t, len(rows) == 1 && rows[0].asstMsg == nil && *rows[0].userMsg == res.UserMessage.ID && rows[0].prompt == 80, "(c) rows %+v", rows)
 }
 
+// cachingModels 把服務的模型包上 CachingLLM，建立快取時回報 tokens 個 token。
+func (f *fixture) cachingModels(tokens int32) {
+	caches := &fakeCaches{tokens: tokens, now: func() time.Time { return fixedNow }}
+	f.svc.Models = agent.NewModels(&agent.CachingLLM{Inner: f.model, Caches: caches, Model: f.model.Name(), Now: func() time.Time { return fixedNow }})
+}
+
+// 回覆時建立快取：cache_create 與回覆的呼叫一起寫入，連到同一則使用者訊息與 AI 回覆，計入這則回覆的用量。
+func TestReply_RecordsCacheCreateUsage(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "a")
+	f.cachingModels(4096)
+	f.model.Steps = []agenttest.Step{{Text: "好的", Usage: um(5000, 4096, 10, 0)}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "你好", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	u := res.AssistantMessage.Usage
+	testdb.Require(t, u != nil && u.Calls == 2 && u.Tokens == 4096+(5000-4096)+10, "usage %+v", u)
+	rows := f.usage(f.conv.ID)
+	testdb.Require(t, len(rows) == 2, "rows %+v", rows)
+	kinds := map[string]usageRow{}
+	for _, r := range rows {
+		testdb.Require(t, r.userMsg != nil && *r.userMsg == res.UserMessage.ID && r.asstMsg != nil && *r.asstMsg == res.AssistantMessage.ID, "row %+v", r)
+		kinds[r.kind] = r
+	}
+	cc, ok := kinds["cache_create"]
+	testdb.Require(t, ok && cc.prompt == 4096 && cc.cached == 0 && cc.model == f.model.Name(), "cache_create %+v", rows)
+
+	// 同一快取在 TTL 內重用：下一輪不再記 cache_create。
+	f.model.Steps = append(f.model.Steps, agenttest.Step{Text: "好的", Usage: um(5000, 4096, 10, 0)})
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "再一次", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	n := 0
+	for _, r := range f.usage(f.conv.ID) {
+		if r.kind == "cache_create" {
+			n++
+		}
+	}
+	testdb.Require(t, n == 1, "cache_create rows %d", n)
+}
+
+// 回覆失敗而沒有保存 AI 回覆：已建立快取的用量照常寫入並計入每日上限。
+func TestReply_CacheCreateUsageKeptOnFailure(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "a")
+	f.cachingModels(4096)
+	f.model.Steps = []agenttest.Step{{Err: errors.New("model down")}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "你好", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil && res.AssistantMessage.ID == uuid.Nil, "want error: %v", err)
+	rows := f.usage(f.conv.ID)
+	testdb.Require(t, len(rows) == 1 && rows[0].kind == "cache_create" && rows[0].asstMsg == nil &&
+		rows[0].userMsg != nil && *rows[0].userMsg == res.UserMessage.ID, "rows %+v", rows)
+	var used int64
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) (err error) {
+		used, err = chat.TokensSince(f.ctx, tx, f.uid, fixedNow.Add(-time.Hour))
+		return err
+	})
+	testdb.Require(t, err == nil && used == 4096, "used %d %v", used, err)
+}
+
 func TestReply_TitleAndSummaryUsage(t *testing.T) {
 	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Text: "午餐記帳", Usage: um(30, 0, 4, 2)})
 	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "今天午餐 120", nil, func(agent.Delta) {})

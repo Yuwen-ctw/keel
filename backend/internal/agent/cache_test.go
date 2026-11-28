@@ -13,6 +13,7 @@ import (
 	"google.golang.org/genai"
 
 	"keel/internal/agent"
+	"keel/internal/chat"
 	"keel/internal/platform/testdb"
 )
 
@@ -40,8 +41,9 @@ func (r *recordLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ 
 type fakeCaches struct {
 	mu    sync.Mutex
 	calls []*genai.CreateCachedContentConfig
-	err   error
-	now   func() time.Time
+	err    error
+	tokens int32 // 建立成功時回傳的 UsageMetadata.TotalTokenCount
+	now    func() time.Time
 	block map[string]chan struct{} // 系統提示 → 等到關閉才回傳
 }
 
@@ -55,7 +57,8 @@ func (f *fakeCaches) Create(_ context.Context, _ string, cfg *genai.CreateCached
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &genai.CachedContent{Name: fmt.Sprintf("caches/%d", len(f.calls)), ExpireTime: f.now().Add(cfg.TTL)}, nil
+	return &genai.CachedContent{Name: fmt.Sprintf("caches/%d", len(f.calls)), ExpireTime: f.now().Add(cfg.TTL),
+		UsageMetadata: &genai.CachedContentUsageMetadata{TotalTokenCount: f.tokens}}, nil
 }
 
 type cacheFixture struct {
@@ -85,8 +88,13 @@ func toolReq(system string) *model.LLMRequest {
 
 func (f *cacheFixture) call(t *testing.T, req *model.LLMRequest) {
 	t.Helper()
+	f.callCtx(t, context.Background(), req)
+}
+
+func (f *cacheFixture) callCtx(t *testing.T, ctx context.Context, req *model.LLMRequest) {
+	t.Helper()
 	n := 0
-	for resp, err := range f.llm.GenerateContent(context.Background(), req, false) {
+	for resp, err := range f.llm.GenerateContent(ctx, req, false) {
 		testdb.Require(t, err == nil && resp != nil, "generate: %v", err)
 		n++
 	}
@@ -110,6 +118,33 @@ func TestCachingLLM_ReusesCache(t *testing.T) {
 	// 呼叫端的請求不被修改。
 	testdb.Require(t, r1.Config.CachedContent == "" && r1.Config.SystemInstruction != nil && r1.Config.Tools != nil, "caller req mutated %+v", r1.Config)
 	testdb.Require(t, f.llm.Name() == "gemini-test", "name %q", f.llm.Name())
+}
+
+// 建立快取的用量寫進 context 的收集器：TTL 內重用不再記；建立失敗、沒有 token 或沒有收集器時不記。
+func TestCachingLLM_RecordsCreateUsage(t *testing.T) {
+	f := newCacheFixture()
+	f.caches.tokens = 5000
+	ctx, rec := agent.WithUsageRecorder(context.Background())
+	f.callCtx(t, ctx, toolReq("系統提示"))
+	f.callCtx(t, ctx, toolReq("系統提示"))
+	got := rec.Calls()
+	testdb.Require(t, len(got) == 1 && got[0] == chat.LLMCall{Kind: "cache_create", Model: "gemini-test", PromptTokens: 5000}, "calls %+v", got)
+
+	// 沒有收集器：照常建立，不 panic。
+	f.call(t, toolReq("另一段提示"))
+	testdb.Require(t, len(f.caches.calls) == 2, "creates %d", len(f.caches.calls))
+
+	// 回傳 0 token：不記。
+	f.caches.tokens = 0
+	ctx, rec = agent.WithUsageRecorder(context.Background())
+	f.callCtx(t, ctx, toolReq("第三段提示"))
+	testdb.Require(t, len(rec.Calls()) == 0, "zero tokens %+v", rec.Calls())
+
+	// 建立失敗：不記。
+	f.caches.tokens, f.caches.err = 5000, errors.New("too small")
+	ctx, rec = agent.WithUsageRecorder(context.Background())
+	f.callCtx(t, ctx, toolReq("第四段提示"))
+	testdb.Require(t, len(rec.Calls()) == 0, "create failed %+v", rec.Calls())
 }
 
 func TestCachingLLM_NewCacheWhenPrefixChanges(t *testing.T) {

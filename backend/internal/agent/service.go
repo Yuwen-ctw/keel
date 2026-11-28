@@ -335,7 +335,15 @@ func (s *Service) now() time.Time {
 // 每次回覆建立新的記憶體 session，依序放入最近的歷史訊息（只帶文字），
 // 再以 runner.Run 送出本次訊息。串流模式下 ADK 先送出 Partial 文字片段，
 // 每次模型呼叫結束後再送出一個非 Partial 的完整回應；只有後者計入回覆文字，避免重複。
+// 模型回應事件之外的用量（建立快取）由 context 的收集器取得，放在這一輪用量的最前面；失敗時同樣回傳。
 func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *tools.Toolbox, prompt string, history []chat.Message, hc historyContext, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
+	ctx, rec := WithUsageRecorder(ctx)
+	text, calls, err := s.runAgent(ctx, uid, llm, tb, prompt, history, hc, msg, emit)
+	return text, append(rec.Calls(), calls...), err
+}
+
+// runAgent 是 run 的本體，回傳回覆文字與模型回應事件的用量。
+func (s *Service) runAgent(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *tools.Toolbox, prompt string, history []chat.Message, hc historyContext, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
 	var calls []chat.LLMCall // 每次模型呼叫的用量；失敗時也回傳已發生的呼叫
 	tls, err := tb.ADKTools()
 	if err != nil {
