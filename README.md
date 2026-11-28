@@ -356,6 +356,22 @@ curl localhost:8081/chat/x                                        # 前端路由
 
 以目前 git commit 為標籤建置 `linux/amd64` 映像，推送到 `asia-east1-docker.pkg.dev/<專案>/keel/keel`，完成後印出 digest 與部署指令。部署順序固定為：更新並執行 migration 工作 `keel-migrate`（`--wait`，失敗就停止）→ 部署 `keel-api` → 更新 `keel-job-daily`；`keel_owner` 的連線字串只有 `keel-migrate` 拿得到，對外的 API 沒有。專案、區域、存放區與映像名稱讀自 `.env` 的 `GOOGLE_CLOUD_PROJECT`、`GCP_REGION`、`ARTIFACT_REPOSITORY`、`IMAGE_NAME`（見 `.env.example`）；`gcloud` 預設專案與 `.env` 不同時會提醒，但仍以 `.env` 為準。`backend`、`frontend` 或 `Dockerfile` 有未 commit 的變更時會拒絕執行（標籤會對不上程式碼），確定要推送可加 `ALLOW_DIRTY=1`，標籤會帶 `-dirty`。存放區需先建立，GCP 專案建置步驟見 `docs/gcp/gcp-setup.html`（用瀏覽器開啟，填入專案 ID 等設定後指令可直接複製）。
 
+### 每季更新衛福部食品資料
+
+衛福部食藥署「食品營養成分資料集」每季更新；資料轉成 `backend/internal/diet/tfda/foods.json.gz` 嵌入後端，部署時由 `keel-migrate` 同步到資料庫（新增、更新、停用不再出現的樣品，不動使用者的食品）。更新步驟：
+
+1. 下載最新資料集 ZIP：<https://data.fda.gov.tw/data/opendata/export/20/csv>。
+2. 轉檔（`-in` 可給 ZIP 或 CSV；`-out` 預設為上述嵌入檔）：
+
+   ```bash
+   cd backend && go run ./cmd/tfda-convert -in <下載的 zip> -out internal/diet/tfda/foods.json.gz
+   ```
+
+   資料有缺漏或格式異常時會列出所有問題並中止。
+3. 檢查 `git diff --stat`：筆數與異動範圍是否合理。
+4. commit 後執行 `./scripts/push-image.sh` 推送映像。
+5. 部署；`keel-migrate` 會執行 migration 並同步食品，日誌會印出「衛福部食品 新增 N、更新 N、停用 N」。
+
 ## API 慣例
 
 - **列表格式**：所有列表端點回傳物件 `{"items": [...]}`，沒有資料時 `items` 為 `[]`；有分頁的端點另帶 `"next": "<游標>"`，沒有下一頁時省略 `next`。報表端點本來就回傳物件，維持原狀。

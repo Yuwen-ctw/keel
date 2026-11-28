@@ -156,3 +156,12 @@ func TestEmbedded(t *testing.T) {
 		t.Errorf("嵌入資料分類數 = %d，預期 18", len(cats))
 	}
 }
+
+func TestParseCSVEmptyIDReportsLineNumber(t *testing.T) {
+	header := "食品分類,整合編號,樣品名稱,俗名,內容物描述,分析項,每100克含量\n"
+	csv := header + "穀物類,A001,白飯,,,修正熱量,183\n穀物類,,無編號,,,修正熱量,1\n"
+	_, err := ParseCSV(strings.NewReader(csv))
+	if err == nil || !strings.Contains(err.Error(), "第 3 行：整合編號為空") {
+		t.Errorf("err = %v，預期含「第 3 行：整合編號為空」", err)
+	}
+}
