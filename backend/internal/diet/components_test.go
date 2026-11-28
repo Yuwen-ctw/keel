@@ -242,9 +242,9 @@ func TestDraftDecodeErrorMessages(t *testing.T) {
 	}
 	for payload, want := range map[string]string{
 		`{"entries":[{"\"name\"":"x"}]}`:      `未知欄位 "\"name\""`,
-		`{"entries":"x"}`:                     "entries 的型別不對（需要陣列，收到 JSON string）",
-		`{"entries":[{"food_id":"ref:abc"}]}`: "food_id 必須是 UUID",
-		`{"entries":[{"quantity":"abc"}]}`:    "數量要用字串",
+		`{"entries":"x"}`:                     "entries 的型別不對（需要陣列）",
+		`{"entries":[{"food_id":"ref:abc"}]}`: "food_id 必須是 UUID；引用新食物",
+		`{"entries":[{"quantity":"abc"}]}`:    "有欄位的值無法解析",
 		`{"entries":[{"name":"x"}`:            "不是合法的 JSON",
 		`{"entries":[]} {"entries":[]}`:       "後面有多餘的內容",
 	} {
@@ -255,5 +255,26 @@ func TestDraftDecodeErrorMessages(t *testing.T) {
 	long := msgOf(`{"entries":[{"` + strings.Repeat("長", 500) + `":"x"}]}`)
 	if n := len([]rune(long)); n > 200 {
 		t.Errorf("message too long: %d runes", n)
+	}
+}
+
+// 解碼錯誤訊息不暴露 Go 型別名稱與使用者填的值，也不在無關欄位加 food_id 提示。
+func TestDraftDecodeErrorMessagesNeutral(t *testing.T) {
+	e := newMealEnv(t)
+	for _, payload := range []string{`{"entries":[{"quantity":"秘密值abc"}]}`, `{"entries":[{"unit":5}]}`, `{"entries":{}}`} {
+		_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", payload))
+		var ae *apperr.Error
+		errors.As(err, &ae)
+		for _, bad := range []string{"秘密值", "payloadInput", "entryInput", "diet.", "decimal", "food_id"} {
+			if strings.Contains(ae.Message, bad) {
+				t.Errorf("payload %s: message %q contains %q", payload, ae.Message, bad)
+			}
+		}
+	}
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", `{"entries":{}}`))
+	var ae *apperr.Error
+	errors.As(err, &ae)
+	if !strings.Contains(ae.Message, "需要陣列") {
+		t.Errorf("message %q", ae.Message)
 	}
 }

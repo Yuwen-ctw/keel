@@ -363,7 +363,6 @@ func normalizeComponents(entries []any) {
 		if m == nil {
 			continue
 		}
-		unquoteKeys(m)
 		cs, _ := m["components"].([]any)
 		if len(cs) == 0 {
 			continue
@@ -371,21 +370,30 @@ func normalizeComponents(entries []any) {
 		if s, _ := m["source"].(string); strings.TrimSpace(s) == "breakdown" {
 			delete(m, "source")
 		}
-		for _, c := range cs {
-			cm, _ := c.(map[string]any)
-			if cm == nil {
+		out := make([]any, len(cs))
+		for i, c := range cs {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				out[i] = c
 				continue
 			}
-			unquoteKeys(cm)
+			n := make(map[string]any, len(cm)+1)
 			for k, v := range cm {
+				n[k] = v
+			}
+			unquoteKeys(n)
+			for k, v := range n {
 				if v == nil && (k == "nutrients" || k == "food_id" || k == "source") {
-					delete(cm, k)
+					delete(n, k)
 				}
 			}
-			if s, _ := cm["source"].(string); strings.TrimSpace(s) == "" && cm["food_id"] == nil && cm["nutrients"] != nil {
-				cm["source"] = "estimate"
+			nut, _ := n["nutrients"].(map[string]any)
+			if s, _ := n["source"].(string); strings.TrimSpace(s) == "" && n["food_id"] == nil && len(nut) > 0 {
+				n["source"] = "estimate"
 			}
+			out[i] = n
 		}
+		m["components"] = out
 	}
 }
 

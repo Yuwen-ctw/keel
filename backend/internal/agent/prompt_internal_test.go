@@ -161,10 +161,18 @@ func TestBasePrompt_FollowUpRules(t *testing.T) {
 func TestBasePrompt_GenericDishAndNameReply(t *testing.T) {
 	for _, want := range []string{
 		"一般料理（例如牛肉麵、肉醬麵、炒飯、便當）一律拆成食材放進 components", "不要用 lookup_food_nutrition 查整道料理", "連鎖店、店名、品牌或包裝食品",
-		"回覆一定要用一句話列出可引用的品名", "回覆必須用一句話列出品名", "食品資料庫有：義美夾心餅乾，要引用請告訴我",
+		"回覆必須用一句話列出可引用的品名", "只適用整個品項", "拆解食材的引用規則見下方", "食品資料庫有：義美夾心餅乾，要引用請告訴我",
 	} {
 		if !strings.Contains(basePrompt, want) {
 			t.Errorf("basePrompt missing %q", want)
 		}
+	}
+}
+
+// 泛稱列品名的規則只在飲食段出現一次，且不在共用段。
+func TestPrompt_GenericNameRuleOnlyInDiet(t *testing.T) {
+	const rule = "必須用一句話列出可引用的品名"
+	if strings.Count(basePrompt, rule) != 1 || !strings.Contains(dietPrompt, rule) || strings.Contains(commonPrompt, "義美夾心餅乾") {
+		t.Fatalf("generic name rule must appear once, in dietPrompt only")
 	}
 }

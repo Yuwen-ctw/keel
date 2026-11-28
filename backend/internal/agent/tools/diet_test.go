@@ -577,9 +577,20 @@ func TestMealShapeComponentRules(t *testing.T) {
 	for _, tl := range ts {
 		desc[tl.Name()] = tl.Description()
 	}
-	for _, name := range []string{"create_meal_draft"} {
-		d := desc[name]
-		testdb.Require(t, strings.Contains(d, "只有兩種寫法") && strings.Contains(d, "不要再給 name、nutrients、source") && strings.Contains(d, "沒有 food_id 就一定要給 nutrients"), "%s: %s", name, d)
-	}
+	d := desc["create_meal_draft"]
+	testdb.Require(t, strings.Contains(d, "只有兩種寫法") && strings.Contains(d, "不要再給 name、nutrients、source") && strings.Contains(d, "沒有 food_id 就一定要給 nutrients"), "create_meal_draft: %s", d)
+	testdb.Require(t, strings.Contains(desc["replace_draft"], "格式同 create_meal_draft"), "replace_draft: %s", desc["replace_draft"])
 	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "一律拆成食材放進 components"), "lookup: %s", desc["lookup_food_nutrition"])
+}
+
+// nutrients 為空物件的明細不補 source（避免沒有營養資料的明細被當成估算放行）；呼叫端的明細 map 不被修改。
+func TestTools_CreateMealDraftEmptyNutrientsNotDefaulted(t *testing.T) {
+	f := setup(t)
+	comp := map[string]any{"name": "麵條", "quantity": "100", "unit": "g", "nutrients": map[string]any{}}
+	_, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{{
+		"name": "麵", "components": []any{comp}}}})
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Field == "entries[0].components[0].source", "err %v", err)
+	_, has := comp["source"]
+	testdb.Require(t, !has, "caller component mutated: %v", comp)
 }
