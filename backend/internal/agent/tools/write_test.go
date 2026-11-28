@@ -561,3 +561,10 @@ func TestToolbox_ReplaceThenDiscardNotShown(t *testing.T) {
 	testdb.Require(t, !slices.Contains(next.Shown, id), "shown %v", next.Shown)
 	testdb.Require(t, slices.Contains(next.Affected, id), "affected %v", next.Affected)
 }
+
+// 餐點照片不是交易紀錄，create_draft 的說明要明確禁止沒有金額時建立支出草稿。
+func TestTools_DraftGuidanceMealPhoto(t *testing.T) {
+	if !strings.Contains(tools.DraftCreateGuidance(), "餐點照片不是交易紀錄") {
+		t.Fatalf("draftCreateGuidance lacks meal-photo rule")
+	}
+}

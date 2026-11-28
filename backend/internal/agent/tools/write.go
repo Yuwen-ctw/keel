@@ -509,7 +509,8 @@ func (tb *Toolbox) ProposeSnapshotRevision(ctx context.Context, args ProposeSnap
 // draftCreateGuidance 是 create_draft 專屬的使用說明（重複檢查與截圖處理）。
 const draftCreateGuidance = "不要事先用 search_records 查是否重複：create_draft 會一併檢查，回傳 possible_duplicates（前後一天內、金額相同的紀錄）時，告訴使用者可能重複，請他確認或捨棄草稿。" +
 	"網銀截圖只取最新餘額與收入（利息、股息、薪資等）；轉帳、扣款、繳卡費等其他交易不處理。" +
-	"發票或交易紀錄截圖：辨識品項與金額後建立支出草稿。"
+	"發票或交易紀錄截圖：辨識品項與金額後建立支出草稿。" +
+	"餐點照片不是交易紀錄，沒有看得到的金額時不建立支出草稿。"
 
 // investmentTradeGuidance 是投資交易的共用說明，create_draft 與 replace_draft 共用。
 const investmentTradeGuidance = "投資交易以代號記帳，並一律自行判斷股票（equity）或債券（bond）填入 asset_class（已入帳過的標的會沿用原本的類別）。" +

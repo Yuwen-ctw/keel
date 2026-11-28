@@ -115,3 +115,10 @@ func TestBasePrompt_Rules(t *testing.T) {
 		}
 	}
 }
+
+// 沒有看得到的金額時只建立飲食草稿：金額只能取自文字或圖片上的數字，不可推估。
+func TestPrompt_NoExpenseWithoutAmount(t *testing.T) {
+	if !strings.Contains(basePrompt, "金額只能取自使用者的文字或圖片上看得到的數字，不可推估") {
+		t.Fatalf("basePrompt lacks no-inferred-amount rule")
+	}
+}
