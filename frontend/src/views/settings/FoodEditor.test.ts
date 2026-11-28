@@ -160,6 +160,34 @@ describe('FoodEditor', () => {
     }
   })
 
+  it('選取食材後才到的舊回應不會回填結果；非衛福部食品沒有標籤', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolve!: (v: unknown) => void
+      apiMock.mockImplementation((m: string, path: string) => {
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return new Promise((r) => { resolve = r })
+        return Promise.resolve({})
+      })
+      await mountEditor()
+      await w.find('select').setValue('recipe')
+      await w.find('input[aria-label="搜尋食材"]').setValue('麵')
+      vi.advanceTimersByTime(300)
+      resolve({ foods: [noodle] })
+      await flushPromises()
+      expect(w.find('[data-testid="tfda-tag"]').exists()).toBe(false)
+      await w.find('button.fe-pick').trigger('click')
+      // 選取後再送出新查詢，其回應在選取後才到
+      await w.find('input[aria-label="搜尋食材"]').setValue('麵線')
+      vi.advanceTimersByTime(300)
+      await w.find('input[aria-label="搜尋食材"]').setValue('')
+      resolve({ foods: [noodle] })
+      await flushPromises()
+      expect(w.findAll('button.fe-pick')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('新增：種類為食品時顯示九項營養素輸入', async () => {
     await mountEditor()
     expect(w.find('input[aria-label="熱量"]').exists()).toBe(true)

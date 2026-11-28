@@ -1,13 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount, RouterLinkStub, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 
 const apiMock = vi.fn()
 vi.mock('../../lib/api', async (orig) => ({
   ...(await orig<typeof import('../../lib/api')>()),
   api: (...a: unknown[]) => apiMock(...a),
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn(), back: vi.fn() }) }))
-
 import TFDAFoodView from './TFDAFoodView.vue'
 
 const food = {
@@ -25,7 +23,7 @@ afterEach(() => w.unmount())
 
 describe('TFDAFoodView', () => {
   it('顯示名稱、俗名、分類、描述與每 100 g 九項營養，沒有寫入按鈕', async () => {
-    w = mount(TFDAFoodView, { props: { id: 't1' }, global: { stubs: { RouterLink: RouterLinkStub } } })
+    w = mount(TFDAFoodView, { props: { id: 't1' } })
     await flushPromises()
     expect(apiMock.mock.calls[0].slice(0, 2)).toEqual(['GET', '/v1/diet/foods/t1'])
     const t = w.text()
@@ -38,7 +36,7 @@ describe('TFDAFoodView', () => {
   })
 
   it('id 改變時重新載入', async () => {
-    w = mount(TFDAFoodView, { props: { id: 't1' }, global: { stubs: { RouterLink: RouterLinkStub } } })
+    w = mount(TFDAFoodView, { props: { id: 't1' } })
     await flushPromises()
     apiMock.mockResolvedValue({ ...food, id: 't2', name: '糙米' })
     await w.setProps({ id: 't2' })
