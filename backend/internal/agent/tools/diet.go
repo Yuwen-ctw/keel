@@ -39,7 +39,8 @@ type LookupResult struct {
 // mealShape 是飲食草稿內容的格式說明，create_meal_draft 與 replace_draft 共用。
 const mealShape = "entries 每筆：eaten_at（如 2026-11-26T12:30:00+08:00，省略為現在）、meal_tag=breakfast|lunch|dinner|snack、name、" +
 	"food_id 或 food_ref=ref:<new_foods 的 ref>（引用時須給 quantity、unit，營養由程式換算）、否則直接給 nutrients、source=label|official|database|estimate|user、note。" +
-	"components 每項：name、food_id（我的或衛福部食品，可省略）、quantity、unit（衛福部食品用 g）、沒有 food_id 時給 nutrients 與 source；components 的 source=label|official|database|estimate|user|tfda（tfda 只限 food_id 是衛福部食品），有 food_id 時 source 可省略。有 components 時該筆不給 food_id、food_ref、nutrients、source（程式設為 breakdown），quantity、unit 仍可給，表示幾份（例如 1 盤），可省略。" +
+	"components 每項只有兩種寫法：(1) 引用食品：food_id（UUID，我的或衛福部食品，衛福部用 g）+ quantity + unit，不要再給 name、nutrients、source；(2) 獨立食材：name + quantity + unit + nutrients + source（estimate|label|official|database|user，一般估算填 estimate；tfda 只限引用衛福部食品）。" +
+	"沒有 food_id 就一定要給 nutrients（9 個鍵的字串數值）與 name。有 components 時該筆不給 food_id、food_ref、nutrients、source（程式設為 breakdown），quantity、unit 仍可給，表示幾份（例如 1 盤），可省略。" +
 	"new_foods 每項：ref、save、food（kind=food、name、brand、base_amount、base_unit、nutrients、source、source_urls、units=[{name, amount（等於多少 base_unit）}]）。" +
 	"nutrients 鍵：energy（kcal）、protein、fat、saturated_fat、trans_fat、carbohydrate、sugar、sodium（mg）、fiber，未知為 0。數值一律字串。"
 
@@ -63,59 +64,71 @@ func (tb *Toolbox) SearchFoods(ctx context.Context, args SearchFoodsArgs) (Foods
 	return FoodsResult{Foods: foods}, nil
 }
 
-// 一次衛福部食品查詢的食材上限，與每個查詢最多回傳的筆數。
+// 一次食材查詢的上限，與每個查詢最多回傳的筆數（自己的食品、衛福部食品各自計算）。
 const (
-	maxSearchTFDAQueries = 15
-	maxTFDAMatches       = 5
+	maxSearchIngredientQueries = 15
+	maxOwnIngredientMatches    = 3
+	maxTFDAMatches             = 5
 )
 
-// SearchTFDAArgs 是 search_tfda_foods 的參數。
-type SearchTFDAArgs struct {
+// SearchIngredientsArgs 是 search_ingredients 的參數。
+type SearchIngredientsArgs struct {
 	Queries []string `json:"queries" jsonschema:"食材名稱，1～15 個；同一則訊息的食材一次查"`
 }
 
-// TFDAMatch 是衛福部食品的一筆查詢結果；營養為每 100 g。
-type TFDAMatch struct {
+// IngredientMatch 是一筆食材查詢結果；營養為每基準量（衛福部食品為每 100 g）。
+type IngredientMatch struct {
 	FoodID      uuid.UUID      `json:"food_id"`
+	Owner       string         `json:"owner"` // me 或 tfda
 	Name        string         `json:"name"`
+	Brand       string         `json:"brand,omitempty"`
 	Aliases     string         `json:"aliases,omitempty"`
 	Category    string         `json:"category,omitempty"`
 	Description string         `json:"description,omitempty"`
-	Nutrients   diet.Nutrients `json:"nutrients"`
+	BaseAmount  string         `json:"base_amount"` // 衛福部為 "100"
+	BaseUnit    string         `json:"base_unit"`   // 衛福部為 "g"
+	Units       []diet.Unit    `json:"units,omitempty"`
+	Nutrients   diet.Nutrients `json:"nutrients"` // 每基準量
 }
 
-// TFDAQueryResult 是一個查詢的結果。
-type TFDAQueryResult struct {
-	Query string      `json:"query"`
-	Foods []TFDAMatch `json:"foods"`
+// IngredientQueryResult 是一個查詢的結果，自己的食品在前。
+type IngredientQueryResult struct {
+	Query string            `json:"query"`
+	Foods []IngredientMatch `json:"foods"`
 }
 
-// SearchTFDAResult 是 search_tfda_foods 的結果，Results 與 queries 同序。
-type SearchTFDAResult struct {
-	Results []TFDAQueryResult `json:"results"`
+// SearchIngredientsResult 是 search_ingredients 的結果，Results 與 queries 同序。
+type SearchIngredientsResult struct {
+	Results []IngredientQueryResult `json:"results"`
 }
 
-// SearchTFDAFoods 查衛福部食品（只查名稱與俗名，不呼叫模型、不上網），依查詢分組，每組最多 5 筆。
-func (tb *Toolbox) SearchTFDAFoods(ctx context.Context, args SearchTFDAArgs) (SearchTFDAResult, error) {
-	if len(args.Queries) == 0 || len(args.Queries) > maxSearchTFDAQueries {
-		return SearchTFDAResult{}, apperr.Invalid("queries", "查詢需為 1～15 個")
+// SearchIngredients 查使用者自己的食品（最多 3 筆）與衛福部食品（最多 5 筆），依查詢分組，自己的在前；不呼叫模型、不上網。
+func (tb *Toolbox) SearchIngredients(ctx context.Context, args SearchIngredientsArgs) (SearchIngredientsResult, error) {
+	if len(args.Queries) == 0 || len(args.Queries) > maxSearchIngredientQueries {
+		return SearchIngredientsResult{}, apperr.Invalid("queries", "查詢需為 1～15 個")
 	}
 	qs := make([]string, len(args.Queries))
 	for i, q := range args.Queries {
 		if qs[i] = strings.TrimSpace(q); qs[i] == "" {
-			return SearchTFDAResult{}, apperr.Invalid(fmt.Sprintf("queries[%d]", i), "請提供食材名稱")
+			return SearchIngredientsResult{}, apperr.Invalid(fmt.Sprintf("queries[%d]", i), "請提供食材名稱")
 		}
 	}
-	out := SearchTFDAResult{Results: make([]TFDAQueryResult, 0, len(qs))}
+	out := SearchIngredientsResult{Results: make([]IngredientQueryResult, 0, len(qs))}
 	for _, q := range qs {
-		foods, err := tb.Foods.Search(ctx, tb.UserID, q, maxTFDAMatches, "tfda")
-		if err != nil {
-			return SearchTFDAResult{}, appErr(err)
-		}
-		r := TFDAQueryResult{Query: q, Foods: make([]TFDAMatch, 0, len(foods))}
-		for _, f := range foods {
-			r.Foods = append(r.Foods, TFDAMatch{FoodID: f.ID, Name: f.Name, Aliases: f.Aliases, Category: f.Category,
-				Description: f.Description, Nutrients: f.Nutrients})
+		r := IngredientQueryResult{Query: q, Foods: []IngredientMatch{}}
+		for _, s := range []struct {
+			scope, owner string
+			limit        int
+		}{{"mine", "me", maxOwnIngredientMatches}, {"tfda", "tfda", maxTFDAMatches}} {
+			foods, err := tb.Foods.Search(ctx, tb.UserID, q, s.limit, s.scope)
+			if err != nil {
+				return SearchIngredientsResult{}, appErr(err)
+			}
+			for _, f := range foods {
+				r.Foods = append(r.Foods, IngredientMatch{FoodID: f.ID, Owner: s.owner, Name: f.Name, Brand: f.Brand, Aliases: f.Aliases,
+					Category: f.Category, Description: f.Description, BaseAmount: f.BaseAmount.String(), BaseUnit: f.BaseUnit,
+					Units: f.Units, Nutrients: f.Nutrients})
+			}
 		}
 		out.Results = append(out.Results, r)
 	}
@@ -199,6 +212,7 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 		for k, v := range e {
 			c[k] = v
 		}
+		unquoteKeys(c)
 		if s, _ := c["eaten_at"].(string); strings.TrimSpace(s) == "" {
 			c["eaten_at"] = now
 		}
@@ -216,13 +230,14 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 		foods[i] = normalized[i]
 	}
 	normalizeEntryRefs(list, normalized)
+	normalizeComponents(list)
 	clean, err := decimalStrings("diet", map[string]any{"entries": list, "new_foods": foods})
 	if err != nil {
 		return events.CreateInput{}, err
 	}
 	raw, err := json.Marshal(clean)
 	if err != nil {
-		return events.CreateInput{}, apperr.Invalid("entries", "飲食內容格式錯誤")
+		return events.CreateInput{}, apperr.Invalid("entries", "飲食內容無法轉成 JSON，請檢查欄位值是否為字串、數字或物件："+err.Error())
 	}
 	return events.CreateInput{Kind: diet.KindMeal, OccurredOn: clock.TodayTaipei(t), Note: note, Source: tb.source(),
 		Payload: map[string]json.RawMessage{diet.ModuleName: raw}}, nil
@@ -339,6 +354,63 @@ func normalizeEntryRefs(entries []any, newFoods []map[string]any) {
 	}
 }
 
+// normalizeComponents 就地修正紀錄與明細常見但無害的寫法：欄位名稱多包一層引號時去掉；
+// 有 components 的紀錄不需要的 source=breakdown（程式自己設定）略過；明細的 null 欄位視為沒給；
+// 沒有 food_id、有 nutrients 卻沒給 source 的明細，來源視為推估。其餘錯誤交給飲食模組回報。
+func normalizeComponents(entries []any) {
+	for _, e := range entries {
+		m, _ := e.(map[string]any)
+		if m == nil {
+			continue
+		}
+		cs, _ := m["components"].([]any)
+		if len(cs) == 0 {
+			continue
+		}
+		if s, _ := m["source"].(string); strings.TrimSpace(s) == "breakdown" {
+			delete(m, "source")
+		}
+		out := make([]any, len(cs))
+		for i, c := range cs {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				out[i] = c
+				continue
+			}
+			n := make(map[string]any, len(cm)+1)
+			for k, v := range cm {
+				n[k] = v
+			}
+			unquoteKeys(n)
+			for k, v := range n {
+				if v == nil && (k == "nutrients" || k == "food_id" || k == "source") {
+					delete(n, k)
+				}
+			}
+			nut, _ := n["nutrients"].(map[string]any)
+			if s, _ := n["source"].(string); strings.TrimSpace(s) == "" && n["food_id"] == nil && len(nut) > 0 {
+				n["source"] = "estimate"
+			}
+			out[i] = n
+		}
+		m["components"] = out
+	}
+}
+
+// unquoteKeys 把外層多包一層雙引號的欄位名稱還原（例如 "\"name\"" 視為 name）；已有同名欄位時不覆蓋。
+func unquoteKeys(m map[string]any) {
+	for k, v := range m {
+		t := strings.Trim(k, "\"")
+		if t == k || t == "" {
+			continue
+		}
+		delete(m, k)
+		if _, has := m[t]; !has {
+			m[t] = v
+		}
+	}
+}
+
 // CreateMealDraft 建立 kind=meal 的飲食草稿，來源為觸發這次回覆的訊息。
 func (tb *Toolbox) CreateMealDraft(ctx context.Context, args MealDraftArgs) (DraftResult, error) {
 	in, err := tb.mealInput(args.Note, args.Entries, args.NewFoods)
@@ -349,7 +421,7 @@ func (tb *Toolbox) CreateMealDraft(ctx context.Context, args MealDraftArgs) (Dra
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 
@@ -396,10 +468,20 @@ func (tb *Toolbox) NutritionSummary(ctx context.Context, args NutritionSummaryAr
 // msgDietKindSwitch 是替換飲食草稿時內容種類不符的訊息。
 const msgDietKindSwitch = "飲食草稿只能以 entries、new_foods 替換；記帳、設定變更與飲食草稿的種類不能互換，請捨棄後重建"
 
-// replaceMealInput 組出替換飲食草稿的內容；不可帶 finance、ops 或其他 kind。
+// mealKindAliases 是替換飲食草稿時，模型可能帶的、明確指飲食草稿的 kind 寫法。
+var mealKindAliases = map[string]bool{diet.KindMeal: true, "meal_draft": true, "diet": true, "food": true}
+
+// replaceMealInput 組出替換飲食草稿的內容。空的 finance、ops 視為沒帶；
+// 帶了實際內容的 finance、ops，或不是飲食的 kind（沒帶 entries 時），才算種類互換，並指出是哪個欄位。
 func (tb *Toolbox) replaceMealInput(args ReplaceDraftArgs) (events.CreateInput, error) {
-	if (args.Kind != "" && args.Kind != diet.KindMeal) || args.Finance != nil || args.Ops != nil {
-		return events.CreateInput{}, apperr.Invalid("entries", msgDietKindSwitch)
+	if len(args.Finance) > 0 {
+		return events.CreateInput{}, apperr.Invalid("finance", "目前草稿是飲食草稿，不能帶 finance；"+msgDietKindSwitch)
+	}
+	if len(args.Ops) > 0 {
+		return events.CreateInput{}, apperr.Invalid("ops", "目前草稿是飲食草稿，不能帶 ops；"+msgDietKindSwitch)
+	}
+	if k := strings.ToLower(strings.TrimSpace(args.Kind)); k != "" && !mealKindAliases[k] && len(args.Entries) == 0 {
+		return events.CreateInput{}, apperr.Invalid("kind", "目前草稿是飲食草稿，kind 不能是 "+args.Kind+"（可省略）；"+msgDietKindSwitch)
 	}
 	return tb.mealInput(args.Note, args.Entries, args.NewFoods)
 }

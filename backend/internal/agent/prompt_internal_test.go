@@ -103,7 +103,7 @@ func TestBasePrompt_OnlyCrossToolRules(t *testing.T) {
 func TestBasePrompt_Rules(t *testing.T) {
 	for _, want := range []string{
 		"# 回覆", "只補充影響金額或營養的假設", "不描述如何從外觀辨識", "先給結論",
-		"退款", "search_tfda_foods", "名稱最接近", "核心品項",
+		"退款", "search_ingredients", "名稱最接近", "核心品項",
 	} {
 		if !strings.Contains(basePrompt, want) {
 			t.Errorf("basePrompt missing %q", want)
@@ -113,5 +113,66 @@ func TestBasePrompt_Rules(t *testing.T) {
 		if strings.Contains(basePrompt, bad) {
 			t.Errorf("basePrompt still contains %q", bad)
 		}
+	}
+}
+
+// 沒有看得到的金額時只建立飲食草稿：金額只能取自文字或圖片上的數字，不可推估。
+func TestPrompt_NoExpenseWithoutAmount(t *testing.T) {
+	if !strings.Contains(basePrompt, "金額只能取自使用者的文字或圖片上看得到的數字，不可推估") {
+		t.Fatalf("basePrompt lacks no-inferred-amount rule")
+	}
+}
+
+// 拆解食材改用 search_ingredients，並有自己食品優先的選擇規則。
+func TestPrompt_IngredientChoice(t *testing.T) {
+	if strings.Contains(basePrompt, "search_tfda_foods") {
+		t.Fatal("basePrompt still mentions search_tfda_foods")
+	}
+	for _, want := range []string{"指定了比泛稱更具體的品名或品牌", "owner=me", "視為明確要引用"} {
+		if !strings.Contains(basePrompt, want) {
+			t.Errorf("basePrompt missing %q", want)
+		}
+	}
+}
+
+func TestBasePrompt_ImageRules(t *testing.T) {
+	for _, want := range []string{"## 圖片", "第一步呼叫 note_images", "view_images", "一般追問以描述回答", "依更正處理"} {
+		if !strings.Contains(basePrompt, want) {
+			t.Fatalf("basePrompt 缺少 %q", want)
+		}
+	}
+}
+
+// 追問與更正草稿時先讀再改，不從頭重建；泛稱不引用自己的食品；note_images 只記這則訊息的圖片。
+func TestBasePrompt_FollowUpRules(t *testing.T) {
+	for _, want := range []string{
+		"先用 get_event 讀出目前內容", "再以 replace_draft 送出整份內容", "照原樣保留", "不要替換草稿",
+		"追問與更正不要為此重看圖片",
+		"即使自己的食品名稱包含這個字也不引用", "比泛稱更具體", "選衛福部食品",
+		"note_images 只用在這則訊息附上的圖片", "不要再記錄",
+	} {
+		if !strings.Contains(basePrompt, want) {
+			t.Errorf("basePrompt missing %q", want)
+		}
+	}
+}
+
+// 一般料理一律拆成食材；泛稱有相符食品時回覆必須列出品名。
+func TestBasePrompt_GenericDishAndNameReply(t *testing.T) {
+	for _, want := range []string{
+		"一般料理（例如牛肉麵、肉醬麵、炒飯、便當）一律拆成食材放進 components", "不要用 lookup_food_nutrition 查整道料理", "連鎖店、店名、品牌或包裝食品",
+		"回覆必須用一句話列出可引用的品名", "只適用整個品項", "拆解食材的引用規則見下方", "食品資料庫有：義美夾心餅乾，要引用請告訴我",
+	} {
+		if !strings.Contains(basePrompt, want) {
+			t.Errorf("basePrompt missing %q", want)
+		}
+	}
+}
+
+// 泛稱列品名的規則只在飲食段出現一次，且不在共用段。
+func TestPrompt_GenericNameRuleOnlyInDiet(t *testing.T) {
+	const rule = "必須用一句話列出可引用的品名"
+	if strings.Count(basePrompt, rule) != 1 || !strings.Contains(dietPrompt, rule) || strings.Contains(commonPrompt, "義美夾心餅乾") {
+		t.Fatalf("generic name rule must appear once, in dietPrompt only")
 	}
 }

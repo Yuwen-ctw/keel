@@ -3,6 +3,7 @@ package tools_test
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -38,7 +39,7 @@ func (f *fixture) eventCount() int {
 	return len(evs)
 }
 
-// 草稿來源為 chat 與觸發的訊息 ID；Touched 記錄該事件。
+// 草稿來源為 chat 與觸發的訊息 ID；Shown 與 Affected 記錄該事件。
 func TestCreateDraft_SourceIsChatMessage(t *testing.T) {
 	f := setup(t)
 	food := f.category(f.uid, categories.KindExpense, "伙食")
@@ -49,7 +50,7 @@ func TestCreateDraft_SourceIsChatMessage(t *testing.T) {
 	testdb.Require(t, ev.Source == events.Source{Type: "chat", Ref: f.tb.MessageID.String()}, "source %+v", ev.Source)
 	l := linesOf(t, ev)
 	testdb.Require(t, len(l.Expenses) == 1 && l.Expenses[0].ID != nil && l.Expenses[0].Amount.String() == "350", "lines %s", ev.Payload["finance"])
-	testdb.Require(t, len(f.tb.Touched) == 1 && f.tb.Touched[0] == ev.ID, "touched %v", f.tb.Touched)
+	testdb.Require(t, len(f.tb.Shown) == 1 && f.tb.Shown[0] == ev.ID, "shown %v", f.tb.Shown)
 
 	got, err := f.ev.Get(f.ctx, f.uid, ev.ID)
 	testdb.Require(t, err == nil && got.Status == "draft" && got.Source.Type == "chat", "get %+v %v", got, err)
@@ -78,7 +79,7 @@ func TestCreateDraft_RejectsAmendmentKindAndUnknownFields(t *testing.T) {
 	wantCode(t, err, "invalid")
 
 	testdb.Require(t, f.eventCount() == 0, "events created on invalid input")
-	testdb.Require(t, len(f.tb.Touched) == 0, "touched %v", f.tb.Touched)
+	testdb.Require(t, len(f.tb.Shown) == 0, "shown %v", f.tb.Shown)
 }
 
 func TestReplaceAndDiscardDraft(t *testing.T) {
@@ -95,10 +96,10 @@ func TestReplaceAndDiscardDraft(t *testing.T) {
 	testdb.Require(t, rep.Event.ID == id && rep.Event.OccurredOn == "2026-03-03" && rep.Event.Status == "draft", "replaced %+v", rep.Event)
 	testdb.Require(t, rep.Event.Source == events.Source{Type: "chat", Ref: next.MessageID.String()}, "source %+v", rep.Event.Source)
 	testdb.Require(t, linesOf(t, rep.Event).Expenses[0].Amount.String() == "400", "lines %s", rep.Event.Payload["finance"])
-	// 同一則回覆中重複修改同一事件，Touched 不重複。
+	// 同一則回覆中重複修改同一事件，Shown 與 Affected 不重複。
 	_, err = next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-03-03", Finance: expenseLines(food, "410")})
 	testdb.Require(t, err == nil, "replace again: %v", err)
-	testdb.Require(t, len(next.Touched) == 1 && next.Touched[0] == id, "touched %v", next.Touched)
+	testdb.Require(t, len(next.Shown) == 1 && next.Shown[0] == id, "shown %v", next.Shown)
 
 	_, err = next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "amendment", OccurredOn: "2026-03-03", Finance: expenseLines(food, "1")})
 	wantCode(t, err, "invalid")
@@ -117,7 +118,7 @@ func TestReplaceAndDiscardDraft(t *testing.T) {
 	testdb.Require(t, err == nil && dis.Event.Status == "discarded", "discard %+v %v", dis, err)
 	_, err = next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-03-03", Finance: expenseLines(food, "1")})
 	wantCode(t, err, "conflict")
-	testdb.Require(t, len(next.Touched) == 1, "touched %v", next.Touched)
+	testdb.Require(t, len(next.Shown) == 0 && len(next.Affected) == 1 && next.Affected[0] == id, "shown %v affected %v", next.Shown, next.Affected)
 
 	// 本對話 AI 建立、但已確認的事件不能捨棄。
 	made, err := next.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-04", Finance: expenseLines(food, "80")})
@@ -162,7 +163,7 @@ func TestDraftMutation_OnlyDraftsFromThisConversation(t *testing.T) {
 		testdb.Require(t, err == nil && got.Status == "draft" && got.OccurredOn == "2026-03-01" && got.Source == ev.Source,
 			"%s changed: %+v %v", name, got, err)
 	}
-	testdb.Require(t, len(f.tb.Touched) == 0, "touched %v", f.tb.Touched)
+	testdb.Require(t, len(f.tb.Shown) == 0, "shown %v", f.tb.Shown)
 
 	// 未設定對話（ConversationID 為零值）時一律拒絕。
 	mine, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "50")})
@@ -210,7 +211,7 @@ func TestProposeAmendment_CreatesDraftWithCurrent(t *testing.T) {
 	testdb.Require(t, ev.Kind == "amendment" && ev.Status == "draft" && ev.Source.Type == "chat" && ev.Source.Ref == f.tb.MessageID.String(), "event %+v", ev)
 	l := linesOf(t, ev)
 	testdb.Require(t, len(l.Amendments) == 1 && l.Amendments[0].TargetID == line && l.Amendments[0].Current["amount"] == "350", "amendments %s", ev.Payload["finance"])
-	testdb.Require(t, len(f.tb.Touched) == 1 && f.tb.Touched[0] == ev.ID, "touched %v", f.tb.Touched)
+	testdb.Require(t, len(f.tb.Shown) == 1 && f.tb.Shown[0] == ev.ID, "shown %v", f.tb.Shown)
 
 	got, err := f.ev.Get(f.ctx, f.uid, orig.ID)
 	testdb.Require(t, err == nil && linesOf(t, got).Expenses[0].Amount.String() == "350", "original changed: %s %v", got.Payload["finance"], err)
@@ -224,7 +225,7 @@ func TestProposeAmendment_CreatesDraftWithCurrent(t *testing.T) {
 	wantCode(t, err, "invalid")
 	_, err = f.tb.ProposeAmendment(f.ctx, tools.ProposeAmendmentArgs{OccurredOn: "2026-03-10"})
 	wantCode(t, err, "invalid")
-	testdb.Require(t, len(f.tb.Touched) == 1, "touched %v", f.tb.Touched)
+	testdb.Require(t, len(f.tb.Shown) == 1, "shown %v", f.tb.Shown)
 }
 
 // 沒有任何工具能確認事件；夾帶 status: confirmed 時資料仍只有草稿。
@@ -309,12 +310,12 @@ func TestDraftAmounts_RejectInexactNumbers(t *testing.T) {
 
 	res, err := create.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": line(350)})
 	testdb.Require(t, err == nil, "integer amount: %v", err)
-	ev, err := f.ev.Get(f.ctx, f.uid, f.tb.Touched[0])
+	ev, err := f.ev.Get(f.ctx, f.uid, f.tb.Shown[0])
 	testdb.Require(t, err == nil && linesOf(t, ev).Expenses[0].Amount.String() == "350", "stored %s %v (%v)", ev.Payload["finance"], err, res)
 
 	_, err = create.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": line("99999999999999.99")})
 	testdb.Require(t, err == nil, "string amount: %v", err)
-	ev, err = f.ev.Get(f.ctx, f.uid, f.tb.Touched[1])
+	ev, err = f.ev.Get(f.ctx, f.uid, f.tb.Shown[1])
 	testdb.Require(t, err == nil && linesOf(t, ev).Expenses[0].Amount.String() == "99999999999999.99", "stored %s %v", ev.Payload["finance"], err)
 
 	// 修改提案的 set 同樣檢查。
@@ -328,7 +329,7 @@ func TestDraftAmounts_RejectInexactNumbers(t *testing.T) {
 	_, err = propose.Run(fakeCtx{}, map[string]any{"occurred_on": "2026-03-10",
 		"amendments": []any{map[string]any{"target": "expense_line", "target_id": target, "action": "update", "set": map[string]any{"amount": 380}}}})
 	testdb.Require(t, err == nil, "integer set: %v", err)
-	am, err := f.ev.Get(f.ctx, f.uid, f.tb.Touched[len(f.tb.Touched)-1])
+	am, err := f.ev.Get(f.ctx, f.uid, f.tb.Shown[len(f.tb.Shown)-1])
 	testdb.Require(t, err == nil && strings.Contains(string(linesOf(t, am).Amendments[0].Set["amount"]), "380"), "set %s %v", am.Payload["finance"], err)
 }
 
@@ -427,7 +428,7 @@ func TestProposeSettingsChange_CreatesDraft(t *testing.T) {
 	ev := res.Event
 	testdb.Require(t, ev.Kind == settingsdraft.Kind && ev.Status == "draft" && ev.Source.Ref == f.tb.MessageID.String(), "event %+v", ev)
 	testdb.Require(t, reflect.DeepEqual(settingsOpsOf(t, ev), ops), "ops %s", ev.Payload[settingsdraft.ModuleName])
-	testdb.Require(t, len(f.tb.Touched) == 1 && f.tb.Touched[0] == ev.ID, "touched %v", f.tb.Touched)
+	testdb.Require(t, len(f.tb.Shown) == 1 && f.tb.Shown[0] == ev.ID, "shown %v", f.tb.Shown)
 
 	// occurred_on 省略：用今天（台北）。
 	res, err = f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{Ops: catOps("餐飲")})
@@ -441,7 +442,7 @@ func TestProposeSettingsChange_ErrorHasOpIndex(t *testing.T) {
 	_, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02", Ops: ops})
 	wantCode(t, err, "invalid")
 	testdb.Require(t, err.(*apperr.Error).Field == "ops[1].name", "field %v", err)
-	testdb.Require(t, f.eventCount() == 0 && len(f.tb.Touched) == 0, "created on invalid")
+	testdb.Require(t, f.eventCount() == 0 && len(f.tb.Shown) == 0, "created on invalid")
 }
 
 func TestReplaceDraft_SettingsWithOps(t *testing.T) {
@@ -453,7 +454,7 @@ func TestReplaceDraft_SettingsWithOps(t *testing.T) {
 	rep, err := next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: res.Event.ID.String(), OccurredOn: "2026-03-03", Ops: ops})
 	testdb.Require(t, err == nil, "replace: %v", err)
 	testdb.Require(t, rep.Event.Kind == settingsdraft.Kind && rep.Event.OccurredOn == "2026-03-03" && reflect.DeepEqual(settingsOpsOf(t, rep.Event), ops), "replaced %+v", rep.Event)
-	testdb.Require(t, len(next.Touched) == 1, "touched %v", next.Touched)
+	testdb.Require(t, len(next.Shown) == 1, "shown %v", next.Shown)
 }
 
 func TestReplaceDraft_SettingsKindAndDate(t *testing.T) {
@@ -509,4 +510,61 @@ func TestCreateDraft_USDExpense(t *testing.T) {
 	testdb.Require(t, len(l.Expenses) == 1 && l.Expenses[0].Currency == "USD", "lines %s", res.Event.Payload["finance"])
 	got, err := f.ev.Get(f.ctx, f.uid, res.Event.ID)
 	testdb.Require(t, err == nil && linesOf(t, got).Expenses[0].Currency == "USD", "reread %v", err)
+}
+
+func mealArgs() tools.MealDraftArgs {
+	return tools.MealDraftArgs{Entries: []map[string]any{mealEntry("2026-11-26T12:30:00+08:00", "牛肉麵", "650")}}
+}
+
+// 捨棄上一則訊息建立的草稿：只算影響，不顯示。
+func TestToolbox_DiscardOnlyAffects(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, mealArgs())
+	testdb.Require(t, err == nil, "create: %v", err)
+	id := res.Event.ID
+
+	next := f.toolbox(f.uid, f.conv)
+	_, err = next.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
+	testdb.Require(t, err == nil, "discard: %v", err)
+	testdb.Require(t, len(next.Shown) == 0, "shown %v", next.Shown)
+	testdb.Require(t, len(next.Affected) == 1 && next.Affected[0] == id, "affected %v", next.Affected)
+}
+
+// 同一則回覆捨棄舊草稿再建立新草稿：只顯示新的，影響兩者（依首次出現順序）。
+func TestToolbox_DiscardThenCreateShowsOnlyNew(t *testing.T) {
+	f := setup(t)
+	old, err := f.tb.CreateMealDraft(f.ctx, mealArgs())
+	testdb.Require(t, err == nil, "create old: %v", err)
+
+	next := f.toolbox(f.uid, f.conv)
+	_, err = next.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: old.Event.ID.String()})
+	testdb.Require(t, err == nil, "discard: %v", err)
+	created, err := next.CreateMealDraft(f.ctx, mealArgs())
+	testdb.Require(t, err == nil, "create new: %v", err)
+	testdb.Require(t, reflect.DeepEqual(next.Shown, []uuid.UUID{created.Event.ID}), "shown %v", next.Shown)
+	testdb.Require(t, reflect.DeepEqual(next.Affected, []uuid.UUID{old.Event.ID, created.Event.ID}), "affected %v", next.Affected)
+}
+
+// 同一則回覆修改後又捨棄：不顯示，但算影響。
+func TestToolbox_ReplaceThenDiscardNotShown(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	res, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "350")})
+	testdb.Require(t, err == nil, "create: %v", err)
+	id := res.Event.ID
+
+	next := f.toolbox(f.uid, f.conv)
+	_, err = next.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-03-03", Finance: expenseLines(food, "400")})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	_, err = next.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
+	testdb.Require(t, err == nil, "discard: %v", err)
+	testdb.Require(t, !slices.Contains(next.Shown, id), "shown %v", next.Shown)
+	testdb.Require(t, slices.Contains(next.Affected, id), "affected %v", next.Affected)
+}
+
+// 餐點照片不是交易紀錄，create_draft 的說明要明確禁止沒有金額時建立支出草稿。
+func TestTools_DraftGuidanceMealPhoto(t *testing.T) {
+	if !strings.Contains(tools.DraftCreateGuidance(), "餐點照片不是交易紀錄") {
+		t.Fatalf("draftCreateGuidance lacks meal-photo rule")
+	}
 }

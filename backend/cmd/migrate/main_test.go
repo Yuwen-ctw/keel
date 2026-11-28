@@ -478,3 +478,36 @@ func TestMigration0033_DownRemovesSharedFoods(t *testing.T) {
 	testdb.Require(t, su.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid = 'diet.food_units'::regclass`).Scan(&forced) == nil && forced,
 		"diet.food_units 應恢復 FORCE RLS")
 }
+
+// 0034：Up 後可寫入附件描述與 image_note 用量；Down 刪除 image_note 用量並移除描述欄位。
+func TestMigration0034_UpDown(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	cfg := pool.Config().ConnConfig
+	ownerCfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://keel_owner:keel_owner@%s:%d/%s", cfg.Host, cfg.Port, cfg.Database))
+	testdb.Require(t, err == nil, "parse owner url: %v", err)
+	sqlDB := stdlib.OpenDB(*ownerCfg)
+	defer sqlDB.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	testdb.Require(t, err == nil, "provider: %v", err)
+
+	su := testdb.Superuser(t, pool)
+	defer su.Close(ctx)
+	uid := testdb.NewUser(t, pool)
+	_, err = su.Exec(ctx, `INSERT INTO chat.attachments (user_id, content_type, size_bytes, sha256, storage_key, description)
+		VALUES ($1, 'image/png', 10, 'x', 'k-0034', '便當')`, uid)
+	testdb.Require(t, err == nil, "Up 後應可寫描述: %v", err)
+	_, err = su.Exec(ctx, `INSERT INTO chat.llm_usage (user_id, kind, model) VALUES ($1, 'image_note', 'm')`, uid)
+	testdb.Require(t, err == nil, "Up 後應可寫 image_note 用量: %v", err)
+
+	_, err = provider.DownTo(ctx, 33)
+	testdb.Require(t, err == nil, "down to 33: %v", err)
+	var n int
+	testdb.Require(t, su.QueryRow(ctx, `SELECT count(*) FROM chat.llm_usage WHERE kind = 'image_note'`).Scan(&n) == nil && n == 0, "image_note 用量應刪除")
+	testdb.Require(t, su.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'chat' AND table_name = 'attachments' AND column_name = 'description'`).Scan(&n) == nil && n == 0, "description 欄位應移除")
+	var forced bool
+	testdb.Require(t, su.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid = 'chat.llm_usage'::regclass`).Scan(&forced) == nil && forced, "llm_usage 應恢復 FORCE RLS")
+
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up again: %v", err)
+}

@@ -12,18 +12,20 @@
 //	KEEL_EVAL_GROUPS=finance go test -tags=live ./internal/agent/ -run TestLiveEval -v -count=1 -timeout 30m
 //
 // 環境變數：
-//   - KEEL_EVAL_GROUPS：要跑的組別，逗號分隔（finance、diet、mixed），預設 finance。
+//   - KEEL_EVAL_GROUPS：要跑的組別，逗號分隔（finance、diet、mixed、image），預設 finance。
 //   - KEEL_EVAL_RUNS：每題重複次數，預設 2。
 //   - KEEL_EVAL_MODEL：指定模型，未設時用預設模型。
 package agent_test
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"iter"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,13 +64,54 @@ type liveCase struct {
 	Require []string `json:"require"`
 	Forbid  []string `json:"forbid"`
 
-	SeedFoods     []string       `json:"seed_foods,omitempty"`     // 回覆前為使用者建立的料理食品名稱
+	SeedFoods     []seedFood     `json:"seed_foods,omitempty"`     // 回覆前為使用者建立的食品（字串＝料理，或 {name, brand, base_amount, base_unit}）
 	MaxCalls      map[string]int `json:"max_calls,omitempty"`      // 工具呼叫次數上限
 	RefFood       string         `json:"ref_food,omitempty"`       // 飲食草稿至少一筆以此名稱食品的 food_id 引用
 	NoRef         bool           `json:"no_ref,omitempty"`         // 飲食草稿沒有任何紀錄帶 food_id
 	NoSave        bool           `json:"no_save,omitempty"`        // 飲食草稿的 new_foods 全部 save=false
 	Components    bool           `json:"components,omitempty"`     // 飲食草稿至少一筆紀錄帶 components 拆解明細
 	ReplyContains string         `json:"reply_contains,omitempty"` // 回覆文字包含此字串
+
+	Images           []string   `json:"images,omitempty"`                // testdata 內的圖片檔名，上傳後隨第一則送出
+	Turns            []liveTurn `json:"turns,omitempty"`                 // 第一則之後的後續輪次
+	FirstStep        []string   `json:"first_step,omitempty"`            // 第一則回覆的第一步必須呼叫的工具
+	DescriptionAny   [][]string `json:"description_any,omitempty"`       // 附件描述：每組關鍵字至少出現一個
+	DescriptionNone  []string   `json:"description_none,omitempty"`      // 附件描述不得出現的字
+	ComponentRefFood string     `json:"component_ref_food,omitempty"`    // 飲食草稿至少一筆 component 以此名稱引用食品
+	NoComponentRef   string     `json:"no_component_ref_food,omitempty"` // 任何明細或 component 都不得引用此名稱
+}
+
+// liveTurn 是同一個對話中，第一則之後的一輪訊息。
+type liveTurn struct {
+	Name    string   `json:"name"`
+	Text    string   `json:"text"`
+	Require []string `json:"require"`
+	Forbid  []string `json:"forbid"`
+}
+
+// seedFood 是回覆前建立的食品；JSON 可寫成名稱字串（1 碗、500 kcal、單位 包／份）或完整物件（熱量 350）。
+type seedFood struct {
+	Name       string `json:"name"`
+	Brand      string `json:"brand"`
+	BaseAmount string `json:"base_amount"`
+	BaseUnit   string `json:"base_unit"`
+	object     bool
+}
+
+func (f *seedFood) UnmarshalJSON(b []byte) error {
+	var name string
+	if json.Unmarshal(b, &name) == nil {
+		*f = seedFood{Name: name}
+		return nil
+	}
+	type plain seedFood
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*f = seedFood(p)
+	f.object = true
+	return nil
 }
 
 // toolRecorder 包住真模型，記錄一次回覆中模型呼叫過的工具名稱（依呼叫順序）。
@@ -76,6 +119,8 @@ type toolRecorder struct {
 	inner model.LLM
 	mu    sync.Mutex
 	calls []string
+	// steps 記錄每次 GenerateContent 的工具呼叫（含沒有工具呼叫的步驟）。
+	steps [][]string
 	// failures 記錄工具回傳錯誤的詳細內容（錯誤訊息與模型送出的參數），供診斷。
 	failures []string
 	lastArgs map[string]string
@@ -123,12 +168,19 @@ func (r *toolRecorder) Name() string { return r.inner.Name() }
 func (r *toolRecorder) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {
 		r.noteFailures(req)
+		r.mu.Lock()
+		stepIdx := len(r.steps)
+		r.steps = append(r.steps, nil)
+		r.mu.Unlock()
 		for resp, err := range r.inner.GenerateContent(ctx, req, stream) {
 			if resp != nil && resp.Content != nil && !resp.Partial {
 				for _, p := range resp.Content.Parts {
 					if p.FunctionCall != nil {
 						r.mu.Lock()
 						r.calls = append(r.calls, p.FunctionCall.Name)
+						if stepIdx < len(r.steps) {
+							r.steps[stepIdx] = append(r.steps[stepIdx], p.FunctionCall.Name)
+						}
 						if r.lastArgs == nil {
 							r.lastArgs = map[string]string{}
 						}
@@ -150,6 +202,15 @@ func (r *toolRecorder) take() []string {
 	defer r.mu.Unlock()
 	out := r.calls
 	r.calls = nil
+	return out
+}
+
+// takeSteps 取出並清空每步的工具呼叫。
+func (r *toolRecorder) takeSteps() [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.steps
+	r.steps = nil
 	return out
 }
 
@@ -207,6 +268,12 @@ type evalRun struct {
 	tokens int
 	ok     bool
 	err    error
+
+	// 以下只在有圖片的第一則回覆填入。
+	image      bool
+	firstNote  bool // 第一步就呼叫 note_images
+	hasDesc    bool // 事後附件有描述
+	backfilled bool // 有描述但該輪沒呼叫 note_images（由背景補上）
 }
 
 func TestLiveEval(t *testing.T) {
@@ -270,14 +337,27 @@ func TestLiveEval(t *testing.T) {
 			continue
 		}
 		order = append(order, c)
+		for _, tn := range c.Turns {
+			order = append(order, liveCase{Name: c.Name + "/" + tn.Name, Group: c.Group})
+		}
 		for i := 0; i < runs; i++ {
 			uid := seedEvalUser(ctx, t, pool, ev, time.Now())
 			seedFoods(ctx, t, pool, uid, c.SeedFoods)
 			conv, err := svc.Chat.CreateConversation(ctx, uid, models.Default())
 			testdb.Require(t, err == nil, "conversation: %v", err)
+			var attIDs []uuid.UUID
+			for _, img := range c.Images {
+				data, err := os.ReadFile(filepath.Join("testdata", img))
+				testdb.Require(t, err == nil, "讀取圖片 %s：%v", img, err)
+				att, err := svc.Attachments.Upload(ctx, uid, bytes.NewReader(data))
+				testdb.Require(t, err == nil, "上傳圖片 %s：%v", img, err)
+				attIDs = append(attIDs, att.ID)
+			}
 			rec.take()
+			rec.takeSteps()
 			rec.takeFailures()
-			res, err := svc.Reply(ctx, uid, conv.ID, c.Text, nil, func(agent.Delta) {})
+			res, err := svc.Reply(ctx, uid, conv.ID, c.Text, attIDs, func(agent.Delta) {})
+			steps := rec.takeSteps()
 			r := evalRun{tools: rec.take(), err: err}
 			for _, f := range rec.takeFailures() {
 				t.Logf("[%s #%d] %s", c.Name, i+1, f)
@@ -290,16 +370,125 @@ func TestLiveEval(t *testing.T) {
 				t.Logf("[%s #%d] 回覆失敗：%v 工具=%v", c.Name, i+1, err, r.tools)
 			}
 			r.ok = err == nil && passes(c, r.tools)
-			if err == nil {
+			// 有後續輪次時，案例層級的斷言改檢查最後一輪。
+			if err == nil && len(c.Turns) == 0 {
 				for _, why := range checkCase(ctx, t, ev, uid, c, r.tools, res) {
 					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
 					r.ok = false
 				}
 			}
+			if len(attIDs) > 0 {
+				r.image = true
+				first := firstOf(steps)
+				r.firstNote = slices.Contains(first, "note_images")
+				for _, n := range c.FirstStep {
+					if !slices.Contains(first, n) {
+						t.Logf("[%s #%d] 未通過：第一步沒有呼叫 %s（第一步=%v）", c.Name, i+1, n, first)
+						r.ok = false
+					}
+				}
+				svc.WaitIdle()
+				descs := attachmentDescriptions(ctx, t, pool, uid, attIDs)
+				r.hasDesc = len(descs) > 0
+				r.backfilled = r.hasDesc && !slices.Contains(r.tools, "note_images")
+				t.Logf("[%s #%d] 圖片描述=%s", c.Name, i+1, strings.ReplaceAll(strings.Join(descs, " | "), "\n", " "))
+				for _, why := range checkDescriptions(c, descs) {
+					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
+					r.ok = false
+				}
+			}
+			svc.WaitIdle() // 背景補圖片描述的用量也要算進來
+			if err == nil {
+				r.tokens = sumTokens(ctx, t, pool, uid, conv.ID)
+			}
+			prev := r.tokens
 			results[c.Name] = append(results[c.Name], r)
+			for ti, tn := range c.Turns {
+				if err != nil { // 第一則失敗，對話已不可靠，後續輪次直接記為失敗
+					results[c.Name+"/"+tn.Name] = append(results[c.Name+"/"+tn.Name], evalRun{err: err})
+					continue
+				}
+				tc := liveCase{Name: c.Name + "/" + tn.Name, Group: c.Group, Require: tn.Require, Forbid: tn.Forbid}
+				rec.take()
+				rec.takeSteps()
+				rec.takeFailures()
+				tres, err := svc.Reply(ctx, uid, conv.ID, tn.Text, nil, func(agent.Delta) {})
+				tr := evalRun{tools: rec.take(), err: err}
+				rec.takeSteps()
+				for _, f := range rec.takeFailures() {
+					t.Logf("[%s #%d] %s", tc.Name, i+1, f)
+				}
+				if err == nil {
+					total := sumTokens(ctx, t, pool, uid, conv.ID)
+					tr.tokens, prev = total-prev, total
+					t.Logf("[%s #%d] 工具=%v token=%d 回覆=%s", tc.Name, i+1, tr.tools, tr.tokens,
+						strings.ReplaceAll(strings.TrimSpace(tres.AssistantMessage.Content), "\n", " "))
+				} else {
+					t.Logf("[%s #%d] 回覆失敗：%v 工具=%v", tc.Name, i+1, err, tr.tools)
+				}
+				tr.ok = err == nil && passes(tc, tr.tools)
+				if !tr.ok && err == nil {
+					t.Logf("[%s #%d] 未通過：工具=%v require=%v forbid=%v", tc.Name, i+1, tr.tools, tn.Require, tn.Forbid)
+				}
+				if err == nil && ti == len(c.Turns)-1 {
+					for _, why := range checkCase(ctx, t, ev, uid, c, tr.tools, tres) {
+						t.Logf("[%s #%d] 未通過：%s", tc.Name, i+1, why)
+						tr.ok = false
+					}
+				}
+				results[tc.Name] = append(results[tc.Name], tr)
+			}
+			svc.WaitIdle()
 		}
 	}
 	reportEval(t, modelName, runs, order, results)
+}
+
+func firstOf(steps [][]string) []string {
+	if len(steps) == 0 {
+		return nil
+	}
+	return steps[0]
+}
+
+// attachmentDescriptions 讀取附件目前的描述（沒有描述的不在結果中）。
+func attachmentDescriptions(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.UUID, ids []uuid.UUID) []string {
+	t.Helper()
+	var out []string
+	err := db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+		m, err := chat.AttachmentDescriptions(ctx, tx, ids)
+		for _, id := range ids {
+			if d, ok := m[id]; ok {
+				out = append(out, d)
+			}
+		}
+		return err
+	})
+	testdb.Require(t, err == nil, "讀取附件描述：%v", err)
+	return out
+}
+
+// checkDescriptions 檢查附件描述：每組關鍵字至少出現一個，且不含禁用字。
+func checkDescriptions(c liveCase, descs []string) []string {
+	if len(c.DescriptionAny) == 0 && len(c.DescriptionNone) == 0 {
+		return nil
+	}
+	all := strings.Join(descs, "\n")
+	if all == "" {
+		return []string{"附件沒有描述"}
+	}
+	var why []string
+	for _, group := range c.DescriptionAny {
+		if !slices.ContainsFunc(group, func(k string) bool { return strings.Contains(all, k) }) {
+			why = append(why, fmt.Sprintf("描述沒有提到 %v 其中之一", group))
+		}
+	}
+	for _, k := range c.DescriptionNone {
+		if strings.Contains(all, k) {
+			why = append(why, "描述不該出現 "+k)
+		}
+	}
+	return why
 }
 
 // passes 判斷 require 全部出現且 forbid 都沒出現。
@@ -359,6 +548,27 @@ func reportEval(t *testing.T, modelName string, runs int, order []liveCase, resu
 		a.tokens += tok
 		fmt.Fprintf(&b, "%-4s %-14s 通過 %d/%d  平均 token %d  工具 %s\n", c.Group, c.Name, pass, len(rs), tok/max(len(rs), 1), strings.Join(seen, " "))
 	}
+	imgRuns, firstNote, withDesc, backfilled := 0, 0, 0, 0
+	for _, rs := range results {
+		for _, r := range rs {
+			if !r.image {
+				continue
+			}
+			imgRuns++
+			if r.firstNote {
+				firstNote++
+			}
+			if r.hasDesc {
+				withDesc++
+			}
+			if r.backfilled {
+				backfilled++
+			}
+		}
+	}
+	if imgRuns > 0 {
+		fmt.Fprintf(&b, "note_images 第一步呼叫 %d/%d\n補漏 %d/%d（有描述 %d 次）\n", firstNote, imgRuns, backfilled, imgRuns, withDesc)
+	}
 	for _, g := range groupOrder {
 		a := groups[g]
 		fmt.Fprintf(&b, "組 %-8s 通過率 %d/%d (%.0f%%)  平均 token %d\n", g, a.pass, a.total, 100*float64(a.pass)/float64(max(a.total, 1)), a.tokens/max(a.total, 1))
@@ -366,15 +576,23 @@ func reportEval(t *testing.T, modelName string, runs int, order []liveCase, resu
 	t.Log(b.String())
 }
 
-// seedFoods 為使用者建立料理食品（基準 1 碗、熱量 500），供引用案例使用。
-func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.UUID, names []string) {
+// seedFoods 為使用者建立食品；字串形式為料理（基準 1 碗、熱量 500），物件形式用給定的品牌與基準（熱量 350）。
+func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.UUID, foods []seedFood) {
 	t.Helper()
 	fs := &diet.FoodService{Pool: pool}
-	for _, n := range names {
-		_, err := fs.Create(ctx, uid, diet.FoodInput{Kind: "food", Name: n, BaseAmount: decimal.NewFromInt(1), BaseUnit: "碗",
+	for _, f := range foods {
+		in := diet.FoodInput{Kind: "food", Name: f.Name, BaseAmount: decimal.NewFromInt(1), BaseUnit: "碗",
 			Nutrients: diet.Nutrients{Energy: decimal.NewFromInt(500)}, Source: "estimate",
-			Units: []diet.Unit{{Name: "包", Amount: decimal.NewFromInt(1)}, {Name: "份", Amount: decimal.NewFromInt(1)}}})
-		testdb.Require(t, err == nil, "食品 %s：%v", n, err)
+			Units: []diet.Unit{{Name: "包", Amount: decimal.NewFromInt(1)}, {Name: "份", Amount: decimal.NewFromInt(1)}}}
+		if f.object {
+			amt, err := decimal.NewFromString(f.BaseAmount)
+			testdb.Require(t, err == nil, "食品 %s base_amount：%v", f.Name, err)
+			in.Brand, in.BaseAmount, in.BaseUnit = f.Brand, amt, f.BaseUnit
+			in.Nutrients.Energy = decimal.NewFromInt(350)
+			in.Units = []diet.Unit{{Name: "份", Amount: amt}}
+		}
+		_, err := fs.Create(ctx, uid, in)
+		testdb.Require(t, err == nil, "食品 %s：%v", f.Name, err)
 	}
 }
 
@@ -396,7 +614,7 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	if c.ReplyContains != "" && !strings.Contains(res.AssistantMessage.Content, c.ReplyContains) {
 		why = append(why, "回覆沒有提到 "+c.ReplyContains)
 	}
-	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components {
+	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" {
 		return why
 	}
 	type meal struct {
@@ -404,7 +622,9 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 			FoodID     *string `json:"food_id"`
 			FoodName   *string `json:"food_name"`
 			Components []struct {
-				Name string `json:"name"`
+				Name     string  `json:"name"`
+				FoodID   *string `json:"food_id"`
+				FoodName *string `json:"food_name"`
 			} `json:"components"`
 		} `json:"entries"`
 		NewFoods []struct {
@@ -425,10 +645,24 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	if len(meals) == 0 {
 		return append(why, "沒有飲食草稿")
 	}
-	refFound, anyRef, anySave, anyComponents := false, false, false, false
+	refFound, anyRef, anySave, anyComponents, compRef, noRefHit := false, false, false, false, false, false
 	for _, m := range meals {
 		for _, e := range m.Entries {
 			anyComponents = anyComponents || len(e.Components) > 0
+			if c.NoComponentRef != "" && e.FoodID != nil && e.FoodName != nil && *e.FoodName == c.NoComponentRef {
+				noRefHit = true
+			}
+			for _, cp := range e.Components {
+				if cp.FoodName == nil {
+					continue
+				}
+				if cp.FoodID != nil && *cp.FoodName == c.ComponentRefFood {
+					compRef = true
+				}
+				if c.NoComponentRef != "" && cp.FoodID != nil && *cp.FoodName == c.NoComponentRef {
+					noRefHit = true
+				}
+			}
 			if e.FoodID != nil {
 				anyRef = true
 				refFound = refFound || (e.FoodName != nil && *e.FoodName == c.RefFood)
@@ -440,6 +674,12 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	if c.RefFood != "" && !refFound {
 		why = append(why, "沒有引用 "+c.RefFood)
+	}
+	if c.ComponentRefFood != "" && !compRef {
+		why = append(why, "沒有在 components 引用 "+c.ComponentRefFood)
+	}
+	if noRefHit {
+		why = append(why, "不該引用 "+c.NoComponentRef)
 	}
 	if c.Components && !anyComponents {
 		why = append(why, "飲食草稿沒有 components")

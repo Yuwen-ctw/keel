@@ -26,7 +26,7 @@ func TestProposeSnapshotRevision(t *testing.T) {
 	testdb.Require(t, err == nil, "propose: %v", err)
 	ev := res.Event
 	testdb.Require(t, ev.Kind == networth.KindRevision && ev.Status == "draft" && ev.Source.Type == "chat", "event %+v", ev)
-	testdb.Require(t, slices.Contains(f.tb.Touched, ev.ID), "touched %v", f.tb.Touched)
+	testdb.Require(t, slices.Contains(f.tb.Shown, ev.ID), "shown %v", f.tb.Shown)
 	var r networth.Revision
 	testdb.Require(t, json.Unmarshal(ev.Payload[networth.ModuleName], &r) == nil, "payload")
 	testdb.Require(t, r.Before.NetWorth.String() == "500" && r.After.NetWorth.String() == "800" && r.Change.String() == "300", "revision %+v", r)

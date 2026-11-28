@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -131,6 +133,64 @@ func emptyJSON(p json.RawMessage) bool {
 	return len(t) == 0 || bytes.Equal(t, []byte("null"))
 }
 
+// decodeErrorMessage 把 JSON 解碼錯誤轉成簡短、可自行修正的說明：指出型別不符的欄位、
+// 未知欄位或無法解析的值；只帶欄位名稱與型別並截短，不回傳使用者填的值或整份內容。
+func decodeErrorMessage(err error) string {
+	var te *json.UnmarshalTypeError
+	var se *json.SyntaxError
+	switch {
+	case errors.As(err, &te):
+		field := te.Field
+		if field == "" {
+			field = "某個欄位"
+		}
+		return "飲食內容格式錯誤：" + clip(field, 60) + " 的型別不對（需要" + typeWord(te.Type) + "）；數量與營養數值要用字串，例如 \"100\""
+	case errors.As(err, &se), errors.Is(err, io.ErrUnexpectedEOF):
+		return "飲食內容格式錯誤：不是合法的 JSON"
+	}
+	if name, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		return "飲食內容格式錯誤：未知欄位 " + clip(name, 40) + "（欄位名稱不要加多餘的引號，只能用格式說明列出的欄位）"
+	}
+	if strings.Contains(err.Error(), "UUID") {
+		return "飲食內容格式錯誤：food_id 必須是 UUID；引用新食物請用 food_ref=ref:<ref>"
+	}
+	return "飲食內容格式錯誤：有欄位的值無法解析，請確認數量與營養是字串數字、時間是 RFC 3339 格式"
+}
+
+// typeWord 回傳解碼目標型別的中文說明，不暴露 Go 的型別名稱。
+func typeWord(t reflect.Type) string {
+	switch {
+	case t == nil:
+		return "其他型別"
+	case t == reflect.TypeOf(uuid.UUID{}):
+		return "UUID 字串"
+	case t == reflect.TypeOf(decimal.Decimal{}):
+		return "數字字串"
+	}
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		return "陣列"
+	case reflect.Struct, reflect.Map:
+		return "物件"
+	case reflect.String:
+		return "字串"
+	case reflect.Bool:
+		return "布林值"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		return "數字"
+	}
+	return "其他型別"
+}
+
+// clip 把字串截成最多 n 個字。
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
 func decodePayload(payload json.RawMessage) (payloadInput, error) {
 	var p payloadInput
 	if emptyJSON(payload) {
@@ -138,8 +198,12 @@ func decodePayload(payload json.RawMessage) (payloadInput, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil || dec.More() {
-		return payloadInput{}, apperr.Invalid("payload.diet", "飲食內容格式錯誤")
+	err := dec.Decode(&p)
+	if err == nil && dec.More() {
+		return payloadInput{}, apperr.Invalid("payload.diet", "JSON 後面有多餘的內容")
+	}
+	if err != nil {
+		return payloadInput{}, apperr.Invalid("payload.diet", decodeErrorMessage(err))
 	}
 	if len(p.Entries) > maxEntries {
 		return payloadInput{}, apperr.Invalid("entries", "單一事件的飲食紀錄最多 50 筆")
@@ -263,7 +327,7 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 		}
 		if e.Quantity != nil {
 			if !e.Quantity.IsPositive() {
-				return nil, apperr.Invalid(field+".quantity", "份量必須大於 0")
+				return nil, apperr.Invalid(field+".quantity", msgQuantityPositive)
 			}
 			q := *e.Quantity
 			r.quantity = &q
@@ -640,3 +704,6 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 	}
 	return nil
 }
+
+// msgQuantityPositive 是份量不為正數時的訊息；模型常在無法估計時給 0，所以指示它改給最小合理用量。
+const msgQuantityPositive = "份量必須大於 0；無法估計時給最小合理用量（例如調味料 5 g）"

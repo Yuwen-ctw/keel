@@ -51,3 +51,8 @@ func validKey(key string) error {
 	}
 	return nil
 }
+
+// URIer 由能讓模型直接讀取物件的儲存區實作（GCS），回傳 key 對應的物件位置。
+type URIer interface {
+	URI(key string) string
+}

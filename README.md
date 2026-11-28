@@ -280,12 +280,23 @@ GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```bash
 cd backend
 set -a && . ../.env && set +a
-KEEL_EVAL_GROUPS=finance,diet go test -tags=live ./internal/agent/ -run TestLiveEval -v -count=1 -timeout 30m
+KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run TestLiveEval -v -count=1 -timeout 30m
 ```
 
-- `KEEL_EVAL_GROUPS`：要跑的組別，逗號分隔（`finance`、`diet`、`mixed`），預設 `finance`。
+- `KEEL_EVAL_GROUPS`：要跑的組別，逗號分隔（`finance`、`diet`、`mixed`、`image`），預設 `finance`。`image` 組會上傳 `testdata` 內的照片，並以 `blob.Local` 儲存，讓 `view_images` 能附上圖片。
 - `KEEL_EVAL_RUNS`：每題重複次數，預設 2。
 - `KEEL_EVAL_MODEL`：指定模型，未設時用預設模型。
+
+案例檔（`live_cases.json`）除了 `require`、`forbid`，另有下列欄位：
+
+- `seed_foods`：回覆前為使用者建立的食品；寫字串是料理（1 碗、500 kcal），寫物件 `{name, brand, base_amount, base_unit}` 則用指定的品牌與基準（350 kcal）。
+- `images`：`testdata` 內的圖片檔名，上傳後隨第一則訊息送出。
+- `turns`：第一則之後的後續輪次（`name`、`text`、`require`、`forbid`），各以 `<案例名>/<輪次名>` 另列一列結果。第一則與中間輪次只檢查各自的 `require`、`forbid`；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`reply_contains`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step` 與 `description_any`、`description_none` 仍檢查第一則；第一則失敗時其餘輪次直接記為失敗。
+- `first_step`：第一則回覆的第一步必須呼叫的工具。
+- `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
+- `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
+
+有圖片案例時，報表多印兩行：`note_images 第一步呼叫 x/y`，以及 `補漏 x/y`（附件有描述，但該輪模型沒呼叫 `note_images`，由背景補上）。
 
 ## 前端（`frontend/`）
 
@@ -355,6 +366,17 @@ curl localhost:8081/chat/x                                        # 前端路由
 ```
 
 以目前 git commit 為標籤建置 `linux/amd64` 映像，推送到 `asia-east1-docker.pkg.dev/<專案>/keel/keel`，完成後印出 digest 與部署指令。部署順序固定為：更新並執行 migration 工作 `keel-migrate`（`--wait`，失敗就停止）→ 部署 `keel-api` → 更新 `keel-job-daily`；`keel_owner` 的連線字串只有 `keel-migrate` 拿得到，對外的 API 沒有。`keel-migrate` 完成到新的 `keel-api` 版本上線之間，舊版 API 可能短暫在食品清單中列出衛福部食品，所以部署步驟要接連執行。專案、區域、存放區與映像名稱讀自 `.env` 的 `GOOGLE_CLOUD_PROJECT`、`GCP_REGION`、`ARTIFACT_REPOSITORY`、`IMAGE_NAME`（見 `.env.example`）；`gcloud` 預設專案與 `.env` 不同時會提醒，但仍以 `.env` 為準。`backend`、`frontend` 或 `Dockerfile` 有未 commit 的變更時會拒絕執行（標籤會對不上程式碼），確定要推送可加 `ALLOW_DIRTY=1`，標籤會帶 `-dirty`。存放區需先建立，GCP 專案建置步驟見 `docs/gcp/gcp-setup.html`（用瀏覽器開啟，填入專案 ID 等設定後指令可直接複製）。
+
+### 附件 bucket 給 Vertex AI 讀取
+
+AI 重看對話中先前的圖片時，以 `gs://` 位置附上附件，由 Vertex AI 直接讀取，因此 Vertex AI 服務代理需有附件 bucket 的讀取權限（`$PROJECT_NUMBER` 為專案編號）。服務代理可能尚未建立，先建立再授權：
+
+```bash
+gcloud beta services identity create --service=aiplatform.googleapis.com --project=$PROJECT_ID
+gcloud storage buckets add-iam-policy-binding gs://$BLOB_BUCKET \
+  --member="serviceAccount:service-$PROJECT_NUMBER@gcp-sa-aiplatform.iam.gserviceaccount.com" \
+  --role="roles/storage.objectViewer"
+```
 
 ### 每季更新衛福部食品資料
 

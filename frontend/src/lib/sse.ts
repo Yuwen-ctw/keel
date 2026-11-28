@@ -5,12 +5,12 @@ export type ChatEvent =
   | { type: 'user'; message: Message }
   | { type: 'delta'; text: string }
   | { type: 'done'; message: Message; event_ids: string[] }
-  | { type: 'error'; error: { code: string; message: string }; event_ids: string[]; message?: Message }
+  | { type: 'error'; error: { code: string; message: string }; event_ids: string[]; shown_event_ids: string[]; message?: Message }
 
 const INTERRUPTED = '連線中斷，請重新整理查看結果'
 
 function interrupted(): ChatEvent {
-  return { type: 'error', error: { code: 'interrupted', message: INTERRUPTED }, event_ids: [] }
+  return { type: 'error', error: { code: 'interrupted', message: INTERRUPTED }, event_ids: [], shown_event_ids: [] }
 }
 
 // 把一個事件區塊（已去除結尾空行）轉成 ChatEvent；無法辨識時回傳 null
@@ -45,6 +45,7 @@ function parseBlock(block: string): ChatEvent | null {
         type: 'error',
         error: (d.error as { code: string; message: string }) ?? { code: 'internal', message: INTERRUPTED },
         event_ids: (d.event_ids as string[]) ?? [],
+        shown_event_ids: (d.shown_event_ids as string[]) ?? [],
         message: d.message as Message | undefined,
       }
     default:

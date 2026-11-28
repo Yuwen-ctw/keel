@@ -15,6 +15,7 @@ import { discardAttachment } from '../lib/attachments'
 import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
 import { compressImage } from '../lib/compressImage'
 import { todayTaipei } from '../lib/dates'
+import { lastOccurrence } from '../lib/chatCards'
 import type { Conversation, ConversationStats, Message, ModelList } from '../lib/chatTypes'
 import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
 import { bumpEvents } from '../lib/eventRevision'
@@ -32,6 +33,13 @@ const router = useRouter()
 const convId = computed(() => (route.params.id as string | undefined) || '')
 const title = ref('新對話')
 const messages = ref<Message[]>([]) // 由舊到新
+// 同一事件（草稿被取代時沿用 id）只在最後一則引用它的訊息顯示卡片
+const cardOwner = computed(() => lastOccurrence(messages.value))
+const visibleIds = computed(() => {
+  const out = new Map<string, string[]>()
+  for (const m of messages.value) out.set(m.id, (m.event_ids ?? []).filter((id) => cardOwner.value.get(id) === m.id))
+  return out
+})
 const next = ref('')
 const loadingOlder = ref(false)
 const input = ref('')
@@ -428,7 +436,7 @@ function onEvent(e: ChatEvent) {
       streamingText.value = ''
       errorText.value = e.error.message
       if (e.message) upsert(e.message)
-      else errorEventIds.value = e.event_ids
+      else errorEventIds.value = e.shown_event_ids
       bumpEvents([...e.event_ids, ...(e.message?.event_ids ?? [])])
       void refreshDraftSummary()
       // 後端呼叫模型前已寫回對話模型，失敗前的呼叫也已計入用量
@@ -542,8 +550,8 @@ onBeforeUnmount(() => {
               </div>
               <time class="msg-time" :datetime="m.created_at">{{ timeLabel(m.created_at) }}</time>
             </div>
-            <div v-if="m.event_ids?.length" class="cards">
-              <DraftCard v-for="id in m.event_ids" :key="id" :event-id="id" />
+            <div v-if="visibleIds.get(m.id)?.length" class="cards">
+              <DraftCard v-for="id in visibleIds.get(m.id)" :key="id" :event-id="id" />
             </div>
           </template>
         </div>

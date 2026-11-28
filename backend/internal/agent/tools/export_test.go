@@ -6,3 +6,6 @@ func SetMaxPivotCells(n int) (restore func()) {
 	maxPivotCells = n
 	return func() { maxPivotCells = old }
 }
+
+// DraftCreateGuidance 回傳 create_draft 的說明文字，供外部測試套件檢查。
+func DraftCreateGuidance() string { return draftCreateGuidance }

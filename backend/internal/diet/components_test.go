@@ -213,3 +213,80 @@ func TestTFDASourceRequiresTFDAFood(t *testing.T) {
 	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", comp(fmt.Sprintf(`{"name":"高麗菜","food_id":%q,"quantity":"100","unit":"g","source":"tfda"}`, cabbage))))
 	testdb.Require(t, err == nil, "tfda component: %v", err)
 }
+
+// 明細缺營養、來源、名稱時，訊息說明兩種寫法與該填什麼。
+func TestComponentErrorMessagesAreActionable(t *testing.T) {
+	e := newMealEnv(t)
+	create := func(comp string) error {
+		_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+			entry(`"name":"炒青菜","components":[`+comp+`]`))))
+		return err
+	}
+	invalidMsg(t, create(`{"name":"高麗菜","quantity":"200","unit":"g"}`), "entries[0].components[0].nutrients",
+		"沒有 food_id 的明細要給 nutrients 與 source（例如 estimate）；有 food_id 時只給 quantity、unit")
+	invalidMsg(t, create(`{"name":"醬油","quantity":"1","unit":"小匙","nutrients":{"energy":"5"}}`), "entries[0].components[0].source",
+		"來源必須是 label、official、database、estimate、user 或 tfda；沒有 food_id 的明細 source 通常填 estimate")
+	invalidMsg(t, create(`{"quantity":"1","unit":"小匙","nutrients":{"energy":"5"},"source":"estimate"}`), "entries[0].components[0].name",
+		"沒有 food_id 的明細要給 name（1 到 100 字）")
+}
+
+// 草稿內容無法解碼時，訊息指出未知欄位、型別不符或無法解析的值，且不回傳整份內容。
+func TestDraftDecodeErrorMessages(t *testing.T) {
+	e := newMealEnv(t)
+	msgOf := func(payload string) string {
+		_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", payload))
+		invalidField(t, err, "payload.diet")
+		var ae *apperr.Error
+		errors.As(err, &ae)
+		return ae.Message
+	}
+	for payload, want := range map[string]string{
+		`{"entries":[{"\"name\"":"x"}]}`:      `未知欄位 "\"name\""`,
+		`{"entries":"x"}`:                     "entries 的型別不對（需要陣列）",
+		`{"entries":[{"food_id":"ref:abc"}]}`: "food_id 必須是 UUID；引用新食物",
+		`{"entries":[{"quantity":"abc"}]}`:    "有欄位的值無法解析",
+		`{"entries":[{"name":"x"}`:            "不是合法的 JSON",
+		`{"entries":[]} {"entries":[]}`:       "後面有多餘的內容",
+	} {
+		if got := msgOf(payload); !strings.Contains(got, want) {
+			t.Errorf("payload %s: message %q lacks %q", payload, got, want)
+		}
+	}
+	long := msgOf(`{"entries":[{"` + strings.Repeat("長", 500) + `":"x"}]}`)
+	if n := len([]rune(long)); n > 200 {
+		t.Errorf("message too long: %d runes", n)
+	}
+}
+
+// 解碼錯誤訊息不暴露 Go 型別名稱與使用者填的值，也不在無關欄位加 food_id 提示。
+func TestDraftDecodeErrorMessagesNeutral(t *testing.T) {
+	e := newMealEnv(t)
+	for _, payload := range []string{`{"entries":[{"quantity":"秘密值abc"}]}`, `{"entries":[{"unit":5}]}`, `{"entries":{}}`} {
+		_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", payload))
+		var ae *apperr.Error
+		errors.As(err, &ae)
+		for _, bad := range []string{"秘密值", "payloadInput", "entryInput", "diet.", "decimal", "food_id"} {
+			if strings.Contains(ae.Message, bad) {
+				t.Errorf("payload %s: message %q contains %q", payload, ae.Message, bad)
+			}
+		}
+	}
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", `{"entries":{}}`))
+	var ae *apperr.Error
+	errors.As(err, &ae)
+	if !strings.Contains(ae.Message, "需要陣列") {
+		t.Errorf("message %q", ae.Message)
+	}
+}
+
+// 份量為 0 時，訊息指示模型改給最小合理用量；明細與紀錄的說法一致。
+func TestQuantityZeroMessageIsActionable(t *testing.T) {
+	e := newMealEnv(t)
+	const want = "份量必須大於 0；無法估計時給最小合理用量（例如調味料 5 g）"
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"炒青菜","components":[{"name":"醬油","quantity":"0","unit":"g","nutrients":{"energy":"5"},"source":"estimate"}]`))))
+	invalidMsg(t, err, "entries[0].components[0].quantity", want)
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", fmt.Sprintf(`{"entries":[%s]}`,
+		entry(`"name":"炒青菜","quantity":"0","unit":"盤","nutrients":{"energy":"5"},"source":"estimate"`))))
+	invalidMsg(t, err, "entries[0].quantity", want)
+}

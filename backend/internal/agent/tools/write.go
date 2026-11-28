@@ -81,13 +81,33 @@ type ProposeAmendmentArgs struct {
 	Amendments []AmendmentArg `json:"amendments" jsonschema:"要修改的已入帳明細，至少一項"`
 }
 
-// touch 記錄這次回覆建立或影響的事件（不重複）。ADK 會以多個 goroutine 平行執行同一步的工具呼叫，因此加鎖。
-func (tb *Toolbox) touch(id uuid.UUID) {
+// show 記錄這次回覆建立或修改、要顯示成卡片的事件，同時算作影響的事件（皆不重複、保持首次出現順序）。
+// ADK 會以多個 goroutine 平行執行同一步的工具呼叫，因此加鎖。
+func (tb *Toolbox) show(id uuid.UUID) {
 	tb.mu.Lock()
 	defer tb.mu.Unlock()
-	if !slices.Contains(tb.Touched, id) {
-		tb.Touched = append(tb.Touched, id)
+	if !slices.Contains(tb.Shown, id) {
+		tb.Shown = append(tb.Shown, id)
 	}
+	if !slices.Contains(tb.Affected, id) {
+		tb.Affected = append(tb.Affected, id)
+	}
+}
+
+// affect 只記錄影響的事件（例如捨棄的草稿），不顯示成卡片。
+func (tb *Toolbox) affect(id uuid.UUID) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	if !slices.Contains(tb.Affected, id) {
+		tb.Affected = append(tb.Affected, id)
+	}
+}
+
+// unshow 把事件從顯示清單移除（已捨棄的草稿不再顯示）；仍留在影響清單。
+func (tb *Toolbox) unshow(id uuid.UUID) {
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	tb.Shown = slices.DeleteFunc(tb.Shown, func(x uuid.UUID) bool { return x == id })
 }
 
 func (tb *Toolbox) source() events.Source {
@@ -176,7 +196,7 @@ func (tb *Toolbox) ProposeSettingsChange(ctx context.Context, args ProposeSettin
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 
@@ -190,7 +210,7 @@ func (tb *Toolbox) CreateDraft(ctx context.Context, args DraftArgs) (DraftResult
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev, PossibleDuplicates: tb.possibleDuplicates(ctx, ev)}, nil
 }
 
@@ -321,7 +341,7 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 
@@ -337,7 +357,8 @@ func (tb *Toolbox) DiscardDraft(ctx context.Context, args DiscardDraftArgs) (Dra
 	if err := tb.Events.Discard(ctx, tb.UserID, id); err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(id)
+	tb.unshow(id)
+	tb.affect(id)
 	ev, err := tb.Events.Get(ctx, tb.UserID, id)
 	if err != nil {
 		return DraftResult{}, appErr(err)
@@ -402,7 +423,7 @@ func (tb *Toolbox) createAmendment(ctx context.Context, kind, module string, arg
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 
@@ -481,14 +502,15 @@ func (tb *Toolbox) ProposeSnapshotRevision(ctx context.Context, args ProposeSnap
 	if err != nil {
 		return DraftResult{}, appErr(err)
 	}
-	tb.touch(ev.ID)
+	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
 
 // draftCreateGuidance 是 create_draft 專屬的使用說明（重複檢查與截圖處理）。
 const draftCreateGuidance = "不要事先用 search_records 查是否重複：create_draft 會一併檢查，回傳 possible_duplicates（前後一天內、金額相同的紀錄）時，告訴使用者可能重複，請他確認或捨棄草稿。" +
 	"網銀截圖只取最新餘額與收入（利息、股息、薪資等）；轉帳、扣款、繳卡費等其他交易不處理。" +
-	"發票或交易紀錄截圖：辨識品項與金額後建立支出草稿。"
+	"發票或交易紀錄截圖：辨識品項與金額後建立支出草稿。" +
+	"餐點照片不是交易紀錄，沒有看得到的金額時不建立支出草稿。"
 
 // investmentTradeGuidance 是投資交易的共用說明，create_draft 與 replace_draft 共用。
 const investmentTradeGuidance = "投資交易以代號記帳，並一律自行判斷股票（equity）或債券（bond）填入 asset_class（已入帳過的標的會沿用原本的類別）。" +

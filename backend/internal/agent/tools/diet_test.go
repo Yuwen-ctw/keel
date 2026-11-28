@@ -50,7 +50,7 @@ func TestTools_CreateMealDraftOccurredOn(t *testing.T) {
 	testdb.Require(t, ev.Source == events.Source{Type: "chat", Ref: f.tb.MessageID.String()}, "source %+v", ev.Source)
 	c := dietOf(t, ev)
 	testdb.Require(t, len(c.Entries) == 2 && c.Entries[1].Nutrients.Energy.String() == "400", "entries %s", ev.Payload[diet.ModuleName])
-	testdb.Require(t, len(f.tb.Touched) == 1 && f.tb.Touched[0] == ev.ID, "touched %v", f.tb.Touched)
+	testdb.Require(t, len(f.tb.Shown) == 1 && f.tb.Shown[0] == ev.ID, "shown %v", f.tb.Shown)
 
 	// 沒有紀錄或時間格式錯誤：invalid，不建立事件。
 	_, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{})
@@ -379,7 +379,7 @@ func TestADKTools_IncludesDietTools(t *testing.T) {
 		testdb.Require(t, !seen[tl.Name()], "duplicate tool %s", tl.Name())
 		seen[tl.Name()] = true
 	}
-	for _, n := range []string{"search_foods", "search_tfda_foods", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
+	for _, n := range []string{"search_foods", "search_ingredients", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
 		testdb.Require(t, seen[n], "missing tool %s", n)
 	}
 }
@@ -413,8 +413,8 @@ func tfdaSeed(t *testing.T, f *fixture, name, aliases string) uuid.UUID {
 	return id
 }
 
-// search_tfda_foods 依查詢分組回傳，每組最多 5 筆，只含衛福部食品（不含我的食品）。
-func TestSearchTFDAFoodsGroupsByQuery(t *testing.T) {
+// search_ingredients 依查詢分組回傳；自己的食品在前，衛福部每組最多 5 筆。
+func TestSearchIngredientsGroupsByQuery(t *testing.T) {
 	f := setup(t)
 	for i := 0; i < 7; i++ {
 		tfdaSeed(t, f, fmt.Sprintf("高麗菜樣品%d", i), "甘藍")
@@ -424,18 +424,75 @@ func TestSearchTFDAFoodsGroupsByQuery(t *testing.T) {
 		BaseAmount: decOf("100"), BaseUnit: "g", Source: "user"})
 	testdb.Require(t, err == nil, "create mine: %v", err)
 
-	res, err := f.tb.SearchTFDAFoods(f.ctx, tools.SearchTFDAArgs{Queries: []string{" 高麗菜 ", "大豆油"}})
+	res, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: []string{" 高麗菜 ", "大豆油"}})
 	testdb.Require(t, err == nil && len(res.Results) == 2, "res %+v %v", res, err)
-	testdb.Require(t, res.Results[0].Query == "高麗菜" && len(res.Results[0].Foods) == 5, "group0 %+v", res.Results[0])
-	for _, m := range res.Results[0].Foods {
-		testdb.Require(t, strings.HasPrefix(m.Name, "高麗菜樣品") && m.Aliases == "甘藍" && m.Category == "蔬菜類" && m.Description == "生鮮" &&
-			m.Nutrients.Energy.String() == "23", "match %+v", m)
+	g0 := res.Results[0]
+	testdb.Require(t, g0.Query == "高麗菜" && len(g0.Foods) == 6 && g0.Foods[0].Owner == "me" && g0.Foods[0].Name == "我的高麗菜", "group0 %+v", g0)
+	for _, m := range g0.Foods[1:] {
+		testdb.Require(t, m.Owner == "tfda" && strings.HasPrefix(m.Name, "高麗菜樣品") && m.Aliases == "甘藍" && m.Category == "蔬菜類" && m.Description == "生鮮" &&
+			m.Nutrients.Energy.String() == "23" && m.BaseAmount == "100" && m.BaseUnit == "g", "match %+v", m)
 	}
-	testdb.Require(t, res.Results[1].Query == "大豆油" && len(res.Results[1].Foods) == 1 && res.Results[1].Foods[0].FoodID == oil, "group1 %+v", res.Results[1])
+	testdb.Require(t, res.Results[1].Query == "大豆油" && len(res.Results[1].Foods) == 1 && res.Results[1].Foods[0].FoodID == oil &&
+		res.Results[1].Foods[0].Owner == "tfda", "group1 %+v", res.Results[1])
+}
+
+func (f *fixture) ownFood(uid uuid.UUID, name, brand string) uuid.UUID {
+	f.t.Helper()
+	food, err := (&diet.FoodService{Pool: f.pool}).Create(f.ctx, uid, diet.FoodInput{Kind: "food", Name: name, Brand: brand,
+		BaseAmount: decOf("100"), BaseUnit: "g", Source: "user",
+		Units: []diet.Unit{{Name: "把", Amount: decOf("150")}}})
+	testdb.Require(f.t, err == nil, "create %s: %v", name, err)
+	return food.ID
+}
+
+// 自己的食品排在衛福部前面，帶品牌、基準量、單位。
+func TestSearchIngredients_OwnFirst(t *testing.T) {
+	f := setup(t)
+	tfdaSeed(t, f, "五穀雜糧麵", "")
+	id := f.ownFood(f.uid, "五穀雜糧麵線", "五木")
+	res, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: []string{"五穀雜糧麵"}})
+	testdb.Require(t, err == nil && len(res.Results) == 1 && len(res.Results[0].Foods) >= 1, "res %+v %v", res, err)
+	m := res.Results[0].Foods[0]
+	testdb.Require(t, m.Owner == "me" && m.FoodID == id && m.Name == "五穀雜糧麵線" && m.Brand == "五木" && m.BaseUnit == "g" &&
+		m.BaseAmount == "100" && len(m.Units) == 1 && m.Units[0].Name == "把", "first %+v", m)
+}
+
+// 自己的食品最多 3 筆在前，衛福部最多 5 筆在後。
+func TestSearchIngredients_BothScopesKeepOwnLimits(t *testing.T) {
+	f := setup(t)
+	for i := 0; i < 4; i++ {
+		f.ownFood(f.uid, fmt.Sprintf("我的麵線%d", i), "")
+	}
+	for i := 0; i < 7; i++ {
+		tfdaSeed(t, f, fmt.Sprintf("麵線樣品%d", i), "")
+	}
+	res, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: []string{"麵線"}})
+	testdb.Require(t, err == nil && len(res.Results) == 1, "res %+v %v", res, err)
+	foods := res.Results[0].Foods
+	testdb.Require(t, len(foods) == 8, "len %d", len(foods))
+	for i, m := range foods {
+		want := "tfda"
+		if i < 3 {
+			want = "me"
+		}
+		testdb.Require(t, m.Owner == want, "index %d owner %s %+v", i, m.Owner, m)
+	}
+}
+
+// 其他使用者的食品不出現。
+func TestSearchIngredients_OtherUsersHidden(t *testing.T) {
+	f := setup(t)
+	other := testdb.NewUser(t, f.pool)
+	f.ownFood(other, "五穀雜糧麵線", "五木")
+	res, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: []string{"五穀雜糧麵線"}})
+	testdb.Require(t, err == nil && len(res.Results) == 1, "res %+v %v", res, err)
+	for _, m := range res.Results[0].Foods {
+		testdb.Require(t, m.Owner != "me", "leaked %+v", m)
+	}
 }
 
 // queries 為 0 個或 16 個、有空白查詢：invalid。
-func TestSearchTFDAFoodsLimits(t *testing.T) {
+func TestSearchIngredientsLimits(t *testing.T) {
 	f := setup(t)
 	sixteen := make([]string, 16)
 	for i := range sixteen {
@@ -450,7 +507,7 @@ func TestSearchTFDAFoodsLimits(t *testing.T) {
 		{[]string{"高麗菜", "  "}, "queries[1]"},
 	}
 	for i, c := range cases {
-		_, err := f.tb.SearchTFDAFoods(f.ctx, tools.SearchTFDAArgs{Queries: c.q})
+		_, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: c.q})
 		var ae *apperr.Error
 		testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Field == c.field, "case %d: %v", i, err)
 	}
@@ -468,8 +525,8 @@ func TestMealShapeMentionsComponents(t *testing.T) {
 	d := desc["create_meal_draft"]
 	testdb.Require(t, strings.Contains(d, "tfda") && strings.Contains(d, "breakdown") && strings.Contains(d, "幾份"), "create_meal_draft components format: %s", d)
 	testdb.Require(t, strings.Contains(d, "components") && strings.Contains(d, "kind=food") && !strings.Contains(d, "kind=packaged|dish"), "create_meal_draft: %s", d)
-	testdb.Require(t, strings.Contains(desc["search_tfda_foods"], "衛福部") && strings.Contains(desc["search_tfda_foods"], "components"), "search_tfda_foods: %s", desc["search_tfda_foods"])
-	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "連鎖店") && strings.Contains(desc["lookup_food_nutrition"], "search_tfda_foods"), "lookup: %s", desc["lookup_food_nutrition"])
+	testdb.Require(t, strings.Contains(desc["search_ingredients"], "衛福部") && strings.Contains(desc["search_ingredients"], "owner=me") && strings.Contains(desc["search_ingredients"], "components"), "search_ingredients: %s", desc["search_ingredients"])
+	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "連鎖店") && strings.Contains(desc["lookup_food_nutrition"], "search_ingredients"), "lookup: %s", desc["lookup_food_nutrition"])
 }
 
 // propose_amendment 說明 meal_entry 的 components：格式同 mealShape、整份取代、改直接營養要同時給 nutrients 與 components: []、只改 quantity 時明細等比例縮放。
@@ -485,5 +542,85 @@ func TestProposeAmendmentMentionsComponents(t *testing.T) {
 	}
 	for _, s := range []string{"components", "格式同 create_meal_draft", "整份取代", "id", "沿用原本的營養", "components: []", "等比例"} {
 		testdb.Require(t, strings.Contains(d, s), "propose_amendment 缺少 %q：%s", s, d)
+	}
+}
+
+// 模型常見但無害的明細寫法：欄位名稱多包引號、有明細的紀錄帶 source=breakdown、明細的 null 欄位、
+// 沒有 food_id 卻有營養但沒給 source（視為 estimate）。
+func TestTools_CreateMealDraftNormalizesComponents(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{{
+		"\"eaten_at\"": "2026-11-26T12:30:00+08:00", "\"name\"": "炒高麗菜", "source": "breakdown",
+		"components": []any{
+			map[string]any{"name": "高麗菜", "quantity": "200", "unit": "g", "nutrients": map[string]any{"energy": "50"}},
+			map[string]any{"\"name\"": "油", "quantity": "5", "unit": "g", "nutrients": map[string]any{"energy": "44"}, "source": nil, "food_id": nil},
+		}}}})
+	testdb.Require(t, err == nil, "create: %v", err)
+	c := dietOf(t, res.Event)
+	testdb.Require(t, len(c.Entries) == 1 && c.Entries[0].EatenAt == "2026-11-26T12:30:00+08:00" && c.Entries[0].Name == "炒高麗菜", "entries %s", res.Event.Payload[diet.ModuleName])
+	cs := c.Entries[0].Components
+	testdb.Require(t, len(cs) == 2 && cs[0].Source == "estimate" && cs[1].Source == "estimate" && cs[1].Name == "油", "components %+v", cs)
+
+	// 沒有 food_id 也沒有營養：不補，仍回 invalid 並說明寫法。
+	_, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{{
+		"name": "麵", "components": []any{map[string]any{"name": "麵條", "quantity": "100", "unit": "g"}}}}})
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Field == "entries[0].components[0].nutrients" && strings.Contains(ae.Message, "有 food_id 時只給 quantity、unit"), "err %v", err)
+}
+
+// create_meal_draft 的格式說明講清楚明細的兩種寫法（replace_draft 指向它）；lookup 說明禁止用來查一般料理。
+func TestMealShapeComponentRules(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	desc := map[string]string{}
+	for _, tl := range ts {
+		desc[tl.Name()] = tl.Description()
+	}
+	d := desc["create_meal_draft"]
+	testdb.Require(t, strings.Contains(d, "只有兩種寫法") && strings.Contains(d, "不要再給 name、nutrients、source") && strings.Contains(d, "沒有 food_id 就一定要給 nutrients"), "create_meal_draft: %s", d)
+	testdb.Require(t, strings.Contains(desc["replace_draft"], "格式同 create_meal_draft"), "replace_draft: %s", desc["replace_draft"])
+	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "一律拆成食材放進 components"), "lookup: %s", desc["lookup_food_nutrition"])
+}
+
+// nutrients 為空物件的明細不補 source（避免沒有營養資料的明細被當成估算放行）；呼叫端的明細 map 不被修改。
+func TestTools_CreateMealDraftEmptyNutrientsNotDefaulted(t *testing.T) {
+	f := setup(t)
+	comp := map[string]any{"name": "麵條", "quantity": "100", "unit": "g", "nutrients": map[string]any{}}
+	_, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{{
+		"name": "麵", "components": []any{comp}}}})
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Field == "entries[0].components[0].source", "err %v", err)
+	_, has := comp["source"]
+	testdb.Require(t, !has, "caller component mutated: %v", comp)
+}
+
+// 替換飲食草稿時，空的 finance、ops 與明確指飲食的 kind 不算種類互換；實際的互換指出是哪個欄位。
+func TestTools_ReplaceMealDraftToleratesEmptyFields(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{mealEntry("2026-11-26T12:30:00+08:00", "牛肉麵", "650")}})
+	testdb.Require(t, err == nil, "create: %v", err)
+	id := res.Event.ID.String()
+	next := f.toolbox(f.uid, f.conv)
+	entries := []map[string]any{mealEntry("2026-11-26T12:30:00+08:00", "肉醬麵", "700")}
+
+	for name, a := range map[string]tools.ReplaceDraftArgs{
+		"空 finance":      {ID: id, Entries: entries, Finance: map[string]any{}},
+		"空 ops":          {ID: id, Entries: entries, Ops: []map[string]any{}},
+		"kind 別名":        {ID: id, Entries: entries, Kind: "meal_draft"},
+		"kind 有 entries": {ID: id, Entries: entries, Kind: "general"},
+	} {
+		_, err := next.ReplaceDraft(f.ctx, a)
+		testdb.Require(t, err == nil, "%s: %v", name, err)
+	}
+
+	for field, a := range map[string]tools.ReplaceDraftArgs{
+		"finance": {ID: id, Entries: entries, Finance: map[string]any{"x": 1}},
+		"ops":     {ID: id, Entries: entries, Ops: catOps("x")},
+		"kind":    {ID: id, Kind: "general", NewFoods: []map[string]any{}},
+	} {
+		_, err := next.ReplaceDraft(f.ctx, a)
+		wantCode(t, err, "invalid")
+		testdb.Require(t, strings.Contains(err.Error(), field), "%s msg: %v", field, err)
 	}
 }

@@ -53,6 +53,9 @@ type Delta struct{ Text string }
 type ReplyResult struct {
 	UserMessage, AssistantMessage chat.Message
 	Model                         string
+	// Shown 是這次回覆要顯示成卡片的事件（同 assistant 訊息的 event_ids）；
+	// Affected 是影響的所有事件（含捨棄的草稿），前端據此重新讀取。成功與失敗都會設定。
+	Shown, Affected []uuid.UUID
 }
 
 // interruptedText 是回覆中途失敗、但已有草稿時保存的 assistant 訊息內容。
@@ -146,6 +149,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 
 	// 使用者訊息在自己的交易中提交後才呼叫模型，模型失敗時訊息仍保存。
 	var history []chat.Message
+	var hc historyContext
 	var insts []chat.Instruction
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
@@ -155,6 +159,9 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 			}
 		}
 		if history, err = chat.RecentMessages(ctx, tx, convID, historySize); err != nil {
+			return err
+		}
+		if hc, err = loadHistoryContext(ctx, tx, history); err != nil {
 			return err
 		}
 		if insts, err = chat.ActiveInstructions(ctx, tx); err != nil {
@@ -176,6 +183,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	tb.MessageID = res.UserMessage.ID
 	tb.ConversationID = convID
 	tb.Attachments = s.Attachments
+	tb.CurrentAttachments = attachmentIDs
 	tb.Now = s.now
 
 	start := time.Now()
@@ -194,19 +202,20 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		timeout = replyTimeout
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
-	final, calls, err := s.run(rctx, uid, llm, tb, prompt, history, userContent(text, atts), emit)
+	final, calls, err := s.run(rctx, uid, llm, tb, prompt, history, hc, userContent(text, atts), emit)
 	// 工具額外發出的模型呼叫（營養查詢）與回覆的呼叫一起記錄，成功或失敗都算。
 	calls = append(calls, tb.SideCalls()...)
 	cancel()
+	res.Shown, res.Affected = tb.Shown, tb.Affected
 	keep := context.WithoutCancel(ctx)
 	if err != nil {
 		log.Printf("agent reply conversation=%s code=%s duration=%s", convID, errCode(err), time.Since(start).Round(time.Millisecond))
 		// 工具在各自的交易中已提交：回覆失敗時仍以固定文字的 assistant 訊息連到這些草稿，
 		// 讓使用者看得到、重試時不會重複建立。不保存模型的部分文字。
-		if len(tb.Touched) > 0 {
+		if len(tb.Shown) > 0 {
 			serr := db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 				var err error
-				res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", interruptedText, nil, tb.Touched)
+				res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", interruptedText, nil, tb.Shown)
 				return err
 			})
 			if serr != nil {
@@ -215,12 +224,19 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		}
 		// 已發生的模型呼叫照樣記錄用量；有「回覆中斷」訊息時連到它。
 		s.storeReplyUsage(keep, uid, convID, &res, calls)
+		// 附件已保存：背景補上圖片描述（同樣受每日上限限制），重試時才有描述可用。
+		if len(atts) > 0 {
+			s.goBackground(convID, func(bctx context.Context) {
+				s.describeMissing(bctx, uid, convID, atts)
+			})
+		}
 		return res, err
 	}
 	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
+	final = stripDraftList(final)
 	if strings.TrimSpace(final) == "" {
 		final = emptyReplyText
-		if len(tb.Touched) > 0 {
+		if len(tb.Shown) > 0 {
 			final += emptyDraftsText
 		}
 	}
@@ -228,7 +244,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	// 模型已完成：用戶端此時斷線也要保存 assistant 訊息與它建立的草稿 ID。
 	err = db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
-		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Touched)
+		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Shown)
 		return err
 	})
 	if err != nil {
@@ -242,7 +258,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	first := firstUserText(history, text)
 	latest := res.AssistantMessage.Seq
 	needSummary := latest-historySize-conv.SummaryUpto >= summaryEvery
-	if needTitle || needSummary {
+	if needTitle || needSummary || len(atts) > 0 {
 		s.goBackground(convID, func(bctx context.Context) {
 			if needTitle {
 				s.generateTitle(bctx, uid, convID, first)
@@ -250,6 +266,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 			if needSummary {
 				s.summarize(bctx, uid, conv, latest)
 			}
+			s.describeMissing(bctx, uid, convID, atts)
 		})
 	}
 	return res, nil
@@ -318,7 +335,7 @@ func (s *Service) now() time.Time {
 // 每次回覆建立新的記憶體 session，依序放入最近的歷史訊息（只帶文字），
 // 再以 runner.Run 送出本次訊息。串流模式下 ADK 先送出 Partial 文字片段，
 // 每次模型呼叫結束後再送出一個非 Partial 的完整回應；只有後者計入回覆文字，避免重複。
-func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *tools.Toolbox, prompt string, history []chat.Message, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
+func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *tools.Toolbox, prompt string, history []chat.Message, hc historyContext, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
 	var calls []chat.LLMCall // 每次模型呼叫的用量；失敗時也回傳已發生的呼叫
 	tls, err := tb.ADKTools()
 	if err != nil {
@@ -332,6 +349,13 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *too
 		// 使用者自訂指示或摘要中的大括號會出錯。
 		InstructionProvider: func(agent.ReadonlyContext) (string, error) { return prompt, nil },
 		Tools:               tls,
+		// view_images 排入的圖片以一則使用者內容附在下一次模型呼叫的最後；只附一次，不進 session，下一則訊息不再帶。
+		BeforeModelCallbacks: []llmagent.BeforeModelCallback{func(_ agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+			if parts := tb.TakePendingImages(); len(parts) > 0 {
+				req.Contents = append(req.Contents, &genai.Content{Role: genai.RoleUser, Parts: parts})
+			}
+			return nil, nil
+		}},
 	})
 	if err != nil {
 		return "", calls, err
@@ -347,10 +371,10 @@ func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *too
 		ev := session.NewEvent(ctx, "history")
 		if m.Role == "assistant" {
 			ev.Author = agentName
-			ev.Content = genai.NewContentFromText(historyText(m), genai.RoleModel)
+			ev.Content = genai.NewContentFromText(historyText(m, hc), genai.RoleModel)
 		} else {
 			ev.Author = "user"
-			ev.Content = genai.NewContentFromText(historyText(m), genai.RoleUser)
+			ev.Content = genai.NewContentFromText(historyText(m, hc), genai.RoleUser)
 		}
 		if err := sessions.AppendEvent(ctx, sess, ev); err != nil {
 			return "", calls, err
@@ -428,19 +452,21 @@ func modelText(c *genai.Content) string {
 	return sb.String()
 }
 
-func historyText(m chat.Message) string {
-	if m.Content != "" {
-		return m.Content
-	}
-	if n := len(m.AttachmentIDs); n > 0 {
-		return fmt.Sprintf("（傳送了 %d 張圖片）", n)
-	}
-	return "（空白訊息）"
-}
-
 // userContent 是本次送給模型的使用者內容：文字加上每個附件的 inline 圖片。
 func userContent(text string, atts []chat.LoadedAttachment) *genai.Content {
 	c := &genai.Content{Role: genai.RoleUser}
+	if len(atts) > 0 {
+		ids := make([]string, len(atts))
+		for i, a := range atts {
+			ids[i] = a.ID.String()
+		}
+		line := "附件：" + strings.Join(ids, ", ")
+		if text != "" {
+			text += "\n" + line
+		} else {
+			text = line
+		}
+	}
 	if text != "" {
 		c.Parts = append(c.Parts, genai.NewPartFromText(text))
 	}
@@ -601,6 +627,16 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 			older = append(older, m)
 		}
 	}
+	var hc historyContext
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		hc, err = loadHistoryContext(ctx, tx, older)
+		return err
+	})
+	if err != nil {
+		log.Printf("agent summary conversation=%s code=%s", conv.ID, errCode(err))
+		return
+	}
 	var sb strings.Builder
 	sb.WriteString("先前摘要：\n")
 	if conv.Summary != "" {
@@ -615,7 +651,7 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 		if m.Role == "assistant" {
 			who = "助理"
 		}
-		sb.WriteString("\n" + who + "：" + historyText(m))
+		sb.WriteString("\n" + who + "：" + historyText(m, hc))
 	}
 	out, call, err := s.generate(ctx, summaryPrompt, []*genai.Content{genai.NewContentFromText(sb.String(), genai.RoleUser)})
 	s.storeSideUsage(ctx, uid, conv.ID, "summary", call)

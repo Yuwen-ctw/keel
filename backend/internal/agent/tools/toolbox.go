@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/genai"
 
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/nutrition"
@@ -44,6 +45,9 @@ type Toolbox struct {
 	NetWorthSvc *networth.Service
 	Attachments *chat.AttachmentService // 需要 blob 儲存，由呼叫端設定；查詢工具不使用
 
+	// CurrentAttachments 是觸發這次回覆的使用者訊息的附件；note_images 只能記錄這些圖片。
+	CurrentAttachments []uuid.UUID
+
 	Foods     *diet.FoodService
 	Meals     *diet.MealService
 	Targets   *diet.TargetService
@@ -53,10 +57,13 @@ type Toolbox struct {
 	// Now 是現在時間（飲食紀錄沒給 eaten_at 時使用）；nil 時用 time.Now。
 	Now func() time.Time
 
-	Touched []uuid.UUID // 這次回覆建立或修改的事件（寫入工具記錄）
-	mu      sync.Mutex  // 保護 Touched 與 sideCalls：同一步的多個工具呼叫會平行執行
+	Shown    []uuid.UUID // 這次回覆要顯示成卡片的事件（建立或修改的草稿；存在 assistant 訊息的 event_ids）
+	Affected []uuid.UUID // 這次回覆影響的所有事件（含捨棄的草稿；只通知前端重新讀取），包含 Shown
+	mu       sync.Mutex  // 保護 Shown、Affected、sideCalls、errRepeats 與 pendingImages：同一步的多個工具呼叫會平行執行
 
-	sideCalls []chat.LLMCall // 工具額外發出的模型呼叫（營養查詢），由 agent 連到這次回覆
+	sideCalls     []chat.LLMCall // 工具額外發出的模型呼叫（營養查詢），由 agent 連到這次回覆
+	errRepeats    map[string]int // 工具名稱加錯誤訊息 -> 本次回覆已出現次數
+	pendingImages []*genai.Part  // view_images 排入、下一次模型呼叫要附上的圖片
 }
 
 // New 以連線池建立各 Service；events 需帶有業務模組，由呼叫端傳入。

@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { categoryLabel, reloadCatalog, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
+import type { Food } from '../lib/diet'
 import { formatMoney, formatPrice, type Currency } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
-import { describeOp, foodUpdateIds, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
+import { describeOp, foodUpdateIds, makeFoodNameOf, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
 import { requestReapply } from '../lib/reapplyQueue'
 import { canSaveAsTemplate, editableLines, type Finance } from '../lib/financeLines'
 import { useFinanceDisplay } from '../lib/financeDisplay'
@@ -17,6 +18,7 @@ import Sheet from './Sheet.vue'
 import SaveTemplateSheet from './SaveTemplateSheet.vue'
 import FinanceLinesBody from './FinanceLinesBody.vue'
 import FinanceLineEditor from './FinanceLineEditor.vue'
+import SettingsFoodDetail from './SettingsFoodDetail.vue'
 import MealDraftBody from './MealDraftBody.vue'
 import MealForm from './MealForm.vue'
 import type { DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
@@ -87,13 +89,18 @@ const isSettings = computed(() => ev.value?.kind === 'settings_change')
 const isMeal = computed(() => ev.value?.kind === 'meal' || ev.value?.kind === 'meal_amendment')
 const mealEntries = computed(() => (ev.value?.kind === 'meal' ? (ev.value.payload?.diet?.entries ?? []) : []))
 const settings = computed<SettingsPayload>(() => ev.value?.payload?.settings ?? { ops: [] })
-interface SettingsRow { key: string; text: string }
+interface SettingsRow { key: string; text: string; op: SettingsOp; expandable: boolean }
 const settingsRows = computed<SettingsRow[]>(() =>
   settings.value.ops.map((op: SettingsOp, i) => ({
     key: String(i),
     text: describeOp(op, settings.value),
+    op,
+    expandable: (op.op === 'food_create' || op.op === 'food_update') && !!op.food,
   })),
 )
+const expandedRows = ref<Record<string, boolean>>({})
+// 設定變更中 food_update 讀到的目前食品，收合再展開不重讀
+const foodCache = reactive(new Map<string, Food | null>())
 const statusText = computed<Record<string, string>>(() => ({
   draft: '待確認',
   confirmed: isRevision.value ? '已更新' : isSettings.value ? '已套用' : '已入帳',
@@ -370,7 +377,19 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       <template v-else-if="isSettings">
         <ul class="rows">
           <li v-for="r in settingsRows" :key="r.key" class="row">
-            <span class="change">{{ r.text }}</span>
+            <template v-if="r.expandable">
+              <button
+                type="button"
+                class="row-toggle"
+                :aria-expanded="!!expandedRows[r.key]"
+                @click="expandedRows[r.key] = !expandedRows[r.key]"
+              >
+                <span class="change">{{ r.text }}</span>
+                <span class="chev" aria-hidden="true">{{ expandedRows[r.key] ? '▴' : '▾' }}</span>
+              </button>
+              <SettingsFoodDetail v-if="expandedRows[r.key]" :op="r.op" :status="ev.status" :food-name="makeFoodNameOf(settings)" :cache="foodCache" />
+            </template>
+            <span v-else class="change">{{ r.text }}</span>
           </li>
         </ul>
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
@@ -523,6 +542,24 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
   flex-direction: column;
   gap: 2px;
 }
+.row-toggle {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chev {
+  flex: none;
+  color: var(--text-muted);
+}
 .tag-label {
   font-size: 12px;
   font-weight: 600;
@@ -547,7 +584,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
   margin-top: 14px;
 }
 .actions > :first-child {
-  flex: 1;
+  flex: 1 0 auto;
 }
 .sheet-actions {
   display: flex;
