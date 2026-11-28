@@ -121,7 +121,7 @@ func normalizeKind(k string) string {
 	return k
 }
 
-var errCycle = func() error { return apperr.Invalid("ingredients", "料理不能直接或間接包含自己") }
+var errCycle = func() error { return apperr.Invalid("ingredients", "組合不能直接或間接包含自己") }
 
 // validateFoodInput 檢查不需要資料庫的欄位規則。
 func validateFoodInput(in FoodInput) error {
@@ -160,10 +160,10 @@ func validateFoodInput(in FoodInput) error {
 	}
 	if in.Kind == "recipe" {
 		if len(in.Ingredients) == 0 {
-			return apperr.Invalid("ingredients", "料理至少要有一項食材")
+			return apperr.Invalid("ingredients", "組合至少要有一項食材")
 		}
 	} else if len(in.Ingredients) > 0 {
-		return apperr.Invalid("ingredients", "只有料理可以有食材")
+		return apperr.Invalid("ingredients", "只有組合可以有食材")
 	}
 	for i, g := range in.Ingredients {
 		if !g.Quantity.IsPositive() {
@@ -505,7 +505,7 @@ func (s *FoodService) update(ctx context.Context, uid, id uuid.UUID, in FoodInpu
 
 // foodDeleteChecks 依序檢查食物是否仍被使用；已捨棄草稿的紀錄不算（刪除時 food_id 設為空）。
 var foodDeleteChecks = []struct{ sql, msg string }{
-	{`SELECT EXISTS (SELECT 1 FROM diet.recipe_ingredients WHERE ingredient_id = $1)`, "有料理使用此食物，無法刪除"},
+	{`SELECT EXISTS (SELECT 1 FROM diet.recipe_ingredients WHERE ingredient_id = $1)`, "有組合使用此食物，無法刪除"},
 	{`SELECT EXISTS (SELECT 1 FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id
 		WHERE m.food_id = $1 AND e.status = 'confirmed')`, "已有紀錄使用此食物，無法刪除"},
 	{`SELECT EXISTS (SELECT 1 FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id
@@ -697,7 +697,7 @@ func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase
 			if unit == oldBase {
 				field = "base_unit"
 			}
-			return apperr.Invalid(field, "此單位「"+unit+"」已被料理「"+recipe+"」使用")
+			return apperr.Invalid(field, "此單位「"+unit+"」已被組合「"+recipe+"」使用")
 		}
 	}
 	if err := rows.Err(); err != nil {

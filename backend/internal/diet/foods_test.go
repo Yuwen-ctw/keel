@@ -131,6 +131,10 @@ func TestFood_ValidationRejects(t *testing.T) {
 	}
 	_, err := s.Create(ctx, uid, recipeIn("空料理", "1"))
 	invalidField(t, err, "ingredients")
+	var ae *apperr.Error
+	if errors.As(err, &ae); ae.Message != "組合至少要有一項食材" {
+		t.Fatalf("message %q", ae.Message)
+	}
 }
 
 func mustSpaghetti(t *testing.T, s *diet.FoodService, ctx context.Context, uid uuid.UUID, base string) (diet.Food, diet.Food, diet.Food) {

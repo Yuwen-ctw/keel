@@ -42,7 +42,7 @@ func TestDeleteFood_Blocked(t *testing.T) {
 	e := newMealEnv(t)
 	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
 	mustCreate(t, e.fs, e.ctx, e.uid, recipeIn("湯麵", "1", diet.Ingredient{FoodID: nd.ID, Quantity: dec("1"), Unit: "把"}))
-	wantFoodConflict(t, e.fs.Delete(e.ctx, e.uid, nd.ID), "有料理使用此食物，無法刪除")
+	wantFoodConflict(t, e.fs.Delete(e.ctx, e.uid, nd.ID), "有組合使用此食物，無法刪除")
 
 	logged := mustCreate(t, e.fs, e.ctx, e.uid, canned())
 	ev := e.draft("meal", fmt.Sprintf(`{"entries":[%s]}`, entry(fmt.Sprintf(`"name":"罐頭","food_id":"%s","quantity":"1","unit":"罐"`, logged.ID))))

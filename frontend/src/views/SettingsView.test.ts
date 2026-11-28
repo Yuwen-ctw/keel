@@ -39,6 +39,14 @@ describe('SettingsView 帳號區塊', () => {
     expect(w.text()).toContain('uid-123')
   })
 
+  it('食品資料庫選項以「組合」稱呼自訂組合', () => {
+    const w = mount(SettingsView, {
+      global: { stubs: { 'router-view': true, 'router-link': { template: '<a><slot /></a>' } } },
+    })
+    expect(w.text()).toContain('食品、組合')
+    expect(w.text()).not.toContain('料理')
+  })
+
   it('帳號 ID 下方不再有匯入說明', () => {
     const w = mountView()
     expect(w.text()).not.toContain('匯入歷史資料')

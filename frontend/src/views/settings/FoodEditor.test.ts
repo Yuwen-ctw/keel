@@ -277,13 +277,13 @@ describe('FoodEditor', () => {
   it('刪除失敗時顯示後端訊息、不回列表', async () => {
     await mountEditor('f-old')
     apiMock.mockImplementationOnce(async () => {
-      throw new ApiError(409, 'conflict', '有料理使用此食物，無法刪除')
+      throw new ApiError(409, 'conflict', '有組合使用此食物，無法刪除')
     })
     btn('刪除').click()
     await flushPromises()
     btn('確認刪除').click()
     await flushPromises()
-    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('有料理使用此食物，無法刪除')
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('有組合使用此食物，無法刪除')
     expect(push).not.toHaveBeenCalled()
   })
 
