@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 const signOutAll = vi.fn(async () => {})
 vi.mock('../lib/auth', async () => {
@@ -12,7 +12,7 @@ vi.mock('../lib/auth', async () => {
 const resetSession = vi.fn()
 vi.mock('../lib/session', () => ({ resetSession: () => resetSession() }))
 const replace = vi.fn()
-const route = { path: '/settings' }
+const route = reactive({ path: '/settings' })
 vi.mock('vue-router', () => ({
   useRoute: () => route,
   useRouter: () => ({ replace }),
@@ -22,8 +22,13 @@ vi.mock('../lib/version', () => ({
   currentVersion: () => '2026.11.27（1234567）',
   fetchLatestVersion: () => fetchLatestVersion(),
 }))
+const fetchTodayUsage = vi.fn(async () => '123.5k / 500.0k')
+vi.mock('../lib/aiUsage', () => ({ fetchTodayUsage: () => fetchTodayUsage() }))
 
+import { reactive } from 'vue'
 import SettingsView from './SettingsView.vue'
+
+enableAutoUnmount(afterEach)
 
 const mountView = () =>
   mount(SettingsView, { global: { stubs: { 'router-link': true, 'router-view': true } } })
@@ -68,6 +73,46 @@ describe('SettingsView 帳號區塊', () => {
     } finally {
       route.path = '/settings'
     }
+  })
+
+  it('帳號區塊在帳號 ID 與登出之間顯示今日 AI 用量', async () => {
+    const w = mountView()
+    await flushPromises()
+    const rows = w.get('[aria-label="帳號"]').findAll('.row').map((r) => r.text())
+    expect(rows[2]).toBe('今日 AI 用量123.5k / 500.0k')
+    expect(rows[1]).toContain('帳號 ID')
+  })
+
+  it('今日 AI 用量讀取中顯示讀取中…', async () => {
+    fetchTodayUsage.mockReturnValueOnce(new Promise(() => {}))
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[aria-label="帳號"]').text()).toContain('今日 AI 用量讀取中…')
+  })
+
+  it('直接進入子頁時不讀取今日用量，回到選單時讀取', async () => {
+    route.path = '/settings/accounts'
+    try {
+      mountView()
+      await flushPromises()
+      expect(fetchTodayUsage).not.toHaveBeenCalled()
+      route.path = '/settings'
+      await flushPromises()
+      expect(fetchTodayUsage).toHaveBeenCalledTimes(1)
+    } finally {
+      route.path = '/settings'
+    }
+  })
+
+  it('每次回到選單都重新讀取今日用量', async () => {
+    mountView()
+    await flushPromises()
+    route.path = '/settings/accounts'
+    await flushPromises()
+    route.path = '/settings'
+    await flushPromises()
+    expect(fetchTodayUsage).toHaveBeenCalledTimes(2)
+    expect(fetchLatestVersion).toHaveBeenCalledTimes(1)
   })
 
   it('最新版本取得失敗時顯示無法取得', async () => {

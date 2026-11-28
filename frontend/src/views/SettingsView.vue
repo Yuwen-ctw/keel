@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { currentUser, signOutAll } from '../lib/auth'
 import { currentVersion, fetchLatestVersion } from '../lib/version'
+import { fetchTodayUsage } from '../lib/aiUsage'
 import { resetSession } from '../lib/session'
 import { showNotice } from '../lib/notice'
 import Button from '../components/Button.vue'
@@ -40,12 +41,24 @@ const current = computed(() => items.find((i) => route.path === i.to || route.pa
 // 當前版本是這個畫面建置時的版本，最新版本是伺服器的版本；兩者不同代表畫面是舊的。
 const appVersion = currentVersion()
 const latestVersion = ref<string | null>(null)
-// 版本區塊只在設定選單顯示：直接進入子頁時不讀取，回到選單時才讀一次。
+// 今日 AI 用量每次回到選單都重新讀取，反映剛才的對話。
+const todayUsage = ref<string | null>(null)
+let usageSeq = 0
+async function loadTodayUsage() {
+  const seq = ++usageSeq
+  todayUsage.value = null
+  const text = await fetchTodayUsage()
+  if (seq === usageSeq) todayUsage.value = text
+}
+
+// 版本與用量只在設定選單顯示：直接進入子頁時不讀取，回到選單時才讀；版本只讀一次。
 let versionRequested = false
 watch(
   current,
   async (c) => {
-    if (c || versionRequested) return
+    if (c) return
+    void loadTodayUsage()
+    if (versionRequested) return
     versionRequested = true
     latestVersion.value = await fetchLatestVersion()
   },
@@ -86,6 +99,10 @@ watch(
           <code class="uid">{{ currentUser.uid }}</code>
           <Button variant="secondary" @click="copyUid">複製</Button>
         </span>
+      </div>
+      <div class="row">
+        <span class="label">今日 AI 用量</span>
+        <span class="value">{{ todayUsage ?? '讀取中…' }}</span>
       </div>
       <Button variant="secondary" block @click="logout">登出</Button>
     </section>
