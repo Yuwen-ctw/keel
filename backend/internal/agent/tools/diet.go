@@ -63,59 +63,71 @@ func (tb *Toolbox) SearchFoods(ctx context.Context, args SearchFoodsArgs) (Foods
 	return FoodsResult{Foods: foods}, nil
 }
 
-// 一次衛福部食品查詢的食材上限，與每個查詢最多回傳的筆數。
+// 一次食材查詢的上限，與每個查詢最多回傳的筆數（自己的食品、衛福部食品各自計算）。
 const (
-	maxSearchTFDAQueries = 15
-	maxTFDAMatches       = 5
+	maxSearchIngredientQueries = 15
+	maxOwnIngredientMatches    = 3
+	maxTFDAMatches             = 5
 )
 
-// SearchTFDAArgs 是 search_tfda_foods 的參數。
-type SearchTFDAArgs struct {
+// SearchIngredientsArgs 是 search_ingredients 的參數。
+type SearchIngredientsArgs struct {
 	Queries []string `json:"queries" jsonschema:"食材名稱，1～15 個；同一則訊息的食材一次查"`
 }
 
-// TFDAMatch 是衛福部食品的一筆查詢結果；營養為每 100 g。
-type TFDAMatch struct {
+// IngredientMatch 是一筆食材查詢結果；營養為每基準量（衛福部食品為每 100 g）。
+type IngredientMatch struct {
 	FoodID      uuid.UUID      `json:"food_id"`
+	Owner       string         `json:"owner"` // me 或 tfda
 	Name        string         `json:"name"`
+	Brand       string         `json:"brand,omitempty"`
 	Aliases     string         `json:"aliases,omitempty"`
 	Category    string         `json:"category,omitempty"`
 	Description string         `json:"description,omitempty"`
-	Nutrients   diet.Nutrients `json:"nutrients"`
+	BaseAmount  string         `json:"base_amount"` // 衛福部為 "100"
+	BaseUnit    string         `json:"base_unit"`   // 衛福部為 "g"
+	Units       []diet.Unit    `json:"units,omitempty"`
+	Nutrients   diet.Nutrients `json:"nutrients"` // 每基準量
 }
 
-// TFDAQueryResult 是一個查詢的結果。
-type TFDAQueryResult struct {
-	Query string      `json:"query"`
-	Foods []TFDAMatch `json:"foods"`
+// IngredientQueryResult 是一個查詢的結果，自己的食品在前。
+type IngredientQueryResult struct {
+	Query string            `json:"query"`
+	Foods []IngredientMatch `json:"foods"`
 }
 
-// SearchTFDAResult 是 search_tfda_foods 的結果，Results 與 queries 同序。
-type SearchTFDAResult struct {
-	Results []TFDAQueryResult `json:"results"`
+// SearchIngredientsResult 是 search_ingredients 的結果，Results 與 queries 同序。
+type SearchIngredientsResult struct {
+	Results []IngredientQueryResult `json:"results"`
 }
 
-// SearchTFDAFoods 查衛福部食品（只查名稱與俗名，不呼叫模型、不上網），依查詢分組，每組最多 5 筆。
-func (tb *Toolbox) SearchTFDAFoods(ctx context.Context, args SearchTFDAArgs) (SearchTFDAResult, error) {
-	if len(args.Queries) == 0 || len(args.Queries) > maxSearchTFDAQueries {
-		return SearchTFDAResult{}, apperr.Invalid("queries", "查詢需為 1～15 個")
+// SearchIngredients 查使用者自己的食品（最多 3 筆）與衛福部食品（最多 5 筆），依查詢分組，自己的在前；不呼叫模型、不上網。
+func (tb *Toolbox) SearchIngredients(ctx context.Context, args SearchIngredientsArgs) (SearchIngredientsResult, error) {
+	if len(args.Queries) == 0 || len(args.Queries) > maxSearchIngredientQueries {
+		return SearchIngredientsResult{}, apperr.Invalid("queries", "查詢需為 1～15 個")
 	}
 	qs := make([]string, len(args.Queries))
 	for i, q := range args.Queries {
 		if qs[i] = strings.TrimSpace(q); qs[i] == "" {
-			return SearchTFDAResult{}, apperr.Invalid(fmt.Sprintf("queries[%d]", i), "請提供食材名稱")
+			return SearchIngredientsResult{}, apperr.Invalid(fmt.Sprintf("queries[%d]", i), "請提供食材名稱")
 		}
 	}
-	out := SearchTFDAResult{Results: make([]TFDAQueryResult, 0, len(qs))}
+	out := SearchIngredientsResult{Results: make([]IngredientQueryResult, 0, len(qs))}
 	for _, q := range qs {
-		foods, err := tb.Foods.Search(ctx, tb.UserID, q, maxTFDAMatches, "tfda")
-		if err != nil {
-			return SearchTFDAResult{}, appErr(err)
-		}
-		r := TFDAQueryResult{Query: q, Foods: make([]TFDAMatch, 0, len(foods))}
-		for _, f := range foods {
-			r.Foods = append(r.Foods, TFDAMatch{FoodID: f.ID, Name: f.Name, Aliases: f.Aliases, Category: f.Category,
-				Description: f.Description, Nutrients: f.Nutrients})
+		r := IngredientQueryResult{Query: q, Foods: []IngredientMatch{}}
+		for _, s := range []struct {
+			scope, owner string
+			limit        int
+		}{{"mine", "me", maxOwnIngredientMatches}, {"tfda", "tfda", maxTFDAMatches}} {
+			foods, err := tb.Foods.Search(ctx, tb.UserID, q, s.limit, s.scope)
+			if err != nil {
+				return SearchIngredientsResult{}, appErr(err)
+			}
+			for _, f := range foods {
+				r.Foods = append(r.Foods, IngredientMatch{FoodID: f.ID, Owner: s.owner, Name: f.Name, Brand: f.Brand, Aliases: f.Aliases,
+					Category: f.Category, Description: f.Description, BaseAmount: f.BaseAmount.String(), BaseUnit: f.BaseUnit,
+					Units: f.Units, Nutrients: f.Nutrients})
+			}
 		}
 		out.Results = append(out.Results, r)
 	}

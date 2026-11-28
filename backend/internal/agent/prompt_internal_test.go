@@ -103,7 +103,7 @@ func TestBasePrompt_OnlyCrossToolRules(t *testing.T) {
 func TestBasePrompt_Rules(t *testing.T) {
 	for _, want := range []string{
 		"# 回覆", "只補充影響金額或營養的假設", "不描述如何從外觀辨識", "先給結論",
-		"退款", "search_tfda_foods", "名稱最接近", "核心品項",
+		"退款", "search_ingredients", "名稱最接近", "核心品項",
 	} {
 		if !strings.Contains(basePrompt, want) {
 			t.Errorf("basePrompt missing %q", want)
@@ -120,5 +120,17 @@ func TestBasePrompt_Rules(t *testing.T) {
 func TestPrompt_NoExpenseWithoutAmount(t *testing.T) {
 	if !strings.Contains(basePrompt, "金額只能取自使用者的文字或圖片上看得到的數字，不可推估") {
 		t.Fatalf("basePrompt lacks no-inferred-amount rule")
+	}
+}
+
+// 拆解食材改用 search_ingredients，並有自己食品優先的選擇規則。
+func TestPrompt_IngredientChoice(t *testing.T) {
+	if strings.Contains(basePrompt, "search_tfda_foods") {
+		t.Fatal("basePrompt still mentions search_tfda_foods")
+	}
+	for _, want := range []string{"指定了比泛稱更具體的品名或品牌", "owner=me", "視為明確要引用"} {
+		if !strings.Contains(basePrompt, want) {
+			t.Errorf("basePrompt missing %q", want)
+		}
 	}
 }

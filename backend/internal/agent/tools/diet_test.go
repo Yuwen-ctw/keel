@@ -379,7 +379,7 @@ func TestADKTools_IncludesDietTools(t *testing.T) {
 		testdb.Require(t, !seen[tl.Name()], "duplicate tool %s", tl.Name())
 		seen[tl.Name()] = true
 	}
-	for _, n := range []string{"search_foods", "search_tfda_foods", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
+	for _, n := range []string{"search_foods", "search_ingredients", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
 		testdb.Require(t, seen[n], "missing tool %s", n)
 	}
 }
@@ -413,8 +413,8 @@ func tfdaSeed(t *testing.T, f *fixture, name, aliases string) uuid.UUID {
 	return id
 }
 
-// search_tfda_foods 依查詢分組回傳，每組最多 5 筆，只含衛福部食品（不含我的食品）。
-func TestSearchTFDAFoodsGroupsByQuery(t *testing.T) {
+// search_ingredients 依查詢分組回傳；自己的食品在前，衛福部每組最多 5 筆。
+func TestSearchIngredientsGroupsByQuery(t *testing.T) {
 	f := setup(t)
 	for i := 0; i < 7; i++ {
 		tfdaSeed(t, f, fmt.Sprintf("高麗菜樣品%d", i), "甘藍")
@@ -424,18 +424,75 @@ func TestSearchTFDAFoodsGroupsByQuery(t *testing.T) {
 		BaseAmount: decOf("100"), BaseUnit: "g", Source: "user"})
 	testdb.Require(t, err == nil, "create mine: %v", err)
 
-	res, err := f.tb.SearchTFDAFoods(f.ctx, tools.SearchTFDAArgs{Queries: []string{" 高麗菜 ", "大豆油"}})
+	res, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: []string{" 高麗菜 ", "大豆油"}})
 	testdb.Require(t, err == nil && len(res.Results) == 2, "res %+v %v", res, err)
-	testdb.Require(t, res.Results[0].Query == "高麗菜" && len(res.Results[0].Foods) == 5, "group0 %+v", res.Results[0])
-	for _, m := range res.Results[0].Foods {
-		testdb.Require(t, strings.HasPrefix(m.Name, "高麗菜樣品") && m.Aliases == "甘藍" && m.Category == "蔬菜類" && m.Description == "生鮮" &&
-			m.Nutrients.Energy.String() == "23", "match %+v", m)
+	g0 := res.Results[0]
+	testdb.Require(t, g0.Query == "高麗菜" && len(g0.Foods) == 6 && g0.Foods[0].Owner == "me" && g0.Foods[0].Name == "我的高麗菜", "group0 %+v", g0)
+	for _, m := range g0.Foods[1:] {
+		testdb.Require(t, m.Owner == "tfda" && strings.HasPrefix(m.Name, "高麗菜樣品") && m.Aliases == "甘藍" && m.Category == "蔬菜類" && m.Description == "生鮮" &&
+			m.Nutrients.Energy.String() == "23" && m.BaseAmount == "100" && m.BaseUnit == "g", "match %+v", m)
 	}
-	testdb.Require(t, res.Results[1].Query == "大豆油" && len(res.Results[1].Foods) == 1 && res.Results[1].Foods[0].FoodID == oil, "group1 %+v", res.Results[1])
+	testdb.Require(t, res.Results[1].Query == "大豆油" && len(res.Results[1].Foods) == 1 && res.Results[1].Foods[0].FoodID == oil &&
+		res.Results[1].Foods[0].Owner == "tfda", "group1 %+v", res.Results[1])
+}
+
+func (f *fixture) ownFood(uid uuid.UUID, name, brand string) uuid.UUID {
+	f.t.Helper()
+	food, err := (&diet.FoodService{Pool: f.pool}).Create(f.ctx, uid, diet.FoodInput{Kind: "food", Name: name, Brand: brand,
+		BaseAmount: decOf("100"), BaseUnit: "g", Source: "user",
+		Units: []diet.Unit{{Name: "把", Amount: decOf("150")}}})
+	testdb.Require(f.t, err == nil, "create %s: %v", name, err)
+	return food.ID
+}
+
+// 自己的食品排在衛福部前面，帶品牌、基準量、單位。
+func TestSearchIngredients_OwnFirst(t *testing.T) {
+	f := setup(t)
+	tfdaSeed(t, f, "五穀雜糧麵", "")
+	id := f.ownFood(f.uid, "五穀雜糧麵線", "五木")
+	res, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: []string{"五穀雜糧麵"}})
+	testdb.Require(t, err == nil && len(res.Results) == 1 && len(res.Results[0].Foods) >= 1, "res %+v %v", res, err)
+	m := res.Results[0].Foods[0]
+	testdb.Require(t, m.Owner == "me" && m.FoodID == id && m.Name == "五穀雜糧麵線" && m.Brand == "五木" && m.BaseUnit == "g" &&
+		m.BaseAmount == "100" && len(m.Units) == 1 && m.Units[0].Name == "把", "first %+v", m)
+}
+
+// 自己的食品最多 3 筆在前，衛福部最多 5 筆在後。
+func TestSearchIngredients_BothScopesKeepOwnLimits(t *testing.T) {
+	f := setup(t)
+	for i := 0; i < 4; i++ {
+		f.ownFood(f.uid, fmt.Sprintf("我的麵線%d", i), "")
+	}
+	for i := 0; i < 7; i++ {
+		tfdaSeed(t, f, fmt.Sprintf("麵線樣品%d", i), "")
+	}
+	res, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: []string{"麵線"}})
+	testdb.Require(t, err == nil && len(res.Results) == 1, "res %+v %v", res, err)
+	foods := res.Results[0].Foods
+	testdb.Require(t, len(foods) == 8, "len %d", len(foods))
+	for i, m := range foods {
+		want := "tfda"
+		if i < 3 {
+			want = "me"
+		}
+		testdb.Require(t, m.Owner == want, "index %d owner %s %+v", i, m.Owner, m)
+	}
+}
+
+// 其他使用者的食品不出現。
+func TestSearchIngredients_OtherUsersHidden(t *testing.T) {
+	f := setup(t)
+	other := testdb.NewUser(t, f.pool)
+	f.ownFood(other, "五穀雜糧麵線", "五木")
+	res, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: []string{"五穀雜糧麵線"}})
+	testdb.Require(t, err == nil && len(res.Results) == 1, "res %+v %v", res, err)
+	for _, m := range res.Results[0].Foods {
+		testdb.Require(t, m.Owner != "me", "leaked %+v", m)
+	}
 }
 
 // queries 為 0 個或 16 個、有空白查詢：invalid。
-func TestSearchTFDAFoodsLimits(t *testing.T) {
+func TestSearchIngredientsLimits(t *testing.T) {
 	f := setup(t)
 	sixteen := make([]string, 16)
 	for i := range sixteen {
@@ -450,7 +507,7 @@ func TestSearchTFDAFoodsLimits(t *testing.T) {
 		{[]string{"高麗菜", "  "}, "queries[1]"},
 	}
 	for i, c := range cases {
-		_, err := f.tb.SearchTFDAFoods(f.ctx, tools.SearchTFDAArgs{Queries: c.q})
+		_, err := f.tb.SearchIngredients(f.ctx, tools.SearchIngredientsArgs{Queries: c.q})
 		var ae *apperr.Error
 		testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Field == c.field, "case %d: %v", i, err)
 	}
@@ -468,8 +525,8 @@ func TestMealShapeMentionsComponents(t *testing.T) {
 	d := desc["create_meal_draft"]
 	testdb.Require(t, strings.Contains(d, "tfda") && strings.Contains(d, "breakdown") && strings.Contains(d, "幾份"), "create_meal_draft components format: %s", d)
 	testdb.Require(t, strings.Contains(d, "components") && strings.Contains(d, "kind=food") && !strings.Contains(d, "kind=packaged|dish"), "create_meal_draft: %s", d)
-	testdb.Require(t, strings.Contains(desc["search_tfda_foods"], "衛福部") && strings.Contains(desc["search_tfda_foods"], "components"), "search_tfda_foods: %s", desc["search_tfda_foods"])
-	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "連鎖店") && strings.Contains(desc["lookup_food_nutrition"], "search_tfda_foods"), "lookup: %s", desc["lookup_food_nutrition"])
+	testdb.Require(t, strings.Contains(desc["search_ingredients"], "衛福部") && strings.Contains(desc["search_ingredients"], "owner=me") && strings.Contains(desc["search_ingredients"], "components"), "search_ingredients: %s", desc["search_ingredients"])
+	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "連鎖店") && strings.Contains(desc["lookup_food_nutrition"], "search_ingredients"), "lookup: %s", desc["lookup_food_nutrition"])
 }
 
 // propose_amendment 說明 meal_entry 的 components：格式同 mealShape、整份取代、改直接營養要同時給 nutrients 與 components: []、只改 quantity 時明細等比例縮放。
