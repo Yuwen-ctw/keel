@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// LLMCall 是一次模型呼叫的 token 用量。Kind 為 "reply"、"title"、"summary" 或 "food_lookup"。
+// LLMCall 是一次模型呼叫的 token 用量。Kind 為 "reply"、"title"、"summary"、"food_lookup" 或 "image_note"。
 // PromptTokens 含 CachedTokens（快取命中的部分）。
 type LLMCall struct {
 	Kind             string

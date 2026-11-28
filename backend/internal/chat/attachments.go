@@ -286,3 +286,34 @@ func (h *AttachmentHandler) Register(authed func(pattern string, handler http.Ha
 	authed("GET /v1/attachments/{id}", http.HandlerFunc(h.Get))
 	authed("DELETE /v1/attachments/{id}", http.HandlerFunc(h.Delete))
 }
+
+// SetAttachmentDescription 只在附件尚無描述時寫入；已有描述或附件不屬於此使用者時回 false。
+func SetAttachmentDescription(ctx context.Context, tx pgx.Tx, id uuid.UUID, desc string) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE chat.attachments SET description = $2 WHERE id = $1 AND description IS NULL`, id, desc)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// AttachmentDescriptions 回傳已有描述的附件（id → 描述）；沒有描述或不屬於此使用者的不在結果中。
+func AttachmentDescriptions(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id, description FROM chat.attachments WHERE id = ANY($1) AND description IS NOT NULL`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var d string
+		if err := rows.Scan(&id, &d); err != nil {
+			return nil, err
+		}
+		out[id] = d
+	}
+	return out, rows.Err()
+}

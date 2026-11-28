@@ -29,8 +29,11 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 		descs:  map[uuid.UUID]string{},
 	}
 	lastSeq := map[uuid.UUID]int64{}
-	var ids []uuid.UUID
+	var ids, attIDs []uuid.UUID
 	for _, m := range history {
+		if m.Role == "user" {
+			attIDs = append(attIDs, m.AttachmentIDs...)
+		}
 		if m.Role != "assistant" {
 			continue
 		}
@@ -45,6 +48,11 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 			}
 		}
 	}
+	descs, err := chat.AttachmentDescriptions(ctx, tx, attIDs)
+	if err != nil {
+		return hc, err
+	}
+	hc.descs = descs
 	if len(ids) == 0 {
 		return hc, nil
 	}
@@ -68,7 +76,21 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 func historyText(m chat.Message, hc historyContext) string {
 	text := baseHistoryText(m)
 	if m.Role != "assistant" {
-		return text
+		var lines []string
+		for _, id := range m.AttachmentIDs {
+			if d := hc.descs[id]; d != "" {
+				lines = append(lines, fmt.Sprintf("（圖片 %s：%s）", id, d))
+			} else {
+				lines = append(lines, fmt.Sprintf("（圖片 %s）", id))
+			}
+		}
+		if len(lines) == 0 {
+			return text
+		}
+		if m.Content == "" {
+			return strings.Join(lines, "\n")
+		}
+		return text + "\n" + strings.Join(lines, "\n")
 	}
 	var lines []string
 	for _, id := range m.EventIDs {
@@ -91,8 +113,8 @@ func baseHistoryText(m chat.Message) string {
 	if m.Content != "" {
 		return m.Content
 	}
-	if n := len(m.AttachmentIDs); n > 0 {
-		return fmt.Sprintf("（傳送了 %d 張圖片）", n)
+	if len(m.AttachmentIDs) > 0 {
+		return ""
 	}
 	return "（空白訊息）"
 }

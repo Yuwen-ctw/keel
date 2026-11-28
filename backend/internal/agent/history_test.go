@@ -62,3 +62,22 @@ func TestHistoryText_ConfirmedWording(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestHistoryText_ImageWithDescription(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	m := chat.Message{ID: uuid.New(), Role: "user", Content: "午餐", AttachmentIDs: []uuid.UUID{a, b}}
+	hc := hctx(nil, nil)
+	hc.descs[a] = "雞腿便當，沒有看得到的價格"
+	want := "午餐\n（圖片 " + a.String() + "：雞腿便當，沒有看得到的價格）\n（圖片 " + b.String() + "）"
+	if got := historyText(m, hc); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestHistoryText_ImageWithoutDescription(t *testing.T) {
+	a := uuid.New()
+	m := chat.Message{ID: uuid.New(), Role: "user", AttachmentIDs: []uuid.UUID{a}}
+	if got, want := historyText(m, hctx(nil, nil)), "（圖片 "+a.String()+"）"; got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}

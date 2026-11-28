@@ -183,6 +183,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	tb.MessageID = res.UserMessage.ID
 	tb.ConversationID = convID
 	tb.Attachments = s.Attachments
+	tb.CurrentAttachments = attachmentIDs
 	tb.Now = s.now
 
 	start := time.Now()
@@ -439,6 +440,18 @@ func modelText(c *genai.Content) string {
 // userContent 是本次送給模型的使用者內容：文字加上每個附件的 inline 圖片。
 func userContent(text string, atts []chat.LoadedAttachment) *genai.Content {
 	c := &genai.Content{Role: genai.RoleUser}
+	if len(atts) > 0 {
+		ids := make([]string, len(atts))
+		for i, a := range atts {
+			ids[i] = a.ID.String()
+		}
+		line := "附件：" + strings.Join(ids, ", ")
+		if text != "" {
+			text += "\n" + line
+		} else {
+			text = line
+		}
+	}
 	if text != "" {
 		c.Parts = append(c.Parts, genai.NewPartFromText(text))
 	}

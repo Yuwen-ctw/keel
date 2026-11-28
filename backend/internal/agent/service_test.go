@@ -780,3 +780,49 @@ func TestReply_HistoryDraftStatusIsCurrent(t *testing.T) {
 	}
 	testdb.Require(t, found, "history lacks confirmed draft line: %v", req.Contents)
 }
+
+func TestReply_UserContentListsAttachmentIDs(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "收到"})
+	f.setTitle(f.conv.ID, "截圖")
+	a, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	b, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這兩張", []uuid.UUID{a.ID, b.ID}, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	req := f.model.Requests[0]
+	last := req.Contents[len(req.Contents)-1]
+	want := "看這兩張\n附件：" + a.ID.String() + ", " + b.ID.String()
+	testdb.Require(t, last.Parts[0].Text == want, "first part %q want %q", last.Parts[0].Text, want)
+	msgs := f.messages(f.conv.ID)
+	var saved string
+	for _, m := range msgs {
+		if m.Role == "user" {
+			saved = m.Content
+		}
+	}
+	testdb.Require(t, saved == "看這兩張", "保存的內容不變: %q", saved)
+}
+
+func TestReply_HistoryShowsImageDescription(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "截圖")
+	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	f.model.Steps = []agenttest.Step{
+		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": att.ID.String(), "description": "雞腿便當"}}}),
+		{Text: "好的"},
+		{Text: "第二輪"},
+	}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這張", []uuid.UUID{att.ID}, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply1: %v", err)
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "那是什麼", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply2: %v", err)
+	req := f.model.Requests[2]
+	var all strings.Builder
+	for _, c := range req.Contents {
+		all.WriteString(textOf(c))
+	}
+	want := "（圖片 " + att.ID.String() + "：雞腿便當）"
+	testdb.Require(t, strings.Contains(all.String(), want), "history %q lacks %q", all.String(), want)
+}

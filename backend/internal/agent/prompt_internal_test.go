@@ -134,3 +134,11 @@ func TestPrompt_IngredientChoice(t *testing.T) {
 		}
 	}
 }
+
+func TestBasePrompt_ImageRules(t *testing.T) {
+	for _, want := range []string{"## 圖片", "第一步呼叫 note_images", "view_images", "一般追問以描述回答", "依更正處理"} {
+		if !strings.Contains(basePrompt, want) {
+			t.Fatalf("basePrompt 缺少 %q", want)
+		}
+	}
+}

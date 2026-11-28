@@ -13,10 +13,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"keel/internal/auth/authtest"
 	"keel/internal/blob"
 	"keel/internal/chat"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 	"keel/internal/server"
 )
@@ -92,4 +94,51 @@ func TestAttachments_OtherUserNotFound(t *testing.T) {
 	wantApp(t, err, "not_found", "")
 	_, err = s.Load(ctx, b, []uuid.UUID{att.ID})
 	wantApp(t, err, "not_found", "")
+}
+
+func TestSetAttachmentDescription_OnlyOnce(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	ctx := context.Background()
+	a, err := s.Upload(ctx, uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	set := func(desc string) bool {
+		var ok bool
+		err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+			ok, err = chat.SetAttachmentDescription(ctx, tx, a.ID, desc)
+			return err
+		})
+		testdb.Require(t, err == nil, "set: %v", err)
+		return ok
+	}
+	testdb.Require(t, set("第一次"), "第一次應寫入")
+	testdb.Require(t, !set("第二次"), "已有描述不可覆寫")
+	var got map[uuid.UUID]string
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) (err error) {
+		got, err = chat.AttachmentDescriptions(ctx, tx, []uuid.UUID{a.ID})
+		return err
+	})
+	testdb.Require(t, err == nil && got[a.ID] == "第一次", "got %v %v", got, err)
+}
+
+func TestAttachmentDescriptions_OtherUserHidden(t *testing.T) {
+	s, uid, other := attSetup(t)
+	ctx := context.Background()
+	a, err := s.Upload(ctx, uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := chat.SetAttachmentDescription(ctx, tx, a.ID, "便當")
+		return err
+	})
+	testdb.Require(t, err == nil, "set: %v", err)
+	var got map[uuid.UUID]string
+	var ok bool
+	err = db.WithUserTx(ctx, s.Pool, other, func(tx pgx.Tx) (err error) {
+		got, err = chat.AttachmentDescriptions(ctx, tx, []uuid.UUID{a.ID})
+		if err != nil {
+			return err
+		}
+		ok, err = chat.SetAttachmentDescription(ctx, tx, a.ID, "偷寫")
+		return err
+	})
+	testdb.Require(t, err == nil && len(got) == 0 && !ok, "other user got %v ok=%v err=%v", got, ok, err)
 }

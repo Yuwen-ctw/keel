@@ -44,6 +44,9 @@ type Toolbox struct {
 	NetWorthSvc *networth.Service
 	Attachments *chat.AttachmentService // 需要 blob 儲存，由呼叫端設定；查詢工具不使用
 
+	// CurrentAttachments 是觸發這次回覆的使用者訊息的附件；note_images 只能記錄這些圖片。
+	CurrentAttachments []uuid.UUID
+
 	Foods     *diet.FoodService
 	Meals     *diet.MealService
 	Targets   *diet.TargetService
