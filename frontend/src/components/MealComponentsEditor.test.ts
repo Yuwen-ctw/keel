@@ -1,0 +1,228 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import MealComponentsEditor from './MealComponentsEditor.vue'
+import type { Food, MealComponent, Nutrients } from '../lib/diet'
+
+const nut = (energy: string, protein = '1'): Nutrients => ({
+  energy, protein, fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0',
+})
+const comps = (): MealComponent[] => [
+  { id: 'c1', name: '高麗菜', food_id: 't1', food_name: '高麗菜', owner: 'tfda', quantity: '150', unit: 'g', nutrients: nut('34.5', '1.5'), source: 'tfda' },
+  { id: 'c2', name: '紅蘿蔔', food_id: 't2', food_name: '紅蘿蔔', owner: 'tfda', quantity: '20', unit: 'g', nutrients: nut('7.8', '0.2'), source: 'tfda' },
+  { id: 'c3', name: '沙拉油', food_id: null, food_name: null, owner: null, quantity: '10', unit: 'g', nutrients: nut('88.4', '0'), source: 'estimate' },
+]
+const tfdaFood = (over: Partial<Food> = {}): Food => ({
+  id: 't9', kind: 'food', owner: 'tfda', name: '洋蔥', aliases: [], category: '蔬菜類', description: '', brand: '',
+  base_amount: '100', base_unit: 'g', nutrients: nut('42', '1'), source: 'tfda', source_urls: [], looked_up_at: null,
+  status: 'active', units: [], ingredients: [], ...over,
+})
+
+const mountEditor = (list = comps()) =>
+  mount(MealComponentsEditor, { props: { modelValue: list, entryName: '炒高麗菜' }, attachTo: document.body })
+const rows = (w: ReturnType<typeof mountEditor>) => w.findAll('[data-testid="component-row"]')
+const total = (w: ReturnType<typeof mountEditor>) => w.find('[data-testid="components-total"]').text()
+const button = (w: ReturnType<typeof mountEditor>, text: string) => w.findAll('button').find((b) => b.text() === text)
+const lastModel = (w: ReturnType<typeof mountEditor>) => w.emitted('update:modelValue')!.at(-1)![0] as MealComponent[]
+
+describe('MealComponentsEditor', () => {
+  let w: ReturnType<typeof mountEditor> | undefined
+  beforeEach(() => {
+    apiMock.mockReset()
+  })
+  afterEach(() => {
+    w?.unmount()
+    w = undefined
+    vi.useRealTimers()
+  })
+
+  it('每項顯示名稱、用量與來源標籤，合計為各項加總', () => {
+    w = mountEditor()
+    expect(rows(w)).toHaveLength(3)
+    expect(rows(w)[0].text()).toContain('高麗菜')
+    expect((rows(w)[0].find('input').element as HTMLInputElement).value).toBe('150')
+    expect(rows(w)[0].text()).toContain('g')
+    expect(rows(w)[0].text()).toContain('衛福部')
+    expect(rows(w)[2].text()).toContain('估算')
+    expect(total(w)).toContain('130.7 kcal')
+  })
+
+  it('高麗菜用量 150 → 300：該項與合計營養更新，emit 新明細', async () => {
+    w = mountEditor()
+    await rows(w)[0].find('input').setValue('300')
+    expect(rows(w)[0].text()).toContain('69 kcal')
+    expect(total(w)).toContain('165.2 kcal')
+    const list = lastModel(w)
+    expect(list[0].quantity).toBe('300')
+    expect(list[0].nutrients.energy).toBe('69')
+    expect(list[0].nutrients.protein).toBe('3')
+    expect(list[1]).toEqual(comps()[1])
+  })
+
+  it('用量改回原值時營養回到原本的數字（以原始用量換算，不累積誤差）', async () => {
+    w = mountEditor()
+    const input = rows(w)[0].find('input')
+    await input.setValue('1')
+    await input.setValue('150')
+    expect(lastModel(w)[0].nutrients.energy).toBe('34.5')
+  })
+
+  it('用量不是正數：顯示欄位錯誤、不重算也不 emit', async () => {
+    w = mountEditor()
+    await rows(w)[0].find('input').setValue('abc')
+    expect(rows(w)[0].text()).toContain('請輸入大於 0 的數量')
+    expect(total(w)).toContain('130.7 kcal')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    await rows(w)[0].find('input').setValue('0')
+    expect(rows(w)[0].text()).toContain('請輸入大於 0 的數量')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    expect(w.emitted('invalid')!.at(-1)).toEqual([true])
+  })
+
+  it('刪除一項：合計減少，emit 剩下的明細', async () => {
+    w = mountEditor()
+    await rows(w)[2].find('[data-testid="component-remove"]').trigger('click')
+    expect(rows(w)).toHaveLength(2)
+    expect(total(w)).toContain('42.3 kcal')
+    expect(lastModel(w).map((c) => c.name)).toEqual(['高麗菜', '紅蘿蔔'])
+  })
+
+  it('只剩一項時不能刪除', async () => {
+    w = mountEditor(comps().slice(0, 1))
+    expect(rows(w)[0].find('[data-testid="component-remove"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('加一項：以 scope=all 搜尋，選衛福部食品後新增一列（預設 100 g）', async () => {
+    vi.useFakeTimers()
+    apiMock.mockResolvedValue({ foods: [tfdaFood()] })
+    w = mountEditor()
+    await button(w, '＋ 加一項')!.trigger('click')
+    await w.find('input[type="search"]').setValue('洋蔥')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(String(apiMock.mock.calls[0][1])).toContain('scope=all')
+    expect(w.find('[data-testid="tfda-tag"]').text()).toBe('衛福部')
+    await w.find('[data-testid="food-pick"]').trigger('click')
+    expect(rows(w)).toHaveLength(4)
+    expect((rows(w)[3].find('input').element as HTMLInputElement).value).toBe('100')
+    expect(rows(w)[3].text()).toContain('衛福部')
+    const added = lastModel(w)[3]
+    expect(added).toMatchObject({ name: '洋蔥', food_id: 't9', quantity: '100', unit: 'g', source: 'tfda' })
+    expect(added.nutrients.energy).toBe('42')
+    expect(total(w)).toContain('172.7 kcal')
+  })
+
+  it('加一項選我的食品：預設為該食品的基準份量與單位', async () => {
+    vi.useFakeTimers()
+    apiMock.mockResolvedValue({ foods: [tfdaFood({ id: 'm1', owner: 'me', name: '自製醬', base_amount: '1', base_unit: '匙', source: 'label', nutrients: nut('20') })] })
+    w = mountEditor()
+    await button(w, '＋ 加一項')!.trigger('click')
+    await w.find('input[type="search"]').setValue('醬')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(w.find('[data-testid="tfda-tag"]').exists()).toBe(false)
+    await w.find('[data-testid="food-pick"]').trigger('click')
+    expect(lastModel(w)[3]).toMatchObject({ food_id: 'm1', quantity: '1', unit: '匙', source: 'label' })
+  })
+
+  it('手動新增一項需要名稱、用量、單位，營養空白視為 0，來源為 user', async () => {
+    w = mountEditor()
+    await button(w, '＋ 加一項')!.trigger('click')
+    await button(w, '手動輸入')!.trigger('click')
+    await button(w, '加入')!.trigger('click')
+    expect(w.text()).toContain('請輸入名稱')
+    expect(w.text()).toContain('請輸入大於 0 的數量')
+    expect(w.text()).toContain('請輸入單位')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    await w.find('[name="comp_name"]').setValue('醬油')
+    await w.find('[name="comp_quantity"]').setValue('5')
+    await w.find('[name="comp_unit"]').setValue('ml')
+    await w.find('[name="comp_nutrient_energy"]').setValue('abc')
+    await button(w, '加入')!.trigger('click')
+    expect(w.text()).toContain('請輸入數值')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    await w.find('[name="comp_nutrient_energy"]').setValue('3')
+    await w.find('[name="comp_nutrient_sodium"]').setValue('280')
+    await button(w, '加入')!.trigger('click')
+    const added = lastModel(w)[3]
+    expect(added).toMatchObject({ name: '醬油', food_id: null, quantity: '5', unit: 'ml', source: 'user' })
+    expect(added.nutrients).toEqual({ ...nut('3', '0'), sodium: '280' })
+    expect(rows(w)[3].text()).toContain('使用者')
+    expect(total(w)).toContain('133.7 kcal')
+  })
+
+  it('disabled 時用量、刪除與加一項都不能操作', () => {
+    w = mount(MealComponentsEditor, { props: { modelValue: comps(), entryName: '炒高麗菜', disabled: true } })
+    expect(rows(w)[0].find('input').attributes('disabled')).toBeDefined()
+    expect(rows(w)[0].find('[data-testid="component-remove"]').attributes('disabled')).toBeDefined()
+    expect(button(w, '＋ 加一項')!.attributes('disabled')).toBeDefined()
+  })
+
+  it('父層傳入新的明細時重新顯示', async () => {
+    w = mountEditor()
+    await w.setProps({ modelValue: comps().slice(0, 2) })
+    expect(rows(w)).toHaveLength(2)
+    expect(total(w)).toContain('42.3 kcal')
+  })
+
+  describe('存成組合', () => {
+    it('用畫面上（未儲存）的用量呼叫 from-components，送出中停用、連點只送一次，成功顯示已加入食品資料庫', async () => {
+      let resolve!: (v: unknown) => void
+      apiMock.mockImplementation(() => new Promise((r) => (resolve = r)))
+      w = mountEditor()
+      await rows(w)[0].find('input').setValue('300')
+      await button(w, '存成組合')!.trigger('click')
+      const name = w.find('[name="recipe_name"]')
+      expect((name.element as HTMLInputElement).value).toBe('炒高麗菜')
+      await name.setValue('家常炒高麗菜')
+      const save = button(w, '儲存')!
+      await save.trigger('click')
+      await save.trigger('click')
+      expect(save.attributes('disabled')).toBeDefined()
+      expect(apiMock).toHaveBeenCalledTimes(1)
+      const [method, path, body] = apiMock.mock.calls[0]
+      expect(`${method} ${path}`).toBe('POST /v1/diet/foods/from-components')
+      expect(body.name).toBe('家常炒高麗菜')
+      expect(body.components[0]).toMatchObject({ name: '高麗菜', food_id: 't1', quantity: '300', unit: 'g' })
+      expect(body.components[2]).toMatchObject({ name: '沙拉油', food_id: null, source: 'estimate' })
+      resolve(tfdaFood({ id: 'r1', kind: 'recipe', owner: 'me' }))
+      await flushPromises()
+      expect(w.text()).toContain('已加入食品資料庫')
+    })
+
+    it('組合名稱空白時不送出', async () => {
+      w = mountEditor()
+      await button(w, '存成組合')!.trigger('click')
+      await w.find('[name="recipe_name"]').setValue('  ')
+      await button(w, '儲存')!.trigger('click')
+      expect(w.text()).toContain('請輸入組合名稱')
+      expect(apiMock).not.toHaveBeenCalled()
+    })
+
+    it('明細有錯誤時不能存成組合', async () => {
+      w = mountEditor()
+      await rows(w)[0].find('input').setValue('')
+      expect(button(w, '存成組合')!.attributes('disabled')).toBeDefined()
+    })
+
+    it('失敗時顯示錯誤，可再送出', async () => {
+      const { ApiError } = await import('../lib/api')
+      apiMock.mockRejectedValueOnce(new ApiError(400, 'invalid', '名稱需為 1 到 100 字')).mockResolvedValueOnce(tfdaFood())
+      w = mountEditor()
+      await button(w, '存成組合')!.trigger('click')
+      await button(w, '儲存')!.trigger('click')
+      await flushPromises()
+      expect(w.text()).toContain('名稱需為 1 到 100 字')
+      await button(w, '儲存')!.trigger('click')
+      await flushPromises()
+      expect(apiMock).toHaveBeenCalledTimes(2)
+      expect(w.text()).toContain('已加入食品資料庫')
+    })
+  })
+})

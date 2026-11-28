@@ -1,6 +1,6 @@
 import { api } from './api'
 import { group, MINUS } from './money'
-import type { EventDoc } from './events'
+import type { DietEntry, EventDoc } from './events'
 
 export type NutrientKey =
   | 'energy'
@@ -285,17 +285,25 @@ export function scaleComponent(c: MealComponent, base: Food, quantity: string): 
   return { ...c, food_id: base.id, quantity, unit: base.base_unit, nutrients, source: base.source }
 }
 
+// 大於 0 的十進位字串（不含正負號與指數）
+export function isPositiveDecimal(s: string): boolean {
+  const t = s.trim()
+  return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(t) && /[1-9]/.test(t)
+}
+
+// 送給後端的一項明細（去掉唯讀的 id、food_name、owner）
+export function componentInput(c: MealComponent): Omit<MealComponent, 'id' | 'food_name' | 'owner'> {
+  return { name: c.name, food_id: c.food_id, quantity: c.quantity, unit: c.unit, nutrients: c.nutrients, source: c.source }
+}
+
+// 草稿紀錄寫回前的形狀：有明細的紀錄營養與來源由後端依明細決定，不可一併送出
+export function draftEntryInput(e: Partial<DietEntry>): Partial<DietEntry> {
+  if (!e.components?.length) return e
+  const { nutrients: _n, source: _s, ...rest } = e
+  return { ...rest, food_id: null, food_ref: null, components: e.components.map(componentInput) }
+}
+
 // 將拆解明細存成組合（食品）
 export function saveAsRecipe(name: string, components: MealComponent[]): Promise<Food> {
-  return api('POST', '/v1/diet/foods/from-components', {
-    name,
-    components: components.map((c) => ({
-      name: c.name,
-      food_id: c.food_id,
-      quantity: c.quantity,
-      unit: c.unit,
-      nutrients: c.nutrients,
-      source: c.source,
-    })),
-  })
+  return api('POST', '/v1/diet/foods/from-components', { name, components: components.map(componentInput) })
 }
