@@ -188,3 +188,28 @@ func TestComponentReadOnlyFieldsIgnored(t *testing.T) {
 	c := readMeal(t, ev).Entries[0].Components[0]
 	testdb.Require(t, *c.FoodName == "高麗菜" && *c.Owner == "tfda" && dec(c.Nutrients["energy"]).Equal(dec("23")), "component %+v", c)
 }
+
+// 來源 tfda 只限引用衛福部食品：沒有 food_id 或引用我的食品都不行。
+func TestTFDASourceRequiresTFDAFood(t *testing.T) {
+	e := newMealEnv(t)
+	cabbage, _ := tfdaVeg(t, e)
+	mine := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	const msg = "只有引用衛福部食品時來源才可以是 tfda"
+	free := func(extra string) string {
+		return fmt.Sprintf(`{"entries":[{"eaten_at":"2026-11-26T12:30:00+08:00","name":"便當",%s}]}`, extra)
+	}
+	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", free(`"nutrients":{"energy":"800"},"source":"tfda"`)))
+	invalidMsg(t, err, "entries[0].source", msg)
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", free(fmt.Sprintf(`"food_id":%q,"quantity":"1","unit":"把","source":"tfda"`, mine.ID))))
+	invalidMsg(t, err, "entries[0].source", msg)
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", free(fmt.Sprintf(`"food_id":%q,"quantity":"100","unit":"g","source":"tfda"`, cabbage))))
+	testdb.Require(t, err == nil, "tfda entry: %v", err)
+
+	comp := func(c string) string { return free(`"components":[` + c + `]`) }
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", comp(`{"name":"醬油","quantity":"1","unit":"小匙","nutrients":{"energy":"5"},"source":"tfda"}`)))
+	invalidMsg(t, err, "entries[0].components[0].source", msg)
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", comp(fmt.Sprintf(`{"name":"麵線","food_id":%q,"quantity":"1","unit":"把","source":"tfda"}`, mine.ID))))
+	invalidMsg(t, err, "entries[0].components[0].source", msg)
+	_, err = e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", comp(fmt.Sprintf(`{"name":"高麗菜","food_id":%q,"quantity":"100","unit":"g","source":"tfda"}`, cabbage))))
+	testdb.Require(t, err == nil, "tfda component: %v", err)
+}

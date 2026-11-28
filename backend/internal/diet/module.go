@@ -38,8 +38,9 @@ const (
 
 var mealTags = map[string]bool{"breakfast": true, "lunch": true, "dinner": true, "snack": true}
 
-// entrySources 是沒有明細的紀錄可用的來源（同明細）；breakdown 只由程式為有明細的紀錄設定。
-var entrySources = componentSources
+// entrySources 是沒有明細的紀錄可用的來源：食品的來源再加上衛福部（tfda 只限引用衛福部食品）；
+// breakdown 只由程式為有明細的紀錄設定。
+var entrySources = map[string]bool{"label": true, "official": true, "database": true, "estimate": true, "user": true, "tfda": true}
 
 // Module 把飲食紀錄掛進事件生命週期。
 type Module struct{}
@@ -357,6 +358,8 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 			r.source = "breakdown"
 		} else if !entrySources[r.source] {
 			return nil, apperr.Invalid(field+".source", "來源必須是 label、official、database、estimate、user 或 tfda")
+		} else if err := checkTFDASource(r.source, food, field+".source"); err != nil {
+			return nil, err
 		}
 		note := strings.TrimSpace(e.Note)
 		if utf8.RuneCountInString(note) > maxNoteLen {

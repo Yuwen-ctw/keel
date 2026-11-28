@@ -17,8 +17,16 @@ import (
 // maxComponents 是一筆飲食紀錄的拆解明細上限。
 const maxComponents = 30
 
-// componentSources 是明細可用的來源：食品的來源再加上衛福部。
+// componentSources 是明細可用的來源：食品的來源再加上衛福部（tfda 只限引用衛福部食品）。
 var componentSources = map[string]bool{"label": true, "official": true, "database": true, "estimate": true, "user": true, "tfda": true}
+
+// checkTFDASource 確認來源為 tfda 時引用的是衛福部食品；food 為 nil 表示沒有引用食品。
+func checkTFDASource(source string, food *Food, field string) error {
+	if source == "tfda" && (food == nil || food.Owner != "tfda") {
+		return apperr.Invalid(field, "只有引用衛福部食品時來源才可以是 tfda")
+	}
+	return nil
+}
 
 // ComponentInput 是一項拆解明細的輸入；id、food_name、owner 唯讀，輸入時忽略。
 // 有 food_id 時營養由食品換算（輸入的 nutrients 被忽略），source 預設取食品的來源；
@@ -122,6 +130,9 @@ func buildComponents(ctx context.Context, tx pgx.Tx, field string, in []Componen
 		}
 		if !componentSources[r.source] {
 			return nil, total, apperr.Invalid(cf+".source", "來源必須是 label、official、database、estimate、user 或 tfda")
+		}
+		if err := checkTFDASource(r.source, food, cf+".source"); err != nil {
+			return nil, total, err
 		}
 		total = total.Add(r.nutrients)
 		rows = append(rows, r)
