@@ -119,3 +119,56 @@ describe('FoodsSettings 已封存', () => {
     }
   })
 })
+
+describe('FoodsSettings 載入更多', () => {
+  it('has_more 時顯示載入更多，按下後以 offset=20 追加到對應分組', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = Array.from({ length: 20 }, (_, i) => food(`m${i}`, `燕麥${i}`))
+      apiMock.mockImplementation(async (_m: string, path: string) => {
+        if (path.includes('archived=1')) return { foods: [] }
+        if (path.includes('offset=20')) return { foods: [tfdaFood], has_more: false }
+        return { foods: first, has_more: true }
+      })
+      await mountPage()
+      await w.find('input[type="search"]').setValue('燕麥')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(w.findAll('[data-testid="food-row"]')).toHaveLength(20)
+      await w.find('[data-testid="food-load-more"]').trigger('click')
+      await flushPromises()
+      expect(String(foodCalls().at(-1)![1])).toContain('offset=20')
+      expect(w.findAll('[data-testid="food-row"]')).toHaveLength(21)
+      expect(w.find('section[aria-label="衛福部食品"]').text()).toContain('燕麥片')
+      expect(w.find('[data-testid="food-load-more"]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('關鍵字為空時也能載入更多（scope mine，不帶 scope）', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.includes('offset=1')) return { foods: [food('m99', '最後一筆')], has_more: false }
+      return { foods: [food('f1', '燕麥奶')], has_more: true }
+    })
+    await mountPage()
+    expect(String(foodCalls()[0][1])).toBe('/v1/diet/foods?limit=20')
+    await w.find('[data-testid="food-load-more"]').trigger('click')
+    await flushPromises()
+    expect(String(foodCalls().at(-1)![1])).toBe('/v1/diet/foods?limit=20&offset=1')
+    expect(w.text()).toContain('最後一筆')
+  })
+
+  it('載入更多失敗顯示錯誤、清單保留', async () => {
+    let n = 0
+    apiMock.mockImplementation(async () => {
+      if (n++ === 0) return { foods: [food('f1', '燕麥奶')], has_more: true }
+      throw new Error('斷線')
+    })
+    await mountPage()
+    await w.find('[data-testid="food-load-more"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('連線失敗，請稍後再試')
+    expect(w.findAll('[data-testid="food-row"]')).toHaveLength(1)
+  })
+})
