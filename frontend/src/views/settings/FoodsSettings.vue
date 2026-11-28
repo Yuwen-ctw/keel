@@ -8,7 +8,7 @@ import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
 
 const router = useRouter()
 const q = ref('')
-const foods = useResource(() => listFoods(q.value.trim()))
+const foods = useResource(() => listFoods(q.value.trim(), undefined, q.value.trim() ? 'all' : 'mine'))
 // 已封存的食物：展開時才載入
 // 展開狀態記在 sessionStorage，從編輯頁回來時保留（連續解除封存時不必重新展開）
 const ARCHIVED_KEY = 'foods.showArchived'
@@ -40,9 +40,14 @@ watch(q, () => {
   }, 250)
 })
 
-const groups = computed(() =>
-  FOOD_KINDS.map((k) => ({ ...k, items: (foods.data.value ?? []).filter((f) => f.kind === k.key) })).filter((g) => g.items.length),
-)
+const groups = computed(() => {
+  const all = foods.data.value ?? []
+  return [
+    ...FOOD_KINDS.map((k) => ({ ...k, items: all.filter((f) => f.owner !== 'tfda' && f.kind === k.key) })),
+    { key: 'tfda', label: '衛福部食品', items: all.filter((f) => f.owner === 'tfda') },
+  ].filter((g) => g.items.length)
+})
+const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id}` : `/settings/foods/${f.id}`)
 </script>
 
 <template>
@@ -63,9 +68,12 @@ const groups = computed(() =>
         <h2 class="fs-title">{{ g.label }}</h2>
         <ul class="st-list">
           <li v-for="f in g.items" :key="f.id">
-            <router-link :to="`/settings/foods/${f.id}`" class="st-row fs-row" data-testid="food-row">
+            <router-link :to="foodLink(f)" class="st-row fs-row" data-testid="food-row">
               <span class="st-main">
-                <span>{{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template></span>
+                <span>
+                  {{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template>
+                  <span v-if="f.owner === 'tfda'" class="fs-tag" data-testid="tfda-tag">衛福部</span>
+                </span>
                 <span class="st-sub">
                   每 {{ f.base_amount }} {{ f.base_unit }}　{{ formatNutrient(f.nutrients.energy) }} kcal　{{ SOURCE_LABEL[f.source] ?? f.source }}
                 </span>
@@ -124,6 +132,13 @@ const groups = computed(() =>
 }
 .fs-toggle {
   align-self: flex-start;
+}
+.fs-tag {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  font-size: 12px;
 }
 .fs-row {
   color: inherit;

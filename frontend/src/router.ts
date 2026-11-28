@@ -35,6 +35,7 @@ const router = createRouter({
         { path: 'nutrient-targets', component: () => import('./views/settings/NutrientTargetsSettings.vue') },
         { path: 'foods', component: () => import('./views/settings/FoodsSettings.vue') },
         { path: 'foods/new', component: () => import('./views/settings/FoodEditor.vue') },
+        { path: 'foods/tfda/:id', component: () => import('./views/settings/TFDAFoodView.vue'), props: true },
         { path: 'foods/:id', component: () => import('./views/settings/FoodEditor.vue'), props: true },
       ],
     },

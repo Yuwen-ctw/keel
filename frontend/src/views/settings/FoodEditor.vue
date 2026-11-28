@@ -37,7 +37,7 @@ const zero = (): Record<NutrientKey, string> =>
   Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Record<NutrientKey, string>
 
 const form = reactive({
-  kind: 'packaged' as FoodInput['kind'],
+  kind: 'food' as FoodInput['kind'],
   name: '',
   brand: '',
   base_amount: '100',
@@ -114,7 +114,7 @@ watch(q, (v) => {
   }
   timer = setTimeout(async () => {
     try {
-      results.value = (await listFoods(v.trim(), 8)).filter((f) => f.id !== props.id)
+      results.value = (await listFoods(v.trim(), 8, 'all')).filter((f) => f.id !== props.id)
     } catch {
       results.value = []
     }

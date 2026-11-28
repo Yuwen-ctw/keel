@@ -1,7 +1,6 @@
 export const FOOD_KINDS = [
-  { key: 'packaged', label: '包裝食品' },
-  { key: 'recipe', label: '我的料理' },
-  { key: 'dish', label: '外食' },
+  { key: 'food', label: '食品' },
+  { key: 'recipe', label: '組合' },
 ] as const
 
 export { FOOD_KIND_TEXT } from '../../lib/diet'

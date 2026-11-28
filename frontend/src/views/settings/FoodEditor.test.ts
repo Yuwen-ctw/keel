@@ -17,7 +17,7 @@ import { ApiError } from '../../lib/api'
 
 const nut = (energy = '0') => ({ energy, protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' })
 const noodle = {
-  id: 'f-noodle', kind: 'packaged', name: '麵線', brand: '', base_amount: '100', base_unit: 'g', nutrients: nut('350'),
+  id: 'f-noodle', kind: 'food', name: '麵線', brand: '', base_amount: '100', base_unit: 'g', nutrients: nut('350'),
   source: 'label', source_urls: [], looked_up_at: null, status: 'active', units: [{ name: '把', amount: '60' }], ingredients: [],
 }
 const recipe = {
@@ -97,7 +97,35 @@ describe('FoodEditor', () => {
     expect(push).toHaveBeenCalledWith('/settings/foods')
   })
 
-  it('新增：種類為包裝食品時顯示九項營養素輸入', async () => {
+  it('種類選項只有「食品」「組合」，新增預設食品', async () => {
+    await mountEditor()
+    const sel = w.find('select')
+    expect([...sel.findAll('option')].map((o) => o.text())).toEqual(['食品', '組合'])
+    expect((sel.element as HTMLSelectElement).value).toBe('food')
+  })
+
+  it('組合加食材搜尋用 scope=all，選衛福部食品後單位選單只有 g', async () => {
+    vi.useFakeTimers()
+    try {
+      const tfda = { ...noodle, id: 'f-t', owner: 'tfda', name: '白米', source: 'tfda', units: [] }
+      apiMock.mockImplementation(async (m: string, path: string) => {
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return { foods: [tfda] }
+        return {}
+      })
+      await mountEditor()
+      await w.find('select').setValue('recipe')
+      await w.find('input[aria-label="搜尋食材"]').setValue('白')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(String(apiMock.mock.calls.at(-1)![1])).toContain('scope=all')
+      await w.find('button.fe-pick').trigger('click')
+      expect([...w.findAll('[data-testid="ing-unit"] option')].map((o) => o.text())).toEqual(['g'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('新增：種類為食品時顯示九項營養素輸入', async () => {
     await mountEditor()
     expect(w.find('input[aria-label="熱量"]').exists()).toBe(true)
     expect(w.findAll('[data-testid="ing-unit"]')).toHaveLength(0)
