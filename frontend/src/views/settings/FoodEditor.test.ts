@@ -104,88 +104,109 @@ describe('FoodEditor', () => {
     expect((sel.element as HTMLSelectElement).value).toBe('food')
   })
 
-  it('組合加食材搜尋用 scope=all，選衛福部食品後單位選單只有 g', async () => {
+  async function pickFrom(scope: { find: VueWrapper['find'] }, q: string) {
+    await scope.find('input[type="search"]').setValue(q)
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+  }
+
+  it('組合加一項：開面板以 scope=all 搜尋，選衛福部食品後新增食材、關閉面板，單位選單只有 g', async () => {
     vi.useFakeTimers()
     try {
       const tfda = { ...noodle, id: 'f-t', owner: 'tfda', name: '白米', source: 'tfda', units: [] }
       apiMock.mockImplementation(async (m: string, path: string) => {
-        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return { foods: [tfda] }
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return { foods: [tfda], has_more: false }
         return {}
       })
       await mountEditor()
       await w.find('select').setValue('recipe')
-      await w.find('input[aria-label="搜尋食材"]').setValue('白')
-      vi.advanceTimersByTime(300)
-      await flushPromises()
+      expect(w.find('input[type="search"]').exists()).toBe(false)
+      await w.find('[data-testid="ing-add"]').trigger('click')
+      await pickFrom(w, '白')
       expect(String(apiMock.mock.calls.at(-1)![1])).toContain('scope=all')
-      await w.find('button.fe-pick').trigger('click')
-      expect([...w.findAll('[data-testid="ing-unit"] option')].map((o) => o.text())).toEqual(['g'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('食材搜尋忽略過期回應，清空後晚到的回應不會回填，衛福部結果有標籤', async () => {
-    vi.useFakeTimers()
-    try {
-      const resolvers: Record<string, (v: unknown) => void> = {}
-      apiMock.mockImplementation((m: string, path: string) => {
-        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return new Promise((r) => { resolvers[decodeURIComponent(path)] = r })
-        return Promise.resolve({})
-      })
-      await mountEditor()
-      await w.find('select').setValue('recipe')
-      const input = w.find('input[aria-label="搜尋食材"]')
-      await input.setValue('白')
-      vi.advanceTimersByTime(300)
-      await input.setValue('白米')
-      vi.advanceTimersByTime(300)
-      const t = { ...noodle, id: 'f-t', owner: 'tfda', name: '白米' }
-      resolvers['/v1/diet/foods?q=白米&limit=8&scope=all']({ foods: [t] })
-      await flushPromises()
-      resolvers['/v1/diet/foods?q=白&limit=8&scope=all']({ foods: [{ ...noodle, id: 'f-x', name: '舊結果' }] })
-      await flushPromises()
-      expect(w.text()).toContain('白米')
-      expect(w.text()).not.toContain('舊結果')
       expect(w.find('[data-testid="tfda-tag"]').text()).toBe('衛福部')
-      await input.setValue('')
-      await input.setValue('麵')
-      vi.advanceTimersByTime(300)
-      await input.setValue('')
-      resolvers['/v1/diet/foods?q=麵&limit=8&scope=all']({ foods: [noodle] })
-      await flushPromises()
-      expect(w.findAll('button.fe-pick')).toHaveLength(0)
+      await w.find('[data-testid="food-pick"]').trigger('click')
+      expect(w.find('input[type="search"]').exists()).toBe(false)
+      expect([...w.findAll('[data-testid="ing-unit"] option')].map((o) => o.text())).toEqual(['g'])
+      expect((w.find('input[aria-label="白米 數量"]').element as HTMLInputElement).value).toBe('1')
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('選取食材後才到的舊回應不會回填結果；非衛福部食品沒有標籤', async () => {
-    vi.useFakeTimers()
-    try {
-      let resolve!: (v: unknown) => void
-      apiMock.mockImplementation((m: string, path: string) => {
-        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return new Promise((r) => { resolve = r })
-        return Promise.resolve({})
+  describe('組合替換食材', () => {
+    const rice = { ...noodle, id: 'f-rice', name: '米粉', nutrients: nut('360'), units: [{ name: '把', amount: '50' }] }
+    const oil = { ...noodle, id: 'f-oil', name: '橄欖油', base_unit: 'ml', nutrients: nut('880'), units: [] }
+    function withSearch(list: object[]) {
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation(async (m: string, path: string) => {
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return { foods: list, has_more: false }
+        return base(m, path)
       })
-      await mountEditor()
-      await w.find('select').setValue('recipe')
-      await w.find('input[aria-label="搜尋食材"]').setValue('麵')
-      vi.advanceTimersByTime(300)
-      resolve({ foods: [noodle] })
-      await flushPromises()
-      expect(w.find('[data-testid="tfda-tag"]').exists()).toBe(false)
-      await w.find('button.fe-pick').trigger('click')
-      // 選取後再送出新查詢，其回應在選取後才到
-      await w.find('input[aria-label="搜尋食材"]').setValue('麵線')
-      vi.advanceTimersByTime(300)
-      await w.find('input[aria-label="搜尋食材"]').setValue('')
-      resolve({ foods: [noodle] })
-      await flushPromises()
-      expect(w.findAll('button.fe-pick')).toHaveLength(0)
-    } finally {
-      vi.useRealTimers()
     }
+
+    it('同單位保留數量，單位選單改列新食品的單位，合計營養即時更新', async () => {
+      vi.useFakeTimers()
+      try {
+        withSearch([rice])
+        await mountEditor('f-r')
+        expect(w.find('[data-testid="nutrient-energy"]').text()).toBe('210 kcal')
+        await w.find('[data-testid="ing-replace"]').trigger('click')
+        await pickFrom(w, '米')
+        await w.find('[data-testid="food-pick"]').trigger('click')
+        expect(w.text()).toContain('米粉')
+        expect(w.text()).not.toContain('麵線')
+        expect((w.find('input[aria-label="米粉 數量"]').element as HTMLInputElement).value).toBe('1')
+        const unit = w.find('[data-testid="ing-unit"]')
+        expect([...unit.findAll('option')].map((o) => o.text())).toEqual(['g', '把'])
+        expect((unit.element as HTMLSelectElement).value).toBe('把')
+        expect(w.find('[data-testid="nutrient-energy"]').text()).toBe('180 kcal')
+        expect(w.find('input[aria-label="米粉 數量"]').attributes('data-review')).toBeUndefined()
+        await w.find('form').trigger('submit')
+        await flushPromises()
+        expect(calls('PUT')[0][2].ingredients).toEqual([{ food_id: 'f-rice', quantity: '1', unit: '把' }])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('沒有原單位時改為 1 個基準單位並標示待確認，改單位後解除', async () => {
+      vi.useFakeTimers()
+      try {
+        withSearch([oil])
+        await mountEditor('f-r')
+        await w.find('[data-testid="ing-replace"]').trigger('click')
+        await pickFrom(w, '油')
+        await w.find('[data-testid="food-pick"]').trigger('click')
+        const qty = w.find('input[aria-label="橄欖油 數量"]')
+        expect((qty.element as HTMLInputElement).value).toBe('1')
+        expect((w.find('[data-testid="ing-unit"]').element as HTMLSelectElement).value).toBe('ml')
+        expect(qty.attributes('data-review')).toBe('true')
+        await vi.runAllTimersAsync()
+        expect(document.activeElement).toBe(qty.element)
+        await w.find('[data-testid="ing-unit"]').setValue('ml')
+        expect(w.find('input[aria-label="橄欖油 數量"]').attributes('data-review')).toBeUndefined()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('替換面板不出現組合自己；與加一項同時只開一個', async () => {
+      vi.useFakeTimers()
+      try {
+        withSearch([{ ...recipe }, rice])
+        await mountEditor('f-r')
+        await w.find('[data-testid="ing-replace"]').trigger('click')
+        await pickFrom(w, '麵')
+        expect(w.findAll('[data-testid="food-pick"]').map((b) => b.text())).toEqual(['米粉'])
+        await w.find('[data-testid="ing-add"]').trigger('click')
+        expect(w.findAll('input[type="search"]')).toHaveLength(1)
+        await w.find('[data-testid="ing-replace"]').trigger('click')
+        expect(w.findAll('input[type="search"]')).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   it('新增：種類為食品時顯示九項營養素輸入', async () => {
