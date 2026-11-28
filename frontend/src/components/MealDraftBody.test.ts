@@ -82,6 +82,49 @@ describe('MealDraftBody', () => {
     expect(w.text()).toContain('作廢')
   })
 
+  it('修改提案改了明細：逐項列出用量變動、新增與移除', () => {
+    const c = (name: string, food_id: string | null, quantity: string, unit = 'g') => ({
+      id: `${name}-${quantity}`, name, food_id, quantity, unit, nutrients: nut('10'), source: food_id ? 'tfda' : 'estimate',
+    })
+    const ev: EventDoc = {
+      id: 'e3', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
+      payload: {
+        diet: {
+          amendments: [{
+            target_id: 'a', set: { components: [] },
+            current: { name: '炒高麗菜', nutrients: nut('130'), components: [c('高麗菜', 't1', '150'), c('沙拉油', null, '10'), c('醬油', null, '1', '小匙')] },
+            preview: { name: '炒高麗菜', nutrients: nut('150'), components: [c('高麗菜', 't1', '200'), c('醬油', null, '1', '小匙'), c('紅蘿蔔', 't2', '20')] },
+          }],
+        },
+      },
+    }
+    const w = mount(MealDraftBody, { props: { event: ev, editable: false } })
+    const t = w.text()
+    expect(t).toContain('高麗菜 150 g → 200 g')
+    expect(t).toContain('新增 紅蘿蔔 20 g')
+    expect(t).toContain('移除 沙拉油')
+    expect(t).not.toContain('醬油')
+  })
+
+  it('明細沒有變動時不列明細', () => {
+    const comps = [{ id: 'x', name: '高麗菜', food_id: 't1', quantity: '150', unit: 'g', nutrients: nut('10'), source: 'tfda' }]
+    const ev: EventDoc = {
+      id: 'e4', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
+      payload: {
+        diet: {
+          amendments: [{
+            target_id: 'a', set: { name: '清炒高麗菜' },
+            current: { name: '炒高麗菜', nutrients: nut('130'), components: comps },
+            preview: { name: '清炒高麗菜', nutrients: nut('130'), components: comps.map((x) => ({ ...x, id: 'y' })) },
+          }],
+        },
+      },
+    }
+    const w = mount(MealDraftBody, { props: { event: ev, editable: false } })
+    expect(w.text()).not.toContain('150 g')
+    expect(w.text()).not.toContain('新增')
+  })
+
   it('已確認的修改提案：顯示 before → preview', () => {
     const ev: EventDoc = {
       id: 'e2', kind: 'meal_amendment', status: 'confirmed', occurred_on: '2026-11-26', note: '',

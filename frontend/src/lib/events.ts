@@ -32,6 +32,7 @@ export interface DietSnapshot {
   unit?: string | null
   nutrients?: Nutrients
   note?: string | null
+  components?: MealComponent[]
   [k: string]: unknown
 }
 

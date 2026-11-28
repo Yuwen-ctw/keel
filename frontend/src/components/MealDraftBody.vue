@@ -108,6 +108,25 @@ function show(key: string, v: unknown): string {
   return key === 'meal_tag' ? (MEAL_TAG_LABEL[String(v)] ?? String(v)) : String(v)
 }
 
+// 明細的前後差異：同一食品（沒有食品時同名稱）依序配對；確認後的明細 id 會換新，不能用 id 配對
+function componentDiff(before: MealComponent[], after: MealComponent[]): string[] {
+  const key = (c: MealComponent) => (c.food_id ? `f:${c.food_id}` : `n:${c.name}`)
+  const amount = (c: MealComponent) => `${c.quantity} ${c.unit}`
+  const left = [...after]
+  const out: string[] = []
+  const removed: string[] = []
+  for (const b of before) {
+    const i = left.findIndex((x) => key(x) === key(b))
+    if (i < 0) {
+      removed.push(`移除 ${b.name}`)
+      continue
+    }
+    const [x] = left.splice(i, 1)
+    if (amount(b) !== amount(x)) out.push(`${x.name} ${amount(b)} → ${amount(x)}`)
+  }
+  return [...out, ...left.map((x) => `新增 ${x.name} ${amount(x)}`), ...removed]
+}
+
 function diff(a: DietAmendment): string[] {
   const before: DietSnapshot = (isDraft.value ? a.current : a.before) ?? {}
   const after: DietSnapshot = a.preview ?? {}
@@ -121,6 +140,7 @@ function diff(a: DietAmendment): string[] {
   if (bq !== aq) out.push(`份量：${bq || '—'} → ${aq || '—'}`)
   if (before.eaten_at && after.eaten_at && before.eaten_at !== after.eaten_at)
     out.push(`時間：${timeTaipei(before.eaten_at)} → ${timeTaipei(after.eaten_at)}`)
+  if (before.components && after.components) out.push(...componentDiff(before.components, after.components))
   if (before.nutrients && after.nutrients) {
     for (const n of NUTRIENTS) {
       const b = formatNutrient(before.nutrients[n.key])
