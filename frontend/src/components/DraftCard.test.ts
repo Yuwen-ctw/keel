@@ -915,6 +915,34 @@ describe('DraftCard 設定變更的食品明細', () => {
     expect(w.text()).not.toContain('→ 400')
   })
 
+  it('food_update 確認後不再顯示舊→新；收合再展開不重讀目前值', async () => {
+    let status = 'draft'
+    let reads = 0
+    route({
+      '/v1/events/s5': () => ev('s5', status, { op: 'food_update', id: 'f1', food: foodBody('400') }),
+      '/v1/events/s5/confirm': () => {
+        status = 'confirmed'
+        return ev('s5', 'confirmed', { op: 'food_update', id: 'f1', food: foodBody('400') })
+      },
+      '/v1/diet/foods/f1': () => {
+        reads++
+        return { ...foodBody('350'), id: 'f1', owner: 'me', aliases: '', category: '', description: '', status: 'active', ingredients: [] }
+      },
+    })
+    const w = await mountCard('s5')
+    await toggle(w).trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('350 kcal → 400 kcal')
+    await toggle(w).trigger('click')
+    await toggle(w).trigger('click')
+    await flushPromises()
+    expect(reads).toBe(1)
+    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('400 kcal')
+    expect(w.text()).not.toContain('→ 400')
+  })
+
   it('已套用的 food_update 不讀取目前值', async () => {
     route({ '/v1/events/s4': () => ev('s4', 'confirmed', { op: 'food_update', id: 'f1', food: foodBody('400') }) })
     const w = await mountCard('s4')

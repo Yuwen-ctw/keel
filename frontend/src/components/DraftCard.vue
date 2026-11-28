@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { categoryLabel, reloadCatalog, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
+import type { Food } from '../lib/diet'
 import { formatMoney, formatPrice, type Currency } from '../lib/money'
 import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
@@ -98,6 +99,8 @@ const settingsRows = computed<SettingsRow[]>(() =>
   })),
 )
 const expandedRows = ref<Record<string, boolean>>({})
+// 設定變更中 food_update 讀到的目前食品，收合再展開不重讀
+const foodCache = reactive(new Map<string, Food | null>())
 const statusText = computed<Record<string, string>>(() => ({
   draft: '待確認',
   confirmed: isRevision.value ? '已更新' : isSettings.value ? '已套用' : '已入帳',
@@ -384,7 +387,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
                 <span class="change">{{ r.text }}</span>
                 <span class="chev" aria-hidden="true">{{ expandedRows[r.key] ? '▴' : '▾' }}</span>
               </button>
-              <SettingsFoodDetail v-if="expandedRows[r.key]" :op="r.op" :status="ev.status" :food-name="makeFoodNameOf(settings)" />
+              <SettingsFoodDetail v-if="expandedRows[r.key]" :op="r.op" :status="ev.status" :food-name="makeFoodNameOf(settings)" :cache="foodCache" />
             </template>
             <span v-else class="change">{{ r.text }}</span>
           </li>

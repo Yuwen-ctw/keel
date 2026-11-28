@@ -5,7 +5,6 @@ export interface SettingsOp {
   op: string
   ref?: string
   kind?: string
-  units?: { name: string; amount: string }[] | null
   name?: string
   parent_id?: string | null
   nature?: string
@@ -179,6 +178,8 @@ export function foodUpdateDiff(
   const before = new Map(fieldTexts(old, names, true).map((l) => [l.label, l.value]))
   const after = new Map(fieldTexts(stored, foodName, true).map((l) => [l.label, l.value]))
   const out: DetailLine[] = []
+  const nextName = (next.name ?? '').trim() || current.name
+  if (nextName !== current.name) out.push({ label: '名稱', value: `${current.name} → ${nextName}` })
   for (const label of new Set([...before.keys(), ...after.keys()])) {
     const b = before.get(label) ?? EMPTY
     const a = after.get(label) ?? EMPTY

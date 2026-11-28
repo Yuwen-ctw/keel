@@ -89,6 +89,10 @@ describe('食品明細', () => {
     const next = { ...input, nutrients: { ...nutrients, energy: '400' } }
     expect(foodUpdateDiff(withUser, next)).toEqual([{ label: '熱量', value: '350 kcal → 400 kcal' }])
   })
+  it('foodUpdateDiff 名稱改變時列出名稱，新增明細不列名稱', () => {
+    expect(foodUpdateDiff(withUser, { ...input, name: '新餅乾' })).toEqual([{ label: '名稱', value: `${current.name} → 新餅乾` }])
+    expect(foodCreateDetail(input).some((l) => l.label === '名稱')).toBe(false)
+  })
   it('foodUpdateDiff 沒有目前值時等同新增', () => {
     expect(foodUpdateDiff(null, input)).toEqual(foodCreateDetail(input))
   })

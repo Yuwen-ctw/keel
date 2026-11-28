@@ -1,20 +1,24 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, watchEffect } from 'vue'
 import { getFood, type Food } from '../lib/diet'
 import { foodCreateDetail, foodUpdateDiff, type DetailLine, type FoodNameOf, type SettingsOp } from '../lib/settingsOps'
 
-const props = defineProps<{ op: SettingsOp; status: string; foodName: FoodNameOf }>()
+// cache 由卡片持有：收合再展開時不重新讀取目前值（null 表示讀取失敗）
+const props = defineProps<{ op: SettingsOp; status: string; foodName: FoodNameOf; cache: Map<string, Food | null> }>()
 
 // food_update 且仍是草稿時讀取目前值以比對；失敗、已套用、已捨棄時只列新值
-const needsCurrent = props.op.op === 'food_update' && props.status === 'draft' && !!props.op.id
-const loading = ref(needsCurrent)
-const current = ref<Food | null>(null)
-if (needsCurrent) {
-  getFood(props.op.id!)
-    .then((f) => (current.value = f))
-    .catch(() => (current.value = null))
-    .finally(() => (loading.value = false))
-}
+const needsCurrent = computed(() => props.op.op === 'food_update' && props.status === 'draft' && !!props.op.id)
+const loading = computed(() => needsCurrent.value && !props.cache.has(props.op.id!))
+const current = computed(() => (needsCurrent.value ? (props.cache.get(props.op.id!) ?? null) : null))
+
+watchEffect(() => {
+  if (!needsCurrent.value) return
+  const id = props.op.id!
+  if (props.cache.has(id)) return
+  getFood(id)
+    .then((f) => props.cache.set(id, f))
+    .catch(() => props.cache.set(id, null))
+})
 
 const lines = computed<DetailLine[]>(() => {
   const food = props.op.food ?? {}
