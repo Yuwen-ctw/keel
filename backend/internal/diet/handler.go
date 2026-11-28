@@ -129,6 +129,26 @@ func (h *Handler) CreateFood(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, f)
 }
 
+// CreateFoodFromComponents 把拆解明細存成組合。
+func (h *Handler) CreateFoodFromComponents(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var in FromComponentsInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&in); err != nil {
+		httpx.WriteError(w, apperr.Invalid("body", "請求內容格式錯誤"))
+		return
+	}
+	f, err := h.Foods.CreateFromComponents(r.Context(), u, in)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, f)
+}
+
 func (h *Handler) GetFood(w http.ResponseWriter, r *http.Request) {
 	u, id, ok := userAndID(w, r)
 	if !ok {
@@ -346,6 +366,7 @@ func (h *Handler) DraftSummary(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/diet/foods", http.HandlerFunc(h.ListFoods))
 	authed("POST /v1/diet/foods", http.HandlerFunc(h.CreateFood))
+	authed("POST /v1/diet/foods/from-components", http.HandlerFunc(h.CreateFoodFromComponents))
 	authed("GET /v1/diet/foods/{id}", http.HandlerFunc(h.GetFood))
 	authed("PUT /v1/diet/foods/{id}", http.HandlerFunc(h.UpdateFood))
 	authed("DELETE /v1/diet/foods/{id}", http.HandlerFunc(h.DeleteFood))

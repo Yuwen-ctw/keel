@@ -39,3 +39,20 @@ func TestListFoodsScope(t *testing.T) {
 		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"scope"`), "%s = %d %s", p, rec.Code, rec.Body)
 	}
 }
+
+func TestFromComponentsEndpoint(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, authtest.Verifier{})
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/v1/diet/foods/from-components", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer test:alice")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := post(`{"name":"醬油水","components":[{"name":"醬油","quantity":"10","unit":"ml","nutrients":{"energy":"5"},"source":"estimate"}]}`)
+	testdb.Require(t, rec.Code == http.StatusCreated && strings.Contains(rec.Body.String(), `"kind":"recipe"`), "created = %d %s", rec.Code, rec.Body)
+	rec = post(`{"name":"空","components":[]}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"components"`), "empty = %d %s", rec.Code, rec.Body)
+}

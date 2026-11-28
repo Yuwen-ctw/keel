@@ -741,3 +741,54 @@ func requireOwnFoodTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	}
 	return nil
 }
+
+// FromComponentsInput 是把拆解明細存成組合的輸入；base_amount 省略為 1、base_unit 省略為「份」。
+type FromComponentsInput struct {
+	Name       string           `json:"name"`
+	BaseAmount decimal.Decimal  `json:"base_amount"`
+	BaseUnit   string           `json:"base_unit"`
+	Components []ComponentInput `json:"components"`
+}
+
+// CreateFromComponents 在同一個交易內把明細存成組合：有 food_id 的項目直接成為食材；
+// 沒有 food_id 的項目先建立為我的食品（基準份量與單位等於該項用量），再成為食材。任一步失敗都不留下資料。
+func (s *FoodService) CreateFromComponents(ctx context.Context, uid uuid.UUID, in FromComponentsInput) (Food, error) {
+	if len(in.Components) == 0 {
+		return Food{}, apperr.Invalid("components", "至少要有一項明細")
+	}
+	if in.BaseAmount.IsZero() {
+		in.BaseAmount = decimal.NewFromInt(1)
+	}
+	if strings.TrimSpace(in.BaseUnit) == "" {
+		in.BaseUnit = "份"
+	}
+	var out Food
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		// 先整批驗證明細（欄位錯誤指向 components[i].<field>），通過後才寫入。
+		rows, _, err := buildComponents(ctx, tx, foodCache{}, "components", in.Components, nil)
+		if err != nil {
+			return err
+		}
+		ings := make([]Ingredient, 0, len(rows))
+		for _, r := range rows {
+			if r.foodID != nil {
+				ings = append(ings, Ingredient{FoodID: *r.foodID, Quantity: r.quantity, Unit: r.unit})
+				continue
+			}
+			id, err := CreateFoodTx(ctx, tx, uid, FoodInput{Kind: "food", Name: r.name, BaseAmount: r.quantity,
+				BaseUnit: r.unit, Nutrients: r.nutrients, Source: r.source})
+			if err != nil {
+				return err
+			}
+			ings = append(ings, Ingredient{FoodID: id, Quantity: r.quantity, Unit: r.unit})
+		}
+		id, err := CreateFoodTx(ctx, tx, uid, FoodInput{Kind: "recipe", Name: in.Name, BaseAmount: in.BaseAmount,
+			BaseUnit: in.BaseUnit, Source: "user", Ingredients: ings})
+		if err != nil {
+			return err
+		}
+		out, err = LoadFoodTx(ctx, tx, id)
+		return err
+	})
+	return out, err
+}

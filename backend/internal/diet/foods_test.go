@@ -2,6 +2,7 @@ package diet_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -603,4 +604,56 @@ func TestRecipeCanUseTFDAIngredient(t *testing.T) {
 	testdb.Require(t, err == nil, "archive tfda: %v", err)
 	_, err = s.Create(ctx, uid, recipeIn("炒舊菜", "1", diet.Ingredient{FoodID: old, Quantity: dec("100"), Unit: "g"}))
 	invalidField(t, err, "ingredients[0].food_id")
+}
+
+func TestFromComponentsMixed(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	cab := tfdaFood(t, pool, "高麗菜", "", "25")
+	f, err := s.CreateFromComponents(ctx, uid, diet.FromComponentsInput{
+		Name: "炒高麗菜",
+		Components: []diet.ComponentInput{
+			{FoodID: &cab, Quantity: dec("150"), Unit: "g"},
+			{Name: "醬油", Quantity: dec("10"), Unit: "ml", Nutrients: json.RawMessage(`{"energy":"5"}`), Source: "estimate"},
+		},
+	})
+	testdb.Require(t, err == nil, "from components: %v", err)
+	testdb.Require(t, f.Kind == "recipe" && f.BaseUnit == "份" && f.BaseAmount.Equal(dec("1")), "recipe %+v", f)
+	testdb.Require(t, len(f.Ingredients) == 2, "ingredients %d", len(f.Ingredients))
+	testdb.Require(t, f.Ingredients[0].FoodID == cab, "第一項應直接引用衛福部食品")
+	soy, err := s.Get(ctx, uid, f.Ingredients[1].FoodID)
+	testdb.Require(t, err == nil, "get soy: %v", err)
+	testdb.Require(t, soy.Name == "醬油" && soy.Kind == "food" && soy.BaseAmount.Equal(dec("10")) &&
+		soy.BaseUnit == "ml" && soy.Source == "estimate" && soy.Owner == "me", "soy %+v", soy)
+	// 150 g * 25/100 + 5 = 42.5
+	testdb.Require(t, f.Nutrients.Energy.Equal(dec("42.5")), "energy %s", f.Nutrients.Energy)
+}
+
+func TestFromComponentsAtomic(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	_, err := s.CreateFromComponents(ctx, uid, diet.FromComponentsInput{
+		Name: "壞組合",
+		Components: []diet.ComponentInput{
+			{Name: "醬油", Quantity: dec("10"), Unit: "ml", Nutrients: json.RawMessage(`{"energy":"5"}`), Source: "estimate"},
+			{Name: " ", Quantity: dec("1"), Unit: "g", Nutrients: json.RawMessage(`{"energy":"5"}`), Source: "estimate"},
+		},
+	})
+	invalidField(t, err, "components[1].name")
+	got, err := s.Search(ctx, uid, "", 50, "")
+	testdb.Require(t, err == nil, "search: %v", err)
+	testdb.Require(t, len(got) == 0, "不應留下食品，得到 %d 筆", len(got))
+}
+
+func TestFromComponentsRequiresItems(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	_, err := s.CreateFromComponents(ctx, uid, diet.FromComponentsInput{Name: "空組合"})
+	invalidField(t, err, "components")
+}
+
+func TestFromComponentsRecipeNameInvalid(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	_, err := s.CreateFromComponents(ctx, uid, diet.FromComponentsInput{Name: " ",
+		Components: []diet.ComponentInput{{Name: "醬油", Quantity: dec("10"), Unit: "ml", Nutrients: json.RawMessage(`{"energy":"5"}`), Source: "estimate"}}})
+	invalidField(t, err, "name")
+	got, _ := s.Search(ctx, uid, "", 50, "")
+	testdb.Require(t, len(got) == 0, "不應留下食品，得到 %d 筆", len(got))
 }
