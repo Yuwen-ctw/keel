@@ -778,3 +778,60 @@ func TestReapplyIgnoresComponents(t *testing.T) {
 	})
 	invalidMsg(t, err, "food_id", "沒有引用這個食物的飲食紀錄")
 }
+
+// 整份取代明細時，id 對得上目前明細且 food_id、用量、單位都沒變的項目沿用原本的營養快照與來源；
+// 有變動或沒有 id 的項目依目前的食品重算。預覽與確認結果相同。
+func TestAmendReplaceComponentsKeepsUntouchedSnapshot(t *testing.T) {
+	e := newMealEnv(t)
+	en, cabbage, oil := breakdownEntry(t, e)
+	cs := en.Components
+	testdb.Require(t, len(cs) == 3, "components %+v", cs)
+	su := testdb.Superuser(t, e.pool)
+	_, err := su.Exec(e.ctx, `UPDATE diet.foods SET energy = CASE WHEN id = $1 THEN 30 ELSE 900 END WHERE id = ANY($2)`,
+		cabbage, []uuid.UUID{cabbage, oil})
+	testdb.Require(t, err == nil, "update foods: %v", err)
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[
+		{"id":%q,"name":"高麗菜","food_id":%q,"quantity":"150","unit":"g","source":"tfda"},
+		{"id":%q,"name":"大豆油","food_id":%q,"quantity":"20","unit":"g","source":"tfda"},
+		{"id":%q,"name":"醬油","quantity":"1","unit":"小匙","nutrients":{"energy":"5"},"source":"estimate"}]}}]`,
+		en.ID, cs[0].ID, cabbage, cs[1].ID, oil, cs[2].ID))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	// 34.5（沿用）+ 180（900 × 20 / 100）+ 5
+	d := readAmendView(t, ev).Amendments[0]
+	testdb.Require(t, dec(energyOf(d.Preview)).Equal(dec("219.5")), "preview energy %s", energyOf(d.Preview))
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got := e.currentComponents(en.ID)
+	testdb.Require(t, len(got) == 3 && dec(got[0].Nutrients["energy"]).Equal(dec("34.5")) && got[0].Source == "tfda" &&
+		dec(got[1].Nutrients["energy"]).Equal(dec("180")), "components %+v", got)
+	r, _ := e.posted(en.ID)
+	testdb.Require(t, dec(r.energy).Equal(dec("219.5")), "energy %s", r.energy)
+
+	// 沒有 id 的項目即使內容相同也依目前的食品重算：30 × 150 / 100 = 45。
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[{"name":"高麗菜","food_id":%q,"quantity":"150","unit":"g"}]}}]`,
+		en.ID, cabbage))
+	got = e.currentComponents(en.ID)
+	testdb.Require(t, len(got) == 1 && dec(got[0].Nutrients["energy"]).Equal(dec("45")), "components %+v", got)
+}
+
+// 提案草稿本身引用的食品在草稿建立後被停用（例如衛福部同步），確認時仍可使用。
+func TestAmendConfirmAllowsFoodArchivedAfterDraft(t *testing.T) {
+	e := newMealEnv(t)
+	en, cabbage, _ := breakdownEntry(t, e)
+	spinach := tfdaFood(t, e.pool, "菠菜", "", "22")
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[
+		{"name":"高麗菜","food_id":%q,"quantity":"100","unit":"g"},{"name":"菠菜","food_id":%q,"quantity":"100","unit":"g"}]}}]`,
+		en.ID, cabbage, spinach))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	su := testdb.Superuser(t, e.pool)
+	_, err = su.Exec(e.ctx, `UPDATE diet.foods SET status = 'archived' WHERE id = $1`, spinach)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	got, err := e.ev.Get(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	d := readAmendView(t, got).Amendments[0]
+	testdb.Require(t, dec(energyOf(d.Preview)).Equal(dec("45")), "preview %+v", d.Preview)
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	r, _ := e.posted(en.ID)
+	testdb.Require(t, dec(r.energy).Equal(dec("45")), "energy %s", r.energy)
+}

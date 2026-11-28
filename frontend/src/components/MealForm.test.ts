@@ -306,8 +306,8 @@ describe('MealForm', () => {
       const set = commitBody().payload.diet.amendments[0].set
       expect(set.nutrients).toBeUndefined()
       expect(set.components).toHaveLength(2)
-      expect(set.components[0]).toEqual({ name: '高麗菜', food_id: 't1', quantity: '300', unit: 'g', nutrients: cnut('69', '3'), source: 'tfda' })
-      expect(set.components[1]).toEqual({ name: '沙拉油', food_id: null, quantity: '10', unit: 'g', nutrients: cnut('88.4', '0'), source: 'estimate' })
+      expect(set.components[0]).toEqual({ id: 'c1', name: '高麗菜', food_id: 't1', quantity: '300', unit: 'g', nutrients: cnut('69', '3'), source: 'tfda' })
+      expect(set.components[1]).toEqual({ id: 'c2', name: '沙拉油', food_id: null, quantity: '10', unit: 'g', nutrients: cnut('88.4', '0'), source: 'estimate' })
       expect(w.emitted('saved')).toBeTruthy()
     })
 

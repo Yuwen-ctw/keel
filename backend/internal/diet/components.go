@@ -28,11 +28,11 @@ func checkTFDASource(source string, food *Food, field string) error {
 	return nil
 }
 
-// ComponentInput 是一項拆解明細的輸入；id、food_name、owner 唯讀，輸入時忽略。
+// ComponentInput 是一項拆解明細的輸入；food_name、owner 唯讀，輸入時忽略；id 只在修改已入帳紀錄時用來對應目前的明細。
 // 有 food_id 時營養由食品換算（輸入的 nutrients 被忽略），source 預設取食品的來源；
 // 沒有 food_id 時 nutrients 與 source 必填。
 type ComponentInput struct {
-	ID        *uuid.UUID      `json:"id,omitempty"` // 唯讀，輸入時忽略
+	ID        *uuid.UUID      `json:"id,omitempty"` // 修改已入帳紀錄時對應目前的明細，其餘情況忽略
 	Name      string          `json:"name"`
 	FoodID    *uuid.UUID      `json:"food_id"`
 	FoodName  *string         `json:"food_name,omitempty"` // 唯讀，輸入時忽略
@@ -73,14 +73,35 @@ type componentRow struct {
 
 // buildComponents 驗證明細並計算各項營養，回傳明細列與營養加總；field 為錯誤欄位前綴（例如 entries[0].components）。
 // 指向的食品必須是使用中，或在 existing 中（此草稿原本就引用的）；foods 在同一個交易內快取載入的食品。
-func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field string, in []ComponentInput, existing map[uuid.UUID]bool) ([]componentRow, Nutrients, error) {
+// keep 是目前的明細（修改已入帳紀錄時）：輸入的 id 對得上其中一項，且 food_id、用量、單位都沒變時，
+// 沿用該項的 id、營養快照與來源，只更新名稱；其餘項目依目前的食品計算。
+func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field string, in []ComponentInput, existing map[uuid.UUID]bool, keep []Component) ([]componentRow, Nutrients, error) {
 	var total Nutrients
 	if len(in) > maxComponents {
 		return nil, total, apperr.Invalid(field, "一筆紀錄的明細最多 30 項")
 	}
+	kept := make(map[uuid.UUID]Component, len(keep))
+	for _, k := range keep {
+		if k.FoodID != nil {
+			kept[k.ID] = k
+		}
+	}
 	rows := make([]componentRow, 0, len(in))
 	for i, c := range in {
 		cf := field + "[" + itoa(i) + "]"
+		if k, ok := unchangedComponent(kept, c); ok {
+			delete(kept, k.ID) // 同一個 id 只沿用一次
+			r := k.row()
+			if name := strings.TrimSpace(c.Name); name != "" {
+				r.name = name
+			}
+			if n := utf8.RuneCountInString(r.name); n < 1 || n > 100 {
+				return nil, total, apperr.Invalid(cf+".name", "名稱需為 1 到 100 字")
+			}
+			total = total.Add(r.nutrients)
+			rows = append(rows, r)
+			continue
+		}
 		r := componentRow{id: uuid.New(), quantity: c.Quantity}
 		if !c.Quantity.IsPositive() {
 			return nil, total, apperr.Invalid(cf+".quantity", "份量必須大於 0")
@@ -142,6 +163,18 @@ func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field stri
 		rows = append(rows, r)
 	}
 	return rows, total, nil
+}
+
+// unchangedComponent 找出輸入對應、且 food_id、用量、單位都沒變的目前明細。
+func unchangedComponent(kept map[uuid.UUID]Component, c ComponentInput) (Component, bool) {
+	if c.ID == nil || c.FoodID == nil {
+		return Component{}, false
+	}
+	k, ok := kept[*c.ID]
+	if !ok || *k.FoodID != *c.FoodID || !k.Quantity.Equal(c.Quantity) || k.Unit != strings.TrimSpace(c.Unit) {
+		return Component{}, false
+	}
+	return k, true
 }
 
 // insertComponents 依順序寫入一筆紀錄的明細。

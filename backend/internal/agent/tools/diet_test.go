@@ -483,7 +483,7 @@ func TestProposeAmendmentMentionsComponents(t *testing.T) {
 			d = tl.Description()
 		}
 	}
-	for _, s := range []string{"components", "格式同 create_meal_draft", "整份取代", "components: []", "等比例"} {
+	for _, s := range []string{"components", "格式同 create_meal_draft", "整份取代", "id", "沿用原本的營養", "components: []", "等比例"} {
 		testdb.Require(t, strings.Contains(d, s), "propose_amendment 缺少 %q：%s", s, d)
 	}
 }

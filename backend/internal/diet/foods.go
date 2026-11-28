@@ -765,7 +765,7 @@ func (s *FoodService) CreateFromComponents(ctx context.Context, uid uuid.UUID, i
 	var out Food
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		// 先整批驗證明細（欄位錯誤指向 components[i].<field>），通過後才寫入。
-		rows, _, err := buildComponents(ctx, tx, foodCache{}, "components", in.Components, nil)
+		rows, _, err := buildComponents(ctx, tx, foodCache{}, "components", in.Components, nil, nil)
 		if err != nil {
 			return err
 		}

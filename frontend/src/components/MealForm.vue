@@ -4,6 +4,7 @@ import { api, ApiError } from '../lib/api'
 import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
 import { fromTaipeiLocal, toTaipeiLocal } from '../lib/dates'
 import {
+  amendComponentInput,
   componentInput,
   draftEntryInput,
   isPositiveDecimal,
@@ -190,7 +191,7 @@ async function savePosted() {
   if (form.note !== (base.note ?? '')) set.note = form.note
   if (hasComponents) {
     // 送出已換算好的整份明細（含份量變動造成的換算），畫面與後端結果一致
-    if (componentsChanged()) set.components = inputsOf(components.value)
+    if (componentsChanged()) set.components = components.value.map(amendComponentInput)
   } else if (!locked.value && (custom.value || nutrientsChanged())) set.nutrients = trimmedNutrients()
   if (Object.keys(set).length === 0) {
     await amendment.abandon()

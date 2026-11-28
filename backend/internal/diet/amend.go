@@ -275,12 +275,13 @@ func checkTarget(r mealRow, found bool, field string) error {
 
 // applyPatch 依規則算出修改後的內容：
 //  1. set 含非空的 components：整份取代明細，營養為各項加總，food_id 設為空、source 設為 breakdown。
-//     明細指向的食品必須是使用中，或目標原本就引用的。
+//     明細指向的食品必須是使用中、目標原本就引用的，或在 draftRefs 中（已存在的提案草稿本身引用的；建立草稿時為 nil）。
+//     id 對得上目前明細且 food_id、用量、單位都沒變的項目沿用原本的營養快照與來源。
 //  2. 否則 set 含 nutrients：直接採用，food_id 設為空、source 設為 user；目標有明細時必須同時給 components: []，明細全部取代為空。
 //  3. 否則 quantity 或 unit 有指定且目標有 food_id：以目前食品資料庫重算營養。
 //  4. 否則 quantity 有指定、目標沒有 food_id、新舊 quantity 都不為空且 unit 未變：營養依新舊份量等比例換算；
 //     有明細時改為各項用量與營養等比例換算，紀錄營養為換算後各項的加總。
-func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p patch, field string) (mealRow, error) {
+func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p patch, field string, draftRefs map[uuid.UUID]bool) (mealRow, error) {
 	out := r
 	out.replaceComponents = false
 	if p.eatenAt != nil {
@@ -306,6 +307,9 @@ func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p pa
 	switch {
 	case p.components != nil && len(*p.components) > 0:
 		existing := map[uuid.UUID]bool{}
+		for id := range draftRefs {
+			existing[id] = true
+		}
 		if r.foodID != nil {
 			existing[*r.foodID] = true
 		}
@@ -314,7 +318,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p pa
 				existing[*c.FoodID] = true
 			}
 		}
-		rows, total, err := buildComponents(ctx, tx, foods, field+".components", *p.components, existing)
+		rows, total, err := buildComponents(ctx, tx, foods, field+".components", *p.components, existing, r.components)
 		if err != nil {
 			return out, err
 		}
@@ -392,6 +396,26 @@ func scaleComponents(in []Component, num, den decimal.Decimal, field string) ([]
 	return out, total, nil
 }
 
+// draftFoodRefs 回傳提案草稿各項 set.components 引用的食品 id：建立草稿時已確認可用，
+// 之後被停用（例如衛福部同步）也不影響預覽與確認。格式錯誤的 set 略過，由 parsePatch 回報。
+func draftFoodRefs(sets []map[string]json.RawMessage) map[uuid.UUID]bool {
+	refs := map[uuid.UUID]bool{}
+	for _, set := range sets {
+		var cs []struct {
+			FoodID *uuid.UUID `json:"food_id"`
+		}
+		if json.Unmarshal(set["components"], &cs) != nil {
+			continue
+		}
+		for _, c := range cs {
+			if c.FoodID != nil {
+				refs[*c.FoodID] = true
+			}
+		}
+	}
+	return refs
+}
+
 // parseAmendments 解碼 amendments；每一項只檢查格式（欄位白名單、值的型別與範圍）。
 func parseAmendments(in []json.RawMessage) ([]AmendmentInput, []patch, error) {
 	list := make([]AmendmentInput, 0, len(in))
@@ -453,7 +477,7 @@ func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 		after := r
 		if a.Void {
 			after.voidedAt = &now
-		} else if after, err = applyPatch(ctx, tx, foods, r, patches[i], field+".set"); err != nil {
+		} else if after, err = applyPatch(ctx, tx, foods, r, patches[i], field+".set", nil); err != nil {
 			return err
 		}
 		loaded[a.TargetID] = after
@@ -560,6 +584,11 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 	for id, r := range loaded {
 		state[id] = r
 	}
+	sets := make([]map[string]json.RawMessage, len(out))
+	for i, a := range out {
+		sets[i] = a.Set
+	}
+	refs := draftFoodRefs(sets)
 	foods := foodCache{}
 	now := time.Now()
 	for i := range out {
@@ -580,7 +609,7 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 		if err != nil {
 			return nil, err
 		}
-		after, err := applyPatch(ctx, tx, foods, r, p, "set")
+		after, err := applyPatch(ctx, tx, foods, r, p, "set", refs)
 		if err != nil {
 			// 食品資料庫在草稿之後改了（例如單位被移除）：不附預覽，確認時才會回報錯誤。
 			var ae *apperr.Error
@@ -650,6 +679,13 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 	if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
 		return err
 	}
+	sets := make([]map[string]json.RawMessage, len(list))
+	for i, s := range list {
+		if err := json.Unmarshal(s.set, &sets[i]); err != nil {
+			return err
+		}
+	}
+	refs := draftFoodRefs(sets)
 	foods := foodCache{}
 	batch := &pgx.Batch{}
 	for i, s := range list {
@@ -663,15 +699,11 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 			after.voidedAt = &now
 			batch.Queue(`UPDATE diet.meal_entries SET voided_at = $2 WHERE id = $1`, s.target, now)
 		} else {
-			var set map[string]json.RawMessage
-			if err := json.Unmarshal(s.set, &set); err != nil {
-				return err
-			}
-			p, err := parsePatch(set, field+".set")
+			p, err := parsePatch(sets[i], field+".set")
 			if err != nil {
 				return err
 			}
-			after, err = applyPatch(ctx, tx, foods, r, p, field+".set")
+			after, err = applyPatch(ctx, tx, foods, r, p, field+".set", refs)
 			if err != nil {
 				return err
 			}

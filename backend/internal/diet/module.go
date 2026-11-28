@@ -331,7 +331,7 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 			}
 			r.nutrients = n
 		} else if len(e.Components) > 0 {
-			cs, total, err := buildComponents(ctx, tx, cache, field+".components", e.Components, existing)
+			cs, total, err := buildComponents(ctx, tx, cache, field+".components", e.Components, existing, nil)
 			if err != nil {
 				return nil, err
 			}

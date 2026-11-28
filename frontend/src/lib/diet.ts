@@ -296,6 +296,11 @@ export function componentInput(c: MealComponent): Omit<MealComponent, 'id' | 'fo
   return { name: c.name, food_id: c.food_id, quantity: c.quantity, unit: c.unit, nutrients: c.nutrients, source: c.source }
 }
 
+// 修改已入帳紀錄的明細：帶上原明細 id，後端據此讓沒變動的項目沿用原本的營養快照
+export function amendComponentInput(c: MealComponent): Omit<MealComponent, 'food_name' | 'owner'> {
+  return c.id ? { id: c.id, ...componentInput(c) } : componentInput(c)
+}
+
 // 草稿紀錄寫回前的形狀：有明細的紀錄營養與來源由後端依明細決定，不可一併送出
 export function draftEntryInput(e: Partial<DietEntry>): Partial<DietEntry> {
   if (!e.components?.length) return e
