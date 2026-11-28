@@ -71,17 +71,26 @@ type componentRow struct {
 	source    string
 }
 
+// componentOpts 是 buildComponents 的選項：
+//   - existing：已引用的食品（此草稿或目標原本就引用的），封存了也可以使用；其餘指向的食品必須是使用中。
+//   - keep：目前的明細（修改已入帳紀錄時）：輸入的 id 對得上其中一項，且 food_id、用量、單位都沒變時，
+//     沿用該項的 id、營養快照與來源，只更新名稱；其餘項目依目前的食品計算。
+//   - archivedMsg：引用封存食品時的錯誤訊息，空字串為「已封存的食物不能新增紀錄」。
+type componentOpts struct {
+	existing    map[uuid.UUID]bool
+	keep        []Component
+	archivedMsg string
+}
+
 // buildComponents 驗證明細並計算各項營養，回傳明細列與營養加總；field 為錯誤欄位前綴（例如 entries[0].components）。
-// 指向的食品必須是使用中，或在 existing 中（此草稿原本就引用的）；foods 在同一個交易內快取載入的食品。
-// keep 是目前的明細（修改已入帳紀錄時）：輸入的 id 對得上其中一項，且 food_id、用量、單位都沒變時，
-// 沿用該項的 id、營養快照與來源，只更新名稱；其餘項目依目前的食品計算。
-func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field string, in []ComponentInput, existing map[uuid.UUID]bool, keep []Component) ([]componentRow, Nutrients, error) {
+// foods 在同一個交易內快取載入的食品。
+func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field string, in []ComponentInput, opts componentOpts) ([]componentRow, Nutrients, error) {
 	var total Nutrients
 	if len(in) > maxComponents {
 		return nil, total, apperr.Invalid(field, "一筆紀錄的明細最多 30 項")
 	}
-	kept := make(map[uuid.UUID]Component, len(keep))
-	for _, k := range keep {
+	kept := make(map[uuid.UUID]Component, len(opts.keep))
+	for _, k := range opts.keep {
 		if k.FoodID != nil {
 			kept[k.ID] = k
 		}
@@ -120,8 +129,12 @@ func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field stri
 			if err != nil {
 				return nil, total, err
 			}
-			if f.Status != "active" && !existing[f.ID] {
-				return nil, total, apperr.Invalid(cf+".food_id", "已封存的食物不能新增紀錄")
+			if f.Status != "active" && !opts.existing[f.ID] {
+				msg := opts.archivedMsg
+				if msg == "" {
+					msg = "已封存的食物不能新增紀錄"
+				}
+				return nil, total, apperr.Invalid(cf+".food_id", msg)
 			}
 			n, err := NutrientsFor(f, r.quantity, r.unit)
 			if errors.Is(err, ErrUnknownUnit) {

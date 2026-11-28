@@ -677,7 +677,7 @@ func TestFromComponentsRejectsArchivedFood(t *testing.T) {
 	testdb.Require(t, s.Archive(ctx, uid, f.ID) == nil, "archive")
 	_, err := s.CreateFromComponents(ctx, uid, diet.FromComponentsInput{Name: "組合",
 		Components: []diet.ComponentInput{{FoodID: &f.ID, Quantity: dec("100"), Unit: "g"}}})
-	invalidField(t, err, "components[0].food_id")
+	invalidMsg(t, err, "components[0].food_id", "已封存的食物不能加入組合")
 	got, _ := s.Search(ctx, uid, "", 50, "")
 	testdb.Require(t, len(got) == 0, "不應留下食品，得到 %d 筆", len(got))
 	arch, _ := s.ListArchived(ctx, uid, "", 50)

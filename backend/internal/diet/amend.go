@@ -318,7 +318,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p pa
 				existing[*c.FoodID] = true
 			}
 		}
-		rows, total, err := buildComponents(ctx, tx, foods, field+".components", *p.components, existing, r.components)
+		rows, total, err := buildComponents(ctx, tx, foods, field+".components", *p.components, componentOpts{existing: existing, keep: r.components})
 		if err != nil {
 			return out, err
 		}
