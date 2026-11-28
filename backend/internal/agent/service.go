@@ -251,7 +251,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	first := firstUserText(history, text)
 	latest := res.AssistantMessage.Seq
 	needSummary := latest-historySize-conv.SummaryUpto >= summaryEvery
-	if needTitle || needSummary {
+	if needTitle || needSummary || len(atts) > 0 {
 		s.goBackground(convID, func(bctx context.Context) {
 			if needTitle {
 				s.generateTitle(bctx, uid, convID, first)
@@ -259,6 +259,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 			if needSummary {
 				s.summarize(bctx, uid, conv, latest)
 			}
+			s.describeMissing(bctx, uid, convID, atts)
 		})
 	}
 	return res, nil

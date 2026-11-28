@@ -163,3 +163,5 @@ func systemPrompt(today string, instructions []chat.Instruction, summary string,
 const titlePrompt = `依使用者在對話中的第一則訊息，產生一個 20 字以內的繁體中文對話標題。只輸出標題本身，不要加引號、標點或說明。`
 
 const summaryPrompt = `你負責濃縮記帳對話。把「先前摘要」與「較早的訊息」合併成一段 300 字以內的繁體中文摘要，保留使用者的偏好、尚未完成的事項與提過的紀錄重點。草稿 ID 不必寫進摘要，狀態寫重點即可。只輸出摘要本身。`
+
+const imageNotePrompt = `客觀描述這張圖片：列出品項、估計份量、看得到的文字與價格；看不到價格時寫明「沒有看得到的價格」。只輸出描述本身，最多 300 字。`

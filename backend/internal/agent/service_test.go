@@ -826,3 +826,63 @@ func TestReply_HistoryShowsImageDescription(t *testing.T) {
 	want := "（圖片 " + att.ID.String() + "：雞腿便當）"
 	testdb.Require(t, strings.Contains(all.String(), want), "history %q lacks %q", all.String(), want)
 }
+
+func (f *fixture) attDescription(id uuid.UUID) string {
+	f.t.Helper()
+	var m map[uuid.UUID]string
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		var err error
+		m, err = chat.AttachmentDescriptions(f.ctx, tx, []uuid.UUID{id})
+		return err
+	})
+	testdb.Require(f.t, err == nil, "descriptions: %v", err)
+	return m[id]
+}
+
+func TestReply_BackfillsMissingDescription(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "截圖")
+	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	f.model.Steps = []agenttest.Step{{Text: "好的"}, {Text: "一盤炒青菜", Usage: um(50, 0, 5, 0)}}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這張", []uuid.UUID{att.ID}, func(agent.Delta) {})
+	f.svc.WaitIdle()
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, f.attDescription(att.ID) == "一盤炒青菜", "description %q", f.attDescription(att.ID))
+	n := 0
+	for _, r := range f.usage(f.conv.ID) {
+		if r.kind == "image_note" {
+			n++
+		}
+	}
+	testdb.Require(t, n == 1, "image_note usage rows %d", n)
+}
+
+func TestReply_NoBackfillWhenNoted(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "截圖")
+	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	f.model.Steps = []agenttest.Step{
+		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": att.ID.String(), "description": "雞腿便當"}}}),
+		{Text: "好的"},
+		{Text: "不應被使用"},
+	}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這張", []uuid.UUID{att.ID}, func(agent.Delta) {})
+	f.svc.WaitIdle()
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
+	testdb.Require(t, f.attDescription(att.ID) == "雞腿便當", "description %q", f.attDescription(att.ID))
+}
+
+func TestReply_BackfillFailureKeepsEmpty(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "截圖")
+	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	f.model.Steps = []agenttest.Step{{Text: "好的"}, {Err: errors.New("boom")}}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這張", []uuid.UUID{att.ID}, func(agent.Delta) {})
+	f.svc.WaitIdle()
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, f.attDescription(att.ID) == "", "description %q", f.attDescription(att.ID))
+}
