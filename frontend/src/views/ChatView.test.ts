@@ -110,7 +110,7 @@ describe('ChatView', () => {
     sendMock.mockImplementation(async (_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
       on({ type: 'user', message: m('m1', 'user', '午餐 120') })
       on({ type: 'delta', text: '半' })
-      on({ type: 'error', error: { code: 'internal', message: '暫時無法回應' }, event_ids: ['e9'] })
+      on({ type: 'error', error: { code: 'internal', message: '暫時無法回應' }, event_ids: ['e9'], shown_event_ids: ['e9'] })
     })
     const w = await mountView()
     await send(w, '午餐 120')
@@ -177,7 +177,7 @@ describe('ChatView', () => {
     expect(w.text()).toContain('另有 1 筆、共 US$12.50 尚未確認')
   })
 
-  it('AI 取代或捨棄草稿後，較早訊息中同一事件的卡片重新讀取', async () => {
+  it('AI 取代或捨棄草稿後，同一事件只顯示在最後一則訊息，且卡片重新讀取', async () => {
     let amount = '120'
     let status = 'draft'
     const event = (id: string) => ({
@@ -214,13 +214,13 @@ describe('ChatView', () => {
     emit({ type: 'done', message: m('m3', 'assistant', '已改成 150', ['e1']), event_ids: ['e1'] })
     await flushPromises()
     const cards = w.findAll('[data-testid="draft-slot"]')
-    expect(cards).toHaveLength(2)
+    expect(cards).toHaveLength(1)
     expect(cards[0].text()).toContain('150')
     expect(cards[0].text()).not.toContain('120')
 
     await send(w, '不要了')
     status = 'discarded'
-    emit({ type: 'error', error: { code: 'internal', message: '暫時無法回應' }, event_ids: ['e1'] })
+    emit({ type: 'error', error: { code: 'internal', message: '暫時無法回應' }, event_ids: ['e1'], shown_event_ids: [] })
     await flushPromises()
     for (const c of w.findAll('[data-testid="draft-slot"]')) expect(c.text()).toContain('已捨棄')
   })

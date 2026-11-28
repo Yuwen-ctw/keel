@@ -83,6 +83,18 @@ describe('sendMessage', () => {
     expect(e.message?.id).toBe('m3')
   })
 
+  it('error 事件解析 shown_event_ids，缺少時為空陣列', async () => {
+    const withShown = { error: { code: 'internal', message: 'x' }, event_ids: ['e1', 'e2'], shown_event_ids: ['e2'] }
+    fetchMock.mockResolvedValueOnce(streamOf([`event: error\ndata: ${JSON.stringify(withShown)}\n\n`]))
+    const a = (await run())[0] as Extract<ChatEvent, { type: 'error' }>
+    expect(a.shown_event_ids).toEqual(['e2'])
+
+    const without = { error: { code: 'internal', message: 'x' }, event_ids: ['e1'] }
+    fetchMock.mockResolvedValueOnce(streamOf([`event: error\ndata: ${JSON.stringify(without)}\n\n`]))
+    const b = (await run())[0] as Extract<ChatEvent, { type: 'error' }>
+    expect(b.shown_event_ids).toEqual([])
+  })
+
   it('中途 reader 拋錯 → 收到 error 事件', async () => {
     fetchMock.mockResolvedValue(streamOf(['event: delta\ndata: {"text":"a"}\n\n'], true))
     const events = await run()
