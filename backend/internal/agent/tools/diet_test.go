@@ -544,3 +544,42 @@ func TestProposeAmendmentMentionsComponents(t *testing.T) {
 		testdb.Require(t, strings.Contains(d, s), "propose_amendment 缺少 %q：%s", s, d)
 	}
 }
+
+// 模型常見但無害的明細寫法：欄位名稱多包引號、有明細的紀錄帶 source=breakdown、明細的 null 欄位、
+// 沒有 food_id 卻有營養但沒給 source（視為 estimate）。
+func TestTools_CreateMealDraftNormalizesComponents(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{{
+		"\"eaten_at\"": "2026-11-26T12:30:00+08:00", "\"name\"": "炒高麗菜", "source": "breakdown",
+		"components": []any{
+			map[string]any{"name": "高麗菜", "quantity": "200", "unit": "g", "nutrients": map[string]any{"energy": "50"}},
+			map[string]any{"\"name\"": "油", "quantity": "5", "unit": "g", "nutrients": map[string]any{"energy": "44"}, "source": nil, "food_id": nil},
+		}}}})
+	testdb.Require(t, err == nil, "create: %v", err)
+	c := dietOf(t, res.Event)
+	testdb.Require(t, len(c.Entries) == 1 && c.Entries[0].EatenAt == "2026-11-26T12:30:00+08:00" && c.Entries[0].Name == "炒高麗菜", "entries %s", res.Event.Payload[diet.ModuleName])
+	cs := c.Entries[0].Components
+	testdb.Require(t, len(cs) == 2 && cs[0].Source == "estimate" && cs[1].Source == "estimate" && cs[1].Name == "油", "components %+v", cs)
+
+	// 沒有 food_id 也沒有營養：不補，仍回 invalid 並說明寫法。
+	_, err = f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{Entries: []map[string]any{{
+		"name": "麵", "components": []any{map[string]any{"name": "麵條", "quantity": "100", "unit": "g"}}}}})
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Field == "entries[0].components[0].nutrients" && strings.Contains(ae.Message, "有 food_id 時只給 quantity、unit"), "err %v", err)
+}
+
+// create_meal_draft 的格式說明講清楚明細的兩種寫法（replace_draft 指向它）；lookup 說明禁止用來查一般料理。
+func TestMealShapeComponentRules(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	desc := map[string]string{}
+	for _, tl := range ts {
+		desc[tl.Name()] = tl.Description()
+	}
+	for _, name := range []string{"create_meal_draft"} {
+		d := desc[name]
+		testdb.Require(t, strings.Contains(d, "只有兩種寫法") && strings.Contains(d, "不要再給 name、nutrients、source") && strings.Contains(d, "沒有 food_id 就一定要給 nutrients"), "%s: %s", name, d)
+	}
+	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "一律拆成食材放進 components"), "lookup: %s", desc["lookup_food_nutrition"])
+}

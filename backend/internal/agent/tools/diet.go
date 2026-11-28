@@ -39,7 +39,8 @@ type LookupResult struct {
 // mealShape 是飲食草稿內容的格式說明，create_meal_draft 與 replace_draft 共用。
 const mealShape = "entries 每筆：eaten_at（如 2026-11-26T12:30:00+08:00，省略為現在）、meal_tag=breakfast|lunch|dinner|snack、name、" +
 	"food_id 或 food_ref=ref:<new_foods 的 ref>（引用時須給 quantity、unit，營養由程式換算）、否則直接給 nutrients、source=label|official|database|estimate|user、note。" +
-	"components 每項：name、food_id（我的或衛福部食品，可省略）、quantity、unit（衛福部食品用 g）、沒有 food_id 時給 nutrients 與 source；components 的 source=label|official|database|estimate|user|tfda（tfda 只限 food_id 是衛福部食品），有 food_id 時 source 可省略。有 components 時該筆不給 food_id、food_ref、nutrients、source（程式設為 breakdown），quantity、unit 仍可給，表示幾份（例如 1 盤），可省略。" +
+	"components 每項只有兩種寫法：(1) 引用食品：food_id（UUID，我的或衛福部食品，衛福部用 g）+ quantity + unit，不要再給 name、nutrients、source；(2) 獨立食材：name + quantity + unit + nutrients + source（estimate|label|official|database|user，一般估算填 estimate；tfda 只限引用衛福部食品）。" +
+	"沒有 food_id 就一定要給 nutrients（9 個鍵的字串數值）與 name。有 components 時該筆不給 food_id、food_ref、nutrients、source（程式設為 breakdown），quantity、unit 仍可給，表示幾份（例如 1 盤），可省略。" +
 	"new_foods 每項：ref、save、food（kind=food、name、brand、base_amount、base_unit、nutrients、source、source_urls、units=[{name, amount（等於多少 base_unit）}]）。" +
 	"nutrients 鍵：energy（kcal）、protein、fat、saturated_fat、trans_fat、carbohydrate、sugar、sodium（mg）、fiber，未知為 0。數值一律字串。"
 
@@ -211,6 +212,7 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 		for k, v := range e {
 			c[k] = v
 		}
+		unquoteKeys(c)
 		if s, _ := c["eaten_at"].(string); strings.TrimSpace(s) == "" {
 			c["eaten_at"] = now
 		}
@@ -228,13 +230,14 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 		foods[i] = normalized[i]
 	}
 	normalizeEntryRefs(list, normalized)
+	normalizeComponents(list)
 	clean, err := decimalStrings("diet", map[string]any{"entries": list, "new_foods": foods})
 	if err != nil {
 		return events.CreateInput{}, err
 	}
 	raw, err := json.Marshal(clean)
 	if err != nil {
-		return events.CreateInput{}, apperr.Invalid("entries", "飲食內容格式錯誤")
+		return events.CreateInput{}, apperr.Invalid("entries", "飲食內容無法轉成 JSON，請檢查欄位值是否為字串、數字或物件："+err.Error())
 	}
 	return events.CreateInput{Kind: diet.KindMeal, OccurredOn: clock.TodayTaipei(t), Note: note, Source: tb.source(),
 		Payload: map[string]json.RawMessage{diet.ModuleName: raw}}, nil
@@ -347,6 +350,55 @@ func normalizeEntryRefs(entries []any, newFoods []map[string]any) {
 		}
 		if s, _ := m["source"].(string); strings.TrimSpace(s) == "" && ref == "" && m["food_id"] == nil && m["nutrients"] != nil {
 			m["source"] = "estimate"
+		}
+	}
+}
+
+// normalizeComponents 就地修正紀錄與明細常見但無害的寫法：欄位名稱多包一層引號時去掉；
+// 有 components 的紀錄不需要的 source=breakdown（程式自己設定）略過；明細的 null 欄位視為沒給；
+// 沒有 food_id、有 nutrients 卻沒給 source 的明細，來源視為推估。其餘錯誤交給飲食模組回報。
+func normalizeComponents(entries []any) {
+	for _, e := range entries {
+		m, _ := e.(map[string]any)
+		if m == nil {
+			continue
+		}
+		unquoteKeys(m)
+		cs, _ := m["components"].([]any)
+		if len(cs) == 0 {
+			continue
+		}
+		if s, _ := m["source"].(string); strings.TrimSpace(s) == "breakdown" {
+			delete(m, "source")
+		}
+		for _, c := range cs {
+			cm, _ := c.(map[string]any)
+			if cm == nil {
+				continue
+			}
+			unquoteKeys(cm)
+			for k, v := range cm {
+				if v == nil && (k == "nutrients" || k == "food_id" || k == "source") {
+					delete(cm, k)
+				}
+			}
+			if s, _ := cm["source"].(string); strings.TrimSpace(s) == "" && cm["food_id"] == nil && cm["nutrients"] != nil {
+				cm["source"] = "estimate"
+			}
+		}
+	}
+}
+
+// unquoteKeys 把外層多包一層雙引號的欄位名稱還原（例如 "\"name\"" 視為 name）；已有同名欄位時不覆蓋。
+func unquoteKeys(m map[string]any) {
+	for k, v := range m {
+		t := strings.Trim(k, "\"")
+		if t == k || t == "" {
+			continue
+		}
+		delete(m, k)
+		if _, has := m[t]; !has {
+			m[t] = v
 		}
 	}
 }

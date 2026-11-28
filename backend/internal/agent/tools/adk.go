@@ -123,7 +123,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	// 飲食工具
 	add(b, "search_foods", "依名稱或品牌搜尋食品資料庫，回傳每基準量的營養、換算單位 units 與組合的食材。比對方式：名稱或品牌包含關鍵字，或關鍵字包含名稱（查「清燉牛肉麵」會找到「牛肉麵」），名稱完全相同者優先、其次名稱長度與關鍵字接近者。使用者明確要引用，或要判斷泛稱是否有相符食品時使用；用完整說法查不到時，以核心品項（去掉口味、做法等修飾）重查一次。", tb.SearchFoods)
 	add(b, "search_ingredients", "查食材的營養：拆解料理後的食材一次查，最多 15 個；同時查你的食品（owner=me，最多 3 筆，用量以其 base_unit 或 units 的單位）與衛福部食品（owner=tfda，每 100 g，最多 5 筆，平均值優先）。以 food_id 加用量放進紀錄的 components。", tb.SearchIngredients)
-	add(b, "lookup_food_nutrition", "上網查連鎖店、品牌或包裝食品公布的營養（kind=packaged 包裝食品、kind=dish 店家品項）；一般料理改為拆解後用 search_ingredients。同一則訊息的多個品項一次查（最多 8 個）。results 與 items 同序；found=true 的 food 可放進 new_foods（save 依系統指示的存入規則），紀錄以 food_ref 加份量、單位引用；店家品項的來源為 estimate。found=false 的品項改以推估並標示 source=estimate。", tb.LookupFoodNutrition)
+	add(b, "lookup_food_nutrition", "上網查連鎖店、品牌或包裝食品公布的營養（kind=packaged 包裝食品、kind=dish 店家品項）；一般料理（牛肉麵、肉醬麵、炒飯等）不要用本工具，一律拆成食材放進 components 並用 search_ingredients 查。同一則訊息的多個品項一次查（最多 8 個）。results 與 items 同序；found=true 的 food 可放進 new_foods（save 依系統指示的存入規則），紀錄以 food_ref 加份量、單位引用；店家品項的來源為 estimate。found=false 的品項改以推估並標示 source=estimate。", tb.LookupFoodNutrition)
 	add(b, "create_meal_draft", "建立飲食草稿（不會入帳，使用者確認後才入帳）。"+mealShape, tb.CreateMealDraft)
 	add(b, "search_meals", "依日期區間與關鍵字列出已入帳的飲食紀錄（含各筆營養與 id，id 可作為 meal_entry 修改目標）。"+dateHint, tb.SearchMeals)
 	add(b, "nutrition_summary", "期間的營養彙總（只計已入帳）：day 為每日合計，week、month 為日平均；含記錄天數與門檻超標、未達天數。熱量與營養統計一律用它。"+dateHint, tb.NutritionSummary)

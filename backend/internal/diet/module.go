@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -131,6 +133,52 @@ func emptyJSON(p json.RawMessage) bool {
 	return len(t) == 0 || bytes.Equal(t, []byte("null"))
 }
 
+// decodeErrorMessage 把 JSON 解碼錯誤轉成簡短、可自行修正的說明：指出型別不符的欄位、
+// 未知欄位或無法解析的值；只帶欄位名稱與型別並截短，不回傳整份內容。
+func decodeErrorMessage(err error) string {
+	var te *json.UnmarshalTypeError
+	var se *json.SyntaxError
+	switch {
+	case errors.As(err, &te):
+		field := te.Field
+		if field == "" {
+			field = te.Struct
+		}
+		return "飲食內容格式錯誤：" + clip(field, 60) + " 的型別不對（需要" + goTypeName(te.Type) + "，收到 JSON " + clip(te.Value, 20) + "）；數量與營養數值要用字串，例如 \"100\""
+	case errors.As(err, &se), errors.Is(err, io.ErrUnexpectedEOF):
+		return "飲食內容格式錯誤：不是合法的 JSON"
+	}
+	if name, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		return "飲食內容格式錯誤：未知欄位 " + clip(name, 40) + "（欄位名稱不要加多餘的引號，只能用格式說明列出的欄位）"
+	}
+	return "飲食內容格式錯誤：有欄位的值無法解析（" + clip(err.Error(), 80) + "）；food_id 必須是 UUID，引用新食物請用 food_ref=ref:<ref>，數量要用字串"
+}
+
+// goTypeName 回傳解碼目標的簡短型別說明。
+func goTypeName(t reflect.Type) string {
+	switch {
+	case t == nil:
+		return "其他型別"
+	case t.Kind() == reflect.Slice:
+		return "陣列"
+	case t.Kind() == reflect.Struct || t.Kind() == reflect.Map:
+		return "物件"
+	case t.Kind() == reflect.String:
+		return "字串"
+	case t.Kind() == reflect.Bool:
+		return "布林值"
+	}
+	return t.String()
+}
+
+// clip 把字串截成最多 n 個字。
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
 func decodePayload(payload json.RawMessage) (payloadInput, error) {
 	var p payloadInput
 	if emptyJSON(payload) {
@@ -138,8 +186,12 @@ func decodePayload(payload json.RawMessage) (payloadInput, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&p); err != nil || dec.More() {
-		return payloadInput{}, apperr.Invalid("payload.diet", "飲食內容格式錯誤")
+	err := dec.Decode(&p)
+	if err == nil && dec.More() {
+		return payloadInput{}, apperr.Invalid("payload.diet", "JSON 後面有多餘的內容")
+	}
+	if err != nil {
+		return payloadInput{}, apperr.Invalid("payload.diet", decodeErrorMessage(err))
 	}
 	if len(p.Entries) > maxEntries {
 		return payloadInput{}, apperr.Invalid("entries", "單一事件的飲食紀錄最多 50 筆")

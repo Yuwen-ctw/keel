@@ -147,7 +147,7 @@ func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field stri
 			r.foodID, r.foodName, r.owner, r.nutrients, food = &id, &name, &owner, n, &f
 		} else {
 			if emptyJSON(c.Nutrients) {
-				return nil, total, apperr.Invalid(cf+".nutrients", "沒有指向食物的明細必須填營養")
+				return nil, total, apperr.Invalid(cf+".nutrients", "沒有 food_id 的明細要給 nutrients 與 source（例如 estimate）；有 food_id 時只給 quantity、unit")
 			}
 			n, err := ParseNutrients(c.Nutrients, cf+".nutrients")
 			if err != nil {
@@ -160,6 +160,9 @@ func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field stri
 			r.name = food.Name
 		}
 		if n := utf8.RuneCountInString(r.name); n < 1 || n > 100 {
+			if food == nil {
+				return nil, total, apperr.Invalid(cf+".name", "沒有 food_id 的明細要給 name（1 到 100 字）")
+			}
 			return nil, total, apperr.Invalid(cf+".name", "名稱需為 1 到 100 字")
 		}
 		r.source = c.Source
@@ -167,7 +170,11 @@ func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field stri
 			r.source = food.Source
 		}
 		if !componentSources[r.source] {
-			return nil, total, apperr.Invalid(cf+".source", "來源必須是 label、official、database、estimate、user 或 tfda")
+			msg := "來源必須是 label、official、database、estimate、user 或 tfda"
+			if food == nil {
+				msg += "；沒有 food_id 的明細 source 通常填 estimate"
+			}
+			return nil, total, apperr.Invalid(cf+".source", msg)
 		}
 		if err := checkTFDASource(r.source, food, cf+".source"); err != nil {
 			return nil, total, err

@@ -156,3 +156,15 @@ func TestBasePrompt_FollowUpRules(t *testing.T) {
 		}
 	}
 }
+
+// 一般料理一律拆成食材；泛稱有相符食品時回覆必須列出品名。
+func TestBasePrompt_GenericDishAndNameReply(t *testing.T) {
+	for _, want := range []string{
+		"一般料理（例如牛肉麵、肉醬麵、炒飯、便當）一律拆成食材放進 components", "不要用 lookup_food_nutrition 查整道料理", "連鎖店、店名、品牌或包裝食品",
+		"回覆一定要用一句話列出可引用的品名", "回覆必須用一句話列出品名", "食品資料庫有：義美夾心餅乾，要引用請告訴我",
+	} {
+		if !strings.Contains(basePrompt, want) {
+			t.Errorf("basePrompt missing %q", want)
+		}
+	}
+}
