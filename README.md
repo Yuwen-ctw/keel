@@ -280,12 +280,23 @@ GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
 ```bash
 cd backend
 set -a && . ../.env && set +a
-KEEL_EVAL_GROUPS=finance,diet go test -tags=live ./internal/agent/ -run TestLiveEval -v -count=1 -timeout 30m
+KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run TestLiveEval -v -count=1 -timeout 30m
 ```
 
-- `KEEL_EVAL_GROUPS`：要跑的組別，逗號分隔（`finance`、`diet`、`mixed`），預設 `finance`。
+- `KEEL_EVAL_GROUPS`：要跑的組別，逗號分隔（`finance`、`diet`、`mixed`、`image`），預設 `finance`。`image` 組會上傳 `testdata` 內的照片，並以 `blob.Local` 儲存，讓 `view_images` 能附上圖片。
 - `KEEL_EVAL_RUNS`：每題重複次數，預設 2。
 - `KEEL_EVAL_MODEL`：指定模型，未設時用預設模型。
+
+案例檔（`live_cases.json`）除了 `require`、`forbid`，另有下列欄位：
+
+- `seed_foods`：回覆前為使用者建立的食品；寫字串是料理（1 碗、500 kcal），寫物件 `{name, brand, base_amount, base_unit}` 則用指定的品牌與基準（350 kcal）。
+- `images`：`testdata` 內的圖片檔名，上傳後隨第一則訊息送出。
+- `turns`：第一則之後的後續輪次（`name`、`text`、`require`、`forbid`），各以 `<案例名>/<輪次名>` 另列一列結果。
+- `first_step`：第一則回覆的第一步必須呼叫的工具。
+- `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
+- `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
+
+有圖片案例時，報表多印兩行：`note_images 第一步呼叫 x/y`，以及 `補漏 x/y`（附件有描述，但該輪模型沒呼叫 `note_images`，由背景補上）。
 
 ## 前端（`frontend/`）
 

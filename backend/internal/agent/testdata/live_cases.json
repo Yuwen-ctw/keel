@@ -23,5 +23,21 @@
   {"name": "純飲食查熱量", "text": "這週我吃了多少熱量？", "group": "diet", "require": ["nutrition_summary"], "forbid": ["create_draft", "create_meal_draft"]},
   {"name": "混合牛肉麵180", "text": "中午牛肉麵 180 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
   {"name": "混合便當85", "text": "晚餐吃雞腿便當，花了 85 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
-  {"name": "混合早餐咖啡", "text": "早上買了一杯拿鐵 65 元和一個三明治 50 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []}
+  {"name": "混合早餐咖啡", "text": "早上買了一杯拿鐵 65 元和一個三明治 50 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
+  {"name": "自訂食材匹配", "text": "剛剛吃了肉醬麵，麵線用五穀雜糧麵", "group": "diet",
+   "seed_foods": [{"name": "五穀雜糧麵線", "brand": "五木", "base_amount": "100", "base_unit": "g"}],
+   "require": ["create_meal_draft"], "forbid": ["create_draft"], "component_ref_food": "五穀雜糧麵線"},
+  {"name": "泛稱不引用自訂", "text": "剛剛吃了肉醬麵線", "group": "diet",
+   "seed_foods": [{"name": "五穀雜糧麵線", "brand": "五木", "base_amount": "100", "base_unit": "g"}],
+   "require": ["create_meal_draft"], "forbid": ["create_draft"], "no_component_ref_food": "五穀雜糧麵線"},
+  {"name": "餐點照片", "text": "幫我評估這餐的營養", "group": "image", "images": ["meal_photo.jpg"],
+   "require": ["create_meal_draft", "note_images"], "forbid": ["create_draft"], "first_step": ["note_images"],
+   "description_any": [["魚"], ["海帶", "昆布"], ["豆干", "豆乾", "豆腐乾"], ["青花菜", "花椰菜", "綠花椰", "西蘭花"]],
+   "description_none": ["鮭魚", "三文魚"],
+   "turns": [
+     {"name": "追問", "text": "豆干有算進去嗎", "forbid": ["view_images"]},
+     {"name": "重看", "text": "重新看一次照片判斷魚的份量", "require": ["view_images", "replace_draft"], "forbid": ["create_meal_draft"]},
+     {"name": "更正", "text": "魚上面的是破布子，不是蛤蜊", "require": ["replace_draft"], "forbid": ["view_images"]},
+     {"name": "無關", "text": "這個月伙食花多少", "forbid": ["view_images"]}
+   ]}
 ]
