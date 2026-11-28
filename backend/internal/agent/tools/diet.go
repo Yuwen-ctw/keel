@@ -55,7 +55,7 @@ type FoodsResult struct {
 
 // SearchFoods 依名稱或品牌搜尋使用中的食物（含換算單位、每基準量營養、料理的食材名稱）。
 func (tb *Toolbox) SearchFoods(ctx context.Context, args SearchFoodsArgs) (FoodsResult, error) {
-	foods, err := tb.Foods.Search(ctx, tb.UserID, args.Q, args.Limit)
+	foods, err := tb.Foods.Search(ctx, tb.UserID, args.Q, args.Limit, "mine")
 	if err != nil {
 		return FoodsResult{}, appErr(err)
 	}

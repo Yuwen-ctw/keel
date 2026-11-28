@@ -160,7 +160,7 @@ func pgCode(err error) string {
 	return ""
 }
 
-func TestFoodsKindMigrated(t *testing.T) {
+func TestFoodsKindCheck(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
 	uid := testdb.NewUser(t, pool)
@@ -313,4 +313,44 @@ func TestComponentPositionUniqueAmongCurrent(t *testing.T) {
 	}
 	testdb.Require(t, pgCode(add("NULL")) == "23505", "同位置兩列目前明細應違反唯一")
 	testdb.Require(t, add("now()") == nil, "已取代的明細可與目前明細同位置")
+}
+
+// 外鍵檢查不受 RLS 限制，換算單位與組合的組成要由政策確認上層食品是自己的；組成的食材可以是衛福部食品。
+func TestChildrenOfSharedFoodRejected(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	uid := testdb.NewUser(t, pool)
+	su := testdb.Superuser(t, pool)
+	var shared uuid.UUID
+	testdb.Require(t, su.QueryRow(ctx, insertTFDA, "甘藍", "B001").Scan(&shared) == nil, "insert tfda")
+	exec := func(sql string, args ...any) error {
+		return db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, sql, args...)
+			return err
+		})
+	}
+	err := exec(`INSERT INTO diet.food_units (food_id, user_id, name, amount) VALUES ($1, $2, '顆', 800)`, shared, uid)
+	testdb.Require(t, pgCode(err) == "42501", "共用食品不可加換算單位: %v", err)
+
+	var mine uuid.UUID
+	err = db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO diet.foods (user_id, kind, name, base_amount, base_unit, source)
+			VALUES ($1, 'food', '我的', 100, 'g', 'user') RETURNING id`, uid).Scan(&mine)
+	})
+	testdb.Require(t, err == nil, "insert mine: %v", err)
+	err = exec(`INSERT INTO diet.recipe_ingredients (recipe_id, user_id, position, ingredient_id, quantity, unit)
+		VALUES ($1, $2, 0, $3, 100, 'g')`, shared, uid, mine)
+	testdb.Require(t, pgCode(err) == "42501", "共用食品不可加組成: %v", err)
+
+	var recipe uuid.UUID
+	err = db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `INSERT INTO diet.foods (user_id, kind, name, base_amount, base_unit, source)
+			VALUES ($1, 'recipe', '炒甘藍', 1, '盤', 'user') RETURNING id`, uid).Scan(&recipe)
+	})
+	testdb.Require(t, err == nil, "insert recipe: %v", err)
+	err = exec(`INSERT INTO diet.recipe_ingredients (recipe_id, user_id, position, ingredient_id, quantity, unit)
+		VALUES ($1, $2, 0, $3, 100, 'g')`, recipe, uid, shared)
+	testdb.Require(t, err == nil, "自己的組合可以用共用食品當食材: %v", err)
+	err = exec(`INSERT INTO diet.food_units (food_id, user_id, name, amount) VALUES ($1, $2, '包', 50)`, mine, uid)
+	testdb.Require(t, err == nil, "自己的食品可加換算單位: %v", err)
 }

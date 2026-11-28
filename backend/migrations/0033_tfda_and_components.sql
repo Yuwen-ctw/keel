@@ -46,6 +46,21 @@ CREATE POLICY foods_tfda_sync ON diet.foods TO keel_owner
 
 ALTER TABLE diet.foods FORCE ROW LEVEL SECURITY;
 
+-- 換算單位與組合的組成只能掛在自己的食品下：外鍵檢查不受 RLS 限制，寫入時要在政策內確認上層食品是自己的。
+-- 組成的 ingredient_id 可以指向衛福部食品。
+DROP POLICY food_units_isolation ON diet.food_units;
+CREATE POLICY food_units_isolation ON diet.food_units
+    USING (user_id = current_setting('app.user_id')::uuid)
+    WITH CHECK (user_id = current_setting('app.user_id')::uuid
+                AND EXISTS (SELECT 1 FROM diet.foods f
+                            WHERE f.id = food_id AND f.user_id = current_setting('app.user_id')::uuid));
+DROP POLICY recipe_ingredients_isolation ON diet.recipe_ingredients;
+CREATE POLICY recipe_ingredients_isolation ON diet.recipe_ingredients
+    USING (user_id = current_setting('app.user_id')::uuid)
+    WITH CHECK (user_id = current_setting('app.user_id')::uuid
+                AND EXISTS (SELECT 1 FROM diet.foods f
+                            WHERE f.id = recipe_id AND f.user_id = current_setting('app.user_id')::uuid));
+
 -- 拆解明細：一筆飲食紀錄底下的組成清單；已確認紀錄的明細不刪除，
 -- 修改提案確認時把舊明細標上 replaced_at，再寫入新明細（目前的明細 replaced_at 為空）。
 CREATE TABLE diet.meal_entry_components (
@@ -93,13 +108,26 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON diet.meal_entry_components TO keel_app;
 ALTER TABLE diet.foods NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE diet.meal_entries NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE diet.recipe_ingredients NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE diet.food_units NO FORCE ROW LEVEL SECURITY;
 
 DROP TABLE diet.meal_entry_components;
 
--- 共用的衛福部食品刪除前，先清掉對它們的引用。
+-- 共用的衛福部食品刪除前，先清掉對它們的引用與掛在它們下面的換算單位、組成。
 UPDATE diet.meal_entries SET food_id = NULL WHERE food_id IN (SELECT id FROM diet.foods WHERE user_id IS NULL);
-DELETE FROM diet.recipe_ingredients WHERE ingredient_id IN (SELECT id FROM diet.foods WHERE user_id IS NULL);
+DELETE FROM diet.recipe_ingredients
+    WHERE ingredient_id IN (SELECT id FROM diet.foods WHERE user_id IS NULL)
+       OR recipe_id IN (SELECT id FROM diet.foods WHERE user_id IS NULL);
+DELETE FROM diet.food_units WHERE food_id IN (SELECT id FROM diet.foods WHERE user_id IS NULL);
 DELETE FROM diet.foods WHERE user_id IS NULL;
+
+DROP POLICY recipe_ingredients_isolation ON diet.recipe_ingredients;
+CREATE POLICY recipe_ingredients_isolation ON diet.recipe_ingredients
+    USING (user_id = current_setting('app.user_id')::uuid)
+    WITH CHECK (user_id = current_setting('app.user_id')::uuid);
+DROP POLICY food_units_isolation ON diet.food_units;
+CREATE POLICY food_units_isolation ON diet.food_units
+    USING (user_id = current_setting('app.user_id')::uuid)
+    WITH CHECK (user_id = current_setting('app.user_id')::uuid);
 
 DROP POLICY foods_tfda_sync ON diet.foods;
 DROP POLICY foods_delete ON diet.foods;
@@ -130,6 +158,7 @@ ALTER TABLE diet.foods DROP CONSTRAINT foods_kind_check;
 UPDATE diet.foods SET kind = 'dish' WHERE kind = 'food';
 ALTER TABLE diet.foods ADD CONSTRAINT foods_kind_check CHECK (kind IN ('packaged', 'recipe', 'dish'));
 
+ALTER TABLE diet.food_units FORCE ROW LEVEL SECURITY;
 ALTER TABLE diet.recipe_ingredients FORCE ROW LEVEL SECURITY;
 ALTER TABLE diet.meal_entries FORCE ROW LEVEL SECURITY;
 ALTER TABLE diet.foods FORCE ROW LEVEL SECURITY;

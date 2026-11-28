@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -262,17 +263,17 @@ func TestFood_SearchByBrand(t *testing.T) {
 	s, uid, ctx, _ := newFoodEnv(t)
 	f := mustCreate(t, s, ctx, uid, canned())
 	nd := mustCreate(t, s, ctx, uid, noodle())
-	res, err := s.Search(ctx, uid, "好食", 10)
+	res, err := s.Search(ctx, uid, "好食", 10, "mine")
 	testdb.Require(t, err == nil, "search: %v", err)
 	if len(res) != 1 || res[0].ID != f.ID {
 		t.Fatalf("got %+v", res)
 	}
-	res, _ = s.Search(ctx, uid, "麵", 10)
+	res, _ = s.Search(ctx, uid, "麵", 10, "mine")
 	if len(res) != 1 || res[0].ID != nd.ID {
 		t.Fatalf("got %+v", res)
 	}
 	testdb.Require(t, s.Archive(ctx, uid, f.ID) == nil, "archive")
-	res, _ = s.Search(ctx, uid, "好食", 10)
+	res, _ = s.Search(ctx, uid, "好食", 10, "mine")
 	if len(res) != 0 {
 		t.Fatalf("archived should be hidden: %+v", res)
 	}
@@ -329,7 +330,7 @@ func TestFood_UpdateRejectsUnitInUseByRecipe(t *testing.T) {
 	_, err := s.Update(ctx, uid, nd.ID, in)
 	invalidField(t, err, "units")
 	// 改基準單位，且舊基準單位被使用
-	can, _ := s.Search(ctx, uid, "肉醬罐頭", 1)
+	can, _ := s.Search(ctx, uid, "肉醬罐頭", 1, "mine")
 	in2 := canned()
 	in2.BaseUnit = "ml" // 罐頭被用的是「罐」，仍在 units，可以改
 	_, err = s.Update(ctx, uid, can[0].ID, in2)
@@ -395,9 +396,9 @@ func TestFood_Unarchive(t *testing.T) {
 	testdb.Require(t, got.Status == "active", "status %s", got.Status)
 	arch, _ = s.ListArchived(ctx, uid, "", 0)
 	testdb.Require(t, len(arch) == 0, "archived after unarchive: %+v", arch)
-	res, _ := s.Search(ctx, uid, f.Name, 10)
+	res, _ := s.Search(ctx, uid, f.Name, 10, "mine")
 	testdb.Require(t, len(res) == 1 && res[0].ID == f.ID, "search after unarchive: %+v", res)
-	res, _ = s.Search(ctx, uid, "", 10)
+	res, _ = s.Search(ctx, uid, "", 10, "mine")
 	testdb.Require(t, len(res) == 2 && (res[0].ID == keep.ID || res[1].ID == keep.ID), "search all: %+v", res)
 
 	other := testdb.NewUser(t, pool)
@@ -417,7 +418,7 @@ func TestFood_SearchReverseContainment(t *testing.T) {
 		mustCreate(t, s, ctx, uid, dish(n))
 	}
 	names := func(q string) []string {
-		res, err := s.Search(ctx, uid, q, 10)
+		res, err := s.Search(ctx, uid, q, 10, "mine")
 		testdb.Require(t, err == nil, "search %s: %v", q, err)
 		out := []string{}
 		for _, f := range res {
@@ -448,6 +449,158 @@ func TestFood_SearchCloserLengthFirst(t *testing.T) {
 		mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "dish", Name: n, BaseAmount: dec("1"), BaseUnit: "份",
 			Nutrients: diet.Nutrients{Energy: dec("500")}, Source: "estimate"})
 	}
-	res, err := s.Search(ctx, uid, "雞", 10)
+	res, err := s.Search(ctx, uid, "雞", 10, "mine")
 	testdb.Require(t, err == nil && len(res) == 2 && res[0].Name == "雞排", "res %+v %v", res, err)
+}
+
+// tfdaFood 以管理者插入一筆衛福部食品（每 100 g），回傳 id。
+func tfdaFood(t *testing.T, pool *pgxpool.Pool, name, aliases, energy string) uuid.UUID {
+	t.Helper()
+	su := testdb.Superuser(t, pool)
+	var id uuid.UUID
+	err := su.QueryRow(context.Background(), `INSERT INTO diet.foods (user_id, kind, name, aliases, category, description,
+		base_amount, base_unit, energy, source, external_id)
+		VALUES (NULL, 'food', $1, $2, '蔬菜類', '生鮮', 100, 'g', $3, 'tfda', gen_random_uuid()::text) RETURNING id`,
+		name, aliases, energy).Scan(&id)
+	testdb.Require(t, err == nil, "insert tfda %s: %v", name, err)
+	return id
+}
+
+func wantNotFound(t *testing.T, err error, what string) {
+	t.Helper()
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && ae.Code == "not_found", "%s: want not_found, got %v", what, err)
+}
+
+func searchNames(t *testing.T, s *diet.FoodService, ctx context.Context, uid uuid.UUID, q, scope string) []string {
+	t.Helper()
+	res, err := s.Search(ctx, uid, q, 20, scope)
+	testdb.Require(t, err == nil, "search %s/%s: %v", q, scope, err)
+	out := []string{}
+	for _, f := range res {
+		out = append(out, f.Name)
+	}
+	return out
+}
+
+func TestCreateNormalizesKind(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	f := mustCreate(t, s, ctx, uid, canned()) // Kind: packaged
+	testdb.Require(t, f.Kind == "food", "kind %s", f.Kind)
+	in := noodle()
+	in.Kind = "dish"
+	nd := mustCreate(t, s, ctx, uid, in)
+	testdb.Require(t, nd.Kind == "food", "dish kind %s", nd.Kind)
+	r := mustCreate(t, s, ctx, uid, recipeIn("湯麵", "1", diet.Ingredient{FoodID: nd.ID, Quantity: dec("1"), Unit: "把"}))
+	testdb.Require(t, r.Kind == "recipe", "recipe kind %s", r.Kind)
+	bad := canned()
+	bad.Kind = "xyz"
+	_, err := s.Create(ctx, uid, bad)
+	invalidField(t, err, "kind")
+}
+
+func TestCreateRejectsTFDASource(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	in := canned()
+	in.Source = "tfda"
+	_, err := s.Create(ctx, uid, in)
+	invalidField(t, err, "source")
+}
+
+func TestTFDAFoodWritesReturnNotFound(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	id := tfdaFood(t, pool, "甘藍(圓球形)", "高麗菜", "23")
+
+	got, err := s.Get(ctx, uid, id)
+	testdb.Require(t, err == nil, "get: %v", err)
+	testdb.Require(t, got.Owner == "tfda" && got.Aliases == "高麗菜" && got.Category == "蔬菜類" && got.Description == "生鮮",
+		"tfda fields %+v", got)
+	mine := mustCreate(t, s, ctx, uid, canned())
+	testdb.Require(t, mine.Owner == "me", "mine owner %q", mine.Owner)
+
+	upd := noodle()
+	_, err = s.Update(ctx, uid, id, upd)
+	wantNotFound(t, err, "update")
+	_, err = s.UpdateFromLookup(ctx, uid, id, upd)
+	wantNotFound(t, err, "update from lookup")
+	wantNotFound(t, s.Archive(ctx, uid, id), "archive")
+	wantNotFound(t, s.Unarchive(ctx, uid, id), "unarchive")
+	wantNotFound(t, s.Delete(ctx, uid, id), "delete")
+	_, err = s.EntriesUsing(ctx, uid, id)
+	wantNotFound(t, err, "usage")
+	err = db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+		_, err := diet.ReapplyInput(ctx, tx, id, time.Now())
+		return err
+	})
+	wantNotFound(t, err, "reapply")
+
+	got, err = s.Get(ctx, uid, id)
+	testdb.Require(t, err == nil && got.Name == "甘藍(圓球形)" && got.Status == "active", "unchanged: %+v %v", got, err)
+}
+
+func TestSearchScopeMineExcludesTFDA(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	tfdaFood(t, pool, "高麗菜乾", "", "200")
+	mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: "高麗菜捲", BaseAmount: dec("1"), BaseUnit: "份",
+		Nutrients: diet.Nutrients{Energy: dec("150")}, Source: "estimate"})
+	for _, scope := range []string{"mine", ""} {
+		got := searchNames(t, s, ctx, uid, "高麗菜", scope)
+		testdb.Require(t, len(got) == 1 && got[0] == "高麗菜捲", "scope %q: %v", scope, got)
+	}
+	got := searchNames(t, s, ctx, uid, "", "mine")
+	testdb.Require(t, len(got) == 1, "empty q mine: %v", got)
+	_, err := s.Search(ctx, uid, "高麗菜", 20, "others")
+	invalidField(t, err, "scope")
+}
+
+func TestSearchScopeTFDAOnly(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	tfdaFood(t, pool, "甘藍(圓球形)", "高麗菜", "23")
+	mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: "高麗菜捲", BaseAmount: dec("1"), BaseUnit: "份",
+		Nutrients: diet.Nutrients{Energy: dec("150")}, Source: "estimate"})
+	got := searchNames(t, s, ctx, uid, "高麗菜", "tfda")
+	testdb.Require(t, len(got) == 1 && got[0] == "甘藍(圓球形)", "tfda: %v", got)
+	res, err := s.Search(ctx, uid, "高麗菜", 20, "tfda")
+	testdb.Require(t, err == nil && len(res) == 1 && res[0].Owner == "tfda", "owner: %+v %v", res, err)
+}
+
+func TestSearchScopeAllMatchesAliases(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	tfdaFood(t, pool, "甘藍(圓球形)", "高麗菜,包心菜", "23")
+	tfdaFood(t, pool, "甘藍平均值", "高麗菜", "24")
+	mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: "高麗菜捲", BaseAmount: dec("1"), BaseUnit: "份",
+		Nutrients: diet.Nutrients{Energy: dec("150")}, Source: "estimate"})
+	got := searchNames(t, s, ctx, uid, "高麗菜", "all")
+	testdb.Require(t, len(got) == 3 && got[0] == "高麗菜捲" && got[1] == "甘藍平均值" && got[2] == "甘藍(圓球形)", "all: %v", got)
+}
+
+// 名稱相近程度相同時，我的在前，衛福部的平均值在個別樣品前。
+func TestSearchScopeAllTieBreak(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	tfdaFood(t, pool, "甘藍樣品", "", "23")
+	tfdaFood(t, pool, "甘藍(小)", "", "24")
+	tfdaFood(t, pool, "甘藍平均值", "", "24")
+	mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: "甘藍炒蛋", BaseAmount: dec("1"), BaseUnit: "份",
+		Nutrients: diet.Nutrients{Energy: dec("150")}, Source: "estimate"})
+	got := searchNames(t, s, ctx, uid, "甘藍", "all")
+	// 長度 4：我的「甘藍炒蛋」在衛福部「甘藍樣品」前；長度 5：平均值在個別樣品前。
+	want := []string{"甘藍炒蛋", "甘藍樣品", "甘藍平均值", "甘藍(小)"}
+	testdb.Require(t, len(got) == len(want), "all: %v", got)
+	for i := range want {
+		testdb.Require(t, got[i] == want[i], "all: %v, want %v", got, want)
+	}
+}
+
+func TestRecipeCanUseTFDAIngredient(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	cab := tfdaFood(t, pool, "甘藍(圓球形)", "高麗菜", "23")
+	r := mustCreate(t, s, ctx, uid, recipeIn("炒高麗菜", "1", diet.Ingredient{FoodID: cab, Quantity: dec("200"), Unit: "g"}))
+	testdb.Require(t, r.Nutrients.Energy.Equal(dec("46")), "energy %s", r.Nutrients.Energy)
+	testdb.Require(t, len(r.Ingredients) == 1 && r.Ingredients[0].Name == "甘藍(圓球形)", "ingredients %+v", r.Ingredients)
+
+	old := tfdaFood(t, pool, "甘藍(停用)", "", "20")
+	_, err := testdb.Superuser(t, pool).Exec(ctx, `UPDATE diet.foods SET status = 'archived' WHERE id = $1`, old)
+	testdb.Require(t, err == nil, "archive tfda: %v", err)
+	_, err = s.Create(ctx, uid, recipeIn("炒舊菜", "1", diet.Ingredient{FoodID: old, Quantity: dec("100"), Unit: "g"}))
+	invalidField(t, err, "ingredients[0].food_id")
 }

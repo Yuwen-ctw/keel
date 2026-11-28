@@ -569,10 +569,14 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 	return tx.SendBatch(ctx, batch).Close()
 }
 
-// EntriesUsing 回傳引用此食物、已入帳且未作廢的紀錄數。
+// EntriesUsing 回傳引用此食物、已入帳且未作廢的紀錄數（只算紀錄直接引用，不含拆解明細）；
+// 食物不存在、屬於他人或是衛福部食品時回 not_found。
 func (s *FoodService) EntriesUsing(ctx context.Context, uid, foodID uuid.UUID) (int, error) {
 	var n int
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		if err := requireOwnFoodTx(ctx, tx, foodID); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `SELECT count(*) FROM diet.posted_meal_entries WHERE food_id = $1`, foodID).Scan(&n)
 	})
 	return n, err
@@ -580,8 +584,12 @@ func (s *FoodService) EntriesUsing(ctx context.Context, uid, foodID uuid.UUID) (
 
 // ReapplyInput 產生 kind=meal_amendment 的建立輸入：引用此食物、已入帳且未作廢的每一筆紀錄一項
 // set:{quantity: 原值}，確認時會以目前的食品資料庫重算營養。已脫鉤（food_id 為空）的紀錄不在其中。
+// 食物不存在、屬於他人或是衛福部食品時回 not_found；只算紀錄直接引用，不含拆解明細（明細是當時的估算快照）。
 // 資料表由 RLS 限定為目前使用者，所以不需要 uid。occurred_on 為 now 在 Asia/Taipei 的日期；沒有紀錄時回 invalid。
 func ReapplyInput(ctx context.Context, tx pgx.Tx, foodID uuid.UUID, now time.Time) (events.CreateInput, error) {
+	if err := requireOwnFoodTx(ctx, tx, foodID); err != nil {
+		return events.CreateInput{}, err
+	}
 	rows, err := tx.Query(ctx, `SELECT id, quantity FROM diet.posted_meal_entries
 		WHERE food_id = $1 AND quantity IS NOT NULL ORDER BY eaten_at, id`, foodID)
 	if err != nil {
