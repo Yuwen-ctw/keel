@@ -78,6 +78,8 @@ func Sync(ctx context.Context, tx pgx.Tx, foods []Food) (SyncResult, error) {
 			return res, fmt.Errorf("整合編號重複：%s", f.ExternalID)
 		}
 		seen[f.ExternalID] = true
+	}
+	for _, f := range foods {
 		args := []any{f.ExternalID, f.Name, f.Aliases, f.Category, f.Description}
 		for _, v := range nutrientValues(f) {
 			args = append(args, v)

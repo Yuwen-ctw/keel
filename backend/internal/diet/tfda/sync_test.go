@@ -2,6 +2,7 @@ package tfda
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,7 +175,25 @@ func TestSyncRejectsDuplicateExternalID(t *testing.T) {
 	defer tx.Rollback(ctx)
 	f := fixture()
 	f[1].ExternalID = "A001"
-	if _, err := Sync(ctx, tx, f); err == nil {
-		t.Error("整合編號重複應回傳錯誤")
+	_, err = Sync(ctx, tx, f)
+	if err == nil || !strings.Contains(err.Error(), "整合編號重複：A001") {
+		t.Errorf("err = %v，預期含「整合編號重複：A001」", err)
+	}
+}
+
+func TestSyncRejectsEmptyExternalID(t *testing.T) {
+	pool := testdb.New(t)
+	owner := testdb.Owner(t, pool)
+	ctx := context.Background()
+	tx, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	f := fixture()
+	f[1].ExternalID = ""
+	_, err = Sync(ctx, tx, f)
+	if err == nil || !strings.Contains(err.Error(), "食品「豆腐」的整合編號為空") {
+		t.Errorf("err = %v，預期含「食品「豆腐」的整合編號為空」", err)
 	}
 }
