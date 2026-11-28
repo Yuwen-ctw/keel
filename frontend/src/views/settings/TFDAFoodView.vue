@@ -1,13 +1,16 @@
 <script setup lang="ts">
+import { watch } from 'vue'
 import { NUTRIENTS, formatNutrient, getFood } from '../../lib/diet'
 import { useResource } from '../../lib/useResource'
 
 const props = defineProps<{ id: string }>()
 const food = useResource(() => getFood(props.id))
+watch(() => props.id, () => void food.reload())
 </script>
 
 <template>
   <div class="st-page">
+    <router-link to="/settings/foods" class="st-link tv-back">返回</router-link>
     <p v-if="food.error.value" class="st-err" role="alert">
       {{ food.error.value.message }}
       <button type="button" class="st-link" @click="food.reload()">重試</button>

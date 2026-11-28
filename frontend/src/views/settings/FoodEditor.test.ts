@@ -125,6 +125,41 @@ describe('FoodEditor', () => {
     }
   })
 
+  it('食材搜尋忽略過期回應，清空後晚到的回應不會回填，衛福部結果有標籤', async () => {
+    vi.useFakeTimers()
+    try {
+      const resolvers: Record<string, (v: unknown) => void> = {}
+      apiMock.mockImplementation((m: string, path: string) => {
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return new Promise((r) => { resolvers[decodeURIComponent(path)] = r })
+        return Promise.resolve({})
+      })
+      await mountEditor()
+      await w.find('select').setValue('recipe')
+      const input = w.find('input[aria-label="搜尋食材"]')
+      await input.setValue('白')
+      vi.advanceTimersByTime(300)
+      await input.setValue('白米')
+      vi.advanceTimersByTime(300)
+      const t = { ...noodle, id: 'f-t', owner: 'tfda', name: '白米' }
+      resolvers['/v1/diet/foods?q=白米&limit=8&scope=all']({ foods: [t] })
+      await flushPromises()
+      resolvers['/v1/diet/foods?q=白&limit=8&scope=all']({ foods: [{ ...noodle, id: 'f-x', name: '舊結果' }] })
+      await flushPromises()
+      expect(w.text()).toContain('白米')
+      expect(w.text()).not.toContain('舊結果')
+      expect(w.find('[data-testid="tfda-tag"]').text()).toBe('衛福部')
+      await input.setValue('')
+      await input.setValue('麵')
+      vi.advanceTimersByTime(300)
+      await input.setValue('')
+      resolvers['/v1/diet/foods?q=麵&limit=8&scope=all']({ foods: [noodle] })
+      await flushPromises()
+      expect(w.findAll('button.fe-pick')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('新增：種類為食品時顯示九項營養素輸入', async () => {
     await mountEditor()
     expect(w.find('input[aria-label="熱量"]').exists()).toBe(true)

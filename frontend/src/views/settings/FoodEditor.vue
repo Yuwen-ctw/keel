@@ -106,17 +106,20 @@ function addUnit() {
 const q = ref('')
 const results = ref<Food[]>([])
 let timer: ReturnType<typeof setTimeout> | undefined
+let searchSeq = 0
 watch(q, (v) => {
   clearTimeout(timer)
+  const mine = ++searchSeq
   if (!v.trim()) {
     results.value = []
     return
   }
   timer = setTimeout(async () => {
     try {
-      results.value = (await listFoods(v.trim(), 8, 'all')).filter((f) => f.id !== props.id)
+      const list = (await listFoods(v.trim(), 8, 'all')).filter((f) => f.id !== props.id)
+      if (mine === searchSeq) results.value = list
     } catch {
-      results.value = []
+      if (mine === searchSeq) results.value = []
     }
   }, 250)
 })
@@ -125,6 +128,7 @@ function addIngredient(f: Food) {
   form.ingredients.push({ food_id: f.id, name: f.name, quantity: '1', unit: f.base_unit })
   q.value = ''
   results.value = []
+  searchSeq++
 }
 const removeIngredient = (i: number) => form.ingredients.splice(i, 1)
 
@@ -259,6 +263,7 @@ async function unarchive() {
           <li v-for="f in results" :key="f.id">
             <button type="button" class="st-row fe-pick" @click="addIngredient(f)">
               {{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template>
+              <span v-if="f.owner === 'tfda'" class="fe-tag" data-testid="tfda-tag">衛福部</span>
             </button>
           </li>
         </ul>
@@ -349,6 +354,13 @@ async function unarchive() {
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+.fe-tag {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  font-size: 12px;
 }
 .fe-ask {
   margin: 0 0 16px;
