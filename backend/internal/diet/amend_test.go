@@ -511,3 +511,179 @@ func TestReapply_ThousandsOfEntries(t *testing.T) {
 	})
 	testdb.Require(t, err == nil && n == 3000 && changes == 3000, "updated %d changes %d %v", n, changes, err)
 }
+
+// currentComponents 讀取紀錄目前的明細（replaced_at 為空），依順序。
+func (e *mealEnv) currentComponents(entryID string) []componentOut {
+	e.t.Helper()
+	var out []componentOut
+	err := db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(e.ctx, `SELECT name, quantity::text, unit, energy::text, source FROM diet.meal_entry_components
+			WHERE entry_id = $1 AND replaced_at IS NULL ORDER BY position`, entryID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c componentOut
+			var energy string
+			if err := rows.Scan(&c.Name, &c.Quantity, &c.Unit, &energy, &c.Source); err != nil {
+				return err
+			}
+			c.Nutrients = map[string]string{"energy": energy}
+			out = append(out, c)
+		}
+		return rows.Err()
+	})
+	testdb.Require(e.t, err == nil, "components: %v", err)
+	return out
+}
+
+// replacedComponents 以 superuser 計算紀錄已被取代的明細數。
+func (e *mealEnv) replacedComponents(entryID string) int {
+	e.t.Helper()
+	var n int
+	err := testdb.Superuser(e.t, e.pool).QueryRow(e.ctx, `SELECT count(*) FROM diet.meal_entry_components
+		WHERE entry_id = $1 AND replaced_at IS NOT NULL`, entryID).Scan(&n)
+	testdb.Require(e.t, err == nil, "replaced: %v", err)
+	return n
+}
+
+// breakdownEntry 建立並確認炒高麗菜（三項明細，共 127.9 kcal）。
+func breakdownEntry(t *testing.T, e *mealEnv) (entryOut, uuid.UUID, uuid.UUID) {
+	cabbage, oil := tfdaVeg(t, e)
+	return e.confirmedMeal(breakdownMeal(cabbage, oil))[0], cabbage, oil
+}
+
+func readAmendView(t *testing.T, ev events.Event) amendView {
+	t.Helper()
+	var v amendView
+	testdb.Require(t, json.Unmarshal(ev.Payload["diet"], &v) == nil && len(v.Amendments) == 1, "payload %s", ev.Payload["diet"])
+	return v
+}
+
+func TestAmendReplaceComponents(t *testing.T) {
+	e := newMealEnv(t)
+	en, cabbage, _ := breakdownEntry(t, e)
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[
+		{"name":"高麗菜","food_id":%q,"quantity":"200","unit":"g"},
+		{"name":"蒜","quantity":"1","unit":"瓣","nutrients":{"energy":"4"},"source":"estimate"}]}}]`, en.ID, cabbage))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	d := readAmendView(t, ev).Amendments[0]
+	cur, _ := d.Current["components"].([]any)
+	pre, _ := d.Preview["components"].([]any)
+	testdb.Require(t, len(cur) == 3 && len(pre) == 2 && dec(energyOf(d.Preview)).Equal(dec("50")), "draft view %+v", d)
+
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	cs := e.currentComponents(en.ID)
+	testdb.Require(t, len(cs) == 2 && cs[0].Name == "高麗菜" && dec(cs[0].Nutrients["energy"]).Equal(dec("46")) && cs[1].Name == "蒜",
+		"components %+v", cs)
+	testdb.Require(t, e.replacedComponents(en.ID) == 3, "replaced %d", e.replacedComponents(en.ID))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.source == "breakdown" && r.foodID == nil && dec(r.energy).Equal(dec("50")), "posted %+v", r)
+	a := readAmendView(t, got).Amendments[0]
+	before, _ := a.Before["components"].([]any)
+	after, _ := a.Preview["components"].([]any)
+	testdb.Require(t, len(before) == 3 && len(after) == 2, "before %v after %v", a.Before["components"], a.Preview["components"])
+	b0, _ := before[0].(map[string]any)
+	testdb.Require(t, b0["name"] == "高麗菜" && b0["quantity"] == "150", "before[0] %v", b0)
+}
+
+func TestAmendComponentsAndNutrientsConflict(t *testing.T) {
+	e := newMealEnv(t)
+	en, cabbage, _ := breakdownEntry(t, e)
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"nutrients":{"energy":"100"},
+		"components":[{"name":"高麗菜","food_id":%q,"quantity":"200","unit":"g"}]}}]`, en.ID, cabbage))
+	invalidField(t, err, "amendments[0].set.components")
+}
+
+func TestAmendClearComponents(t *testing.T) {
+	e := newMealEnv(t)
+	en, _, _ := breakdownEntry(t, e)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[],"nutrients":{"energy":"300"}}}]`, en.ID))
+	testdb.Require(t, len(e.currentComponents(en.ID)) == 0 && e.replacedComponents(en.ID) == 3, "components not cleared")
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.source == "user" && r.foodID == nil && dec(r.energy).Equal(dec("300")), "posted %+v", r)
+}
+
+// 有明細的紀錄只給 nutrients（沒有 components: []）會讓明細與營養不一致；components: [] 也必須同時給 nutrients。
+func TestAmendNutrientsOnBreakdownNeedsClear(t *testing.T) {
+	e := newMealEnv(t)
+	en, _, _ := breakdownEntry(t, e)
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"nutrients":{"energy":"300"}}}]`, en.ID))
+	invalidField(t, err, "amendments[0].set.nutrients")
+	_, err = e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[]}}]`, en.ID))
+	invalidField(t, err, "amendments[0].set.components")
+}
+
+func TestAmendQuantityScalesComponents(t *testing.T) {
+	e := newMealEnv(t)
+	en, _, _ := breakdownEntry(t, e)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"2"}}]`, en.ID))
+	cs := e.currentComponents(en.ID)
+	testdb.Require(t, len(cs) == 3, "components %+v", cs)
+	want := [][2]string{{"300", "69"}, {"20", "176.8"}, {"2", "10"}}
+	for i, w := range want {
+		testdb.Require(t, dec(cs[i].Quantity).Equal(dec(w[0])) && dec(cs[i].Nutrients["energy"]).Equal(dec(w[1])),
+			"component %d %+v", i, cs[i])
+	}
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.source == "breakdown" && dec(r.energy).Equal(dec("255.8")) && r.quantity != nil && dec(*r.quantity).Equal(dec("2")),
+		"posted %+v", r)
+	testdb.Require(t, e.replacedComponents(en.ID) == 3, "replaced %d", e.replacedComponents(en.ID))
+}
+
+// 換算後各項四捨五入到 4 位，紀錄營養為換算後各項的加總。
+func TestAmendQuantityScalesComponentsRounding(t *testing.T) {
+	e := newMealEnv(t)
+	en := e.confirmedMeal(fmt.Sprintf(`{"entries":[%s]}`, entry(`"name":"拼盤","quantity":"3","unit":"盤","components":[
+		{"name":"甲","quantity":"1","unit":"份","nutrients":{"energy":"1"},"source":"estimate"},
+		{"name":"乙","quantity":"1","unit":"份","nutrients":{"energy":"1"},"source":"estimate"}]`)))[0]
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"1"}}]`, en.ID))
+	cs := e.currentComponents(en.ID)
+	testdb.Require(t, len(cs) == 2 && dec(cs[0].Quantity).Equal(dec("0.3333")) && dec(cs[0].Nutrients["energy"]).Equal(dec("0.3333")),
+		"components %+v", cs)
+	r, _ := e.posted(en.ID)
+	testdb.Require(t, dec(r.energy).Equal(dec("0.6666")), "energy %s", r.energy)
+}
+
+func TestAmendComponentsOnFoodEntry(t *testing.T) {
+	e := newMealEnv(t)
+	_, en := spaghettiMeal(t, e)
+	cabbage, _ := tfdaVeg(t, e)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[{"name":"高麗菜","food_id":%q,"quantity":"100","unit":"g"}]}}]`, en.ID, cabbage))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.foodID == nil && r.source == "breakdown" && dec(r.energy).Equal(dec("23")), "posted %+v", r)
+	testdb.Require(t, len(e.currentComponents(en.ID)) == 1, "components %+v", e.currentComponents(en.ID))
+}
+
+// 明細已引用的封存食品可在修改時保留；新引用封存食品回 invalid。
+func TestAmendComponentsArchivedFood(t *testing.T) {
+	e := newMealEnv(t)
+	en, cabbage, oil := breakdownEntry(t, e)
+	other := tfdaFood(t, e.pool, "菠菜", "", "22")
+	su := testdb.Superuser(t, e.pool)
+	_, err := su.Exec(e.ctx, `UPDATE diet.foods SET status = 'archived' WHERE id = ANY($1)`, []uuid.UUID{cabbage, other})
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[
+		{"name":"高麗菜","food_id":%q,"quantity":"100","unit":"g"},{"name":"菠菜","food_id":%q,"quantity":"100","unit":"g"}]}}]`,
+		en.ID, cabbage, other))
+	invalidField(t, err, "amendments[0].set.components[1].food_id")
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"components":[
+		{"name":"高麗菜","food_id":%q,"quantity":"100","unit":"g"},{"name":"大豆油","food_id":%q,"quantity":"5","unit":"g"}]}}]`,
+		en.ID, cabbage, oil))
+	r, _ := e.posted(en.ID)
+	testdb.Require(t, dec(r.energy).Equal(dec("67.2")), "energy %s", r.energy)
+}
+
+func TestReapplyIgnoresComponents(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	e.confirmedMeal(fmt.Sprintf(`{"entries":[%s]}`, entry(fmt.Sprintf(`"name":"麵線羹","components":[
+		{"name":"麵線","food_id":%q,"quantity":"1","unit":"把"}]`, nd.ID))))
+	err := db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		_, err := diet.ReapplyInput(e.ctx, tx, nd.ID, time.Now())
+		return err
+	})
+	invalidMsg(t, err, "food_id", "沒有引用這個食物的飲食紀錄")
+}

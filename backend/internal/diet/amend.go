@@ -33,17 +33,19 @@ type AmendmentInput struct {
 // amendableFields 是 set 可使用的欄位（白名單）。
 var amendableFields = map[string]bool{
 	"eaten_at": true, "meal_tag": true, "name": true, "quantity": true, "unit": true, "nutrients": true, "note": true,
+	"components": true,
 }
 
 // patch 是解碼並驗證後的 set；指標為 nil 代表沒有指定該欄位。
 type patch struct {
-	eatenAt   *time.Time
-	mealTag   optString
-	name      *string
-	quantity  *decimal.Decimal
-	unit      *string
-	nutrients *Nutrients
-	note      optString
+	eatenAt    *time.Time
+	mealTag    optString
+	name       *string
+	quantity   *decimal.Decimal
+	unit       *string
+	nutrients  *Nutrients
+	note       optString
+	components *[]ComponentInput // 整份取代明細；空陣列表示移除明細（必須同時給 nutrients）
 }
 
 // optString 區分「沒指定」與「設為 null」。
@@ -134,6 +136,22 @@ func parsePatch(set map[string]json.RawMessage, field string) (patch, error) {
 					p.note.v = &s
 				}
 			}
+		case "components":
+			var cs []ComponentInput
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&cs); err != nil || dec.More() {
+				return p, apperr.Invalid(f, "明細格式錯誤")
+			}
+			p.components = &cs
+		}
+	}
+	if p.components != nil {
+		switch {
+		case len(*p.components) > 0 && p.nutrients != nil:
+			return p, apperr.Invalid(field+".components", "修改明細時不可同時指定 nutrients")
+		case len(*p.components) == 0 && p.nutrients == nil:
+			return p, apperr.Invalid(field+".components", "移除明細時必須同時指定 nutrients")
 		}
 	}
 	return p, nil
@@ -153,11 +171,31 @@ type mealRow struct {
 	nutrients   Nutrients
 	source      string
 	note        *string
+	components  []Component // 目前的拆解明細（沒有時為空陣列）
+	// replaceComponents 為 true 時，確認時把舊明細標上 replaced_at，再寫入 components。
+	replaceComponents bool
 }
 
-// loadMealRows 以一次查詢讀取修改目標（重新套用可能多達數千項）；找不到（含他人資料，RLS 擋掉）的 id 不在結果中。
-// lock 為 true 時依 id 排序鎖定這些列，固定的鎖定順序避免兩個提案以相反順序鎖同一批紀錄而死結。
+// loadMealRows 以兩次查詢讀取修改目標與其明細（重新套用可能多達數千項）；找不到（含他人資料，RLS 擋掉）的 id 不在結果中。
+// lock 為 true 時依 id 排序鎖定這些紀錄列，固定的鎖定順序避免兩個提案以相反順序鎖同一批紀錄而死結；
+// 明細只能經由鎖定的紀錄修改，所以不另外鎖定。
 func loadMealRows(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, lock bool) (map[uuid.UUID]mealRow, error) {
+	out, err := loadMealEntryRows(ctx, tx, ids, lock)
+	if err != nil {
+		return nil, err
+	}
+	comps, err := loadComponents(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for id, r := range out {
+		r.components = componentsOf(comps, id)
+		out[id] = r
+	}
+	return out, nil
+}
+
+func loadMealEntryRows(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, lock bool) (map[uuid.UUID]mealRow, error) {
 	q := `SELECT m.id, e.status, e.kind, m.voided_at, m.eaten_at, m.meal_tag, m.name, m.food_id, m.quantity, m.unit,
 		m.energy, m.protein, m.fat, m.saturated_fat, m.trans_fat, m.carbohydrate, m.sugar, m.sodium, m.fiber,
 		m.source, m.note
@@ -185,7 +223,7 @@ func loadMealRows(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, lock bool) (m
 	return out, rows.Err()
 }
 
-// snapshot 是修改紀錄用的內容：白名單欄位加上 food_id、source、voided_at（營養素與份量為字串）。
+// snapshot 是修改紀錄用的內容：白名單欄位（含明細）加上 food_id、source、voided_at（營養素與份量為字串）。
 func (r mealRow) snapshot() map[string]any {
 	var qty *string
 	if r.quantity != nil {
@@ -195,8 +233,16 @@ func (r mealRow) snapshot() map[string]any {
 	return map[string]any{
 		"eaten_at": r.eatenAt.In(clock.Taipei()).Format(time.RFC3339), "meal_tag": r.mealTag, "name": r.name,
 		"quantity": qty, "unit": r.unit, "nutrients": r.nutrients, "note": r.note,
-		"food_id": r.foodID, "source": r.source, "voided_at": r.voidedAt,
+		"food_id": r.foodID, "source": r.source, "voided_at": r.voidedAt, "components": componentsOrEmpty(r.components),
 	}
+}
+
+// componentsOrEmpty 讓快照的 components 一律輸出陣列。
+func componentsOrEmpty(cs []Component) []Component {
+	if cs == nil {
+		return []Component{}
+	}
+	return cs
 }
 
 // foodCache 在同一個交易內快取載入的食物（重新套用時數千項修改常引用同一個食物）。
@@ -225,11 +271,15 @@ func checkTarget(r mealRow, found bool, field string) error {
 }
 
 // applyPatch 依規則算出修改後的內容：
-//  1. set 含 nutrients：直接採用，food_id 設為空、source 設為 user。
-//  2. 否則 quantity 或 unit 有指定且目標有 food_id：以目前食品資料庫重算營養。
-//  3. 否則 quantity 有指定、目標沒有 food_id、新舊 quantity 都不為空且 unit 未變：營養依新舊份量等比例換算。
+//  1. set 含非空的 components：整份取代明細，營養為各項加總，food_id 設為空、source 設為 breakdown。
+//     明細指向的食品必須是使用中，或目標原本就引用的。
+//  2. 否則 set 含 nutrients：直接採用，food_id 設為空、source 設為 user；目標有明細時必須同時給 components: []，明細全部取代為空。
+//  3. 否則 quantity 或 unit 有指定且目標有 food_id：以目前食品資料庫重算營養。
+//  4. 否則 quantity 有指定、目標沒有 food_id、新舊 quantity 都不為空且 unit 未變：營養依新舊份量等比例換算；
+//     有明細時改為各項用量與營養等比例換算，紀錄營養為換算後各項的加總。
 func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p patch, field string) (mealRow, error) {
 	out := r
+	out.replaceComponents = false
 	if p.eatenAt != nil {
 		out.eatenAt = *p.eatenAt
 	}
@@ -251,7 +301,36 @@ func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p pa
 		out.unit = &u
 	}
 	switch {
+	case p.components != nil && len(*p.components) > 0:
+		existing := map[uuid.UUID]bool{}
+		if r.foodID != nil {
+			existing[*r.foodID] = true
+		}
+		for _, c := range r.components {
+			if c.FoodID != nil {
+				existing[*c.FoodID] = true
+			}
+		}
+		rows, total, err := buildComponents(ctx, tx, field+".components", *p.components, existing)
+		if err != nil {
+			return out, err
+		}
+		out.components = make([]Component, len(rows))
+		for i, c := range rows {
+			out.components[i] = c.component()
+		}
+		out.replaceComponents = true
+		out.nutrients = total
+		out.foodID = nil
+		out.source = "breakdown"
 	case p.nutrients != nil:
+		if len(r.components) > 0 {
+			if p.components == nil {
+				return out, apperr.Invalid(field+".nutrients", "有明細的紀錄改為直接營養時必須同時指定 components 為空陣列")
+			}
+			out.components = []Component{}
+			out.replaceComponents = true
+		}
 		out.nutrients = *p.nutrients
 		out.foodID = nil
 		out.source = "user"
@@ -277,9 +356,34 @@ func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p pa
 		out.nutrients = n
 	case p.quantity != nil && r.foodID == nil && r.quantity != nil &&
 		(p.unit == nil || r.unit != nil && *p.unit == *r.unit):
-		out.nutrients = r.nutrients.ScaleRatio(*p.quantity, *r.quantity)
+		if len(r.components) == 0 {
+			out.nutrients = r.nutrients.ScaleRatio(*p.quantity, *r.quantity)
+			break
+		}
+		cs, total, err := scaleComponents(r.components, *p.quantity, *r.quantity, field)
+		if err != nil {
+			return out, err
+		}
+		out.components, out.nutrients, out.replaceComponents = cs, total, true
 	}
 	return out, nil
+}
+
+// scaleComponents 把每項明細的用量與營養乘上 num ÷ den（先乘後除，四捨五入到小數 4 位），回傳新明細與換算後各項的加總。
+func scaleComponents(in []Component, num, den decimal.Decimal, field string) ([]Component, Nutrients, error) {
+	var total Nutrients
+	out := make([]Component, len(in))
+	for i, c := range in {
+		c.ID = uuid.New()
+		c.Quantity = c.Quantity.Mul(num).DivRound(den, nutrientPlaces)
+		if !c.Quantity.IsPositive() {
+			return nil, total, apperr.Invalid(field+".quantity", "換算後明細用量必須大於 0")
+		}
+		c.Nutrients = c.Nutrients.ScaleRatio(num, den)
+		total = total.Add(c.Nutrients)
+		out[i] = c
+	}
+	return out, total, nil
 }
 
 // parseAmendments 解碼 amendments；每一項只檢查格式（欄位白名單、值的型別與範圍）。
@@ -555,6 +659,16 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) err
 				nutrientValues(after.nutrients)...)
 			args = append(args, after.source, after.note)
 			batch.Queue(entryUpdateSQL, args...)
+			if after.replaceComponents {
+				// 已確認紀錄的明細不刪除：舊明細標上 replaced_at 後再寫入新明細。
+				batch.Queue(`UPDATE diet.meal_entry_components SET replaced_at = now() WHERE entry_id = $1 AND replaced_at IS NULL`, s.target)
+				rows := make([]componentRow, len(after.components))
+				for j, c := range after.components {
+					rows[j] = c.row()
+				}
+				queueComponentInserts(batch, uid, s.target, rows)
+				after.replaceComponents = false
+			}
 		}
 		state[s.target] = after
 		batch.Queue(`INSERT INTO core.record_changes (user_id, event_id, target_table, target_id, before, after)

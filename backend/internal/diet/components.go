@@ -57,10 +57,14 @@ type Component struct {
 	Source    string          `json:"source"`
 }
 
-// componentRow 是驗證後、準備寫入 diet.meal_entry_components 的一項明細。
+// componentRow 是驗證後、準備寫入 diet.meal_entry_components 的一項明細；id 由程式產生，
+// foodName、owner 為指向食品的名稱與擁有者（只供快照顯示，不寫入）。
 type componentRow struct {
+	id        uuid.UUID
 	name      string
 	foodID    *uuid.UUID
+	foodName  *string
+	owner     *string
 	quantity  decimal.Decimal
 	unit      string
 	nutrients Nutrients
@@ -77,7 +81,7 @@ func buildComponents(ctx context.Context, tx pgx.Tx, field string, in []Componen
 	rows := make([]componentRow, 0, len(in))
 	for i, c := range in {
 		cf := field + "[" + itoa(i) + "]"
-		r := componentRow{quantity: c.Quantity}
+		r := componentRow{id: uuid.New(), quantity: c.Quantity}
 		if !c.Quantity.IsPositive() {
 			return nil, total, apperr.Invalid(cf+".quantity", "份量必須大於 0")
 		}
@@ -105,8 +109,8 @@ func buildComponents(ctx context.Context, tx pgx.Tx, field string, in []Componen
 			if err != nil {
 				return nil, total, err
 			}
-			id := f.ID
-			r.foodID, r.nutrients, food = &id, n, &f
+			id, name, owner := f.ID, f.Name, f.Owner
+			r.foodID, r.foodName, r.owner, r.nutrients, food = &id, &name, &owner, n, &f
 		} else {
 			if emptyJSON(c.Nutrients) {
 				return nil, total, apperr.Invalid(cf+".nutrients", "沒有指向食物的明細必須填營養")
@@ -146,14 +150,31 @@ func insertComponents(ctx context.Context, tx pgx.Tx, uid, entryID uuid.UUID, ro
 		return nil
 	}
 	batch := &pgx.Batch{}
-	for i, r := range rows {
-		args := append([]any{entryID, uid, i, r.name, r.foodID, r.quantity, r.unit}, nutrientValues(r.nutrients)...)
-		args = append(args, r.source)
-		batch.Queue(`INSERT INTO diet.meal_entry_components (entry_id, user_id, position, name, food_id, quantity, unit,
-			energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber, source)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, args...)
-	}
+	queueComponentInserts(batch, uid, entryID, rows)
 	return tx.SendBatch(ctx, batch).Close()
+}
+
+// queueComponentInserts 把一筆紀錄的明細 INSERT 依順序加入 batch。
+func queueComponentInserts(batch *pgx.Batch, uid, entryID uuid.UUID, rows []componentRow) {
+	for i, r := range rows {
+		args := append([]any{r.id, entryID, uid, i, r.name, r.foodID, r.quantity, r.unit}, nutrientValues(r.nutrients)...)
+		args = append(args, r.source)
+		batch.Queue(`INSERT INTO diet.meal_entry_components (id, entry_id, user_id, position, name, food_id, quantity, unit,
+			energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber, source)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`, args...)
+	}
+}
+
+// component 轉成讀取用的明細。
+func (r componentRow) component() Component {
+	return Component{ID: r.id, Name: r.name, FoodID: r.foodID, FoodName: r.foodName, Owner: r.owner,
+		Quantity: r.quantity, Unit: r.unit, Nutrients: r.nutrients, Source: r.source}
+}
+
+// row 轉成可寫入的明細列（保留原 id）。
+func (c Component) row() componentRow {
+	return componentRow{id: c.ID, name: c.Name, foodID: c.FoodID, foodName: c.FoodName, owner: c.Owner,
+		quantity: c.Quantity, unit: c.Unit, nutrients: c.Nutrients, source: c.Source}
 }
 
 // loadComponents 一次載入多筆紀錄目前的明細（replaced_at IS NULL），依 position 排序。
