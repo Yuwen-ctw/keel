@@ -886,3 +886,17 @@ func TestReply_BackfillFailureKeepsEmpty(t *testing.T) {
 	testdb.Require(t, err == nil, "reply: %v", err)
 	testdb.Require(t, f.attDescription(att.ID) == "", "description %q", f.attDescription(att.ID))
 }
+
+func TestReply_BackfillSkippedAtDailyLimit(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "截圖")
+	f.svc.DailyTokenLimit = limit(100)
+	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	f.model.Steps = []agenttest.Step{{Text: "好的", Usage: um(200, 0, 5, 0)}, {Text: "不應被使用"}}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "看這張", []uuid.UUID{att.ID}, func(agent.Delta) {})
+	f.svc.WaitIdle()
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 1, "requests %d", len(f.model.Requests))
+	testdb.Require(t, f.attDescription(att.ID) == "", "description %q", f.attDescription(att.ID))
+}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"log"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -40,6 +39,10 @@ func (s *Service) describeMissing(ctx context.Context, uid, convID uuid.UUID, at
 		if _, ok := have[a.ID]; ok {
 			continue
 		}
+		if err := s.checkDailyLimit(ctx, uid); err != nil {
+			log.Printf("agent image_note conversation=%s code=%s", convID, errCode(err))
+			return
+		}
 		content := &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{genai.NewPartFromBytes(a.Data, a.ContentType)}}
 		out, call, err := s.generate(ctx, imageNotePrompt, []*genai.Content{content})
 		s.storeSideUsage(ctx, uid, convID, "image_note", call)
@@ -49,7 +52,7 @@ func (s *Service) describeMissing(ctx context.Context, uid, convID uuid.UUID, at
 		}
 		desc := strings.TrimSpace(strings.ToValidUTF8(strings.ReplaceAll(out, "\x00", ""), ""))
 		desc = strings.TrimSpace(truncate(desc, imageNoteRunes))
-		if desc == "" || !utf8.ValidString(desc) {
+		if desc == "" {
 			continue
 		}
 		err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
