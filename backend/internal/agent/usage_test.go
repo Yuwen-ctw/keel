@@ -141,7 +141,7 @@ func TestReply_RecordsCacheCreateUsage(t *testing.T) {
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "你好", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	u := res.AssistantMessage.Usage
-	testdb.Require(t, u != nil && u.Calls == 2 && u.Tokens == 4096+(5000-4096)+10, "usage %+v", u)
+	testdb.Require(t, u != nil && u.Calls == 1 && u.Tokens == 4096+(5000-4096)+10, "usage %+v", u) // 建立快取不算一次模型呼叫
 	rows := f.usage(f.conv.ID)
 	testdb.Require(t, len(rows) == 2, "rows %+v", rows)
 	kinds := map[string]usageRow{}
@@ -182,6 +182,31 @@ func TestReply_CacheCreateUsageKeptOnFailure(t *testing.T) {
 		return err
 	})
 	testdb.Require(t, err == nil && used == 4096, "used %d %v", used, err)
+}
+
+// 工具呼叫成功後下一次模型呼叫失敗：cache_create 與已完成的回覆呼叫都寫入，並計入每日上限。
+func TestReply_CacheCreateUsageKeptOnMidReplyFailure(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "a")
+	f.cachingModels(4096)
+	q := call("list_categories", map[string]any{})
+	q.Usage = um(5000, 4096, 5, 0)
+	f.model.Steps = []agenttest.Step{q, {Err: errors.New("model down")}}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "有哪些分類", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil && res.AssistantMessage.ID == uuid.Nil, "want error: %v", err)
+	rows := f.usage(f.conv.ID)
+	kinds := map[string]int{}
+	for _, r := range rows {
+		testdb.Require(t, r.asstMsg == nil && r.userMsg != nil && *r.userMsg == res.UserMessage.ID, "row %+v", r)
+		kinds[r.kind]++
+	}
+	testdb.Require(t, len(rows) == 2 && kinds["cache_create"] == 1 && kinds["reply"] == 1, "rows %+v", rows)
+	var used int64
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) (err error) {
+		used, err = chat.TokensSince(f.ctx, tx, f.uid, fixedNow.Add(-time.Hour))
+		return err
+	})
+	testdb.Require(t, err == nil && used == 4096+(5000-4096)+5, "used %d %v", used, err)
 }
 
 func TestReply_TitleAndSummaryUsage(t *testing.T) {

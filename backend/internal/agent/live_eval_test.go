@@ -506,13 +506,13 @@ func passes(c liveCase, called []string) bool {
 	return true
 }
 
-// sumTokens 加總對話的用量：輸入 + 輸出 - 快取。
+// sumTokens 加總對話的計費 token（與產品顯示的用量同算法，見 chat.BillableTokens）。
 func sumTokens(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid, convID uuid.UUID) int {
 	t.Helper()
 	var n int64
 	err := db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
-			`SELECT COALESCE(SUM(prompt_tokens + output_tokens - cached_tokens), 0) FROM chat.llm_usage WHERE conversation_id = $1`,
+			`SELECT COALESCE(SUM(`+chat.BillableTokensSQL+`), 0)::bigint FROM chat.llm_usage WHERE conversation_id = $1`,
 			convID).Scan(&n)
 	})
 	testdb.Require(t, err == nil, "用量：%v", err)

@@ -127,7 +127,7 @@ func TestSummarizeUsage(t *testing.T) {
 	}
 	u := chat.SummarizeUsage(calls)
 	// 計費 token：命中快取的輸入不計，快取建立計入。Model 取最後一筆呼叫的模型。
-	testdb.Require(t, u.Calls == 3 && u.Tokens == 600+200+300+2105+4096 && u.Model == "b", "summary %+v", u)
+	testdb.Require(t, u.Calls == 2 && u.Tokens == 600+200+300+2105+4096 && u.Model == "b", "summary %+v", u)
 	// 異常資料（命中數大於輸入）不會讓計費 token 變負數。
 	testdb.Require(t, chat.BillableTokens(chat.LLMCall{PromptTokens: 10, CachedTokens: 30, OutputTokens: 2}) == 2, "negative clamp")
 }
@@ -159,7 +159,7 @@ func TestConversationUsage_GroupsByModel(t *testing.T) {
 		chat.LLMCall{Kind: "reply", Model: "a", PromptTokens: 999},
 	) == nil, "insert other")
 	got := conversationUsage(t, s, uid, c.ID)
-	want := []chat.ModelUsage{{Model: "b", Calls: 1, Tokens: 450}, {Model: "a", Calls: 3, Tokens: 275}}
+	want := []chat.ModelUsage{{Model: "b", Calls: 1, Tokens: 450}, {Model: "a", Calls: 2, Tokens: 275}}
 	testdb.Require(t, got.Tokens == 725 && reflect.DeepEqual(got.ByModel, want), "usage %+v", got)
 }
 

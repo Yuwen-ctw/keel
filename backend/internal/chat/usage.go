@@ -87,22 +87,30 @@ func insertUsageBatch(ctx context.Context, tx pgx.Tx, uid uuid.UUID, convID, use
 
 // BillableTokens 回傳一次呼叫的計費 token：未命中快取的輸入 + 輸出 + 思考 + 工具提示。
 // 命中快取的輸入以快取價計費（約全價的一成），不計入；cache_create 的 PromptTokens 沒有命中部分，整筆計入。
-// 所有用量合計（每則回覆、對話累計、每日上限）都用這個算法，SQL 端為 billableTokensSQL。
+// 所有用量合計（每則回覆、對話累計、每日上限）都用這個算法，SQL 端為 BillableTokensSQL。
 func BillableTokens(c LLMCall) int64 {
 	return max(int64(c.PromptTokens)-int64(c.CachedTokens), 0) + int64(c.OutputTokens) + int64(c.ThinkingTokens) + int64(c.ToolPromptTokens)
 }
 
-// billableTokensSQL 是 BillableTokens 的 SQL 版本，用在 chat.llm_usage 的彙總查詢。
-const billableTokensSQL = `greatest(prompt_tokens - cached_tokens, 0)::bigint + output_tokens + thinking_tokens + tool_prompt_tokens`
+// BillableTokensSQL 是 BillableTokens 的 SQL 版本，用在 chat.llm_usage 的彙總查詢。
+const BillableTokensSQL = `greatest(prompt_tokens - cached_tokens, 0)::bigint + output_tokens + thinking_tokens + tool_prompt_tokens`
+
+// KindCacheCreate 是建立顯式快取的用量種類：計入 token，但不是一次模型呼叫，不計入呼叫次數。
+const KindCacheCreate = "cache_create"
 
 // SummarizeUsage 彙總一則回覆的所有呼叫（計費 token，見 BillableTokens）；calls 為空時回傳 nil。
+// Calls 與 Model 只看模型呼叫，不含建立快取。
 func SummarizeUsage(calls []LLMCall) *MessageUsage {
 	if len(calls) == 0 {
 		return nil
 	}
-	u := &MessageUsage{Calls: len(calls)}
+	u := &MessageUsage{}
 	for _, c := range calls {
 		u.Tokens += BillableTokens(c)
+		if c.Kind == KindCacheCreate {
+			continue
+		}
+		u.Calls++
 		u.Model = c.Model
 	}
 	return u
@@ -112,8 +120,8 @@ func SummarizeUsage(calls []LLMCall) *MessageUsage {
 // 算法與 MessageUsage.Tokens 相同。沒有紀錄時 ByModel 為空 slice。在呼叫端的 RLS 交易內查詢。
 func ConversationUsageOf(ctx context.Context, tx pgx.Tx, convID uuid.UUID) (ConversationUsage, error) {
 	rows, err := tx.Query(ctx,
-		`SELECT model, count(*)::int,
-			coalesce(sum(`+billableTokensSQL+`), 0)::bigint AS tokens
+		`SELECT model, (count(*) FILTER (WHERE kind <> '`+KindCacheCreate+`'))::int,
+			coalesce(sum(`+BillableTokensSQL+`), 0)::bigint AS tokens
 		 FROM chat.llm_usage WHERE conversation_id = $1
 		 GROUP BY model ORDER BY tokens DESC, model`, convID)
 	if err != nil {
@@ -137,7 +145,7 @@ func ConversationUsageOf(ctx context.Context, tx pgx.Tx, convID uuid.UUID) (Conv
 func TokensSince(ctx context.Context, tx pgx.Tx, uid uuid.UUID, since time.Time) (int64, error) {
 	var n int64
 	err := tx.QueryRow(ctx,
-		`SELECT coalesce(sum(`+billableTokensSQL+`), 0)::bigint
+		`SELECT coalesce(sum(`+BillableTokensSQL+`), 0)::bigint
 		 FROM chat.llm_usage WHERE user_id = $1 AND created_at >= $2`, uid, since).Scan(&n)
 	return n, err
 }

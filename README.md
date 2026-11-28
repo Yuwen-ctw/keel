@@ -213,7 +213,7 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
 
 #### 用量與模型
 
-- 每次模型呼叫（回覆、標題、摘要）都寫一筆到 `chat.llm_usage`：輸入、快取命中、輸出、思考 token，以及模型名稱。只存 token，不存金額；回覆失敗時已發生的呼叫也會記錄。回覆時建立顯式快取的 token 另記一筆 `cache_create`，連到同一則回覆。
+- 每次模型呼叫（回覆、標題、摘要、營養查詢 `food_lookup`、圖片描述 `image_note`）都寫一筆到 `chat.llm_usage`：輸入、快取命中、輸出、思考 token，以及模型名稱。只存 token，不存金額；回覆失敗時已發生的呼叫也會記錄。回覆時建立顯式快取的 token 另記一筆 `cache_create`，連到同一則回覆；它計入 token，但不算在 `calls`（模型呼叫次數）內。
 - 所有用量合計（`usage.tokens`、對話累計、每日上限）都用同一種計費 token：未命中快取的輸入 + 輸出 + 思考 + 工具提示 + 快取建立。命中快取的輸入以快取價計費，不計入。
 - 每個對話保存自己使用的模型（`model`），新對話用 `KEEL_GEMINI_MODELS` 的第一個；`PATCH /v1/conversations/{id}` 可更換，不在清單內的模型回 400。對話畫面輸入框的 ＋ 選單中，「模型」開啟選擇模型的彈窗；選到的模型回 404（例如已下架）時顯示「模型 … 目前無法使用，請改選其他模型」。
 - `GET /v1/models` 回 `{items, default}`，列出可選模型與預設模型。

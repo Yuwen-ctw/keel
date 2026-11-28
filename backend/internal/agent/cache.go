@@ -148,7 +148,7 @@ func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentCon
 	}
 	// 建立快取的 token 也要計費：記成 cache_create，由回覆流程計入用量。
 	if u := cc.UsageMetadata; u != nil && u.TotalTokenCount > 0 {
-		recordUsage(ctx, chat.LLMCall{Kind: "cache_create", Model: c.Inner.Name(), PromptTokens: u.TotalTokenCount})
+		recordUsage(ctx, chat.LLMCall{Kind: chat.KindCacheCreate, Model: c.Inner.Name(), PromptTokens: u.TotalTokenCount})
 	}
 	c.mu.Lock()
 	c.remember(key, cc, now)
