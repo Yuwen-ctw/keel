@@ -657,3 +657,25 @@ func TestFromComponentsRecipeNameInvalid(t *testing.T) {
 	got, _ := s.Search(ctx, uid, "", 50, "")
 	testdb.Require(t, len(got) == 0, "不應留下食品，得到 %d 筆", len(got))
 }
+
+func TestFromComponentsRejectsTFDASourceWithoutFood(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	_, err := s.CreateFromComponents(ctx, uid, diet.FromComponentsInput{Name: "組合",
+		Components: []diet.ComponentInput{{Name: "醬油", Quantity: dec("10"), Unit: "ml", Nutrients: json.RawMessage(`{"energy":"5"}`), Source: "tfda"}}})
+	invalidField(t, err, "components[0].source")
+	got, _ := s.Search(ctx, uid, "", 50, "")
+	testdb.Require(t, len(got) == 0, "不應留下食品，得到 %d 筆", len(got))
+}
+
+func TestFromComponentsRejectsArchivedFood(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	f := mustCreate(t, s, ctx, uid, noodle())
+	testdb.Require(t, s.Archive(ctx, uid, f.ID) == nil, "archive")
+	_, err := s.CreateFromComponents(ctx, uid, diet.FromComponentsInput{Name: "組合",
+		Components: []diet.ComponentInput{{FoodID: &f.ID, Quantity: dec("100"), Unit: "g"}}})
+	invalidField(t, err, "components[0].food_id")
+	got, _ := s.Search(ctx, uid, "", 50, "")
+	testdb.Require(t, len(got) == 0, "不應留下食品，得到 %d 筆", len(got))
+	arch, _ := s.ListArchived(ctx, uid, "", 50)
+	testdb.Require(t, len(arch) == 1, "封存應只有原本 1 筆，得到 %d", len(arch))
+}
