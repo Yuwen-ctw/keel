@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -682,4 +683,70 @@ func TestFromComponentsRejectsArchivedFood(t *testing.T) {
 	testdb.Require(t, len(got) == 0, "不應留下食品，得到 %d 筆", len(got))
 	arch, _ := s.ListArchived(ctx, uid, "", 50)
 	testdb.Require(t, len(arch) == 1, "封存應只有原本 1 筆，得到 %d", len(arch))
+}
+
+// 自己的食品名稱含關鍵字時排在衛福部前；衛福部依開頭符合、包含、俗名分層。
+func TestFood_SearchOwnFirstThenPrefix(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	tfdaFood(t, pool, "明蝦仁", "", "90")
+	tfdaFood(t, pool, "蝦米", "", "300")
+	tfdaFood(t, pool, "蛙形蟹", "蝦", "80")
+	for _, n := range []string{"生蝦仁（現剝）", "熟蝦仁（現剝）"} {
+		mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: n, BaseAmount: dec("100"), BaseUnit: "g",
+			Nutrients: diet.Nutrients{Energy: dec("90")}, Source: "user"})
+	}
+	got := searchNames(t, s, ctx, uid, "蝦", "all")
+	want := []string{"熟蝦仁（現剝）", "生蝦仁（現剝）", "蝦米", "明蝦仁", "蛙形蟹"}
+	testdb.Require(t, strings.Join(got, ",") == strings.Join(want, ","), "got %v, want %v", got, want)
+}
+
+// 名稱完全相同的衛福部食品排在只包含關鍵字的自己的食品前。
+func TestFood_SearchExactBeforeOwn(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	tfdaFood(t, pool, "白飯", "", "180")
+	mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: "白飯糰", BaseAmount: dec("1"), BaseUnit: "個",
+		Nutrients: diet.Nutrients{Energy: dec("250")}, Source: "user"})
+	got := searchNames(t, s, ctx, uid, "白飯", "all")
+	testdb.Require(t, strings.Join(got, ",") == "白飯,白飯糰", "got %v", got)
+}
+
+// has_more：剛好 limit 筆為 false、多一筆為 true；offset 超過總數回空與 false；第二頁接續第一頁。
+func TestFood_SearchPage(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	for _, n := range []string{"麵A", "麵B", "麵C"} {
+		mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: n, BaseAmount: dec("1"), BaseUnit: "份",
+			Nutrients: diet.Nutrients{Energy: dec("400")}, Source: "user"})
+	}
+	page := func(limit, offset int) (string, bool) {
+		t.Helper()
+		p, err := s.SearchPage(ctx, uid, "麵", limit, offset, "mine")
+		testdb.Require(t, err == nil, "page %d/%d: %v", limit, offset, err)
+		names := []string{}
+		for _, f := range p.Foods {
+			names = append(names, f.Name)
+		}
+		return strings.Join(names, ","), p.HasMore
+	}
+	check := func(limit, offset int, want string, more bool) {
+		t.Helper()
+		got, m := page(limit, offset)
+		testdb.Require(t, got == want && m == more, "limit %d offset %d: got %q %v, want %q %v", limit, offset, got, m, want, more)
+	}
+	check(3, 0, "麵A,麵B,麵C", false)
+	check(2, 0, "麵A,麵B", true)
+	check(2, 2, "麵C", false)
+	check(2, 5, "", false)
+}
+
+// 第 2 層（我的且名稱包含關鍵字）內，名稱開頭符合的排在長度較接近的前面（與 mine 範圍的排序一致）。
+func TestFood_SearchOwnPrefixBeforeLength(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	for _, n := range []string{"明蝦", "蝦米炒飯"} {
+		mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: n, BaseAmount: dec("1"), BaseUnit: "份",
+			Nutrients: diet.Nutrients{Energy: dec("300")}, Source: "user"})
+	}
+	for _, scope := range []string{"all", "mine"} {
+		got := searchNames(t, s, ctx, uid, "蝦", scope)
+		testdb.Require(t, strings.Join(got, ",") == "蝦米炒飯,明蝦", "%s: got %v", scope, got)
+	}
 }

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   formatNutrient,
+  componentFor,
   isPositiveDecimal,
-  listFoods,
   NUTRIENTS,
+  replacementAmount,
   saveAsRecipe,
   scaleComponent,
   scaleDecimal,
@@ -16,6 +17,7 @@ import {
 import { errorMessage } from '../lib/notice'
 import { SOURCE_LABEL } from '../views/settings/foodLabels'
 import Button from './Button.vue'
+import FoodPicker from './FoodPicker.vue'
 import FormField from './FormField.vue'
 import NutrientGrid from './NutrientGrid.vue'
 
@@ -71,10 +73,37 @@ function toggleRow(i: number) {
   openRows.value = isOpen(i) ? openRows.value.filter((x) => x !== i) : [...openRows.value, i]
 }
 
+// 替換後用量待確認的列，同展開狀態由父層保存（草稿寫回後編輯器會重建）。
+// 以「位置:食品」記：寫回失敗回到原內容時，原本那項的食品不同，不會被標示。修改用量或再次替換後解除。
+const reviewRows = defineModel<string[]>('reviewRows', { default: () => [] })
+const rowFoodKey = (i: number) => `${i}:${rows.value[i]?.comp.food_id ?? ''}`
+const needsReview = (i: number) => reviewRows.value.includes(rowFoodKey(i))
+function setReview(i: number, on: boolean) {
+  const rest = reviewRows.value.filter((k) => !k.startsWith(`${i}:`))
+  if (on || rest.length !== reviewRows.value.length) reviewRows.value = on ? [...rest, rowFoodKey(i)] : rest
+}
+
+// 面板關閉或替換後要取得焦點的元素（data-focus）：add 為「＋ 加一項」、replace:位置 為替換鈕、qty:位置:食品 為用量框。
+// 由父層保存：草稿寫回期間編輯器停用、寫回後重建，等重新可操作時才聚焦；目標已不存在（例如寫回失敗換回原食品）就放棄。
+const focusTarget = defineModel<string | null>('focusTarget', { default: null })
+const root = ref<HTMLElement | null>(null)
+function applyFocus() {
+  const target = focusTarget.value
+  if (!target || props.disabled || !root.value) return
+  const el = root.value.querySelector<HTMLElement>(`[data-focus="${target}"]`)
+  focusTarget.value = null
+  if (!el) return
+  el.focus()
+  if (el instanceof HTMLInputElement) el.select()
+}
+onMounted(applyFocus)
+watch([focusTarget, () => props.disabled], applyFocus, { flush: 'post' })
+
 const QTY_ERROR = '請輸入大於 0 的數量'
 
 function onQuantity(r: Row, value: string) {
   r.qty = value
+  setReview(rows.value.indexOf(r), false)
   if (!isPositiveDecimal(value)) {
     r.error = QTY_ERROR
     return
@@ -98,6 +127,13 @@ function commitQuantity(r: Row) {
 function remove(i: number) {
   rows.value.splice(i, 1)
   openRows.value = openRows.value.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x))
+  if (reviewRows.value.length) {
+    reviewRows.value = reviewRows.value.flatMap((k) => {
+      const [pos, food] = [Number(k.slice(0, k.indexOf(':'))), k.slice(k.indexOf(':') + 1)]
+      if (pos === i) return []
+      return [`${pos > i ? pos - 1 : pos}:${food}`]
+    })
+  }
   publish()
 }
 
@@ -105,38 +141,56 @@ function append(c: MealComponent) {
   if (props.disabled) return
   rows.value.push(rowOf(c))
   publish()
-  closeAdd()
+  cancelAdd()
 }
 
-// 加一項：搜尋（我的與衛福部）或手動輸入
+// 加一項：搜尋（我的與衛福部）或手動輸入；替換：同一個搜尋面板。同時只開一個面板
 const adding = ref<'none' | 'search' | 'manual'>('none')
-const q = ref('')
-const results = ref<Food[]>([])
-let timer: ReturnType<typeof setTimeout> | undefined
-let searchSeq = 0
-watch(q, (v) => {
-  clearTimeout(timer)
-  const mine = ++searchSeq
-  if (!v.trim()) {
-    results.value = []
-    return
-  }
-  timer = setTimeout(async () => {
-    try {
-      const list = await listFoods(v.trim(), 8, 'all')
-      if (mine === searchSeq) results.value = list
-    } catch {
-      if (mine === searchSeq) results.value = []
-    }
-  }, 250)
-})
+const replacing = ref<number | null>(null) // 正在替換的列（Row.key）
 
 function closeAdd() {
   adding.value = 'none'
-  q.value = ''
-  results.value = []
-  searchSeq++
-  clearTimeout(timer)
+}
+
+// 關閉加一項面板（取消或加入後），焦點回到「＋ 加一項」
+function cancelAdd() {
+  closeAdd()
+  focusTarget.value = 'add'
+}
+
+function cancelReplace(r: Row) {
+  replacing.value = null
+  focusTarget.value = `replace:${rows.value.indexOf(r)}`
+}
+
+function openAdd() {
+  replacing.value = null
+  adding.value = 'search'
+}
+
+function openReplace(r: Row) {
+  closeAdd()
+  replacing.value = replacing.value === r.key ? null : r.key
+}
+
+// 換成食品 f：原單位在 f 可用時保留用量，否則改用加一項的預設用量並標示待確認（聚焦、全選用量框）
+function replace(r: Row, f: Food) {
+  if (props.disabled) return
+  const quantity = r.error === '' ? r.qty.trim() : r.comp.quantity
+  const fallback = { quantity: f.owner === 'tfda' ? '100' : f.base_amount, unit: f.base_unit }
+  const amount = replacementAmount(f, quantity, r.comp.unit, fallback)
+  const c = componentFor(r.comp, f, amount.quantity, amount.unit)
+  if (!c) return
+  const i = rows.value.indexOf(r)
+  r.comp = c
+  r.qty = c.quantity
+  r.error = ''
+  r.dirty = false
+  r.origin = { quantity: c.quantity, nutrients: c.nutrients }
+  replacing.value = null
+  setReview(i, amount.needsReview)
+  focusTarget.value = amount.needsReview ? `qty:${rowFoodKey(i)}` : `replace:${i}`
+  publish()
 }
 
 function pick(f: Food) {
@@ -232,7 +286,7 @@ async function submitRecipe() {
 </script>
 
 <template>
-  <div class="mce">
+  <div ref="root" class="mce">
     <ul class="mce-rows">
       <li v-for="(r, i) in rows" :key="r.key" class="mce-row" data-testid="component-row">
         <div class="mce-line">
@@ -253,6 +307,8 @@ async function submitRecipe() {
               inputmode="decimal"
               :aria-label="`${r.comp.name} 用量`"
               :aria-invalid="!!r.error"
+              :data-focus="`qty:${rowFoodKey(i)}`"
+              :data-review="needsReview(i) || undefined"
               :disabled="disabled"
               @input="onQuantity(r, ($event.target as HTMLInputElement).value)"
               @change="commitQuantity(r)"
@@ -262,6 +318,18 @@ async function submitRecipe() {
           </span>
           <span class="mce-chip">{{ SOURCE_LABEL[r.comp.source] ?? r.comp.source }}</span>
           <span class="mce-num">{{ formatNutrient(r.comp.nutrients.energy) }} kcal</span>
+          <button
+            type="button"
+            class="mce-x"
+            data-testid="component-replace"
+            :data-focus="`replace:${i}`"
+            :aria-label="`替換 ${r.comp.name}`"
+            :aria-expanded="replacing === r.key"
+            :disabled="disabled"
+            @click="openReplace(r)"
+          >
+            ⇄
+          </button>
           <button
             type="button"
             class="mce-x"
@@ -275,6 +343,15 @@ async function submitRecipe() {
         </div>
         <p v-if="r.error" class="mce-err" role="alert">{{ r.error }}</p>
         <NutrientGrid v-if="isOpen(i)" class="mce-grid" data-testid="component-nutrients" :nutrients="r.comp.nutrients" />
+        <FoodPicker
+          v-if="replacing === r.key"
+          class="mce-replace"
+          :page-size="8"
+          :label="`替換 ${r.comp.name}`"
+          :disabled="disabled"
+          @pick="replace(r, $event)"
+          @cancel="cancelReplace(r)"
+        />
       </li>
     </ul>
 
@@ -297,28 +374,19 @@ async function submitRecipe() {
         v-if="rows.length < MAX_COMPONENTS"
         type="button"
         class="mce-add"
+        data-focus="add"
         :disabled="disabled"
-        @click="adding = 'search'"
+        @click="openAdd"
       >
         ＋ 加一項
       </button>
     </template>
 
-    <section v-else-if="adding === 'search'" class="mce-panel" aria-label="加一項">
-      <input v-model="q" type="search" placeholder="搜尋食品" aria-label="搜尋食品" :disabled="disabled" @keydown.enter.prevent />
-      <ul v-if="results.length" class="mce-results">
-        <li v-for="f in results" :key="f.id">
-          <button type="button" class="mce-pick" data-testid="food-pick" :disabled="disabled" @click="pick(f)">
-            <span>{{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template></span>
-            <span v-if="f.owner === 'tfda'" class="mce-chip" data-testid="tfda-tag">衛福部</span>
-          </button>
-        </li>
-      </ul>
-      <div class="mce-actions">
-        <Button variant="secondary" @click="closeAdd">取消</Button>
+    <FoodPicker v-else-if="adding === 'search'" :page-size="8" label="加一項" :disabled="disabled" @pick="pick" @cancel="cancelAdd">
+      <template #actions>
         <Button variant="secondary" :disabled="disabled" @click="openManual">手動輸入</Button>
-      </div>
-    </section>
+      </template>
+    </FoodPicker>
 
     <section v-else class="mce-panel" aria-label="手動輸入">
       <FormField label="名稱" :error="manualErrors.name">
@@ -352,7 +420,7 @@ async function submitRecipe() {
         </FormField>
       </div>
       <div class="mce-actions">
-        <Button variant="secondary" @click="closeAdd">取消</Button>
+        <Button variant="secondary" @click="cancelAdd">取消</Button>
         <Button :disabled="disabled" @click="addManual">加入</Button>
       </div>
     </section>
@@ -499,29 +567,6 @@ async function submitRecipe() {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
 }
-.mce-results {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-.mce-pick {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-height: var(--tap);
-  padding: 0 4px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
 .mce-pair {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -551,6 +596,13 @@ input {
   background: var(--bg);
   color: var(--text);
   font: inherit;
+}
+input[data-review='true'] {
+  border-color: var(--warn-text);
+  background: var(--warn-bg);
+}
+.mce-replace {
+  margin-top: 4px;
 }
 input[aria-invalid='true'] {
   border-color: var(--danger);

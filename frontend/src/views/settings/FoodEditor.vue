@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NUTRIENTS,
@@ -8,7 +8,7 @@ import {
   unarchiveFood,
   formatNutrient,
   getFood,
-  listFoods,
+  replacementAmount,
   saveFood,
   type Food,
   type FoodInput,
@@ -17,6 +17,7 @@ import {
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
 import Button from '../../components/Button.vue'
+import FoodPicker from '../../components/FoodPicker.vue'
 import FormField from '../../components/FormField.vue'
 import { requestReapply } from '../../lib/reapplyQueue'
 import Sheet from '../../components/Sheet.vue'
@@ -31,6 +32,7 @@ interface IngRow {
   name: string
   quantity: string
   unit: string
+  review?: boolean // 替換後用量待確認，修改數量或單位後解除；不送出
 }
 
 const zero = (): Record<NutrientKey, string> =>
@@ -102,35 +104,51 @@ function addUnit() {
   form.units.push({ name: '', amount: '' })
 }
 
-// 食材搜尋
-const q = ref('')
-const results = ref<Food[]>([])
-let timer: ReturnType<typeof setTimeout> | undefined
-let searchSeq = 0
-watch(q, (v) => {
-  clearTimeout(timer)
-  const mine = ++searchSeq
-  if (!v.trim()) {
-    results.value = []
-    return
-  }
-  timer = setTimeout(async () => {
-    try {
-      const list = (await listFoods(v.trim(), 8, 'all')).filter((f) => f.id !== props.id)
-      if (mine === searchSeq) results.value = list
-    } catch {
-      if (mine === searchSeq) results.value = []
-    }
-  }, 250)
-})
+// 加食材與替換共用食品選擇面板，同時只開一個
+const panel = ref<'none' | 'add' | { replace: number }>('none')
+const replacingAt = computed(() => (typeof panel.value === 'object' ? panel.value.replace : -1))
+const exclude = computed(() => (props.id ? [props.id] : []))
+
+// 關閉面板後聚焦（data-focus）：add 為「＋ 加一項」、replace:位置 為替換鈕、qty:位置 為數量框
+const ingSection = ref<HTMLElement | null>(null)
+function focusAfterClose(target: string) {
+  void nextTick(() => {
+    const el = ingSection.value?.querySelector<HTMLElement>(`[data-focus="${target}"]`)
+    el?.focus()
+    if (el instanceof HTMLInputElement) el.select()
+  })
+}
+
+function closePanel() {
+  const at = replacingAt.value
+  panel.value = 'none'
+  focusAfterClose(at >= 0 ? `replace:${at}` : 'add')
+}
+
 function addIngredient(f: Food) {
   ingFoods[f.id] = f
   form.ingredients.push({ food_id: f.id, name: f.name, quantity: '1', unit: f.base_unit })
-  q.value = ''
-  results.value = []
-  searchSeq++
+  closePanel()
 }
-const removeIngredient = (i: number) => form.ingredients.splice(i, 1)
+
+function openReplace(idx: number) {
+  panel.value = replacingAt.value === idx ? 'none' : { replace: idx }
+}
+
+// 換成食品 f：原單位在 f 可用時保留數量與單位，否則改為 1 個基準單位並標示待確認（聚焦、全選數量）
+function replaceIngredient(idx: number, f: Food) {
+  const row = form.ingredients[idx]
+  if (!row) return
+  ingFoods[f.id] = f
+  const amount = replacementAmount(f, row.quantity.trim(), row.unit, { quantity: '1', unit: f.base_unit })
+  form.ingredients[idx] = { food_id: f.id, name: f.name, quantity: amount.quantity, unit: amount.unit, review: amount.needsReview }
+  panel.value = 'none'
+  focusAfterClose(amount.needsReview ? `qty:${idx}` : `replace:${idx}`)
+}
+function removeIngredient(i: number) {
+  form.ingredients.splice(i, 1)
+  if (replacingAt.value >= 0) panel.value = 'none'
+}
 
 const fe = useFormErrors(['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', 'ingredients'])
 
@@ -247,26 +265,61 @@ async function unarchive() {
         <Button type="button" variant="secondary" @click="addUnit">新增單位</Button>
       </section>
 
-      <section v-if="isRecipe" class="st-section" aria-label="食材">
+      <section v-if="isRecipe" ref="ingSection" class="st-section" aria-label="食材">
         <h2 class="fe-title">食材</h2>
         <p v-if="fe.errors.ingredients" class="st-err" role="alert">{{ fe.errors.ingredients }}</p>
-        <div v-for="(i, idx) in form.ingredients" :key="i.food_id + idx" class="fe-line">
-          <span class="fe-ing-name">{{ i.name }}</span>
-          <input v-model="i.quantity" type="text" inputmode="decimal" :aria-label="`${i.name} 數量`" />
-          <select v-model="i.unit" data-testid="ing-unit" :aria-label="`${i.name} 單位`">
-            <option v-for="u in unitOptions(i.food_id)" :key="u" :value="u">{{ u }}</option>
-          </select>
-          <button type="button" class="st-link danger" @click="removeIngredient(idx)">移除</button>
+        <div class="fe-ings">
+          <template v-for="(i, idx) in form.ingredients" :key="i.food_id + idx">
+            <div class="fe-line">
+              <span class="fe-ing-name">{{ i.name }}</span>
+              <input
+                v-model="i.quantity"
+                type="text"
+                inputmode="decimal"
+                data-testid="ing-qty"
+                :data-focus="`qty:${idx}`"
+                :aria-label="`${i.name} 數量`"
+                :data-review="i.review || undefined"
+                @input="i.review = false"
+              />
+              <select v-model="i.unit" data-testid="ing-unit" :aria-label="`${i.name} 單位`" @change="i.review = false">
+                <option v-for="u in unitOptions(i.food_id)" :key="u" :value="u">{{ u }}</option>
+              </select>
+              <button
+                type="button"
+                class="fe-replace"
+                data-testid="ing-replace"
+                :data-focus="`replace:${idx}`"
+                :disabled="fe.busy.value"
+                :aria-label="`替換 ${i.name}`"
+                :aria-expanded="replacingAt === idx"
+                @click="openReplace(idx)"
+              >
+                ⇄
+              </button>
+              <button type="button" class="st-link danger" @click="removeIngredient(idx)">移除</button>
+            </div>
+            <FoodPicker
+              v-if="replacingAt === idx"
+              :page-size="8"
+              :label="`替換 ${i.name}`"
+              :exclude="exclude"
+              :disabled="fe.busy.value"
+              @pick="replaceIngredient(idx, $event)"
+              @cancel="closePanel"
+            />
+          </template>
         </div>
-        <input v-model="q" type="search" placeholder="搜尋食物" aria-label="搜尋食材" />
-        <ul v-if="results.length" class="st-list">
-          <li v-for="f in results" :key="f.id">
-            <button type="button" class="st-row fe-pick" @click="addIngredient(f)">
-              {{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template>
-              <span v-if="f.owner === 'tfda'" class="fe-tag" data-testid="tfda-tag">衛福部</span>
-            </button>
-          </li>
-        </ul>
+        <FoodPicker
+          v-if="panel === 'add'"
+          :page-size="8"
+          label="加食材"
+          :exclude="exclude"
+          :disabled="fe.busy.value"
+          @pick="addIngredient"
+          @cancel="closePanel"
+        />
+        <button v-else type="button" class="fe-add" data-testid="ing-add" data-focus="add" :disabled="fe.busy.value" @click="panel = 'add'">＋ 加一項</button>
       </section>
 
       <Button type="submit" variant="primary" block :disabled="fe.busy.value">儲存</Button>
@@ -348,19 +401,39 @@ async function unarchive() {
   flex: 1;
   min-width: 100px;
 }
-.fe-pick {
-  width: 100%;
-  text-align: left;
-  color: inherit;
+.fe-ings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fe-line input[data-review='true'] {
+  border-color: var(--warn-text);
+  background: var(--warn-bg);
+}
+.fe-replace {
+  width: var(--tap);
+  height: var(--tap);
+  border: 0;
+  background: none;
+  color: var(--text-muted);
   font: inherit;
   cursor: pointer;
 }
-.fe-tag {
-  margin-left: 8px;
-  padding: 1px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  font-size: 12px;
+.fe-replace:disabled,
+.fe-add:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+.fe-add {
+  align-self: flex-start;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
 }
 .fe-ask {
   margin: 0 0 16px;

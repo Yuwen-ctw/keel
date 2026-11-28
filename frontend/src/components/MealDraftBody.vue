@@ -18,6 +18,8 @@ const open = reactive<Record<number, boolean>>({})
 // 明細的展開狀態放在這裡：寫回後明細編輯器會重建
 const totalOpen = reactive<Record<number, boolean>>({})
 const openParts = reactive<Record<number, number[]>>({})
+const reviewParts = reactive<Record<number, string[]>>({})
+const focusParts = reactive<Record<number, string | null>>({})
 
 function quantityText(e: { quantity?: string | null; unit?: string | null }): string {
   if (!e.quantity) return ''
@@ -192,6 +194,10 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
           :open-rows="openParts[i] ?? []"
           @update:total-open="totalOpen[i] = $event"
           @update:open-rows="openParts[i] = $event"
+          :review-rows="reviewParts[i] ?? []"
+          @update:review-rows="reviewParts[i] = $event"
+          :focus-target="focusParts[i] ?? null"
+          @update:focus-target="focusParts[i] = $event"
           @update:model-value="setComponents(i, $event)"
         />
         <NutrientGrid v-if="open[i] && !e.components?.length" :nutrients="e.nutrients" />

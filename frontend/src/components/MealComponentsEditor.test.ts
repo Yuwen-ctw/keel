@@ -225,6 +225,139 @@ describe('MealComponentsEditor', () => {
     expect(lastModel(w)).toHaveLength(2)
   })
 
+  describe('替換', () => {
+    const replaceWith = async (row: number, food: Food) => {
+      vi.useFakeTimers()
+      apiMock.mockResolvedValue({ foods: [food], has_more: false })
+      await rows(w!)[row].find('[data-testid="component-replace"]').trigger('click')
+      await rows(w!)[row].find('input[type="search"]').setValue(food.name)
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      await rows(w!)[row].find('[data-testid="food-pick"]').trigger('click')
+      await flushPromises()
+    }
+
+    it('同單位保留用量並依新食品重算，emit 新明細，其他項不變', async () => {
+      w = mountEditor()
+      await replaceWith(0, tfdaFood())
+      const list = lastModel(w)
+      expect(list[0]).toMatchObject({ id: 'c1', name: '洋蔥', food_id: 't9', quantity: '150', unit: 'g', source: 'tfda' })
+      expect(list[0].nutrients.energy).toBe('63')
+      expect(list[1]).toEqual(comps()[1])
+      expect(list[2]).toEqual(comps()[2])
+      expect(rows(w)[0].text()).toContain('洋蔥')
+      expect(rows(w)[0].find('input[type="search"]').exists()).toBe(false)
+      expect(rows(w)[0].find('input').attributes('data-review')).toBeUndefined()
+      expect(total(w)).toContain('159.2 kcal')
+      // 換算基準改成新食品：再改用量依洋蔥換算
+      await rows(w)[0].find('input').setValue('300')
+      expect(rows(w)[0].text()).toContain('126 kcal')
+    })
+
+    it('新食品沒有原單位時改為基準用量並標示待確認，修改用量後解除', async () => {
+      const list = comps()
+      list[2] = { ...list[2], unit: '匙', quantity: '2' }
+      w = mountEditor(list)
+      await replaceWith(2, tfdaFood())
+      expect(lastModel(w)[2]).toMatchObject({ name: '洋蔥', quantity: '100', unit: 'g' })
+      const input = rows(w)[2].find('input')
+      expect(input.attributes('data-review')).toBe('true')
+      expect(document.activeElement).toBe(input.element)
+      await input.setValue('120')
+      expect(rows(w)[2].find('input').attributes('data-review')).toBeUndefined()
+    })
+
+    it('原單位為新食品的換算單位時保留並以單位量換算', async () => {
+      const list = comps()
+      list[0] = { ...list[0], unit: '顆', quantity: '2' }
+      w = mountEditor(list)
+      await replaceWith(0, tfdaFood({ units: [{ name: '顆', amount: '150' }] }))
+      expect(lastModel(w)[0]).toMatchObject({ quantity: '2', unit: '顆' })
+      expect(lastModel(w)[0].nutrients.energy).toBe('126')
+    })
+
+    it('取消替換或按 Esc 時焦點回到該項的替換鈕；選取後（不需確認）也回到替換鈕', async () => {
+      w = mountEditor()
+      await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
+      await button(w, '取消')!.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(rows(w)[1].find('[data-testid="component-replace"]').element)
+      await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
+      await rows(w)[1].find('input[type="search"]').trigger('keydown', { key: 'Escape' })
+      await flushPromises()
+      expect(rows(w)[1].find('input[type="search"]').exists()).toBe(false)
+      expect(document.activeElement).toBe(rows(w)[1].find('[data-testid="component-replace"]').element)
+      await replaceWith(0, tfdaFood())
+      expect(document.activeElement).toBe(rows(w)[0].find('[data-testid="component-replace"]').element)
+    })
+
+    it('加一項取消或選取後焦點回到「＋ 加一項」', async () => {
+      vi.useFakeTimers()
+      apiMock.mockResolvedValue({ foods: [tfdaFood()], has_more: false })
+      w = mountEditor()
+      await button(w, '＋ 加一項')!.trigger('click')
+      await button(w, '取消')!.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(button(w, '＋ 加一項')!.element)
+      await button(w, '＋ 加一項')!.trigger('click')
+      await w.find('input[type="search"]').setValue('洋蔥')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      await w.find('[data-testid="food-pick"]').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(button(w, '＋ 加一項')!.element)
+    })
+
+    it('替換面板與加一項同時只開一個', async () => {
+      w = mountEditor()
+      await button(w, '＋ 加一項')!.trigger('click')
+      expect(w.findAll('input[type="search"]')).toHaveLength(1)
+      await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
+      expect(w.findAll('input[type="search"]')).toHaveLength(1)
+      expect(rows(w)[1].find('input[type="search"]').exists()).toBe(true)
+      await rows(w)[0].find('[data-testid="component-replace"]').trigger('click')
+      expect(w.findAll('input[type="search"]')).toHaveLength(1)
+      expect(rows(w)[0].find('input[type="search"]').exists()).toBe(true)
+      await button(w, '＋ 加一項')!.trigger('click')
+      expect(rows(w)[0].find('input[type="search"]').exists()).toBe(false)
+      expect(w.findAll('input[type="search"]')).toHaveLength(1)
+    })
+
+    it('disabled 時替換鈕停用；面板開著時變成 disabled，選取不改動明細', async () => {
+      vi.useFakeTimers()
+      apiMock.mockResolvedValue({ foods: [tfdaFood()], has_more: false })
+      w = mountEditor()
+      await rows(w)[0].find('[data-testid="component-replace"]').trigger('click')
+      await rows(w)[0].find('input[type="search"]').setValue('洋蔥')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      await w.setProps({ disabled: true })
+      expect(rows(w)[1].find('[data-testid="component-replace"]').attributes('disabled')).toBeDefined()
+      await rows(w)[0].find('[data-testid="food-pick"]').trigger('click')
+      expect(w.emitted('update:modelValue')).toBeUndefined()
+      expect(rows(w)[0].text()).toContain('高麗菜')
+    })
+
+    it('只剩一項時仍可替換', async () => {
+      w = mountEditor([comps()[0]])
+      expect(rows(w)[0].find('[data-testid="component-replace"]').attributes('disabled')).toBeUndefined()
+      await replaceWith(0, tfdaFood())
+      expect(lastModel(w)).toHaveLength(1)
+      expect(lastModel(w)[0].name).toBe('洋蔥')
+    })
+
+    it('用量有錯誤的那一項替換後錯誤清除，用量回到最後的有效值', async () => {
+      w = mountEditor()
+      await rows(w)[0].find('input').setValue('abc')
+      expect(rows(w)[0].text()).toContain('請輸入大於 0 的數量')
+      await replaceWith(0, tfdaFood())
+      expect(rows(w)[0].text()).not.toContain('請輸入大於 0 的數量')
+      expect(lastModel(w)[0]).toMatchObject({ name: '洋蔥', quantity: '150' })
+      expect(w.emitted('invalid')!.at(-1)![0]).toBe(false)
+      expect(total(w)).toContain('159.2 kcal')
+    })
+  })
+
   it('已有 30 項時不顯示加一項', () => {
     const many = Array.from({ length: 30 }, (_, i) => ({ ...comps()[0], id: 'c' + i }))
     w = mountEditor(many)

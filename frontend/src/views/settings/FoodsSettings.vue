@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { formatNutrient, listArchivedFoods, listFoods, type Food } from '../../lib/diet'
+import { computed, onScopeDispose, ref, watch } from 'vue'
+import { formatNutrient, listArchivedFoods, type Food } from '../../lib/diet'
 import { useResource } from '../../lib/useResource'
+import { useFoodSearch } from '../../lib/useFoodSearch'
 import Button from '../../components/Button.vue'
 import { useRouter } from 'vue-router'
 import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
 
 const router = useRouter()
-const q = ref('')
-const foods = useResource(() => listFoods(q.value.trim(), undefined, q.value.trim() ? 'all' : 'mine'))
+// 沒有關鍵字時只列我的食品，有關鍵字時含衛福部；每頁 20 筆，可載入更多
+const search = useFoodSearch({ pageSize: 20, scope: () => (search.q.value.trim() ? 'all' : 'mine'), emptyQuery: 'list' })
+const { q } = search
+void search.reload()
 // 已封存的食物：展開時才載入
 // 展開狀態記在 sessionStorage，從編輯頁回來時保留（連續解除封存時不必重新展開）
 const ARCHIVED_KEY = 'foods.showArchived'
@@ -31,17 +34,18 @@ function toggleArchived() {
   if (showArchived.value) void archived.reload()
 }
 
+// 已封存清單跟著關鍵字重查（我的食品清單由 useFoodSearch 自己防抖重查）
 let timer: ReturnType<typeof setTimeout> | undefined
 watch(q, () => {
   clearTimeout(timer)
   timer = setTimeout(() => {
-    void foods.reload()
     if (showArchived.value) void archived.reload()
   }, 250)
 })
+onScopeDispose(() => clearTimeout(timer))
 
 const groups = computed(() => {
-  const all = foods.data.value ?? []
+  const all = search.items.value
   return [
     ...FOOD_KINDS.map((k) => ({ ...k, items: all.filter((f) => f.owner !== 'tfda' && f.kind === k.key) })),
     { key: 'tfda', label: '衛福部食品', items: all.filter((f) => f.owner === 'tfda') },
@@ -57,11 +61,11 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
       <Button variant="primary" @click="router.push('/settings/foods/new')">新增</Button>
     </div>
 
-    <p v-if="foods.error.value" class="st-err" role="alert">
-      {{ foods.error.value.message }}
-      <button type="button" class="st-link" @click="foods.reload()">重試</button>
+    <p v-if="search.error.value" class="st-err" role="alert">
+      {{ search.error.value }}
+      <button type="button" class="st-link" @click="search.reload()">重試</button>
     </p>
-    <p v-else-if="!foods.data.value" class="st-muted">載入中…</p>
+    <p v-else-if="search.loading.value && !search.items.value.length" class="st-muted">載入中…</p>
     <p v-else-if="groups.length === 0" class="st-muted">無符合的食物</p>
     <template v-else>
       <section v-for="g in groups" :key="g.key" class="fs-group" :aria-label="g.label">
@@ -82,6 +86,17 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
           </li>
         </ul>
       </section>
+      <p v-if="search.loadMoreError.value" class="st-err" role="alert">{{ search.loadMoreError.value }}</p>
+      <button
+        v-if="search.hasMore.value"
+        type="button"
+        class="st-link fs-more"
+        data-testid="food-load-more"
+        :disabled="search.loadingMore.value"
+        @click="search.loadMore()"
+      >
+        {{ search.loadingMore.value ? '載入中…' : '載入更多' }}
+      </button>
     </template>
 
     <section class="fs-group" aria-label="已封存">
@@ -132,6 +147,10 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
 }
 .fs-toggle {
   align-self: flex-start;
+}
+.fs-more {
+  align-self: center;
+  min-height: var(--tap);
 }
 .fs-tag {
   margin-left: 8px;

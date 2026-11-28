@@ -82,23 +82,30 @@ func (h *Handler) ListFoods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	offset := 0
+	if v := r.URL.Query().Get("offset"); v != "" {
+		if offset, err = strconv.Atoi(v); err != nil || offset < 0 {
+			httpx.WriteError(w, apperr.Invalid("offset", "offset 必須是不小於 0 的整數"))
+			return
+		}
+	}
 	q := r.URL.Query()
 	scope := q.Get("scope")
 	if scope != "" && !searchScopes[scope] {
 		httpx.WriteError(w, apperr.Invalid("scope", "scope 必須是 mine、all 或 tfda"))
 		return
 	}
-	var foods []Food
+	var page FoodPage
 	switch q.Get("archived") {
 	case "", "0":
-		foods, err = h.Foods.Search(r.Context(), u, q.Get("q"), limit, scope)
+		page, err = h.Foods.SearchPage(r.Context(), u, q.Get("q"), limit, offset, scope)
 	case "1":
 		// 已封存的只有我的食品可管理，範圍只能是 mine。
 		if scope != "" && scope != "mine" {
 			httpx.WriteError(w, apperr.Invalid("scope", "已封存的食品只能查 mine"))
 			return
 		}
-		foods, err = h.Foods.ListArchived(r.Context(), u, q.Get("q"), limit)
+		page, err = h.Foods.ListArchivedPage(r.Context(), u, q.Get("q"), limit, offset)
 	default:
 		httpx.WriteError(w, apperr.Invalid("archived", "archived 只能是 0 或 1"))
 		return
@@ -107,7 +114,7 @@ func (h *Handler) ListFoods(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"foods": foods})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"foods": page.Foods, "has_more": page.HasMore})
 }
 
 func (h *Handler) CreateFood(w http.ResponseWriter, r *http.Request) {
