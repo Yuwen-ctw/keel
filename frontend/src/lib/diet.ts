@@ -25,6 +25,8 @@ export const NUTRIENTS: { key: NutrientKey; label: string; unit: 'kcal' | 'g' | 
   { key: 'fiber', label: '膳食纖維', unit: 'g' },
 ]
 
+export const FOOD_KIND_TEXT: Record<string, string> = { food: '食品', packaged: '食品', dish: '食品', recipe: '組合' }
+
 export const MEAL_TAG_LABEL: Record<string, string> = {
   breakfast: '早餐',
   lunch: '午餐',
@@ -254,7 +256,11 @@ export function setTarget(key: NutrientKey, min: string | null, max: string | nu
 
 // 十進位字串精確相加（BigInt，對齊小數位後相加並去掉尾端 0）
 function addDecimals(values: string[]): string {
-  const parsed = values.map(parseDecimal).filter((p): p is [bigint, number] => p !== null)
+  const parsed = values.map((v) => {
+    const p = parseDecimal(v)
+    if (!p) throw new Error(`非數值：${v}`)
+    return p
+  })
   const scale = parsed.reduce((m, p) => Math.max(m, p[1]), 0)
   const total = parsed.reduce((sum, [v, sc]) => sum + v * 10n ** BigInt(scale - sc), 0n)
   const neg = total < 0n

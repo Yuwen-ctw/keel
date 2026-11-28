@@ -1,6 +1,5 @@
 // 設定變更草稿：把後端的 op 轉成白話描述
-import { formatNutrient, NUTRIENTS } from './diet'
-import { FOOD_KIND_TEXT } from '../views/settings/foodLabels'
+import { FOOD_KIND_TEXT, formatNutrient, NUTRIENTS } from './diet'
 export interface SettingsOp {
   op: string
   ref?: string

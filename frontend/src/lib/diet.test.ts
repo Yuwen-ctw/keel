@@ -91,6 +91,9 @@ describe('sumComponents', () => {
     expect(r.sodium).toBe('0.3003')
     expect(r.protein).toBe('0')
   })
+  it('非數值時報錯', () => {
+    expect(() => sumComponents([comp({ nutrients: nut({ energy: 'abc' }) })])).toThrow()
+  })
   it('空陣列全為 0', () => {
     expect(sumComponents([]).energy).toBe('0')
   })
