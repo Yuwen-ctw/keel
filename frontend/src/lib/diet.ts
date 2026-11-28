@@ -213,6 +213,23 @@ export async function listFoods(q = '', limit?: number, scope: 'mine' | 'all' | 
   return (await api<{ foods: Food[] }>('GET', `/v1/diet/foods${query}`)).foods
 }
 
+export type FoodScope = 'mine' | 'all' | 'tfda'
+
+// 分頁搜尋食品：offset 為起始筆數，hasMore 表示還有下一頁
+export async function searchFoods(
+  q: string,
+  opts: { limit: number; scope: FoodScope; offset?: number },
+): Promise<{ foods: Food[]; hasMore: boolean }> {
+  const query = qs({
+    q,
+    limit: String(opts.limit),
+    offset: opts.offset ? String(opts.offset) : undefined,
+    scope: opts.scope === 'mine' ? undefined : opts.scope,
+  })
+  const r = await api<{ foods: Food[]; has_more?: boolean }>('GET', `/v1/diet/foods${query}`)
+  return { foods: r.foods, hasMore: r.has_more ?? false }
+}
+
 export async function listArchivedFoods(q = ''): Promise<Food[]> {
   return (await api<{ foods: Food[] }>('GET', `/v1/diet/foods${qs({ q, archived: '1', limit: '100' })}`)).foods
 }
@@ -283,6 +300,58 @@ export function scaleComponent(c: MealComponent, base: Food, quantity: string): 
   const nutrients = {} as Nutrients
   for (const { key } of NUTRIENTS) nutrients[key] = scaleDecimal(base.nutrients[key], quantity, base.base_amount)
   return { ...c, food_id: base.id, quantity, unit: base.base_unit, nutrients, source: base.source }
+}
+
+// 一單位等於幾個基準單位：基準單位為 1，換算單位為其單位量，食品沒有這個單位時為 null
+export function foodUnitAmount(food: Food, unit: string): string | null {
+  if (unit === food.base_unit) return '1'
+  return food.units?.find((u) => u.name === unit)?.amount ?? null
+}
+
+// 兩個十進位字串精確相乘
+function mulDecimals(a: string, b: string): string | null {
+  const x = parseDecimal(a)
+  const y = parseDecimal(b)
+  if (!x || !y) return null
+  const scale = x[1] + y[1]
+  const total = x[0] * y[0]
+  const neg = total < 0n
+  const digits = (neg ? -total : total).toString().padStart(scale + 1, '0')
+  const int = digits.slice(0, digits.length - scale)
+  const frac = digits.slice(digits.length - scale)
+  return `${neg ? '-' : ''}${int}${frac ? '.' + frac : ''}`
+}
+
+// 以食品與用量（任一食品單位）產生明細：營養 = 食品營養 × (用量 × 單位量) ÷ 基準用量，與後端 ToBase 相同；
+// 食品沒有這個單位時回傳 null
+export function componentFor(c: MealComponent, food: Food, quantity: string, unit: string): MealComponent | null {
+  const per = foodUnitAmount(food, unit)
+  const base = per === null ? null : mulDecimals(quantity, per)
+  if (base === null) return null
+  const nutrients = {} as Nutrients
+  for (const { key } of NUTRIENTS) nutrients[key] = scaleDecimal(food.nutrients[key], base, food.base_amount)
+  return {
+    ...c,
+    name: food.name,
+    food_id: food.id,
+    food_name: food.name,
+    owner: food.owner,
+    quantity,
+    unit,
+    nutrients,
+    source: food.source,
+  }
+}
+
+// 替換食品時的用量：原單位在新食品可用時保留原用量；否則改用 fallback 並標示待確認
+export function replacementAmount(
+  food: Food,
+  quantity: string,
+  unit: string,
+  fallback: { quantity: string; unit: string },
+): { quantity: string; unit: string; needsReview: boolean } {
+  if (foodUnitAmount(food, unit) !== null) return { quantity, unit, needsReview: false }
+  return { ...fallback, needsReview: true }
 }
 
 // 大於 0 的十進位字串（不含正負號與指數）

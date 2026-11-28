@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./api', () => ({ api: vi.fn() }))
 import { api } from './api'
-import { formatNutrient, listFoods, listMeals, NUTRIENTS, saveAsRecipe, scaleComponent, scaleDecimal, setTarget, sumComponents, type Food, type MealComponent, type Nutrients } from './diet'
+import { componentFor, foodUnitAmount, formatNutrient, listFoods, replacementAmount, searchFoods, listMeals, NUTRIENTS, saveAsRecipe, scaleComponent, scaleDecimal, setTarget, sumComponents, type Food, type MealComponent, type Nutrients } from './diet'
 
 const mocked = vi.mocked(api)
 beforeEach(() => mocked.mockReset())
@@ -120,5 +120,46 @@ describe('saveAsRecipe', () => {
       name: '便當',
       components: [{ name: '飯', food_id: 'f1', quantity: '1', unit: '份', nutrients: c.nutrients, source: 'estimate' }],
     })
+  })
+})
+
+describe("searchFoods", () => {
+  it("帶 offset 並回傳 hasMore", async () => {
+    mocked.mockResolvedValueOnce({ foods: [], has_more: true })
+    expect(await searchFoods("蝦", { limit: 8, scope: "all", offset: 8 })).toEqual({ foods: [], hasMore: true })
+    expect(mocked).toHaveBeenCalledWith("GET", "/v1/diet/foods?q=%E8%9D%A6&limit=8&offset=8&scope=all")
+  })
+  it("回應缺 has_more 視為 false、offset 0 與 scope mine 省略", async () => {
+    mocked.mockResolvedValueOnce({ foods: [] })
+    expect(await searchFoods("a", { limit: 20, scope: "mine", offset: 0 })).toEqual({ foods: [], hasMore: false })
+    expect(mocked).toHaveBeenCalledWith("GET", "/v1/diet/foods?q=a&limit=20")
+  })
+})
+
+describe("替換用量", () => {
+  const shrimp = {
+    id: "f2", name: "熟蝦仁", owner: "me", base_amount: "100", base_unit: "g", source: "user",
+    nutrients: nut({ energy: "90", protein: "20" }), units: [{ name: "隻", amount: "15" }],
+  } as Food
+  it("foodUnitAmount：基準單位為 1、換算單位為單位量、其他為 null", () => {
+    expect(foodUnitAmount(shrimp, "g")).toBe("1")
+    expect(foodUnitAmount(shrimp, "隻")).toBe("15")
+    expect(foodUnitAmount(shrimp, "碗")).toBeNull()
+  })
+  it("replacementAmount：基準單位保留、換算單位保留、沒有該單位改用 fallback 並標示", () => {
+    const fb = { quantity: "100", unit: "g" }
+    expect(replacementAmount(shrimp, "150", "g", fb)).toEqual({ quantity: "150", unit: "g", needsReview: false })
+    expect(replacementAmount(shrimp, "3", "隻", fb)).toEqual({ quantity: "3", unit: "隻", needsReview: false })
+    expect(replacementAmount(shrimp, "1", "碗", fb)).toEqual({ quantity: "100", unit: "g", needsReview: true })
+  })
+  it("componentFor：換算單位先乘單位量，帶入新食品的識別與來源", () => {
+    const r = componentFor(comp({ id: "c1", name: "生蝦仁", food_id: "f1" }), shrimp, "2", "隻")!
+    expect(r).toMatchObject({ id: "c1", name: "熟蝦仁", food_id: "f2", food_name: "熟蝦仁", owner: "me", quantity: "2", unit: "隻", source: "user" })
+    expect(r.nutrients.energy).toBe("27")
+    expect(r.nutrients.protein).toBe("6")
+  })
+  it("componentFor：基準單位直接比例；單位不認得回 null", () => {
+    expect(componentFor(comp({}), shrimp, "150", "g")!.nutrients.energy).toBe("135")
+    expect(componentFor(comp({}), shrimp, "1", "碗")).toBeNull()
   })
 })
