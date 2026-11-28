@@ -748,6 +748,33 @@ describe('DraftCard 設定變更', () => {
     expect(put!.payload.diet.new_foods[0].save).toBe(false)
   })
 
+  it('飲食草稿：明細寫回失敗時明細回到伺服器的用量與合計', async () => {
+    const cnut = (energy: string) => ({ ...nut, energy, protein: '1' })
+    const dish = () => {
+      const ev = mealEvent()
+      ev.payload.diet.entries = [{
+        ...ev.payload.diet.entries[0], name: '炒高麗菜', food_ref: null, nutrients: cnut('122.9'), source: 'breakdown',
+        components: [
+          { id: 'c1', name: '高麗菜', food_id: 't1', food_name: '高麗菜', owner: 'tfda', quantity: '150', unit: 'g', nutrients: cnut('34.5'), source: 'tfda' },
+          { id: 'c2', name: '沙拉油', food_id: null, food_name: null, owner: null, quantity: '10', unit: 'g', nutrients: cnut('88.4'), source: 'estimate' },
+        ],
+      } as never]
+      return ev
+    }
+    route({
+      '/v1/events/m1': (method) => {
+        if (method === 'PUT') throw new ApiError(422, 'invalid', '這個食物沒有這個單位')
+        return dish()
+      },
+    })
+    const w = await mountCard('m1')
+    await w.find('[data-testid="component-row"] input').setValue('300')
+    await flushPromises()
+    expect(apiMock.mock.calls.some((c) => c[0] === 'PUT')).toBe(true)
+    expect((w.find('[data-testid="component-row"] input').element as HTMLInputElement).value).toBe('150')
+    expect(w.find('[data-testid="components-total"]').text()).toContain('122.9 kcal')
+  })
+
   it('飲食修改提案：標題「飲食修改提案」，沒有修改按鈕', async () => {
     route({
       '/v1/events/m2': () => ({

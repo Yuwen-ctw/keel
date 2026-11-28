@@ -67,6 +67,7 @@ type liveCase struct {
 	RefFood       string         `json:"ref_food,omitempty"`       // 飲食草稿至少一筆以此名稱食品的 food_id 引用
 	NoRef         bool           `json:"no_ref,omitempty"`         // 飲食草稿沒有任何紀錄帶 food_id
 	NoSave        bool           `json:"no_save,omitempty"`        // 飲食草稿的 new_foods 全部 save=false
+	Components    bool           `json:"components,omitempty"`     // 飲食草稿至少一筆紀錄帶 components 拆解明細
 	ReplyContains string         `json:"reply_contains,omitempty"` // 回覆文字包含此字串
 }
 
@@ -370,7 +371,7 @@ func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.U
 	t.Helper()
 	fs := &diet.FoodService{Pool: pool}
 	for _, n := range names {
-		_, err := fs.Create(ctx, uid, diet.FoodInput{Kind: "dish", Name: n, BaseAmount: decimal.NewFromInt(1), BaseUnit: "碗",
+		_, err := fs.Create(ctx, uid, diet.FoodInput{Kind: "food", Name: n, BaseAmount: decimal.NewFromInt(1), BaseUnit: "碗",
 			Nutrients: diet.Nutrients{Energy: decimal.NewFromInt(500)}, Source: "estimate",
 			Units: []diet.Unit{{Name: "包", Amount: decimal.NewFromInt(1)}, {Name: "份", Amount: decimal.NewFromInt(1)}}})
 		testdb.Require(t, err == nil, "食品 %s：%v", n, err)
@@ -395,13 +396,16 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	if c.ReplyContains != "" && !strings.Contains(res.AssistantMessage.Content, c.ReplyContains) {
 		why = append(why, "回覆沒有提到 "+c.ReplyContains)
 	}
-	if c.RefFood == "" && !c.NoRef && !c.NoSave {
+	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components {
 		return why
 	}
 	type meal struct {
 		Entries []struct {
-			FoodID   *string `json:"food_id"`
-			FoodName *string `json:"food_name"`
+			FoodID     *string `json:"food_id"`
+			FoodName   *string `json:"food_name"`
+			Components []struct {
+				Name string `json:"name"`
+			} `json:"components"`
 		} `json:"entries"`
 		NewFoods []struct {
 			Save bool `json:"save"`
@@ -421,9 +425,10 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	if len(meals) == 0 {
 		return append(why, "沒有飲食草稿")
 	}
-	refFound, anyRef, anySave := false, false, false
+	refFound, anyRef, anySave, anyComponents := false, false, false, false
 	for _, m := range meals {
 		for _, e := range m.Entries {
+			anyComponents = anyComponents || len(e.Components) > 0
 			if e.FoodID != nil {
 				anyRef = true
 				refFound = refFound || (e.FoodName != nil && *e.FoodName == c.RefFood)
@@ -435,6 +440,9 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	if c.RefFood != "" && !refFound {
 		why = append(why, "沒有引用 "+c.RefFood)
+	}
+	if c.Components && !anyComponents {
+		why = append(why, "飲食草稿沒有 components")
 	}
 	if c.NoRef && anyRef {
 		why = append(why, "不該引用食品資料庫")

@@ -6,12 +6,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"keel/internal/diet/tfda"
 	"keel/internal/platform/db"
 )
 
@@ -34,5 +38,35 @@ func run(ctx context.Context, getenv func(string) string) error {
 	if url == "" {
 		return errors.New("MIGRATE_DATABASE_URL 未設定")
 	}
-	return db.Migrate(ctx, url)
+	if err := db.Migrate(ctx, url); err != nil {
+		return err
+	}
+	return syncTFDA(ctx, url)
+}
+
+// syncTFDA 把嵌入的衛福部食品同步到資料庫（同一個交易，失敗整批不生效）。
+func syncTFDA(ctx context.Context, url string) error {
+	foods, err := tfda.Embedded()
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return fmt.Errorf("連線資料庫失敗：%w", err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	res, err := tfda.Sync(ctx, tx, foods)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	log.Printf("migrate: 衛福部食品 新增 %d、更新 %d、停用 %d", res.Added, res.Updated, res.Archived)
+	return nil
 }

@@ -42,7 +42,10 @@ describe('describeOp 飲食', () => {
     expect(describeOp({ op: 'nutrient_target_set', nutrient: 'energy' }, fs)).toBe('清除熱量門檻')
   })
   it('food_create 料理列出食材，ref 解析為同草稿食物名稱', () => {
-    expect(describeOp(fs.ops[1], fs)).toBe('新增食物「肉醬麵」（我的料理：肉醬罐頭 0.5 罐、麵線 1 把）')
+    expect(describeOp(fs.ops[1], fs)).toBe('新增食物「肉醬麵」（組合：肉醬罐頭 0.5 罐、麵線 1 把）')
+  })
+  it('food_create 的 packaged 描述為食品', () => {
+    expect(describeOp(fs.ops[0], fs)).toBe('新增食物「麵線」（食品）')
   })
   it('food_update／food_archive', () => {
     expect(describeOp({ op: 'food_update', id: 'f1', food: { name: '麵線' } }, fs)).toBe('修改食物「麵線」')

@@ -37,6 +37,7 @@ type MealEntry struct {
 	Nutrients   Nutrients        `json:"nutrients"`
 	Source      string           `json:"source"`
 	Note        *string          `json:"note"`
+	Components  []Component      `json:"components"`
 }
 
 // DietDraftSummary 是所有飲食草稿的筆數（以事件計）與熱量合計。
@@ -117,7 +118,22 @@ ORDER BY m.eaten_at, m.position, m.id`,
 			m.EatenAt = m.EatenAt.In(clock.Taipei()) // 輸出一律帶台北時區位移
 			out = append(out, m)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		ids := make([]uuid.UUID, len(out))
+		for i, m := range out {
+			ids[i] = m.ID
+		}
+		comps, err := loadComponents(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		for i := range out {
+			out[i].Components = componentsOf(comps, out[i].ID)
+		}
+		return nil
 	})
 	return out, err
 }

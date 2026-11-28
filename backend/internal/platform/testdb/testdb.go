@@ -186,6 +186,21 @@ func Require(t *testing.T, cond bool, format string, args ...any) {
 	}
 }
 
+// Owner 以 keel_owner 連到 pool 所在的測試資料庫；資料表是 FORCE ROW LEVEL SECURITY，連線仍受 RLS 約束，
+// 供測試驗證只適用擁有者的政策（例如同步共用資料）。
+func Owner(t *testing.T, pool *pgxpool.Pool) *pgx.Conn {
+	t.Helper()
+	ctx := context.Background()
+	adminURL := os.Getenv("TEST_ADMIN_DATABASE_URL")
+	if adminURL == "" {
+		adminURL = defaultAdminURL
+	}
+	c, err := pgx.Connect(ctx, withCreds(adminURL, "keel_owner", "keel_owner", pool.Config().ConnConfig.Database))
+	Require(t, err == nil, "connect owner: %v", err)
+	t.Cleanup(func() { c.Close(ctx) })
+	return c
+}
+
 // Superuser 以管理者（不受 RLS 限制）連到 pool 所在的測試資料庫，供測試調整資料（例如把建立時間改舊）。
 func Superuser(t *testing.T, pool *pgxpool.Pool) *pgx.Conn {
 	t.Helper()

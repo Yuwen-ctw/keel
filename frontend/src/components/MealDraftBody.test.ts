@@ -82,6 +82,49 @@ describe('MealDraftBody', () => {
     expect(w.text()).toContain('作廢')
   })
 
+  it('修改提案改了明細：逐項列出用量變動、新增與移除', () => {
+    const c = (name: string, food_id: string | null, quantity: string, unit = 'g') => ({
+      id: `${name}-${quantity}`, name, food_id, quantity, unit, nutrients: nut('10'), source: food_id ? 'tfda' : 'estimate',
+    })
+    const ev: EventDoc = {
+      id: 'e3', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
+      payload: {
+        diet: {
+          amendments: [{
+            target_id: 'a', set: { components: [] },
+            current: { name: '炒高麗菜', nutrients: nut('130'), components: [c('高麗菜', 't1', '150'), c('沙拉油', null, '10'), c('醬油', null, '1', '小匙')] },
+            preview: { name: '炒高麗菜', nutrients: nut('150'), components: [c('高麗菜', 't1', '200'), c('醬油', null, '1', '小匙'), c('紅蘿蔔', 't2', '20')] },
+          }],
+        },
+      },
+    }
+    const w = mount(MealDraftBody, { props: { event: ev, editable: false } })
+    const t = w.text()
+    expect(t).toContain('高麗菜 150 g → 200 g')
+    expect(t).toContain('新增 紅蘿蔔 20 g')
+    expect(t).toContain('移除 沙拉油')
+    expect(t).not.toContain('醬油')
+  })
+
+  it('明細沒有變動時不列明細', () => {
+    const comps = [{ id: 'x', name: '高麗菜', food_id: 't1', quantity: '150', unit: 'g', nutrients: nut('10'), source: 'tfda' }]
+    const ev: EventDoc = {
+      id: 'e4', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
+      payload: {
+        diet: {
+          amendments: [{
+            target_id: 'a', set: { name: '清炒高麗菜' },
+            current: { name: '炒高麗菜', nutrients: nut('130'), components: comps },
+            preview: { name: '清炒高麗菜', nutrients: nut('130'), components: comps.map((x) => ({ ...x, id: 'y' })) },
+          }],
+        },
+      },
+    }
+    const w = mount(MealDraftBody, { props: { event: ev, editable: false } })
+    expect(w.text()).not.toContain('150 g')
+    expect(w.text()).not.toContain('新增')
+  })
+
   it('已確認的修改提案：顯示 before → preview', () => {
     const ev: EventDoc = {
       id: 'e2', kind: 'meal_amendment', status: 'confirmed', occurred_on: '2026-11-26', note: '',
@@ -237,5 +280,75 @@ describe('MealDraftBody 勾選框跟隨資料', () => {
     await box.setValue(false)
     expect(w.emitted('update')).toHaveLength(1)
     expect((box.element as HTMLInputElement).checked).toBe(true)
+  })
+})
+
+describe('MealDraftBody 拆解明細', () => {
+  const cnut = (energy: string) => ({
+    energy, protein: '1', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0',
+  })
+  const dishEvent = (): EventDoc => ({
+    id: 'e1', kind: 'meal', status: 'draft', occurred_on: '2026-11-26', note: '',
+    payload: {
+      diet: {
+        entries: [
+          {
+            id: 'a', eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '炒高麗菜', food_id: null, food_ref: null,
+            quantity: '1', unit: '盤', nutrients: cnut('122.9'), source: 'breakdown', note: '',
+            components: [
+              { id: 'c1', name: '高麗菜', food_id: 't1', food_name: '高麗菜', owner: 'tfda', quantity: '150', unit: 'g', nutrients: cnut('34.5'), source: 'tfda' },
+              { id: 'c2', name: '沙拉油', food_id: null, food_name: null, owner: null, quantity: '10', unit: 'g', nutrients: cnut('88.4'), source: 'estimate' },
+            ],
+          },
+          { id: 'b', eaten_at: '2026-11-26T08:05:00+08:00', meal_tag: 'breakfast', name: '豆漿', food_id: 'f1', food_name: '統一豆漿', quantity: '1', unit: '杯', nutrients: nut('120', '8'), source: 'food', note: '', components: [] },
+        ],
+        new_foods: [{ ref: 'milk', save: true, food: { name: '豆漿', brand: '' } }],
+      },
+    },
+  })
+  type Sent = { diet: { entries: Record<string, unknown>[]; new_foods: { save: boolean }[] } }
+
+  it('有明細的紀錄顯示明細編輯，沒有明細的不顯示', () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
+    const rows = w.findAll('[data-testid="meal-row"]')
+    expect(rows[0].findAll('[data-testid="component-row"]')).toHaveLength(2)
+    expect(rows[1].find('[data-testid="component-row"]').exists()).toBe(false)
+  })
+
+  it('修改明細用量：emit 含新 components 的整份 payload，該筆不帶 nutrients 與 source', async () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
+    await w.find('[data-testid="component-row"] input').setValue('300')
+    const sent = w.emitted('update')!.at(-1)![0] as Sent
+    const [a, b] = sent.diet.entries
+    expect((a.components as { quantity: string }[])[0].quantity).toBe('300')
+    expect((a.components as { quantity: string }[])[1].quantity).toBe('10')
+    expect('nutrients' in a).toBe(false)
+    expect('source' in a).toBe(false)
+    expect(a.quantity).toBe('1')
+    expect(b.nutrients).toEqual(nut('120', '8'))
+    expect(sent.diet.new_foods).toHaveLength(1)
+  })
+
+  it('其他操作（取消加入食品資料庫）送出時，有明細的紀錄同樣不帶 nutrients', async () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
+    await w.find('.foods input[type="checkbox"]').setValue(false)
+    const sent = w.emitted('update')!.at(-1)![0] as Sent
+    expect('nutrients' in sent.diet.entries[0]).toBe(false)
+    expect(sent.diet.entries[0].components).toHaveLength(2)
+    expect(sent.diet.new_foods[0].save).toBe(false)
+  })
+
+  it('寫回結束後（例如失敗、資料沒變）明細回到 props 的內容', async () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
+    await w.find('[data-testid="component-row"] input').setValue('300')
+    await w.setProps({ editable: false })
+    await w.setProps({ editable: true })
+    expect((w.find('[data-testid="component-row"] input').element as HTMLInputElement).value).toBe('150')
+    expect(w.find('[data-testid="components-total"]').text()).toContain('122.9 kcal')
+  })
+
+  it('不可編輯時明細用量停用', () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: false } })
+    expect(w.find('[data-testid="component-row"] input').attributes('disabled')).toBeDefined()
   })
 })

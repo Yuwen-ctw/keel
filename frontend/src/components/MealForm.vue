@@ -1,13 +1,24 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
 import { fromTaipeiLocal, toTaipeiLocal } from '../lib/dates'
-import { MEAL_TAG_LABEL, NUTRIENTS, scaleDecimal, type Nutrients } from '../lib/diet'
+import {
+  amendComponentInput,
+  componentInput,
+  draftEntryInput,
+  isPositiveDecimal,
+  MEAL_TAG_LABEL,
+  NUTRIENTS,
+  scaleDecimal,
+  type MealComponent,
+  type Nutrients,
+} from '../lib/diet'
 import type { DietEntry, EventDoc } from '../lib/events'
 import { showError, showNotice } from '../lib/notice'
 import Button from './Button.vue'
 import FormField from './FormField.vue'
+import MealComponentsEditor from './MealComponentsEditor.vue'
 import Sheet from './Sheet.vue'
 
 // draft：修改草稿中的一筆，整份 payload 以 PUT 寫回（需 event 與 index）。
@@ -42,12 +53,53 @@ const locked = computed(() => hasFood && !custom.value)
 const saving = ref(false)
 const errors = ref<Record<string, string>>({})
 
+// 有拆解明細的紀錄：營養為明細加總，以明細編輯取代營養素欄位
+const hasComponents = !!base.components?.length
+const components = ref<MealComponent[]>(base.components ?? [])
+const componentsInvalid = ref(false)
+// 份量換算的基準：最後一次手動編輯後的明細與當時的份量；份量變動時明細依新舊份量等比例換算（與後端修改提案規則相同）
+let anchor = { list: components.value, quantity: base.quantity ?? '' }
+// 目前明細所對應的份量（最後一次有效的份量）；份量欄暫時無效時，手動編輯的明細仍以它為基準
+let shownQuantity = base.quantity ?? ''
+
+function onComponents(list: MealComponent[]) {
+  components.value = list
+  const q = form.quantity.trim()
+  anchor = { list, quantity: isPositiveDecimal(q) ? q : shownQuantity }
+}
+
+watch(
+  () => form.quantity,
+  (v) => {
+    const q = v.trim()
+    if (!hasComponents || !isPositiveDecimal(q) || !isPositiveDecimal(anchor.quantity) || form.unit.trim() !== (base.unit ?? '')) return
+    const old = anchor.quantity
+    shownQuantity = q
+    components.value =
+      q === old
+        ? [...anchor.list]
+        : anchor.list.map((c) => ({
+            ...c,
+            quantity: scaleDecimal(c.quantity, q, old),
+            nutrients: Object.fromEntries(
+              NUTRIENTS.map((n) => [n.key, scaleDecimal(c.nutrients[n.key], q, old)]),
+            ) as Nutrients,
+          }))
+  },
+)
+
+const inputsOf = (list: MealComponent[]) => list.map(componentInput)
+function componentsChanged(): boolean {
+  return JSON.stringify(inputsOf(components.value)) !== JSON.stringify(inputsOf(base.components ?? []))
+}
+
 function nutrientsChanged(): boolean {
   return NUTRIENTS.some((n) => form.nutrients[n.key].trim() !== String(base.nutrients[n.key]))
 }
 
 function validate(): boolean {
   errors.value = {}
+  if (hasComponents && componentsInvalid.value) errors.value.components = 'invalid'
   if (form.name.trim() === '') errors.value.name = '請輸入品名'
   if (form.eaten_at === '') errors.value.eaten_at = '請選擇時間'
   // 已入帳紀錄的修改不能把份量或單位清空（後端只允許清空餐別與備註）
@@ -69,8 +121,11 @@ function fail(e: unknown) {
     emit('saved')
     return
   }
-  if (e instanceof ApiError) errors.value = { ...errors.value, [e.field?.split('.').pop() ?? '']: e.message }
-  else showError(e)
+  if (e instanceof ApiError) {
+    // 明細的錯誤沒有對應的表單欄位，顯示在表單底部
+    const key = e.field?.includes('components') ? '' : (e.field?.split('.').pop() ?? '')
+    errors.value = { ...errors.value, [key]: e.message }
+  } else showError(e)
 }
 
 async function saveDraft() {
@@ -86,7 +141,9 @@ async function saveDraft() {
     unit: form.unit.trim() || null,
     note: form.note,
   }
-  if (!locked.value) {
+  if (hasComponents) {
+    edited.components = components.value
+  } else if (!locked.value) {
     if (custom.value || nutrientsChanged()) {
       edited.nutrients = trimmedNutrients()
       edited.food_id = null
@@ -107,7 +164,7 @@ async function saveDraft() {
       ) as Nutrients
     }
   }
-  const entries = (diet.entries ?? []).map((x, i) => (i === props.index ? edited : x))
+  const entries = (diet.entries ?? []).map((x, i) => draftEntryInput(i === props.index ? edited : x))
   // 事件的 occurred_on 等於第一筆紀錄的台北日期
   const occurredOn = props.index === 0 ? toTaipeiLocal(edited.eaten_at).slice(0, 10) || ev.occurred_on : ev.occurred_on
   await api('PUT', `/v1/events/${ev.id}`, {
@@ -132,7 +189,10 @@ async function savePosted() {
   if ((form.quantity.trim() || null) !== base.quantity) set.quantity = form.quantity.trim() || null
   if ((form.unit.trim() || null) !== base.unit) set.unit = form.unit.trim() || null
   if (form.note !== (base.note ?? '')) set.note = form.note
-  if (!locked.value && (custom.value || nutrientsChanged())) set.nutrients = trimmedNutrients()
+  if (hasComponents) {
+    // 送出已換算好的整份明細（含份量變動造成的換算），畫面與後端結果一致
+    if (componentsChanged()) set.components = components.value.map(amendComponentInput)
+  } else if (!locked.value && (custom.value || nutrientsChanged())) set.nutrients = trimmedNutrients()
   if (Object.keys(set).length === 0) {
     await amendment.abandon()
     return
@@ -197,7 +257,17 @@ async function submit() {
       </FormField>
     </div>
 
-    <fieldset class="nutrients">
+    <fieldset v-if="hasComponents" class="nutrients">
+      <legend>明細</legend>
+      <MealComponentsEditor
+        :model-value="components"
+        :entry-name="form.name.trim() || base.name"
+        :disabled="saving"
+        @update:model-value="onComponents"
+        @invalid="componentsInvalid = $event"
+      />
+    </fieldset>
+    <fieldset v-else class="nutrients">
       <legend>營養素</legend>
       <p v-if="locked" class="lock">
         <span>依食品資料庫計算</span>

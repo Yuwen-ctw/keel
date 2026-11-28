@@ -17,7 +17,7 @@ import { ApiError } from '../../lib/api'
 
 const nut = (energy = '0') => ({ energy, protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' })
 const noodle = {
-  id: 'f-noodle', kind: 'packaged', name: '麵線', brand: '', base_amount: '100', base_unit: 'g', nutrients: nut('350'),
+  id: 'f-noodle', kind: 'food', name: '麵線', brand: '', base_amount: '100', base_unit: 'g', nutrients: nut('350'),
   source: 'label', source_urls: [], looked_up_at: null, status: 'active', units: [{ name: '把', amount: '60' }], ingredients: [],
 }
 const recipe = {
@@ -97,7 +97,98 @@ describe('FoodEditor', () => {
     expect(push).toHaveBeenCalledWith('/settings/foods')
   })
 
-  it('新增：種類為包裝食品時顯示九項營養素輸入', async () => {
+  it('種類選項只有「食品」「組合」，新增預設食品', async () => {
+    await mountEditor()
+    const sel = w.find('select')
+    expect([...sel.findAll('option')].map((o) => o.text())).toEqual(['食品', '組合'])
+    expect((sel.element as HTMLSelectElement).value).toBe('food')
+  })
+
+  it('組合加食材搜尋用 scope=all，選衛福部食品後單位選單只有 g', async () => {
+    vi.useFakeTimers()
+    try {
+      const tfda = { ...noodle, id: 'f-t', owner: 'tfda', name: '白米', source: 'tfda', units: [] }
+      apiMock.mockImplementation(async (m: string, path: string) => {
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return { foods: [tfda] }
+        return {}
+      })
+      await mountEditor()
+      await w.find('select').setValue('recipe')
+      await w.find('input[aria-label="搜尋食材"]').setValue('白')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(String(apiMock.mock.calls.at(-1)![1])).toContain('scope=all')
+      await w.find('button.fe-pick').trigger('click')
+      expect([...w.findAll('[data-testid="ing-unit"] option')].map((o) => o.text())).toEqual(['g'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('食材搜尋忽略過期回應，清空後晚到的回應不會回填，衛福部結果有標籤', async () => {
+    vi.useFakeTimers()
+    try {
+      const resolvers: Record<string, (v: unknown) => void> = {}
+      apiMock.mockImplementation((m: string, path: string) => {
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return new Promise((r) => { resolvers[decodeURIComponent(path)] = r })
+        return Promise.resolve({})
+      })
+      await mountEditor()
+      await w.find('select').setValue('recipe')
+      const input = w.find('input[aria-label="搜尋食材"]')
+      await input.setValue('白')
+      vi.advanceTimersByTime(300)
+      await input.setValue('白米')
+      vi.advanceTimersByTime(300)
+      const t = { ...noodle, id: 'f-t', owner: 'tfda', name: '白米' }
+      resolvers['/v1/diet/foods?q=白米&limit=8&scope=all']({ foods: [t] })
+      await flushPromises()
+      resolvers['/v1/diet/foods?q=白&limit=8&scope=all']({ foods: [{ ...noodle, id: 'f-x', name: '舊結果' }] })
+      await flushPromises()
+      expect(w.text()).toContain('白米')
+      expect(w.text()).not.toContain('舊結果')
+      expect(w.find('[data-testid="tfda-tag"]').text()).toBe('衛福部')
+      await input.setValue('')
+      await input.setValue('麵')
+      vi.advanceTimersByTime(300)
+      await input.setValue('')
+      resolvers['/v1/diet/foods?q=麵&limit=8&scope=all']({ foods: [noodle] })
+      await flushPromises()
+      expect(w.findAll('button.fe-pick')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('選取食材後才到的舊回應不會回填結果；非衛福部食品沒有標籤', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolve!: (v: unknown) => void
+      apiMock.mockImplementation((m: string, path: string) => {
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return new Promise((r) => { resolve = r })
+        return Promise.resolve({})
+      })
+      await mountEditor()
+      await w.find('select').setValue('recipe')
+      await w.find('input[aria-label="搜尋食材"]').setValue('麵')
+      vi.advanceTimersByTime(300)
+      resolve({ foods: [noodle] })
+      await flushPromises()
+      expect(w.find('[data-testid="tfda-tag"]').exists()).toBe(false)
+      await w.find('button.fe-pick').trigger('click')
+      // 選取後再送出新查詢，其回應在選取後才到
+      await w.find('input[aria-label="搜尋食材"]').setValue('麵線')
+      vi.advanceTimersByTime(300)
+      await w.find('input[aria-label="搜尋食材"]').setValue('')
+      resolve({ foods: [noodle] })
+      await flushPromises()
+      expect(w.findAll('button.fe-pick')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('新增：種類為食品時顯示九項營養素輸入', async () => {
     await mountEditor()
     expect(w.find('input[aria-label="熱量"]').exists()).toBe(true)
     expect(w.findAll('[data-testid="ing-unit"]')).toHaveLength(0)
@@ -186,13 +277,13 @@ describe('FoodEditor', () => {
   it('刪除失敗時顯示後端訊息、不回列表', async () => {
     await mountEditor('f-old')
     apiMock.mockImplementationOnce(async () => {
-      throw new ApiError(409, 'conflict', '有料理使用此食物，無法刪除')
+      throw new ApiError(409, 'conflict', '有組合使用此食物，無法刪除')
     })
     btn('刪除').click()
     await flushPromises()
     btn('確認刪除').click()
     await flushPromises()
-    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('有料理使用此食物，無法刪除')
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('有組合使用此食物，無法刪除')
     expect(push).not.toHaveBeenCalled()
   })
 

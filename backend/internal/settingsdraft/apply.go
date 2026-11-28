@@ -148,7 +148,7 @@ func (a *applier) food(i int, v string) (uuid.UUID, error) {
 		return id, apperr.Invalid(opField(i, "id"), "食物 ID 格式不正確")
 	}
 	var n string
-	err = a.tx.QueryRow(a.ctx, `SELECT name FROM diet.foods WHERE id=$1`, id).Scan(&n)
+	err = a.tx.QueryRow(a.ctx, `SELECT name FROM diet.foods WHERE id=$1 AND user_id IS NOT NULL`, id).Scan(&n)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return id, apperr.Invalid(opField(i, "id"), "食物不存在")
 	}

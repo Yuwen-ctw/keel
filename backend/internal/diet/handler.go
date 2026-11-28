@@ -82,16 +82,27 @@ func (h *Handler) ListFoods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	search := h.Foods.Search
-	switch r.URL.Query().Get("archived") {
+	q := r.URL.Query()
+	scope := q.Get("scope")
+	if scope != "" && !searchScopes[scope] {
+		httpx.WriteError(w, apperr.Invalid("scope", "scope 必須是 mine、all 或 tfda"))
+		return
+	}
+	var foods []Food
+	switch q.Get("archived") {
 	case "", "0":
+		foods, err = h.Foods.Search(r.Context(), u, q.Get("q"), limit, scope)
 	case "1":
-		search = h.Foods.ListArchived
+		// 已封存的只有我的食品可管理，範圍只能是 mine。
+		if scope != "" && scope != "mine" {
+			httpx.WriteError(w, apperr.Invalid("scope", "已封存的食品只能查 mine"))
+			return
+		}
+		foods, err = h.Foods.ListArchived(r.Context(), u, q.Get("q"), limit)
 	default:
 		httpx.WriteError(w, apperr.Invalid("archived", "archived 只能是 0 或 1"))
 		return
 	}
-	foods, err := search(r.Context(), u, r.URL.Query().Get("q"), limit)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -111,6 +122,26 @@ func (h *Handler) CreateFood(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := h.Foods.Create(r.Context(), u, in)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, f)
+}
+
+// CreateFoodFromComponents 把拆解明細存成組合。
+func (h *Handler) CreateFoodFromComponents(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var in FromComponentsInput
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&in); err != nil {
+		httpx.WriteError(w, apperr.Invalid("body", "請求內容格式錯誤"))
+		return
+	}
+	f, err := h.Foods.CreateFromComponents(r.Context(), u, in)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
@@ -186,14 +217,10 @@ func (h *Handler) ArchiveFood(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// FoodUsage 回傳引用此食物的已入帳紀錄數；食物不存在（或屬於他人）回 404。
+// FoodUsage 回傳引用此食物的已入帳紀錄數；食物不存在、屬於他人或是衛福部食品回 404。
 func (h *Handler) FoodUsage(w http.ResponseWriter, r *http.Request) {
 	u, id, ok := userAndID(w, r)
 	if !ok {
-		return
-	}
-	if _, err := h.Foods.Get(r.Context(), u, id); err != nil {
-		httpx.WriteError(w, err)
 		return
 	}
 	n, err := h.Foods.EntriesUsing(r.Context(), u, id)
@@ -212,9 +239,7 @@ func (h *Handler) ReapplyFood(w http.ResponseWriter, r *http.Request) {
 	}
 	var ev events.Event
 	err := db.WithUserTx(r.Context(), h.Pool, u, func(tx pgx.Tx) error {
-		if _, err := LoadFoodTx(r.Context(), tx, id); err != nil {
-			return err
-		}
+		// ReapplyInput 先確認是自己的食物（衛福部食品回 404）。
 		in, err := ReapplyInput(r.Context(), tx, id, time.Now())
 		if err != nil {
 			return err
@@ -341,6 +366,7 @@ func (h *Handler) DraftSummary(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/diet/foods", http.HandlerFunc(h.ListFoods))
 	authed("POST /v1/diet/foods", http.HandlerFunc(h.CreateFood))
+	authed("POST /v1/diet/foods/from-components", http.HandlerFunc(h.CreateFoodFromComponents))
 	authed("GET /v1/diet/foods/{id}", http.HandlerFunc(h.GetFood))
 	authed("PUT /v1/diet/foods/{id}", http.HandlerFunc(h.UpdateFood))
 	authed("DELETE /v1/diet/foods/{id}", http.HandlerFunc(h.DeleteFood))

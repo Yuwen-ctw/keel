@@ -1,0 +1,511 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import {
+  formatNutrient,
+  isPositiveDecimal,
+  listFoods,
+  NUTRIENTS,
+  saveAsRecipe,
+  scaleComponent,
+  scaleDecimal,
+  sumComponents,
+  type Food,
+  type MealComponent,
+  type Nutrients,
+} from '../lib/diet'
+import { errorMessage } from '../lib/notice'
+import { SOURCE_LABEL } from '../views/settings/foodLabels'
+import Button from './Button.vue'
+import FormField from './FormField.vue'
+
+const props = defineProps<{ modelValue: MealComponent[]; entryName: string; disabled?: boolean }>()
+const emit = defineEmits<{ 'update:modelValue': [list: MealComponent[]]; invalid: [invalid: boolean] }>()
+
+const MAX_COMPONENTS = 30
+
+// 一列明細：comp 為最後一次有效的內容；用量一律以 origin（載入或新增時的用量與營養）換算，改回原值時數字不漂移
+interface Row {
+  key: number
+  comp: MealComponent
+  qty: string
+  error: string
+  dirty: boolean
+  origin: { quantity: string; nutrients: Nutrients }
+}
+
+let nextKey = 0
+function rowOf(c: MealComponent): Row {
+  return { key: nextKey++, comp: c, qty: c.quantity, error: '', dirty: false, origin: { quantity: c.quantity, nutrients: c.nutrients } }
+}
+
+const rows = ref<Row[]>(props.modelValue.map(rowOf))
+// 自己 emit 出去又被父層傳回的清單不重建，保留各列的換算基準
+let emitted: MealComponent[] | null = null
+watch(
+  () => props.modelValue,
+  (v) => {
+    if (v !== emitted) rows.value = v.map(rowOf)
+  },
+)
+
+function publish() {
+  emitted = rows.value.map((r) => r.comp)
+  emit('update:modelValue', emitted)
+}
+
+const invalid = computed(() => rows.value.some((r) => r.error !== ''))
+watch(invalid, (v) => emit('invalid', v))
+
+const total = computed(() => sumComponents(rows.value.map((r) => r.comp)))
+
+const QTY_ERROR = '請輸入大於 0 的數量'
+
+function onQuantity(r: Row, value: string) {
+  r.qty = value
+  if (!isPositiveDecimal(value)) {
+    r.error = QTY_ERROR
+    return
+  }
+  r.error = ''
+  const q = value.trim()
+  const nutrients = Object.fromEntries(
+    NUTRIENTS.map((n) => [n.key, scaleDecimal(r.origin.nutrients[n.key], q, r.origin.quantity)]),
+  ) as Nutrients
+  r.comp = { ...r.comp, quantity: q, nutrients }
+  r.dirty = true
+}
+
+// 用量在輸入完成（change）時才通知父層：草稿卡片每次通知都會寫回，不在每個按鍵送出
+function commitQuantity(r: Row) {
+  if (r.error !== '' || !r.dirty) return
+  r.dirty = false
+  publish()
+}
+
+function remove(i: number) {
+  rows.value.splice(i, 1)
+  publish()
+}
+
+function append(c: MealComponent) {
+  if (props.disabled) return
+  rows.value.push(rowOf(c))
+  publish()
+  closeAdd()
+}
+
+// 加一項：搜尋（我的與衛福部）或手動輸入
+const adding = ref<'none' | 'search' | 'manual'>('none')
+const q = ref('')
+const results = ref<Food[]>([])
+let timer: ReturnType<typeof setTimeout> | undefined
+let searchSeq = 0
+watch(q, (v) => {
+  clearTimeout(timer)
+  const mine = ++searchSeq
+  if (!v.trim()) {
+    results.value = []
+    return
+  }
+  timer = setTimeout(async () => {
+    try {
+      const list = await listFoods(v.trim(), 8, 'all')
+      if (mine === searchSeq) results.value = list
+    } catch {
+      if (mine === searchSeq) results.value = []
+    }
+  }, 250)
+})
+
+function closeAdd() {
+  adding.value = 'none'
+  q.value = ''
+  results.value = []
+  searchSeq++
+  clearTimeout(timer)
+}
+
+function pick(f: Food) {
+  const blank: MealComponent = {
+    name: f.name,
+    food_id: f.id,
+    food_name: f.name,
+    owner: f.owner,
+    quantity: f.base_amount,
+    unit: f.base_unit,
+    nutrients: f.nutrients,
+    source: f.source,
+  }
+  append(scaleComponent(blank, f, f.owner === 'tfda' ? '100' : f.base_amount))
+}
+
+const blankManual = () => ({
+  name: '',
+  quantity: '',
+  unit: '',
+  nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, ''])) as Nutrients,
+})
+const manual = reactive(blankManual())
+const manualErrors = ref<Record<string, string>>({})
+const DECIMAL = /^(?:\d+(?:\.\d*)?|\.\d+)$/
+
+function openManual() {
+  Object.assign(manual, blankManual())
+  manualErrors.value = {}
+  adding.value = 'manual'
+}
+
+function addManual() {
+  const errs: Record<string, string> = {}
+  const name = manual.name.trim()
+  const unit = manual.unit.trim()
+  if (name === '') errs.name = '請輸入名稱'
+  else if (name.length > 100) errs.name = '名稱不得超過 100 字'
+  if (!isPositiveDecimal(manual.quantity)) errs.quantity = QTY_ERROR
+  if (unit === '') errs.unit = '請輸入單位'
+  else if (unit.length > 20) errs.unit = '單位不得超過 20 字'
+  for (const n of NUTRIENTS) {
+    const v = manual.nutrients[n.key].trim()
+    if (v !== '' && !DECIMAL.test(v)) errs[n.key] = '請輸入數值'
+  }
+  manualErrors.value = errs
+  if (Object.keys(errs).length) return
+  append({
+    name,
+    food_id: null,
+    food_name: null,
+    owner: null,
+    quantity: manual.quantity.trim(),
+    unit,
+    nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, manual.nutrients[n.key].trim() || '0'])) as Nutrients,
+    source: 'user',
+  })
+}
+
+// 存成組合：採用畫面上的明細（含尚未寫回的修改）
+const recipeOpen = ref(false)
+const recipeName = ref('')
+const recipeError = ref('')
+const recipeSaving = ref(false)
+const recipeSaved = ref(false)
+
+function openRecipe() {
+  recipeName.value = props.entryName
+  recipeError.value = ''
+  recipeSaved.value = false
+  recipeOpen.value = true
+}
+
+async function submitRecipe() {
+  if (recipeSaving.value || invalid.value || props.disabled) return
+  const name = recipeName.value.trim()
+  if (name === '') {
+    recipeError.value = '請輸入組合名稱'
+    return
+  }
+  recipeSaving.value = true
+  recipeError.value = ''
+  try {
+    await saveAsRecipe(name, rows.value.map((r) => r.comp))
+    recipeOpen.value = false
+    recipeSaved.value = true
+  } catch (e) {
+    recipeError.value = errorMessage(e)
+  } finally {
+    recipeSaving.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="mce">
+    <ul class="mce-rows">
+      <li v-for="(r, i) in rows" :key="r.key" class="mce-row" data-testid="component-row">
+        <div class="mce-line">
+          <span class="mce-name">{{ r.comp.name }}</span>
+          <span class="mce-qty">
+            <input
+              :value="r.qty"
+              type="text"
+              inputmode="decimal"
+              :aria-label="`${r.comp.name} 用量`"
+              :aria-invalid="!!r.error"
+              :disabled="disabled"
+              @input="onQuantity(r, ($event.target as HTMLInputElement).value)"
+              @change="commitQuantity(r)"
+              @keydown.enter.prevent="commitQuantity(r)"
+            />
+            <span class="mce-unit">{{ r.comp.unit }}</span>
+          </span>
+          <span class="mce-chip">{{ SOURCE_LABEL[r.comp.source] ?? r.comp.source }}</span>
+          <span class="mce-num">{{ formatNutrient(r.comp.nutrients.energy) }} kcal</span>
+          <button
+            type="button"
+            class="mce-x"
+            data-testid="component-remove"
+            :aria-label="`刪除 ${r.comp.name}`"
+            :disabled="disabled || rows.length <= 1"
+            @click="remove(i)"
+          >
+            ✕
+          </button>
+        </div>
+        <p v-if="r.error" class="mce-err" role="alert">{{ r.error }}</p>
+      </li>
+    </ul>
+
+    <p class="mce-total" data-testid="components-total">
+      <span>合計</span>
+      <span>{{ formatNutrient(total.energy) }} kcal</span>
+      <span>蛋白質 {{ formatNutrient(total.protein) }} g</span>
+    </p>
+
+    <template v-if="adding === 'none'">
+      <button
+        v-if="rows.length < MAX_COMPONENTS"
+        type="button"
+        class="mce-add"
+        :disabled="disabled"
+        @click="adding = 'search'"
+      >
+        ＋ 加一項
+      </button>
+    </template>
+
+    <section v-else-if="adding === 'search'" class="mce-panel" aria-label="加一項">
+      <input v-model="q" type="search" placeholder="搜尋食品" aria-label="搜尋食品" :disabled="disabled" @keydown.enter.prevent />
+      <ul v-if="results.length" class="mce-results">
+        <li v-for="f in results" :key="f.id">
+          <button type="button" class="mce-pick" data-testid="food-pick" :disabled="disabled" @click="pick(f)">
+            <span>{{ f.name }}<template v-if="f.brand">　{{ f.brand }}</template></span>
+            <span v-if="f.owner === 'tfda'" class="mce-chip" data-testid="tfda-tag">衛福部</span>
+          </button>
+        </li>
+      </ul>
+      <div class="mce-actions">
+        <Button variant="secondary" @click="closeAdd">取消</Button>
+        <Button variant="secondary" :disabled="disabled" @click="openManual">手動輸入</Button>
+      </div>
+    </section>
+
+    <section v-else class="mce-panel" aria-label="手動輸入">
+      <FormField label="名稱" :error="manualErrors.name">
+        <input v-model="manual.name" type="text" name="comp_name" :aria-invalid="!!manualErrors.name" @keydown.enter.prevent />
+      </FormField>
+      <div class="mce-pair">
+        <FormField label="用量" :error="manualErrors.quantity">
+          <input
+            v-model="manual.quantity"
+            type="text"
+            inputmode="decimal"
+            name="comp_quantity"
+            :aria-invalid="!!manualErrors.quantity"
+            @keydown.enter.prevent
+          />
+        </FormField>
+        <FormField label="單位" :error="manualErrors.unit">
+          <input v-model="manual.unit" type="text" name="comp_unit" :aria-invalid="!!manualErrors.unit" @keydown.enter.prevent />
+        </FormField>
+      </div>
+      <div class="mce-nutrients">
+        <FormField v-for="n in NUTRIENTS" :key="n.key" :label="`${n.label}（${n.unit}）`" :error="manualErrors[n.key]">
+          <input
+            v-model="manual.nutrients[n.key]"
+            type="text"
+            inputmode="decimal"
+            :name="`comp_nutrient_${n.key}`"
+            :aria-invalid="!!manualErrors[n.key]"
+            @keydown.enter.prevent
+          />
+        </FormField>
+      </div>
+      <div class="mce-actions">
+        <Button variant="secondary" @click="closeAdd">取消</Button>
+        <Button :disabled="disabled" @click="addManual">加入</Button>
+      </div>
+    </section>
+
+    <section v-if="recipeOpen" class="mce-panel" aria-label="存成組合">
+      <FormField label="組合名稱" :error="recipeError">
+        <input v-model="recipeName" type="text" name="recipe_name" :aria-invalid="!!recipeError" @keydown.enter.prevent />
+      </FormField>
+      <div class="mce-actions">
+        <Button variant="secondary" :disabled="recipeSaving" @click="recipeOpen = false">取消</Button>
+        <Button :disabled="recipeSaving || disabled" @click="submitRecipe">儲存</Button>
+      </div>
+    </section>
+    <div v-else class="mce-recipe">
+      <span v-if="recipeSaved" class="mce-done" role="status">已加入食品資料庫</span>
+      <Button variant="secondary" :disabled="invalid || disabled" @click="openRecipe">存成組合</Button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.mce {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mce-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mce-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mce-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.mce-name {
+  flex: 1 1 6em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mce-qty {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.mce-qty input {
+  width: 72px;
+  min-height: 36px;
+  padding: 0 8px;
+  text-align: right;
+}
+.mce-unit,
+.mce-num {
+  font-size: 14px;
+  color: var(--text-muted);
+}
+.mce-num {
+  min-width: 64px;
+  text-align: right;
+}
+.mce-chip {
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.mce-x {
+  width: var(--tap);
+  height: var(--tap);
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.mce-x:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.mce-err {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+.mce-total {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.mce-add {
+  align-self: flex-start;
+  min-height: var(--tap);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mce-add:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+.mce-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.mce-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mce-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mce-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.mce-nutrients {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.mce-actions,
+.mce-recipe {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.mce-done {
+  font-size: 14px;
+  color: var(--accent-strong);
+}
+input {
+  min-height: var(--tap);
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-input);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+input:disabled {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+</style>

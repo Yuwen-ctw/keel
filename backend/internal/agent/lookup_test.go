@@ -40,8 +40,8 @@ func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 	testdb.Require(t, err == nil, "lookup: %v", err)
 	testdb.Require(t, len(res.Results) == 1 && res.Results[0].Found && res.Results[0].Food != nil, "res %+v", res)
 	fd := res.Results[0].Food
-	// kind 採用輸入值（不信任模型給的 dish）。
-	testdb.Require(t, fd.Kind == "packaged" && fd.Name == "肉燥麵" && fd.Brand == "統一" && fd.BaseAmount.String() == "100" && fd.BaseUnit == "g" && fd.Source == "official",
+	// kind 一律為 food（不信任模型給的 dish）。
+	testdb.Require(t, fd.Kind == "food" && fd.Name == "肉燥麵" && fd.Brand == "統一" && fd.BaseAmount.String() == "100" && fd.BaseUnit == "g" && fd.Source == "official",
 		"food %+v", fd)
 	testdb.Require(t, fd.Nutrients.Energy.String() == "470" && fd.Nutrients.Protein.String() == "9.6" && fd.Nutrients.Sodium.String() == "1850", "nutrients %+v", fd.Nutrients)
 	testdb.Require(t, len(fd.Units) == 1 && fd.Units[0].Name == "包" && fd.Units[0].Amount.String() == "85", "units %+v", fd.Units)
@@ -67,8 +67,8 @@ func TestLookup_BatchParsesArray(t *testing.T) {
 	res, _, err := l.Lookup(f.ctx, f.uid, f.conv.ID, []tools.LookupItem{itemNoodle, itemBeef})
 	testdb.Require(t, err == nil && len(res.Results) == 2, "res %+v %v", res, err)
 	a, b := res.Results[0], res.Results[1]
-	testdb.Require(t, a.Found && a.Food.Kind == "packaged" && a.Food.Source == "official", "a %+v", a.Food)
-	testdb.Require(t, b.Found && b.Food.Kind == "dish" && b.Food.Source == "estimate" && b.Food.BaseUnit == "碗", "b %+v", b.Food)
+	testdb.Require(t, a.Found && a.Food.Kind == "food" && a.Food.Source == "official", "a %+v", a.Food)
+	testdb.Require(t, b.Found && b.Food.Kind == "food" && b.Food.Source == "estimate" && b.Food.BaseUnit == "碗", "b %+v", b.Food)
 	// 多個品項時無法確定 grounding 網址屬於哪一項，都不附。
 	testdb.Require(t, len(a.Food.SourceURLs) == 0 && len(b.Food.SourceURLs) == 0, "urls %v %v", a.Food.SourceURLs, b.Food.SourceURLs)
 	testdb.Require(t, len(f.model.Requests) == 1, "model calls %d", len(f.model.Requests))

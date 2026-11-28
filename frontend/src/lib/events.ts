@@ -1,10 +1,11 @@
-import type { FoodInput, MealEntry, Nutrients } from './diet'
+import type { FoodInput, MealComponent, MealEntry, Nutrients } from './diet'
 
 // 草稿中（或讀回）的一筆飲食紀錄；MealEntry 也符合這個形狀
 export type DietEntry = Pick<MealEntry, 'eaten_at' | 'meal_tag' | 'name' | 'food_id' | 'quantity' | 'unit' | 'nutrients' | 'source' | 'note'> & {
   id?: string
   food_ref?: string | null
   food_name?: string | null
+  components?: MealComponent[]
 }
 
 export interface DietNewFood {
@@ -31,6 +32,7 @@ export interface DietSnapshot {
   unit?: string | null
   nutrients?: Nutrients
   note?: string | null
+  components?: MealComponent[]
   [k: string]: unknown
 }
 

@@ -1,6 +1,6 @@
 import { api } from './api'
 import { group, MINUS } from './money'
-import type { EventDoc } from './events'
+import type { DietEntry, EventDoc } from './events'
 
 export type NutrientKey =
   | 'energy'
@@ -25,6 +25,8 @@ export const NUTRIENTS: { key: NutrientKey; label: string; unit: 'kcal' | 'g' | 
   { key: 'fiber', label: '膳食纖維', unit: 'g' },
 ]
 
+export const FOOD_KIND_TEXT: Record<string, string> = { food: '食品', packaged: '食品', dish: '食品', recipe: '組合' }
+
 export const MEAL_TAG_LABEL: Record<string, string> = {
   breakfast: '早餐',
   lunch: '午餐',
@@ -47,8 +49,12 @@ export interface FoodIngredient {
 }
 export interface Food {
   id: string
-  kind: string
+  kind: 'food' | 'recipe'
+  owner: 'me' | 'tfda'
   name: string
+  aliases: string
+  category: string
+  description: string
   brand: string
   base_amount: string
   base_unit: string
@@ -61,7 +67,7 @@ export interface Food {
   ingredients: FoodIngredient[]
 }
 export interface FoodInput {
-  kind: string
+  kind: 'food' | 'recipe'
   name: string
   brand: string
   base_amount: string
@@ -72,6 +78,18 @@ export interface FoodInput {
   looked_up_at: string | null
   units: FoodUnit[]
   ingredients?: { food_id: string; quantity: string; unit: string }[]
+}
+
+export interface MealComponent {
+  id?: string
+  name: string
+  food_id: string | null
+  food_name?: string | null
+  owner?: 'me' | 'tfda' | null
+  quantity: string
+  unit: string
+  nutrients: Nutrients
+  source: string
 }
 
 export interface MealEntry {
@@ -88,6 +106,7 @@ export interface MealEntry {
   nutrients: Nutrients
   source: string
   note: string | null
+  components: MealComponent[]
 }
 
 export interface Target {
@@ -189,8 +208,8 @@ export function nutritionSummary(from: string, to: string, period: string): Prom
   return api('GET', `/v1/nutrition/summary${qs({ from, to, period })}`)
 }
 
-export async function listFoods(q = '', limit?: number): Promise<Food[]> {
-  const query = qs({ q, limit: limit ? String(limit) : undefined })
+export async function listFoods(q = '', limit?: number, scope: 'mine' | 'all' | 'tfda' = 'mine'): Promise<Food[]> {
+  const query = qs({ q, limit: limit ? String(limit) : undefined, scope: scope === 'mine' ? undefined : scope })
   return (await api<{ foods: Food[] }>('GET', `/v1/diet/foods${query}`)).foods
 }
 
@@ -233,4 +252,63 @@ export async function listTargets(): Promise<Target[]> {
 
 export function setTarget(key: NutrientKey, min: string | null, max: string | null): Promise<Target> {
   return api('PUT', `/v1/diet/targets/${key}`, { min, max })
+}
+
+// 十進位字串精確相加（BigInt，對齊小數位後相加並去掉尾端 0）
+function addDecimals(values: string[]): string {
+  const parsed = values.map((v) => {
+    const p = parseDecimal(v)
+    if (!p) throw new Error(`非數值：${v}`)
+    return p
+  })
+  const scale = parsed.reduce((m, p) => Math.max(m, p[1]), 0)
+  const total = parsed.reduce((sum, [v, sc]) => sum + v * 10n ** BigInt(scale - sc), 0n)
+  const neg = total < 0n
+  const digits = (neg ? -total : total).toString().padStart(scale + 1, '0')
+  const int = digits.slice(0, digits.length - scale)
+  const frac = digits.slice(digits.length - scale).replace(/0+$/, '')
+  const out = frac ? `${int}.${frac}` : int
+  return neg ? `-${out}` : out
+}
+
+// 明細各營養素加總
+export function sumComponents(list: MealComponent[]): Nutrients {
+  const out = {} as Nutrients
+  for (const { key } of NUTRIENTS) out[key] = addDecimals(list.map((c) => c.nutrients[key]))
+  return out
+}
+
+// 依基準食品與新份量重算明細：營養素 = 基準營養素 × 新份量 ÷ 基準份量
+export function scaleComponent(c: MealComponent, base: Food, quantity: string): MealComponent {
+  const nutrients = {} as Nutrients
+  for (const { key } of NUTRIENTS) nutrients[key] = scaleDecimal(base.nutrients[key], quantity, base.base_amount)
+  return { ...c, food_id: base.id, quantity, unit: base.base_unit, nutrients, source: base.source }
+}
+
+// 大於 0 的十進位字串（不含正負號與指數）
+export function isPositiveDecimal(s: string): boolean {
+  const t = s.trim()
+  return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(t) && /[1-9]/.test(t)
+}
+
+// 送給後端的一項明細（去掉唯讀的 id、food_name、owner）
+export function componentInput(c: MealComponent): Omit<MealComponent, 'id' | 'food_name' | 'owner'> {
+  return { name: c.name, food_id: c.food_id, quantity: c.quantity, unit: c.unit, nutrients: c.nutrients, source: c.source }
+}
+
+// 修改已入帳紀錄的明細：帶上原明細 id，後端據此讓沒變動的項目沿用原本的營養快照
+export function amendComponentInput(c: MealComponent): Omit<MealComponent, 'food_name' | 'owner'> {
+  return c.id ? { id: c.id, ...componentInput(c) } : componentInput(c)
+}
+
+// 草稿紀錄寫回前的形狀：有明細的紀錄營養與來源由後端依明細決定，不可一併送出
+export function draftEntryInput(e: Partial<DietEntry>): Partial<DietEntry> {
+  if (!e.components?.length) return e
+  const { nutrients: _n, source: _s, ...rest } = e
+  return { ...rest, food_id: null, food_ref: null, components: e.components.map(componentInput) }
+}
+
+// 將拆解明細存成組合（食品）
+export function saveAsRecipe(name: string, components: MealComponent[]): Promise<Food> {
+  return api('POST', '/v1/diet/foods/from-components', { name, components: components.map(componentInput) })
 }

@@ -62,6 +62,7 @@ type FoodInput struct {
 }
 
 // Food 是食品資料庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
+// Owner 為 me（我的食品）或 tfda（衛福部食品，唯讀）；Aliases、Category、Description 只有衛福部食品有值。
 type Food struct {
 	ID          uuid.UUID        `json:"id"`
 	Kind        string           `json:"kind"`
@@ -74,6 +75,10 @@ type Food struct {
 	SourceURLs  []string         `json:"source_urls"`
 	LookedUpAt  *time.Time       `json:"looked_up_at"`
 	Status      string           `json:"status"`
+	Owner       string           `json:"owner"`
+	Aliases     string           `json:"aliases"`
+	Category    string           `json:"category"`
+	Description string           `json:"description"`
 	Units       []Unit           `json:"units"`
 	Ingredients []IngredientView `json:"ingredients"`
 }
@@ -104,16 +109,24 @@ func NutrientsFor(f Food, qty decimal.Decimal, unit string) (Nutrients, error) {
 }
 
 var (
-	foodKinds   = map[string]bool{"packaged": true, "recipe": true, "dish": true}
+	foodKinds   = map[string]bool{"food": true, "recipe": true}
 	foodSources = map[string]bool{"label": true, "official": true, "database": true, "estimate": true, "user": true}
 )
 
-var errCycle = func() error { return apperr.Invalid("ingredients", "料理不能直接或間接包含自己") }
+// normalizeKind 把舊的種類（packaged 包裝食品、dish 外食）轉成 food，其餘原樣回傳。
+func normalizeKind(k string) string {
+	if k == "packaged" || k == "dish" {
+		return "food"
+	}
+	return k
+}
+
+var errCycle = func() error { return apperr.Invalid("ingredients", "組合不能直接或間接包含自己") }
 
 // validateFoodInput 檢查不需要資料庫的欄位規則。
 func validateFoodInput(in FoodInput) error {
 	if !foodKinds[in.Kind] {
-		return apperr.Invalid("kind", "種類必須是 packaged、recipe 或 dish")
+		return apperr.Invalid("kind", "種類必須是 food 或 recipe")
 	}
 	if !foodSources[in.Source] {
 		return apperr.Invalid("source", "來源不正確")
@@ -147,10 +160,10 @@ func validateFoodInput(in FoodInput) error {
 	}
 	if in.Kind == "recipe" {
 		if len(in.Ingredients) == 0 {
-			return apperr.Invalid("ingredients", "料理至少要有一項食材")
+			return apperr.Invalid("ingredients", "組合至少要有一項食材")
 		}
 	} else if len(in.Ingredients) > 0 {
-		return apperr.Invalid("ingredients", "只有料理可以有食材")
+		return apperr.Invalid("ingredients", "只有組合可以有食材")
 	}
 	for i, g := range in.Ingredients {
 		if !g.Quantity.IsPositive() {
@@ -170,15 +183,21 @@ func loadFood(ctx context.Context, tx pgx.Tx, id uuid.UUID, path map[uuid.UUID]b
 	f := Food{ID: id}
 	n := &f.Nutrients
 	dst := append([]any{&f.Kind, &f.Name, &f.Brand, &f.BaseAmount, &f.BaseUnit}, nutrientDests(n)...)
-	dst = append(dst, &f.Source, &f.SourceURLs, &f.LookedUpAt, &f.Status)
+	var shared bool
+	dst = append(dst, &f.Source, &f.SourceURLs, &f.LookedUpAt, &f.Status, &shared, &f.Aliases, &f.Category, &f.Description)
 	err := tx.QueryRow(ctx, `SELECT kind, name, brand, base_amount, base_unit,
 		energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber,
-		source, source_urls, looked_up_at, status FROM diet.foods WHERE id = $1`, id).Scan(dst...)
+		source, source_urls, looked_up_at, status, user_id IS NULL, aliases, category, description
+		FROM diet.foods WHERE id = $1`, id).Scan(dst...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Food{}, apperr.NotFound("找不到這個食物")
 	}
 	if err != nil {
 		return Food{}, err
+	}
+	f.Owner = "me"
+	if shared {
+		f.Owner = "tfda"
 	}
 	rows, err := tx.Query(ctx, `SELECT name, amount FROM diet.food_units WHERE food_id = $1 ORDER BY name`, id)
 	if err != nil {
@@ -253,7 +272,7 @@ func LoadFoodTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Food, error) {
 	return loadFood(ctx, tx, id, map[uuid.UUID]bool{})
 }
 
-// checkIngredients 在使用者的交易內逐一確認食材：必須是自己的、使用中，且單位有效。
+// checkIngredients 在使用者的交易內逐一確認食材：必須是自己的或衛福部的（RLS 只看得到這兩種）、使用中，且單位有效。
 func checkIngredients(ctx context.Context, tx pgx.Tx, selfID uuid.UUID, in FoodInput, existing map[uuid.UUID]bool) error {
 	for i, g := range in.Ingredients {
 		field := "ingredients[" + itoa(i) + "]"
@@ -359,6 +378,7 @@ func urls(in FoodInput) []string {
 
 // CreateFoodTx 在交易內新增食物並回傳 id。
 func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (uuid.UUID, error) {
+	in.Kind = normalizeKind(in.Kind)
 	if err := validateFoodInput(in); err != nil {
 		return uuid.Nil, err
 	}
@@ -397,11 +417,12 @@ func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInpu
 	if !fromLookup {
 		in.Source = "user"
 	}
+	in.Kind = normalizeKind(in.Kind)
 	if err := validateFoodInput(in); err != nil {
 		return Food{}, err
 	}
 	var oldBase string
-	err := tx.QueryRow(ctx, `SELECT base_unit FROM diet.foods WHERE id = $1`, id).Scan(&oldBase)
+	err := tx.QueryRow(ctx, `SELECT base_unit FROM diet.foods WHERE id = $1 AND user_id IS NOT NULL`, id).Scan(&oldBase)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Food{}, apperr.NotFound("找不到這個食物")
 	}
@@ -438,7 +459,7 @@ func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInpu
 
 // ArchiveFoodTx 在交易內封存食物；已封存的重複封存不報錯。
 func ArchiveFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) error {
-	tag, err := tx.Exec(ctx, `UPDATE diet.foods SET status = 'archived', updated_at = now() WHERE id = $1`, id)
+	tag, err := tx.Exec(ctx, `UPDATE diet.foods SET status = 'archived', updated_at = now() WHERE id = $1 AND user_id IS NOT NULL`, id)
 	if err != nil {
 		return err
 	}
@@ -484,18 +505,21 @@ func (s *FoodService) update(ctx context.Context, uid, id uuid.UUID, in FoodInpu
 
 // foodDeleteChecks 依序檢查食物是否仍被使用；已捨棄草稿的紀錄不算（刪除時 food_id 設為空）。
 var foodDeleteChecks = []struct{ sql, msg string }{
-	{`SELECT EXISTS (SELECT 1 FROM diet.recipe_ingredients WHERE ingredient_id = $1)`, "有料理使用此食物，無法刪除"},
+	{`SELECT EXISTS (SELECT 1 FROM diet.recipe_ingredients WHERE ingredient_id = $1)`, "有組合使用此食物，無法刪除"},
 	{`SELECT EXISTS (SELECT 1 FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id
 		WHERE m.food_id = $1 AND e.status = 'confirmed')`, "已有紀錄使用此食物，無法刪除"},
 	{`SELECT EXISTS (SELECT 1 FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id
 		WHERE m.food_id = $1 AND e.status = 'draft')`, "有草稿使用此食物，請先確認或捨棄草稿"},
+	{`SELECT EXISTS (SELECT 1 FROM diet.meal_entry_components c
+		JOIN diet.meal_entries m ON m.id = c.entry_id JOIN core.events e ON e.id = m.event_id
+		WHERE c.food_id = $1 AND e.status <> 'discarded')`, "此食物正在被飲食紀錄的明細使用，無法刪除"},
 }
 
 // Delete 刪除沒有被使用的食物，連同它的換算單位與（料理的）食材。
 func (s *FoodService) Delete(ctx context.Context, uid, id uuid.UUID) error {
 	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diet.foods WHERE id = $1 FOR UPDATE)`, id).Scan(&exists); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diet.foods WHERE id = $1 AND user_id IS NOT NULL FOR UPDATE)`, id).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -513,6 +537,8 @@ func (s *FoodService) Delete(ctx context.Context, uid, id uuid.UUID) error {
 		for _, q := range []string{
 			`UPDATE diet.meal_entries m SET food_id = NULL FROM core.events e
 				WHERE e.id = m.event_id AND e.status = 'discarded' AND m.food_id = $1`,
+			`UPDATE diet.meal_entry_components c SET food_id = NULL FROM diet.meal_entries m JOIN core.events e ON e.id = m.event_id
+				WHERE m.id = c.entry_id AND e.status = 'discarded' AND c.food_id = $1`,
 			`DELETE FROM diet.food_units WHERE food_id = $1`,
 			`DELETE FROM diet.recipe_ingredients WHERE recipe_id = $1`,
 			`DELETE FROM diet.foods WHERE id = $1`,
@@ -531,7 +557,7 @@ func (s *FoodService) Delete(ctx context.Context, uid, id uuid.UUID) error {
 
 // UnarchiveFoodTx 在交易內解除封存食物；使用中的重複解封不報錯。
 func UnarchiveFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) error {
-	tag, err := tx.Exec(ctx, `UPDATE diet.foods SET status = 'active', updated_at = now() WHERE id = $1`, id)
+	tag, err := tx.Exec(ctx, `UPDATE diet.foods SET status = 'active', updated_at = now() WHERE id = $1 AND user_id IS NOT NULL`, id)
 	if err != nil {
 		return err
 	}
@@ -566,18 +592,28 @@ func (s *FoodService) Get(ctx context.Context, uid, id uuid.UUID) (Food, error) 
 	return out, err
 }
 
-// Search 依關鍵字搜尋使用中的食物（不分大小寫）：名稱或品牌包含關鍵字，或關鍵字包含名稱（查「清燉牛肉麵」找到「牛肉麵」）。
-// 名稱與關鍵字完全相同的優先，其次名稱長度與關鍵字越接近者，再依名稱；q 為空則依名稱列出全部。
-func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int) ([]Food, error) {
-	return s.search(ctx, uid, "active", q, limit)
+var searchScopes = map[string]bool{"mine": true, "all": true, "tfda": true}
+
+// Search 依關鍵字搜尋使用中的食物（不分大小寫）：名稱或品牌包含關鍵字，或關鍵字包含名稱（查「清燉牛肉麵」找到「牛肉麵」）；
+// 範圍含衛福部食品時，俗名包含關鍵字也算相符。
+// 名稱與關鍵字完全相同的優先，其次名稱長度與關鍵字越接近者；同分時我的在前、衛福部平均值在個別樣品前，再依名稱。
+// q 為空則依名稱列出全部。scope 為 mine（預設，我的食品與組合）、all（含衛福部）或 tfda（只查衛福部）。
+func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int, scope string) ([]Food, error) {
+	if scope == "" {
+		scope = "mine"
+	}
+	if !searchScopes[scope] {
+		return nil, apperr.Invalid("scope", "scope 必須是 mine、all 或 tfda")
+	}
+	return s.search(ctx, uid, "active", scope, q, limit)
 }
 
-// ListArchived 同 Search，但只列已封存的食物。
+// ListArchived 同 Search（範圍 mine），但只列已封存的食物。
 func (s *FoodService) ListArchived(ctx context.Context, uid uuid.UUID, q string, limit int) ([]Food, error) {
-	return s.search(ctx, uid, "archived", q, limit)
+	return s.search(ctx, uid, "archived", "mine", q, limit)
 }
 
-func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, q string, limit int) ([]Food, error) {
+func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, q string, limit int) ([]Food, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -586,10 +622,13 @@ func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, q strin
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id FROM diet.foods
 			WHERE status = $3
+			  AND CASE $4 WHEN 'mine' THEN user_id IS NOT NULL WHEN 'tfda' THEN user_id IS NULL ELSE true END
 			  AND ($1 = '' OR strpos(lower(name), lower($1)) > 0 OR strpos(lower(brand), lower($1)) > 0
-			       OR strpos(lower($1), lower(name)) > 0)
-			ORDER BY lower(name) = lower($1) DESC, CASE WHEN $1 = '' THEN 0 ELSE abs(length(name) - length($1)) END, name, id
-			LIMIT $2`, q, limit, status)
+			       OR strpos(lower($1), lower(name)) > 0
+			       OR ($4 <> 'mine' AND strpos(lower(aliases), lower($1)) > 0))
+			ORDER BY lower(name) = lower($1) DESC, CASE WHEN $1 = '' THEN 0 ELSE abs(length(name) - length($1)) END,
+			  user_id IS NULL, name LIKE '%平均值' DESC, name, id
+			LIMIT $2`, q, limit, status, scope)
 		if err != nil {
 			return err
 		}
@@ -658,7 +697,7 @@ func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase
 			if unit == oldBase {
 				field = "base_unit"
 			}
-			return apperr.Invalid(field, "此單位「"+unit+"」已被料理「"+recipe+"」使用")
+			return apperr.Invalid(field, "此單位「"+unit+"」已被組合「"+recipe+"」使用")
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -689,4 +728,67 @@ func checkUnitsStillUsable(ctx context.Context, tx pgx.Tx, id uuid.UUID, oldBase
 		}
 	}
 	return mrows.Err()
+}
+
+// requireOwnFoodTx 確認食物存在且是自己的；衛福部食品與他人的食品都回 not_found。供寫入與用量相關的操作使用。
+func requireOwnFoodTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	var ok bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM diet.foods WHERE id = $1 AND user_id IS NOT NULL)`, id).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return apperr.NotFound("找不到這個食物")
+	}
+	return nil
+}
+
+// FromComponentsInput 是把拆解明細存成組合的輸入；base_amount 省略為 1、base_unit 省略為「份」。
+type FromComponentsInput struct {
+	Name       string           `json:"name"`
+	BaseAmount decimal.Decimal  `json:"base_amount"`
+	BaseUnit   string           `json:"base_unit"`
+	Components []ComponentInput `json:"components"`
+}
+
+// CreateFromComponents 在同一個交易內把明細存成組合：有 food_id 的項目直接成為食材；
+// 沒有 food_id 的項目先建立為我的食品（基準份量與單位等於該項用量），再成為食材。任一步失敗都不留下資料。
+func (s *FoodService) CreateFromComponents(ctx context.Context, uid uuid.UUID, in FromComponentsInput) (Food, error) {
+	if len(in.Components) == 0 {
+		return Food{}, apperr.Invalid("components", "至少要有一項明細")
+	}
+	if in.BaseAmount.IsZero() {
+		in.BaseAmount = decimal.NewFromInt(1)
+	}
+	if strings.TrimSpace(in.BaseUnit) == "" {
+		in.BaseUnit = "份"
+	}
+	var out Food
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		// 先整批驗證明細（欄位錯誤指向 components[i].<field>），通過後才寫入。
+		rows, _, err := buildComponents(ctx, tx, foodCache{}, "components", in.Components, componentOpts{archivedMsg: "已封存的食物不能加入組合"})
+		if err != nil {
+			return err
+		}
+		ings := make([]Ingredient, 0, len(rows))
+		for _, r := range rows {
+			if r.foodID != nil {
+				ings = append(ings, Ingredient{FoodID: *r.foodID, Quantity: r.quantity, Unit: r.unit})
+				continue
+			}
+			id, err := CreateFoodTx(ctx, tx, uid, FoodInput{Kind: "food", Name: r.name, BaseAmount: r.quantity,
+				BaseUnit: r.unit, Nutrients: r.nutrients, Source: r.source})
+			if err != nil {
+				return err
+			}
+			ings = append(ings, Ingredient{FoodID: id, Quantity: r.quantity, Unit: r.unit})
+		}
+		id, err := CreateFoodTx(ctx, tx, uid, FoodInput{Kind: "recipe", Name: in.Name, BaseAmount: in.BaseAmount,
+			BaseUnit: in.BaseUnit, Source: "user", Ingredients: ings})
+		if err != nil {
+			return err
+		}
+		out, err = LoadFoodTx(ctx, tx, id)
+		return err
+	})
+	return out, err
 }

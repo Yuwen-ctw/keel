@@ -12,7 +12,7 @@ import FoodsSettings from './FoodsSettings.vue'
 
 const nut = { energy: '100', protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' }
 const food = (id: string, name: string, status = 'active') => ({
-  id, kind: 'packaged', name, brand: '', base_amount: '100', base_unit: 'g', nutrients: nut,
+  id, kind: 'food', owner: 'me', aliases: '', category: '', description: '', name, brand: '', base_amount: '100', base_unit: 'g', nutrients: nut,
   source: 'label', source_urls: [], looked_up_at: null, status, units: [], ingredients: [],
 })
 
@@ -36,6 +36,37 @@ async function mountPage() {
   w = mount(FoodsSettings, { global: { stubs: { RouterLink: RouterLinkStub } } })
   await flushPromises()
 }
+
+const tfdaFood = {
+  ...food('t1', '燕麥片'), owner: 'tfda', source: 'tfda', category: '穀物類',
+}
+const foodCalls = () => apiMock.mock.calls.filter((c) => String(c[1]).startsWith('/v1/diet/foods') && !String(c[1]).includes('archived=1'))
+
+describe('FoodsSettings 搜尋衛福部食品', () => {
+  it('初始列表 scope=mine（不帶 scope）；搜尋後 scope=all，衛福部結果有標籤並連到唯讀檢視', async () => {
+    vi.useFakeTimers()
+    try {
+      apiMock.mockImplementation(async (_m: string, path: string) => {
+        if (path.includes('archived=1')) return { foods: [] }
+        if (path.includes('scope=all')) return { foods: [food('f1', '燕麥奶'), tfdaFood] }
+        return { foods: [food('f1', '燕麥奶')] }
+      })
+      await mountPage()
+      expect(String(foodCalls()[0][1])).not.toContain('scope=all')
+      await w.find('input[type="search"]').setValue('燕麥')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(String(foodCalls().at(-1)![1])).toContain('scope=all')
+      expect(w.find('[data-testid="tfda-tag"]').text()).toBe('衛福部')
+      const link = w.findAllComponents(RouterLinkStub).find((l) => l.text().includes('燕麥片'))!
+      expect(link.props('to')).toBe('/settings/foods/tfda/t1')
+      const mine = w.findAllComponents(RouterLinkStub).find((l) => l.text().includes('燕麥奶'))!
+      expect(mine.props('to')).toBe('/settings/foods/f1')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('FoodsSettings 已封存', () => {
   it('預設收合，不載入已封存', async () => {

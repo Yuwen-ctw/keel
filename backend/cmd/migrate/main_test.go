@@ -419,3 +419,62 @@ func TestMigration0032_DeleteUnused(t *testing.T) {
 	_, err = provider.Up(ctx)
 	testdb.Require(t, err == nil, "up again: %v", err)
 }
+
+// 0033 Down：刪除共用的衛福部食品前，先清掉掛在它們下面的換算單位與指向它們的組成；使用者的食品保留。
+// Up 後換算單位與組成的寫入政策要求上層食品是自己的。
+func TestMigration0033_DownRemovesSharedFoods(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	cfg := pool.Config().ConnConfig
+	ownerCfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://keel_owner:keel_owner@%s:%d/%s", cfg.Host, cfg.Port, cfg.Database))
+	testdb.Require(t, err == nil, "parse owner url: %v", err)
+	sqlDB := stdlib.OpenDB(*ownerCfg)
+	defer sqlDB.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	testdb.Require(t, err == nil, "provider: %v", err)
+
+	su := testdb.Superuser(t, pool)
+	defer su.Close(ctx)
+	uid := testdb.NewUser(t, pool)
+	var shared, recipe uuid.UUID
+	err = su.QueryRow(ctx, `INSERT INTO diet.foods (user_id, kind, name, base_amount, base_unit, source, external_id)
+		VALUES (NULL, 'food', '甘藍', 100, 'g', 'tfda', 'A001') RETURNING id`).Scan(&shared)
+	testdb.Require(t, err == nil, "insert shared: %v", err)
+	_, err = su.Exec(ctx, `INSERT INTO diet.food_units (food_id, user_id, name, amount) VALUES ($1, $2, '顆', 800)`, shared, uid)
+	testdb.Require(t, err == nil, "insert unit: %v", err)
+	err = su.QueryRow(ctx, `INSERT INTO diet.foods (user_id, kind, name, base_amount, base_unit, source)
+		VALUES ($1, 'recipe', '炒甘藍', 1, '盤', 'user') RETURNING id`, uid).Scan(&recipe)
+	testdb.Require(t, err == nil, "insert recipe: %v", err)
+	_, err = su.Exec(ctx, `INSERT INTO diet.recipe_ingredients (recipe_id, user_id, position, ingredient_id, quantity, unit)
+		VALUES ($1, $2, 0, $3, 200, 'g')`, recipe, uid, shared)
+	testdb.Require(t, err == nil, "insert ingredient: %v", err)
+
+	_, err = provider.DownTo(ctx, 32)
+	testdb.Require(t, err == nil, "down to 32: %v", err)
+	count := func(sql string, args ...any) int {
+		var n int
+		testdb.Require(t, su.QueryRow(ctx, sql, args...).Scan(&n) == nil, "count %s", sql)
+		return n
+	}
+	testdb.Require(t, count(`SELECT count(*) FROM diet.foods WHERE id = $1`, shared) == 0, "共用食品應刪除")
+	testdb.Require(t, count(`SELECT count(*) FROM diet.food_units WHERE food_id = $1`, shared) == 0, "共用食品的換算單位應刪除")
+	testdb.Require(t, count(`SELECT count(*) FROM diet.recipe_ingredients WHERE ingredient_id = $1 OR recipe_id = $1`, shared) == 0, "指向共用食品的組成應刪除")
+	testdb.Require(t, count(`SELECT count(*) FROM diet.foods WHERE id = $1`, recipe) == 1, "使用者的組合應保留")
+	policy := func(name string) string {
+		var check string
+		testdb.Require(t, su.QueryRow(ctx, `SELECT with_check FROM pg_policies WHERE schemaname = 'diet' AND policyname = $1`, name).Scan(&check) == nil, "policy %s", name)
+		return check
+	}
+	for _, p := range []string{"food_units_isolation", "recipe_ingredients_isolation"} {
+		testdb.Require(t, !strings.Contains(policy(p), "EXISTS"), "Down 應恢復 %s 原政策: %q", p, policy(p))
+	}
+
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up again: %v", err)
+	for _, p := range []string{"food_units_isolation", "recipe_ingredients_isolation"} {
+		testdb.Require(t, strings.Contains(policy(p), "EXISTS"), "Up 後 %s 應檢查上層食品: %q", p, policy(p))
+	}
+	var forced bool
+	testdb.Require(t, su.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid = 'diet.food_units'::regclass`).Scan(&forced) == nil && forced,
+		"diet.food_units 應恢復 FORCE RLS")
+}

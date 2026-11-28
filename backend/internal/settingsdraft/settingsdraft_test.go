@@ -374,7 +374,7 @@ const noodleJSON = `{"kind":"packaged","name":"麵線","base_amount":"100","base
 
 func (f *fixture) foodByName(name string) diet.Food {
 	f.t.Helper()
-	list, err := (&diet.FoodService{Pool: f.pool}).Search(f.ctx, f.uid, name, 10)
+	list, err := (&diet.FoodService{Pool: f.pool}).Search(f.ctx, f.uid, name, 10, "mine")
 	testdb.Require(f.t, err == nil && len(list) == 1, "search %s: %v %+v", name, err, list)
 	return list[0]
 }
@@ -411,7 +411,7 @@ func TestSettings_FoodCreateRecipeWithRefs(t *testing.T) {
 	ev := f.mustPropose(fmt.Sprintf(`[{"op":"food_create","ref":"noodle","food":%s},
 {"op":"food_create","food":{"kind":"recipe","name":"肉醬麵","base_amount":"1","base_unit":"碗","source":"user","ingredients":[{"food_id":"ref:noodle","quantity":"1","unit":"把"}]}}]`, noodleJSON))
 	testdb.Require(t, len(contentOf(t, ev).Refs) == 0, "no refs before confirm")
-	list, _ := (&diet.FoodService{Pool: f.pool}).Search(f.ctx, f.uid, "麵", 10)
+	list, _ := (&diet.FoodService{Pool: f.pool}).Search(f.ctx, f.uid, "麵", 10, "mine")
 	testdb.Require(t, len(list) == 0, "draft must not apply: %+v", list)
 	done := f.mustConfirm(ev.ID)
 	c := contentOf(t, done)
@@ -475,6 +475,20 @@ func TestSettings_FoodArchive(t *testing.T) {
 	_, err := f.propose(fmt.Sprintf(`[{"op":"food_archive","id":%q}]`, uuid.New()))
 	wantApp(t, err, "invalid", "ops[0].id")
 	_, err = f.propose(`[{"op":"food_archive","id":"ref:x"}]`)
+	wantApp(t, err, "invalid", "ops[0].id")
+}
+
+// 衛福部食品唯讀：設定變更不能修改或封存它。
+func TestSettings_FoodOpsRejectTFDA(t *testing.T) {
+	f := setup(t)
+	var id uuid.UUID
+	err := testdb.Superuser(t, f.pool).QueryRow(f.ctx, `INSERT INTO diet.foods (user_id, kind, name, base_amount, base_unit, source, external_id)
+		VALUES (NULL, 'food', '甘藍', 100, 'g', 'tfda', 'C001') RETURNING id`).Scan(&id)
+	testdb.Require(t, err == nil, "insert tfda: %v", err)
+	_, err = f.propose(fmt.Sprintf(`[{"op":"food_archive","id":%q}]`, id))
+	wantApp(t, err, "invalid", "ops[0].id")
+	upd := `{"kind":"food","name":"甘藍","base_amount":"100","base_unit":"g","nutrients":{},"source":"user","units":[]}`
+	_, err = f.propose(fmt.Sprintf(`[{"op":"food_update","id":%q,"food":%s}]`, id, upd))
 	wantApp(t, err, "invalid", "ops[0].id")
 }
 

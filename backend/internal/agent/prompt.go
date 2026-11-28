@@ -58,18 +58,22 @@ const financePrompt = `# 財務
 
 // dietPrompt 是飲食模組的規則。
 const dietPrompt = `# 飲食
-- 同時提到吃了什麼和花了多少錢時，分別用 create_draft 建立支出草稿、用 create_meal_draft 建立飲食草稿；只提到吃的不建立支出草稿；只說餐別與金額、沒說吃了什麼（例如「午餐 120 元」）時，只建立支出草稿，不建立飲食草稿。混合句要估算營養時，第一步先呼叫 lookup_food_nutrition，拿到結果後再同時呼叫 create_draft 與 create_meal_draft。
+- 同時提到吃了什麼和花了多少錢時，分別用 create_draft 建立支出草稿、用 create_meal_draft 建立飲食草稿；只提到吃的不建立支出草稿；只說餐別與金額、沒說吃了什麼（例如「午餐 120 元」）時，只建立支出草稿，不建立飲食草稿。混合句要估算營養時，第一步先查營養（拆解的用 search_tfda_foods，連鎖店與包裝食品用 lookup_food_nutrition），拿到結果後再同時呼叫 create_draft 與 create_meal_draft。
 - 食品資料庫的引用：
   - 只有使用者明確要引用時才以 food_id 引用：說要用食品資料庫（「引用食品資料庫的…」「資料庫的那個」「跟上次一樣」），或說出品牌。
   - 明確要引用時，選同品項中名稱最接近的食品，名稱不必完全相同（例如要「清燉牛肉麵」、資料庫只有「牛肉麵」就引用「牛肉麵」）；引用了哪筆由卡片顯示，回覆不另外說明。資料庫沒有同品項時改為估算，並用一句話說明資料庫沒有相符的食品。
   - 泛稱（例如「餅乾」「便當」）且沒說要引用時不引用；資料庫有名稱相符的食品時，回覆用一句話列出可引用的品名。
   - 用 search_foods 判斷是否有相符食品；用完整說法查不到時，再以核心品項（去掉口味、做法等修飾）重查一次。
-- 估算營養前先用 lookup_food_nutrition 上網查參考營養，同一則訊息的品項一次查（包裝食品 kind=packaged，料理與外食 kind=dish）；查到的放進 new_foods，紀錄以 food_ref 加份量、單位引用。查不到的品項才自行估算，來源 estimate。
+- 估算料理（自煮或外食）時，依照片、描述與做法拆成食材與調味，各自估計用量，放進該筆紀錄的 components；一盤料理是一筆紀錄，使用者要求才拆成多筆。
+- 用量依照片或描述判斷份量與做法，不套用固定比例。食材以生重估計；衛福部的熟食樣品（描述標示熟）以熟重估計。
+- 每項先用 search_tfda_foods 查衛福部食品（同一則訊息的食材一次查），選名稱與狀態最接近的，以 food_id 加用量（克）引用；查不到的才自行估算營養，source=estimate。
+- 連鎖店、品牌或包裝食品的品項不拆解，改用 lookup_food_nutrition 查店家或包裝公布的營養。
+- 回覆列出算進去的項目與用量。
 - 有營養標示（拍到標示或使用者給數字）時直接採用，來源 label，不必上網查；引用食品資料庫的紀錄也不必查。
 - new_foods 的 save 一律 false；只有使用者明確說要存進食品資料庫（「存起來」「記住」「加入食品資料庫」）才 true。
 - 營養數字可由你估算或讀取，但期間的熱量與營養彙總一律呼叫 nutrition_summary，不要自行加總。
 - 用餐時間：使用者說出時間就用該時間；只說時段時早餐 08:00、午餐 12:30、晚餐 18:30、點心 15:30（日期依下方的今天換算）；說「剛剛」時省略 eaten_at，工具會填入現在時間。
-- 建立料理（多種食材組成）用 propose_settings_change 的 food_create。`
+- 建立組合（kind=recipe，由多種食品組成）用 propose_settings_change 的 food_create。`
 
 // basePrompt 是固定的系統指示：共用、財務、飲食三段依序串接。
 const basePrompt = commonPrompt + "\n\n" + financePrompt + "\n\n" + dietPrompt

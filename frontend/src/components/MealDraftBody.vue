@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue'
-import { MEAL_TAG_LABEL, NUTRIENTS, formatNutrient } from '../lib/diet'
+import { computed, reactive, ref, watch } from 'vue'
+import { MEAL_TAG_LABEL, NUTRIENTS, draftEntryInput, formatNutrient, type MealComponent } from '../lib/diet'
 import { timeTaipei } from '../lib/dates'
 import type { DietAmendment, DietEntry, DietSnapshot, EventDoc } from '../lib/events'
+import MealComponentsEditor from './MealComponentsEditor.vue'
 
 const props = defineProps<{ event: EventDoc; editable: boolean }>()
 const emit = defineEmits<{ update: [payload: Record<string, unknown>] }>()
@@ -27,9 +28,29 @@ function takeChecked(ev: Event): boolean {
   return want
 }
 
+// 寫回整份草稿；有明細的紀錄去掉讀取時才有的紀錄營養與來源
+function send(list: Partial<DietEntry>[], newFoodList = newFoods.value) {
+  emit('update', { ...props.event.payload, diet: { ...diet.value, entries: list.map(draftEntryInput), new_foods: newFoodList } })
+}
+
 function toggleSave(i: number, save: boolean) {
-  const list = newFoods.value.map((f, j) => (j === i ? { ...f, save } : f))
-  emit('update', { ...props.event.payload, diet: { ...diet.value, new_foods: list } })
+  send(
+    entries.value,
+    newFoods.value.map((f, j) => (j === i ? { ...f, save } : f)),
+  )
+}
+
+// 寫回結束（可再編輯）時重建明細編輯：寫回失敗、資料沒變時也回到伺服器的內容，畫面只跟著資料變
+const rebuild = ref(0)
+watch(
+  () => props.editable,
+  (v, old) => {
+    if (v && !old) rebuild.value++
+  },
+)
+
+function setComponents(i: number, components: MealComponent[]) {
+  send(entries.value.map((e, j) => (j === i ? { ...e, components } : e)))
 }
 
 // 這次顯示期間取消引用的紀錄（以位置為鍵），記住原本的食品才能勾回；重新載入後就不再顯示勾選框。
@@ -66,7 +87,7 @@ function toggleRef(i: number, on: boolean) {
     unlinked[i] = { food_id: e.food_id!, food_name: e.food_name ?? '', name: e.name, eaten_at: e.eaten_at }
     return { ...e, food_id: null, food_name: null }
   })
-  emit('update', { ...props.event.payload, diet: { ...diet.value, entries: list } })
+  send(list)
 }
 
 interface AmendRow {
@@ -87,6 +108,25 @@ function show(key: string, v: unknown): string {
   return key === 'meal_tag' ? (MEAL_TAG_LABEL[String(v)] ?? String(v)) : String(v)
 }
 
+// 明細的前後差異：同一食品（沒有食品時同名稱）依序配對；確認後的明細 id 會換新，不能用 id 配對
+function componentDiff(before: MealComponent[], after: MealComponent[]): string[] {
+  const key = (c: MealComponent) => (c.food_id ? `f:${c.food_id}` : `n:${c.name}`)
+  const amount = (c: MealComponent) => `${c.quantity} ${c.unit}`
+  const left = [...after]
+  const out: string[] = []
+  const removed: string[] = []
+  for (const b of before) {
+    const i = left.findIndex((x) => key(x) === key(b))
+    if (i < 0) {
+      removed.push(`移除 ${b.name}`)
+      continue
+    }
+    const [x] = left.splice(i, 1)
+    if (amount(b) !== amount(x)) out.push(`${x.name} ${amount(b)} → ${amount(x)}`)
+  }
+  return [...out, ...left.map((x) => `新增 ${x.name} ${amount(x)}`), ...removed]
+}
+
 function diff(a: DietAmendment): string[] {
   const before: DietSnapshot = (isDraft.value ? a.current : a.before) ?? {}
   const after: DietSnapshot = a.preview ?? {}
@@ -100,6 +140,7 @@ function diff(a: DietAmendment): string[] {
   if (bq !== aq) out.push(`份量：${bq || '—'} → ${aq || '—'}`)
   if (before.eaten_at && after.eaten_at && before.eaten_at !== after.eaten_at)
     out.push(`時間：${timeTaipei(before.eaten_at)} → ${timeTaipei(after.eaten_at)}`)
+  if (before.components && after.components) out.push(...componentDiff(before.components, after.components))
   if (before.nutrients && after.nutrients) {
     for (const n of NUTRIENTS) {
       const b = formatNutrient(before.nutrients[n.key])
@@ -135,6 +176,15 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
           <span class="num">{{ nutrientText(e, 'energy') }} kcal</span>
           <span class="num">蛋白質 {{ nutrientText(e, 'protein') }} g</span>
         </button>
+        <MealComponentsEditor
+          v-if="e.components?.length"
+          :key="rebuild"
+          class="parts"
+          :model-value="e.components"
+          :entry-name="e.name"
+          :disabled="!editable || !isDraft"
+          @update:model-value="setComponents(i, $event)"
+        />
         <dl v-if="open[i]" class="grid">
           <template v-for="n in NUTRIENTS" :key="n.key">
             <dt>{{ n.label }}</dt>
@@ -250,6 +300,9 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
 .grid dd {
   margin: 0;
   text-align: right;
+}
+.parts {
+  margin: 4px 0 4px 12px;
 }
 .change {
   font-size: 14px;
