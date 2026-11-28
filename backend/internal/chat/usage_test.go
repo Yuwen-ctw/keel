@@ -122,11 +122,14 @@ func TestSummarizeUsage(t *testing.T) {
 
 	calls := []chat.LLMCall{
 		{Kind: "reply", Model: "a", PromptTokens: 1000, CachedTokens: 400, OutputTokens: 200, ThinkingTokens: 300},
-		{Kind: "reply", Model: "b", PromptTokens: 2000, OutputTokens: 100},
+		{Kind: "reply", Model: "b", PromptTokens: 2000, OutputTokens: 100, ToolPromptTokens: 5},
+		{Kind: "cache_create", Model: "b", PromptTokens: 4096},
 	}
 	u := chat.SummarizeUsage(calls)
-	// Model 取最後一筆呼叫的模型。
-	testdb.Require(t, u.Calls == 2 && u.Tokens == 3600 && u.Model == "b", "summary %+v", u)
+	// 計費 token：命中快取的輸入不計，快取建立計入。Model 取最後一筆呼叫的模型。
+	testdb.Require(t, u.Calls == 3 && u.Tokens == 600+200+300+2105+4096 && u.Model == "b", "summary %+v", u)
+	// 異常資料（命中數大於輸入）不會讓計費 token 變負數。
+	testdb.Require(t, chat.BillableTokens(chat.LLMCall{PromptTokens: 10, CachedTokens: 30, OutputTokens: 2}) == 2, "negative clamp")
 }
 
 func conversationUsage(t *testing.T, s *chat.Service, uid, cid uuid.UUID) chat.ConversationUsage {
@@ -147,16 +150,17 @@ func TestConversationUsage_GroupsByModel(t *testing.T) {
 	c, _ := s.CreateConversation(ctx, uid, "scripted")
 	other, _ := s.CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, insertUsage(t, s, uid, c.ID, nil, nil,
-		chat.LLMCall{Kind: "reply", Model: "a", PromptTokens: 100, OutputTokens: 10},
-		chat.LLMCall{Kind: "reply", Model: "b", PromptTokens: 500, OutputTokens: 50},
+		chat.LLMCall{Kind: "reply", Model: "a", PromptTokens: 100, CachedTokens: 60, OutputTokens: 10},
+		chat.LLMCall{Kind: "reply", Model: "b", PromptTokens: 500, CachedTokens: 100, OutputTokens: 50},
 		chat.LLMCall{Kind: "title", Model: "a", PromptTokens: 20, OutputTokens: 5},
+		chat.LLMCall{Kind: "cache_create", Model: "a", PromptTokens: 200},
 	) == nil, "insert")
 	testdb.Require(t, insertUsage(t, s, uid, other.ID, nil, nil,
 		chat.LLMCall{Kind: "reply", Model: "a", PromptTokens: 999},
 	) == nil, "insert other")
 	got := conversationUsage(t, s, uid, c.ID)
-	want := []chat.ModelUsage{{Model: "b", Calls: 1, Tokens: 550}, {Model: "a", Calls: 2, Tokens: 135}}
-	testdb.Require(t, got.Tokens == 685 && reflect.DeepEqual(got.ByModel, want), "usage %+v", got)
+	want := []chat.ModelUsage{{Model: "b", Calls: 1, Tokens: 450}, {Model: "a", Calls: 3, Tokens: 275}}
+	testdb.Require(t, got.Tokens == 725 && reflect.DeepEqual(got.ByModel, want), "usage %+v", got)
 }
 
 func TestConversationUsage_Empty(t *testing.T) {
@@ -200,7 +204,7 @@ func tokensSince(t *testing.T, s *chat.Service, uid uuid.UUID, since time.Time) 
 	return n
 }
 
-// TokensSince 加總 since 之後的 prompt + output + thinking + tool_prompt（與 MessageUsage.Tokens 同算法，快取不重複計），只算本人。
+// TokensSince 加總 since 之後的計費 token（與 MessageUsage.Tokens 同算法：命中快取的輸入不計，快取建立計入），只算本人。
 func TestTokensSince(t *testing.T) {
 	s, a, b := setup(t)
 	ctx := context.Background()
@@ -209,10 +213,11 @@ func TestTokensSince(t *testing.T) {
 	err := insertUsage(t, s, a, c.ID, nil, nil,
 		chat.LLMCall{Kind: "reply", Model: "m", PromptTokens: 1000, CachedTokens: 400, OutputTokens: 200, ThinkingTokens: 300, ToolPromptTokens: 7},
 		chat.LLMCall{Kind: "title", Model: "m", PromptTokens: 2000, OutputTokens: 100},
+		chat.LLMCall{Kind: "cache_create", Model: "m", PromptTokens: 4096},
 	)
 	testdb.Require(t, err == nil, "insert: %v", err)
 	since := time.Now().Add(-time.Hour)
-	testdb.Require(t, tokensSince(t, s, a, since) == 3607, "total %d", tokensSince(t, s, a, since))
+	testdb.Require(t, tokensSince(t, s, a, since) == 600+200+300+7+2100+4096, "total %d", tokensSince(t, s, a, since))
 	testdb.Require(t, tokensSince(t, s, b, since) == 0, "other user sees usage")
 	testdb.Require(t, tokensSince(t, s, a, time.Now().Add(time.Hour)) == 0, "future since")
 
@@ -220,7 +225,7 @@ func TestTokensSince(t *testing.T) {
 	su := testdb.Superuser(t, s.Pool)
 	_, err = su.Exec(ctx, `UPDATE chat.llm_usage SET created_at = now() - interval '2 days' WHERE kind = 'title' AND user_id = $1`, a)
 	testdb.Require(t, err == nil, "backdate: %v", err)
-	testdb.Require(t, tokensSince(t, s, a, since) == 1507, "after backdate %d", tokensSince(t, s, a, since))
+	testdb.Require(t, tokensSince(t, s, a, since) == 600+200+300+7+4096, "after backdate %d", tokensSince(t, s, a, since))
 }
 
 // 對話刪除後才寫入的用量（背景標題、摘要，或與刪除競爭的回覆）仍保留並計入每日上限，三個 ID 寫為 NULL。

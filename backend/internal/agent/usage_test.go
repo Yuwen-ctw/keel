@@ -65,7 +65,7 @@ func TestReply_RecordsUsagePerCall(t *testing.T) {
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	u := res.AssistantMessage.Usage
-	testdb.Require(t, u != nil && u.Calls == 2 && u.Tokens == 285, "result usage %+v", u)
+	testdb.Require(t, u != nil && u.Calls == 2 && u.Tokens == 185, "result usage %+v", u)
 
 	rows := f.usage(f.conv.ID)
 	testdb.Require(t, len(rows) == 2, "rows %+v", rows)
@@ -77,7 +77,7 @@ func TestReply_RecordsUsagePerCall(t *testing.T) {
 	testdb.Require(t, rows[1].prompt == 150 && rows[1].cached == 100 && rows[1].output == 20 && rows[1].thinking == 5, "row %+v", rows[1])
 
 	ms := f.messages(f.conv.ID)
-	testdb.Require(t, ms[0].ID == res.AssistantMessage.ID && ms[0].Usage != nil && ms[0].Usage.Calls == 2 && ms[0].Usage.Tokens == 285,
+	testdb.Require(t, ms[0].ID == res.AssistantMessage.ID && ms[0].Usage != nil && ms[0].Usage.Calls == 2 && ms[0].Usage.Tokens == 185,
 		"listed usage %+v", ms[0].Usage)
 }
 

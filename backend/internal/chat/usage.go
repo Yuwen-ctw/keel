@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// LLMCall 是一次模型呼叫的 token 用量。Kind 為 "reply"、"title"、"summary"、"food_lookup" 或 "image_note"。
-// PromptTokens 含 CachedTokens（快取命中的部分）。
+// LLMCall 是一次模型呼叫的 token 用量。Kind 為 "reply"、"title"、"summary"、"food_lookup"、"image_note"
+// 或 "cache_create"（建立顯式快取，PromptTokens 為建立的 token 數）。PromptTokens 含 CachedTokens（快取命中的部分）。
 type LLMCall struct {
 	Kind             string
 	Model            string
@@ -85,25 +85,35 @@ func insertUsageBatch(ctx context.Context, tx pgx.Tx, uid uuid.UUID, convID, use
 	return sp.Commit(ctx)
 }
 
-// SummarizeUsage 彙總一則回覆的所有呼叫；calls 為空時回傳 nil。
+// BillableTokens 回傳一次呼叫的計費 token：未命中快取的輸入 + 輸出 + 思考 + 工具提示。
+// 命中快取的輸入以快取價計費（約全價的一成），不計入；cache_create 的 PromptTokens 沒有命中部分，整筆計入。
+// 所有用量合計（每則回覆、對話累計、每日上限）都用這個算法，SQL 端為 billableTokensSQL。
+func BillableTokens(c LLMCall) int64 {
+	return max(int64(c.PromptTokens)-int64(c.CachedTokens), 0) + int64(c.OutputTokens) + int64(c.ThinkingTokens) + int64(c.ToolPromptTokens)
+}
+
+// billableTokensSQL 是 BillableTokens 的 SQL 版本，用在 chat.llm_usage 的彙總查詢。
+const billableTokensSQL = `greatest(prompt_tokens - cached_tokens, 0)::bigint + output_tokens + thinking_tokens + tool_prompt_tokens`
+
+// SummarizeUsage 彙總一則回覆的所有呼叫（計費 token，見 BillableTokens）；calls 為空時回傳 nil。
 func SummarizeUsage(calls []LLMCall) *MessageUsage {
 	if len(calls) == 0 {
 		return nil
 	}
 	u := &MessageUsage{Calls: len(calls)}
 	for _, c := range calls {
-		u.Tokens += int64(c.PromptTokens) + int64(c.OutputTokens) + int64(c.ThinkingTokens) + int64(c.ToolPromptTokens)
+		u.Tokens += BillableTokens(c)
 		u.Model = c.Model
 	}
 	return u
 }
 
-// ConversationUsageOf 回傳對話所有模型呼叫（回覆、標題、摘要）的累計 token 與各模型明細，
+// ConversationUsageOf 回傳對話所有模型呼叫（回覆、標題、摘要、快取建立等）的累計計費 token 與各模型明細，
 // 算法與 MessageUsage.Tokens 相同。沒有紀錄時 ByModel 為空 slice。在呼叫端的 RLS 交易內查詢。
 func ConversationUsageOf(ctx context.Context, tx pgx.Tx, convID uuid.UUID) (ConversationUsage, error) {
 	rows, err := tx.Query(ctx,
 		`SELECT model, count(*)::int,
-			coalesce(sum(prompt_tokens::bigint + output_tokens + thinking_tokens + tool_prompt_tokens), 0)::bigint AS tokens
+			coalesce(sum(`+billableTokensSQL+`), 0)::bigint AS tokens
 		 FROM chat.llm_usage WHERE conversation_id = $1
 		 GROUP BY model ORDER BY tokens DESC, model`, convID)
 	if err != nil {
@@ -122,13 +132,12 @@ func ConversationUsageOf(ctx context.Context, tx pgx.Tx, convID uuid.UUID) (Conv
 	return cu, rows.Err()
 }
 
-// TokensSince 回傳使用者 uid 自 since 起所有模型呼叫（回覆、標題、摘要）的 token 合計，
-// 算法與 MessageUsage.Tokens 相同：prompt + output + thinking + tool_prompt（cached 已含在 prompt 內，不重複計）。
-// 在呼叫端的 RLS 交易內查詢。
+// TokensSince 回傳使用者 uid 自 since 起所有模型呼叫的計費 token 合計，算法與 MessageUsage.Tokens 相同
+// （見 BillableTokens：命中快取的輸入不計，快取建立計入）。在呼叫端的 RLS 交易內查詢。
 func TokensSince(ctx context.Context, tx pgx.Tx, uid uuid.UUID, since time.Time) (int64, error) {
 	var n int64
 	err := tx.QueryRow(ctx,
-		`SELECT coalesce(sum(prompt_tokens::bigint + output_tokens + thinking_tokens + tool_prompt_tokens), 0)::bigint
+		`SELECT coalesce(sum(`+billableTokensSQL+`), 0)::bigint
 		 FROM chat.llm_usage WHERE user_id = $1 AND created_at >= $2`, uid, since).Scan(&n)
 	return n, err
 }
