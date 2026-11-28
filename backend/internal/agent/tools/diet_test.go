@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -368,7 +369,7 @@ func TestTools_LookupFoodNutrition(t *testing.T) {
 	testdb.Require(t, l.uid == f.uid && l.conv == f.conv && len(l.items) == 2 && l.items[0].Query == "統一肉燥麵" && l.items[1].Kind == "dish", "lookup %+v", l)
 }
 
-// 五個飲食工具都在工具箱內，名稱不重複。
+// 六個飲食工具都在工具箱內，名稱不重複。
 func TestADKTools_IncludesDietTools(t *testing.T) {
 	f := setup(t)
 	ts, err := f.tb.ADKTools()
@@ -378,7 +379,7 @@ func TestADKTools_IncludesDietTools(t *testing.T) {
 		testdb.Require(t, !seen[tl.Name()], "duplicate tool %s", tl.Name())
 		seen[tl.Name()] = true
 	}
-	for _, n := range []string{"search_foods", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
+	for _, n := range []string{"search_foods", "search_tfda_foods", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary"} {
 		testdb.Require(t, seen[n], "missing tool %s", n)
 	}
 }
@@ -397,4 +398,75 @@ func TestADKTools_Descriptions(t *testing.T) {
 	testdb.Require(t, strings.Contains(desc["unallocated"], "incomplete"), "unallocated: %s", desc["unallocated"])
 	testdb.Require(t, !strings.Contains(desc["lookup_food_nutrition"], "save: true"), "lookup: %s", desc["lookup_food_nutrition"])
 	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "dish"), "lookup: %s", desc["lookup_food_nutrition"])
+}
+
+// tfdaSeed 插入衛福部食品（不屬於任何使用者），回傳 id。
+func tfdaSeed(t *testing.T, f *fixture, name, aliases string) uuid.UUID {
+	t.Helper()
+	su := testdb.Superuser(t, f.pool)
+	var id uuid.UUID
+	err := su.QueryRow(f.ctx, `INSERT INTO diet.foods (user_id, kind, name, aliases, category, description,
+		base_amount, base_unit, energy, source, external_id)
+		VALUES (NULL, 'food', $1, $2, '蔬菜類', '生鮮', 100, 'g', 23, 'tfda', gen_random_uuid()::text) RETURNING id`,
+		name, aliases).Scan(&id)
+	testdb.Require(t, err == nil, "insert tfda %s: %v", name, err)
+	return id
+}
+
+// search_tfda_foods 依查詢分組回傳，每組最多 5 筆，只含衛福部食品（不含我的食品）。
+func TestSearchTFDAFoodsGroupsByQuery(t *testing.T) {
+	f := setup(t)
+	for i := 0; i < 7; i++ {
+		tfdaSeed(t, f, fmt.Sprintf("高麗菜樣品%d", i), "甘藍")
+	}
+	oil := tfdaSeed(t, f, "大豆油", "")
+	_, err := (&diet.FoodService{Pool: f.pool}).Create(f.ctx, f.uid, diet.FoodInput{Kind: "food", Name: "我的高麗菜",
+		BaseAmount: decOf("100"), BaseUnit: "g", Source: "user"})
+	testdb.Require(t, err == nil, "create mine: %v", err)
+
+	res, err := f.tb.SearchTFDAFoods(f.ctx, tools.SearchTFDAArgs{Queries: []string{" 高麗菜 ", "大豆油"}})
+	testdb.Require(t, err == nil && len(res.Results) == 2, "res %+v %v", res, err)
+	testdb.Require(t, res.Results[0].Query == "高麗菜" && len(res.Results[0].Foods) == 5, "group0 %+v", res.Results[0])
+	for _, m := range res.Results[0].Foods {
+		testdb.Require(t, strings.HasPrefix(m.Name, "高麗菜樣品") && m.Aliases == "甘藍" && m.Category == "蔬菜類" && m.Description == "生鮮" &&
+			m.Nutrients.Energy.String() == "23", "match %+v", m)
+	}
+	testdb.Require(t, res.Results[1].Query == "大豆油" && len(res.Results[1].Foods) == 1 && res.Results[1].Foods[0].FoodID == oil, "group1 %+v", res.Results[1])
+}
+
+// queries 為 0 個或 16 個、有空白查詢：invalid。
+func TestSearchTFDAFoodsLimits(t *testing.T) {
+	f := setup(t)
+	sixteen := make([]string, 16)
+	for i := range sixteen {
+		sixteen[i] = "高麗菜"
+	}
+	cases := []struct {
+		q     []string
+		field string
+	}{
+		{nil, "queries"},
+		{sixteen, "queries"},
+		{[]string{"高麗菜", "  "}, "queries[1]"},
+	}
+	for i, c := range cases {
+		_, err := f.tb.SearchTFDAFoods(f.ctx, tools.SearchTFDAArgs{Queries: c.q})
+		var ae *apperr.Error
+		testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Field == c.field, "case %d: %v", i, err)
+	}
+}
+
+// 飲食草稿格式說明含 components，new_foods 的 kind 為 food；lookup 說明改為連鎖店與包裝食品。
+func TestMealShapeMentionsComponents(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	desc := map[string]string{}
+	for _, tl := range ts {
+		desc[tl.Name()] = tl.Description()
+	}
+	d := desc["create_meal_draft"]
+	testdb.Require(t, strings.Contains(d, "components") && strings.Contains(d, "kind=food") && !strings.Contains(d, "kind=packaged|dish"), "create_meal_draft: %s", d)
+	testdb.Require(t, strings.Contains(desc["search_tfda_foods"], "衛福部") && strings.Contains(desc["search_tfda_foods"], "components"), "search_tfda_foods: %s", desc["search_tfda_foods"])
+	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "連鎖店") && strings.Contains(desc["lookup_food_nutrition"], "search_tfda_foods"), "lookup: %s", desc["lookup_food_nutrition"])
 }

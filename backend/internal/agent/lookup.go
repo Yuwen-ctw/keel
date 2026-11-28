@@ -182,7 +182,7 @@ func appendGroundingURLs(urls []string, g *genai.GroundingMetadata) []string {
 var lookupFields = []string{"kind", "name", "brand", "base_amount", "base_unit", "nutrients", "source", "units"}
 
 // parseLookup 把一個品項的 JSON 物件轉成食物定義。found 不是 true、格式錯誤或缺少必要欄位時回 false。
-// 模型給的 JSON 數字一律轉成十進位字串；kind 採用輸入的值；料理（dish）來源一律 estimate，
+// 模型給的 JSON 數字一律轉成十進位字串；食品 kind 一律為 food（packaged、dish 只是查詢提示）；店家品項（dish）來源一律 estimate，
 // 包裝食品來源不是 label、official 時視為 database。
 func parseLookup(obj json.RawMessage, kind string) (diet.FoodInput, bool) {
 	if len(obj) == 0 || obj[0] != '{' {
@@ -203,7 +203,7 @@ func parseLookup(obj json.RawMessage, kind string) (diet.FoodInput, bool) {
 			clean[k] = numbersToStrings(v)
 		}
 	}
-	clean["kind"] = kind
+	clean["kind"] = "food"
 	if s, _ := clean["source"].(string); kind == "dish" {
 		clean["source"] = "estimate"
 	} else if s != "label" && s != "official" {
