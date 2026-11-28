@@ -347,6 +347,27 @@ describe('MealDraftBody 拆解明細', () => {
     expect(w.find('[data-testid="components-total"]').text()).toContain('122.9 kcal')
   })
 
+  it('有明細的紀錄：點標題列不重複顯示營養素，點合計才展開', async () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
+    const row = w.findAll('[data-testid="meal-row"]')[0]
+    await row.find('button.line').trigger('click')
+    expect(row.text()).not.toContain('膳食纖維')
+    await row.find('[data-testid="components-total"]').trigger('click')
+    expect(row.find('[data-testid="components-total-nutrients"]').text()).toContain('膳食纖維')
+  })
+
+  it('寫回後明細編輯器重建，展開的合計與明細仍保持展開', async () => {
+    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
+    await w.find('[data-testid="components-total"]').trigger('click')
+    await w.findAll('[data-testid="component-toggle"]')[1].trigger('click')
+    await w.setProps({ editable: false })
+    await w.setProps({ editable: true })
+    expect(w.find('[data-testid="components-total-nutrients"]').exists()).toBe(true)
+    const parts = w.findAll('[data-testid="component-row"]')
+    expect(parts[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
+    expect(parts[1].find('[data-testid="component-nutrients"]').exists()).toBe(true)
+  })
+
   it('不可編輯時明細用量停用', () => {
     const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: false } })
     expect(w.find('[data-testid="component-row"] input').attributes('disabled')).toBeDefined()
