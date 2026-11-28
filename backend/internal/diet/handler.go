@@ -83,12 +83,21 @@ func (h *Handler) ListFoods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	q := r.URL.Query()
+	scope := q.Get("scope")
+	if scope != "" && !searchScopes[scope] {
+		httpx.WriteError(w, apperr.Invalid("scope", "scope 必須是 mine、all 或 tfda"))
+		return
+	}
 	var foods []Food
 	switch q.Get("archived") {
 	case "", "0":
-		foods, err = h.Foods.Search(r.Context(), u, q.Get("q"), limit, q.Get("scope"))
+		foods, err = h.Foods.Search(r.Context(), u, q.Get("q"), limit, scope)
 	case "1":
-		// 已封存的只有我的食品可管理，不分範圍。
+		// 已封存的只有我的食品可管理，範圍只能是 mine。
+		if scope != "" && scope != "mine" {
+			httpx.WriteError(w, apperr.Invalid("scope", "已封存的食品只能查 mine"))
+			return
+		}
 		foods, err = h.Foods.ListArchived(r.Context(), u, q.Get("q"), limit)
 	default:
 		httpx.WriteError(w, apperr.Invalid("archived", "archived 只能是 0 或 1"))

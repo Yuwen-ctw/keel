@@ -458,6 +458,7 @@ func TestMigration0033_DownRemovesSharedFoods(t *testing.T) {
 	}
 	testdb.Require(t, count(`SELECT count(*) FROM diet.foods WHERE id = $1`, shared) == 0, "共用食品應刪除")
 	testdb.Require(t, count(`SELECT count(*) FROM diet.food_units WHERE food_id = $1`, shared) == 0, "共用食品的換算單位應刪除")
+	testdb.Require(t, count(`SELECT count(*) FROM diet.recipe_ingredients WHERE ingredient_id = $1 OR recipe_id = $1`, shared) == 0, "指向共用食品的組成應刪除")
 	testdb.Require(t, count(`SELECT count(*) FROM diet.foods WHERE id = $1`, recipe) == 1, "使用者的組合應保留")
 	policy := func(name string) string {
 		var check string

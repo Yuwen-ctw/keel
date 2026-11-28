@@ -512,7 +512,7 @@ var foodDeleteChecks = []struct{ sql, msg string }{
 		WHERE m.food_id = $1 AND e.status = 'draft')`, "有草稿使用此食物，請先確認或捨棄草稿"},
 	{`SELECT EXISTS (SELECT 1 FROM diet.meal_entry_components c
 		JOIN diet.meal_entries m ON m.id = c.entry_id JOIN core.events e ON e.id = m.event_id
-		WHERE c.food_id = $1 AND c.replaced_at IS NULL AND e.status <> 'discarded')`, "此食物正在被飲食紀錄的明細使用，無法刪除"},
+		WHERE c.food_id = $1 AND e.status <> 'discarded')`, "此食物正在被飲食紀錄的明細使用，無法刪除"},
 }
 
 // Delete 刪除沒有被使用的食物，連同它的換算單位與（料理的）食材。

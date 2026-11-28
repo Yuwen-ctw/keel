@@ -118,3 +118,16 @@ func TestDeleteBlockedByComponent(t *testing.T) {
 	})
 	testdb.Require(t, err == nil && nullFood, "已捨棄草稿的明細 food_id 應清空: %v %v", nullFood, err)
 }
+
+// 只被已取代的明細（修改提案前的歷史）引用時，同樣回明細使用中的訊息。
+func TestDeleteBlockedByReplacedComponent(t *testing.T) {
+	e := newMealEnv(t)
+	f := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	comp := componentUsing(t, e, f.ID, "confirmed")
+	err := db.WithUserTx(e.ctx, e.pool, e.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(e.ctx, `UPDATE diet.meal_entry_components SET replaced_at = now() WHERE id = $1`, comp)
+		return err
+	})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	wantFoodConflict(t, e.fs.Delete(e.ctx, e.uid, f.ID), "此食物正在被飲食紀錄的明細使用，無法刪除")
+}
