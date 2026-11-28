@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   formatNutrient,
   componentFor,
@@ -73,13 +73,31 @@ function toggleRow(i: number) {
   openRows.value = isOpen(i) ? openRows.value.filter((x) => x !== i) : [...openRows.value, i]
 }
 
-// 替換後用量待確認的列（以位置記，同展開狀態由父層保存）；修改用量或再次替換後解除
-const reviewRows = defineModel<number[]>('reviewRows', { default: () => [] })
-const needsReview = (i: number) => reviewRows.value.includes(i)
+// 替換後用量待確認的列，同展開狀態由父層保存（草稿寫回後編輯器會重建）。
+// 以「位置:食品」記：寫回失敗回到原內容時，原本那項的食品不同，不會被標示。修改用量或再次替換後解除。
+const reviewRows = defineModel<string[]>('reviewRows', { default: () => [] })
+const rowFoodKey = (i: number) => `${i}:${rows.value[i]?.comp.food_id ?? ''}`
+const needsReview = (i: number) => reviewRows.value.includes(rowFoodKey(i))
 function setReview(i: number, on: boolean) {
-  const rest = reviewRows.value.filter((x) => x !== i)
-  if (on || rest.length !== reviewRows.value.length) reviewRows.value = on ? [...rest, i] : rest
+  const rest = reviewRows.value.filter((k) => !k.startsWith(`${i}:`))
+  if (on || rest.length !== reviewRows.value.length) reviewRows.value = on ? [...rest, rowFoodKey(i)] : rest
 }
+
+// 面板關閉或替換後要取得焦點的元素（data-focus）：add 為「＋ 加一項」、replace:位置 為替換鈕、qty:位置:食品 為用量框。
+// 由父層保存：草稿寫回期間編輯器停用、寫回後重建，等重新可操作時才聚焦；目標已不存在（例如寫回失敗換回原食品）就放棄。
+const focusTarget = defineModel<string | null>('focusTarget', { default: null })
+const root = ref<HTMLElement | null>(null)
+function applyFocus() {
+  const target = focusTarget.value
+  if (!target || props.disabled || !root.value) return
+  const el = root.value.querySelector<HTMLElement>(`[data-focus="${target}"]`)
+  focusTarget.value = null
+  if (!el) return
+  el.focus()
+  if (el instanceof HTMLInputElement) el.select()
+}
+onMounted(applyFocus)
+watch([focusTarget, () => props.disabled], applyFocus, { flush: 'post' })
 
 const QTY_ERROR = '請輸入大於 0 的數量'
 
@@ -108,9 +126,14 @@ function commitQuantity(r: Row) {
 
 function remove(i: number) {
   rows.value.splice(i, 1)
-  const shift = (list: number[]) => list.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x))
-  openRows.value = shift(openRows.value)
-  if (reviewRows.value.length) reviewRows.value = shift(reviewRows.value)
+  openRows.value = openRows.value.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x))
+  if (reviewRows.value.length) {
+    reviewRows.value = reviewRows.value.flatMap((k) => {
+      const [pos, food] = [Number(k.slice(0, k.indexOf(':'))), k.slice(k.indexOf(':') + 1)]
+      if (pos === i) return []
+      return [`${pos > i ? pos - 1 : pos}:${food}`]
+    })
+  }
   publish()
 }
 
@@ -118,7 +141,7 @@ function append(c: MealComponent) {
   if (props.disabled) return
   rows.value.push(rowOf(c))
   publish()
-  closeAdd()
+  cancelAdd()
 }
 
 // 加一項：搜尋（我的與衛福部）或手動輸入；替換：同一個搜尋面板。同時只開一個面板
@@ -127,6 +150,17 @@ const replacing = ref<number | null>(null) // 正在替換的列（Row.key）
 
 function closeAdd() {
   adding.value = 'none'
+}
+
+// 關閉加一項面板（取消或加入後），焦點回到「＋ 加一項」
+function cancelAdd() {
+  closeAdd()
+  focusTarget.value = 'add'
+}
+
+function cancelReplace(r: Row) {
+  replacing.value = null
+  focusTarget.value = `replace:${rows.value.indexOf(r)}`
 }
 
 function openAdd() {
@@ -138,8 +172,6 @@ function openReplace(r: Row) {
   closeAdd()
   replacing.value = replacing.value === r.key ? null : r.key
 }
-
-const root = ref<HTMLElement | null>(null)
 
 // 換成食品 f：原單位在 f 可用時保留用量，否則改用加一項的預設用量並標示待確認（聚焦、全選用量框）
 function replace(r: Row, f: Food) {
@@ -157,14 +189,8 @@ function replace(r: Row, f: Food) {
   r.origin = { quantity: c.quantity, nutrients: c.nutrients }
   replacing.value = null
   setReview(i, amount.needsReview)
+  focusTarget.value = amount.needsReview ? `qty:${rowFoodKey(i)}` : `replace:${i}`
   publish()
-  if (amount.needsReview) {
-    void nextTick(() => {
-      const el = root.value?.querySelector<HTMLInputElement>('[data-row-key="' + r.key + '"]')
-      el?.focus()
-      el?.select()
-    })
-  }
 }
 
 function pick(f: Food) {
@@ -281,7 +307,7 @@ async function submitRecipe() {
               inputmode="decimal"
               :aria-label="`${r.comp.name} 用量`"
               :aria-invalid="!!r.error"
-              :data-row-key="r.key"
+              :data-focus="`qty:${rowFoodKey(i)}`"
               :data-review="needsReview(i) || undefined"
               :disabled="disabled"
               @input="onQuantity(r, ($event.target as HTMLInputElement).value)"
@@ -296,6 +322,7 @@ async function submitRecipe() {
             type="button"
             class="mce-x"
             data-testid="component-replace"
+            :data-focus="`replace:${i}`"
             :aria-label="`替換 ${r.comp.name}`"
             :aria-expanded="replacing === r.key"
             :disabled="disabled"
@@ -323,7 +350,7 @@ async function submitRecipe() {
           :label="`替換 ${r.comp.name}`"
           :disabled="disabled"
           @pick="replace(r, $event)"
-          @cancel="replacing = null"
+          @cancel="cancelReplace(r)"
         />
       </li>
     </ul>
@@ -347,6 +374,7 @@ async function submitRecipe() {
         v-if="rows.length < MAX_COMPONENTS"
         type="button"
         class="mce-add"
+        data-focus="add"
         :disabled="disabled"
         @click="openAdd"
       >
@@ -354,7 +382,7 @@ async function submitRecipe() {
       </button>
     </template>
 
-    <FoodPicker v-else-if="adding === 'search'" :page-size="8" label="加一項" :disabled="disabled" @pick="pick" @cancel="closeAdd">
+    <FoodPicker v-else-if="adding === 'search'" :page-size="8" label="加一項" :disabled="disabled" @pick="pick" @cancel="cancelAdd">
       <template #actions>
         <Button variant="secondary" :disabled="disabled" @click="openManual">手動輸入</Button>
       </template>
@@ -392,7 +420,7 @@ async function submitRecipe() {
         </FormField>
       </div>
       <div class="mce-actions">
-        <Button variant="secondary" @click="closeAdd">取消</Button>
+        <Button variant="secondary" @click="cancelAdd">取消</Button>
         <Button :disabled="disabled" @click="addManual">加入</Button>
       </div>
     </section>

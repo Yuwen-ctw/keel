@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./api', () => ({ api: vi.fn() }))
 import { api } from './api'
-import { componentFor, foodUnitAmount, formatNutrient, listFoods, replacementAmount, searchFoods, listMeals, NUTRIENTS, saveAsRecipe, scaleComponent, scaleDecimal, setTarget, sumComponents, type Food, type MealComponent, type Nutrients } from './diet'
+import { componentFor, foodUnitAmount, formatNutrient, replacementAmount, searchFoods, listMeals, NUTRIENTS, saveAsRecipe, scaleComponent, scaleDecimal, setTarget, sumComponents, type Food, type MealComponent, type Nutrients } from './diet'
 
 const mocked = vi.mocked(api)
 beforeEach(() => mocked.mockReset())
@@ -35,11 +35,6 @@ describe('API', () => {
     expect(await listMeals({ from: '2026-11-01', to: '2026-11-26', includeDrafts: true })).toEqual([{ id: 'm1' }])
     expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/meals?from=2026-11-01&to=2026-11-26&include_drafts=true')
   })
-  it('listFoods 取出 foods', async () => {
-    mocked.mockResolvedValue({ foods: [] })
-    expect(await listFoods('雞')).toEqual([])
-    expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/foods?q=%E9%9B%9E')
-  })
   it('setTarget 一定送出 min 與 max', async () => {
     mocked.mockResolvedValue({})
     await setTarget('sodium', null, '2300')
@@ -67,16 +62,11 @@ const comp = (o: Partial<MealComponent>): MealComponent => ({
   name: 'x', food_id: null, quantity: '1', unit: '份', nutrients: nut({}), source: 'estimate', ...o,
 })
 
-describe('listFoods scope', () => {
-  it('帶 scope=all', async () => {
+describe('searchFoods scope', () => {
+  it('空關鍵字帶 scope=all', async () => {
     mocked.mockResolvedValue({ foods: [] })
-    await listFoods('', 20, 'all')
+    await searchFoods('', { limit: 20, scope: 'all' })
     expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/foods?limit=20&scope=all')
-  })
-  it('預設 mine 不帶 scope', async () => {
-    mocked.mockResolvedValue({ foods: [] })
-    await listFoods()
-    expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/foods')
   })
 })
 

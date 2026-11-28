@@ -737,3 +737,16 @@ func TestFood_SearchPage(t *testing.T) {
 	check(2, 2, "麵C", false)
 	check(2, 5, "", false)
 }
+
+// 第 2 層（我的且名稱包含關鍵字）內，名稱開頭符合的排在長度較接近的前面（與 mine 範圍的排序一致）。
+func TestFood_SearchOwnPrefixBeforeLength(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	for _, n := range []string{"明蝦", "蝦米炒飯"} {
+		mustCreate(t, s, ctx, uid, diet.FoodInput{Kind: "food", Name: n, BaseAmount: dec("1"), BaseUnit: "份",
+			Nutrients: diet.Nutrients{Energy: dec("300")}, Source: "user"})
+	}
+	for _, scope := range []string{"all", "mine"} {
+		got := searchNames(t, s, ctx, uid, "蝦", scope)
+		testdb.Require(t, strings.Join(got, ",") == "蝦米炒飯,明蝦", "%s: got %v", scope, got)
+	}
+}

@@ -109,10 +109,26 @@ const panel = ref<'none' | 'add' | { replace: number }>('none')
 const replacingAt = computed(() => (typeof panel.value === 'object' ? panel.value.replace : -1))
 const exclude = computed(() => (props.id ? [props.id] : []))
 
+// 關閉面板後聚焦（data-focus）：add 為「＋ 加一項」、replace:位置 為替換鈕、qty:位置 為數量框
+const ingSection = ref<HTMLElement | null>(null)
+function focusAfterClose(target: string) {
+  void nextTick(() => {
+    const el = ingSection.value?.querySelector<HTMLElement>(`[data-focus="${target}"]`)
+    el?.focus()
+    if (el instanceof HTMLInputElement) el.select()
+  })
+}
+
+function closePanel() {
+  const at = replacingAt.value
+  panel.value = 'none'
+  focusAfterClose(at >= 0 ? `replace:${at}` : 'add')
+}
+
 function addIngredient(f: Food) {
   ingFoods[f.id] = f
   form.ingredients.push({ food_id: f.id, name: f.name, quantity: '1', unit: f.base_unit })
-  panel.value = 'none'
+  closePanel()
 }
 
 function openReplace(idx: number) {
@@ -120,7 +136,6 @@ function openReplace(idx: number) {
 }
 
 // 換成食品 f：原單位在 f 可用時保留數量與單位，否則改為 1 個基準單位並標示待確認（聚焦、全選數量）
-const ingList = ref<HTMLElement | null>(null)
 function replaceIngredient(idx: number, f: Food) {
   const row = form.ingredients[idx]
   if (!row) return
@@ -128,13 +143,7 @@ function replaceIngredient(idx: number, f: Food) {
   const amount = replacementAmount(f, row.quantity.trim(), row.unit, { quantity: '1', unit: f.base_unit })
   form.ingredients[idx] = { food_id: f.id, name: f.name, quantity: amount.quantity, unit: amount.unit, review: amount.needsReview }
   panel.value = 'none'
-  if (amount.needsReview) {
-    void nextTick(() => {
-      const el = ingList.value?.querySelectorAll<HTMLInputElement>('[data-testid="ing-qty"]')[idx]
-      el?.focus()
-      el?.select()
-    })
-  }
+  focusAfterClose(amount.needsReview ? `qty:${idx}` : `replace:${idx}`)
 }
 function removeIngredient(i: number) {
   form.ingredients.splice(i, 1)
@@ -256,10 +265,10 @@ async function unarchive() {
         <Button type="button" variant="secondary" @click="addUnit">新增單位</Button>
       </section>
 
-      <section v-if="isRecipe" class="st-section" aria-label="食材">
+      <section v-if="isRecipe" ref="ingSection" class="st-section" aria-label="食材">
         <h2 class="fe-title">食材</h2>
         <p v-if="fe.errors.ingredients" class="st-err" role="alert">{{ fe.errors.ingredients }}</p>
-        <div ref="ingList" class="fe-ings">
+        <div class="fe-ings">
           <template v-for="(i, idx) in form.ingredients" :key="i.food_id + idx">
             <div class="fe-line">
               <span class="fe-ing-name">{{ i.name }}</span>
@@ -268,6 +277,7 @@ async function unarchive() {
                 type="text"
                 inputmode="decimal"
                 data-testid="ing-qty"
+                :data-focus="`qty:${idx}`"
                 :aria-label="`${i.name} 數量`"
                 :data-review="i.review || undefined"
                 @input="i.review = false"
@@ -279,6 +289,8 @@ async function unarchive() {
                 type="button"
                 class="fe-replace"
                 data-testid="ing-replace"
+                :data-focus="`replace:${idx}`"
+                :disabled="fe.busy.value"
                 :aria-label="`替換 ${i.name}`"
                 :aria-expanded="replacingAt === idx"
                 @click="openReplace(idx)"
@@ -292,8 +304,9 @@ async function unarchive() {
               :page-size="8"
               :label="`替換 ${i.name}`"
               :exclude="exclude"
+              :disabled="fe.busy.value"
               @pick="replaceIngredient(idx, $event)"
-              @cancel="panel = 'none'"
+              @cancel="closePanel"
             />
           </template>
         </div>
@@ -302,10 +315,11 @@ async function unarchive() {
           :page-size="8"
           label="加食材"
           :exclude="exclude"
+          :disabled="fe.busy.value"
           @pick="addIngredient"
-          @cancel="panel = 'none'"
+          @cancel="closePanel"
         />
-        <button v-else type="button" class="fe-add" data-testid="ing-add" @click="panel = 'add'">＋ 加一項</button>
+        <button v-else type="button" class="fe-add" data-testid="ing-add" data-focus="add" :disabled="fe.busy.value" @click="panel = 'add'">＋ 加一項</button>
       </section>
 
       <Button type="submit" variant="primary" block :disabled="fe.busy.value">儲存</Button>
@@ -404,6 +418,11 @@ async function unarchive() {
   color: var(--text-muted);
   font: inherit;
   cursor: pointer;
+}
+.fe-replace:disabled,
+.fe-add:disabled {
+  color: var(--text-muted);
+  cursor: default;
 }
 .fe-add {
   align-self: flex-start;

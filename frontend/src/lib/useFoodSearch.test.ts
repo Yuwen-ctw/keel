@@ -155,4 +155,41 @@ describe('useFoodSearch', () => {
     expect(calls).toHaveLength(2)
     scope.stop()
   })
+
+  it('關鍵字改了、尚未重查前不提供載入更多', async () => {
+    const calls = deferredCalls()
+    const { s, scope } = setup()
+    s.q.value = '蝦'
+    await nextTick()
+    vi.advanceTimersByTime(250)
+    calls[0].resolve({ foods: [food('1'), food('2')], has_more: true })
+    await flushPromises()
+    expect(s.hasMore.value).toBe(true)
+    s.q.value = '蝦仁'
+    await nextTick()
+    expect(s.pending.value).toBe(true)
+    expect(s.hasMore.value).toBe(false)
+    await s.loadMore()
+    expect(calls).toHaveLength(1)
+    vi.advanceTimersByTime(250)
+    expect(s.pending.value).toBe(false)
+    scope.stop()
+  })
+
+  it('下一頁的 offset 以伺服器回傳的筆數累計，不受去重影響', async () => {
+    const calls = deferredCalls()
+    const { s, scope } = setup()
+    s.q.value = '蝦'
+    await nextTick()
+    vi.advanceTimersByTime(250)
+    calls[0].resolve({ foods: [food('1'), food('2')], has_more: true })
+    await flushPromises()
+    const a = s.loadMore()
+    calls[1].resolve({ foods: [food('2'), food('3')], has_more: true })
+    await a
+    expect(s.items.value).toHaveLength(3)
+    void s.loadMore()
+    expect(calls[2].path).toContain('offset=4')
+    scope.stop()
+  })
 })

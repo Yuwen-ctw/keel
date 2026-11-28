@@ -172,3 +172,27 @@ describe('FoodsSettings 載入更多', () => {
     expect(w.findAll('[data-testid="food-row"]')).toHaveLength(1)
   })
 })
+
+describe('FoodsSettings 重查', () => {
+  it('重查期間保留舊清單，不顯示載入中', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolve!: (v: unknown) => void
+      apiMock.mockImplementation((_m: string, path: string) => {
+        if (path.includes('q=')) return new Promise((r) => { resolve = r })
+        return Promise.resolve({ foods: [food('f1', '燕麥奶')], has_more: false })
+      })
+      await mountPage()
+      await w.find('input[type="search"]').setValue('燕')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(w.text()).not.toContain('載入中')
+      expect(w.findAll('[data-testid="food-row"]')).toHaveLength(1)
+      resolve({ foods: [food('f9', '燕麥片')], has_more: false })
+      await flushPromises()
+      expect(w.text()).toContain('燕麥片')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

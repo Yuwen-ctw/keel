@@ -208,11 +208,6 @@ export function nutritionSummary(from: string, to: string, period: string): Prom
   return api('GET', `/v1/nutrition/summary${qs({ from, to, period })}`)
 }
 
-export async function listFoods(q = '', limit?: number, scope: 'mine' | 'all' | 'tfda' = 'mine'): Promise<Food[]> {
-  const query = qs({ q, limit: limit ? String(limit) : undefined, scope: scope === 'mine' ? undefined : scope })
-  return (await api<{ foods: Food[] }>('GET', `/v1/diet/foods${query}`)).foods
-}
-
 export type FoodScope = 'mine' | 'all' | 'tfda'
 
 // 分頁搜尋食品：offset 為起始筆數，hasMore 表示還有下一頁

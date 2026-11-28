@@ -65,7 +65,7 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
       {{ search.error.value }}
       <button type="button" class="st-link" @click="search.reload()">重試</button>
     </p>
-    <p v-else-if="search.loading.value" class="st-muted">載入中…</p>
+    <p v-else-if="search.loading.value && !search.items.value.length" class="st-muted">載入中…</p>
     <p v-else-if="groups.length === 0" class="st-muted">無符合的食物</p>
     <template v-else>
       <section v-for="g in groups" :key="g.key" class="fs-group" :aria-label="g.label">

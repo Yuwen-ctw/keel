@@ -603,7 +603,8 @@ type FoodPage struct {
 // Search 依關鍵字搜尋使用中的食物（不分大小寫）：名稱或品牌包含關鍵字，或關鍵字包含名稱（查「清燉牛肉麵」找到「牛肉麵」）；
 // 範圍含衛福部食品時，俗名包含關鍵字也算相符。
 // 排序分層：名稱與關鍵字完全相同 → 我的且名稱包含關鍵字 → 名稱以關鍵字開頭 → 名稱包含關鍵字 → 其他符合；
-// 同層內我的在前、名稱長度與關鍵字越接近越前面、衛福部平均值在個別樣品前，再依名稱。
+// 同層內我的在前、名稱長度與關鍵字越接近越前面、衛福部平均值在個別樣品前，再依名稱；
+// 第 2 層內名稱開頭符合的排在其他之前（與 mine 範圍一致）。
 // q 為空則依名稱列出全部。scope 為 mine（預設，我的食品與組合）、all（含衛福部）或 tfda（只查衛福部）。
 func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int, scope string) ([]Food, error) {
 	p, err := s.SearchPage(ctx, uid, q, limit, 0, scope)

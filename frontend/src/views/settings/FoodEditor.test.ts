@@ -191,6 +191,42 @@ describe('FoodEditor', () => {
       }
     })
 
+    it('取消替換或加一項時焦點回到觸發按鈕；選取後（不需確認）回到替換鈕', async () => {
+      vi.useFakeTimers()
+      try {
+        withSearch([rice])
+        await mountEditor('f-r')
+        await w.find('[data-testid="ing-replace"]').trigger('click')
+        btn('取消').click()
+        await flushPromises()
+        expect(document.activeElement).toBe(w.find('[data-testid="ing-replace"]').element)
+        await w.find('[data-testid="ing-add"]').trigger('click')
+        await w.find('input[type="search"]').trigger('keydown', { key: 'Escape' })
+        await flushPromises()
+        expect(document.activeElement).toBe(w.find('[data-testid="ing-add"]').element)
+        await w.find('[data-testid="ing-replace"]').trigger('click')
+        await pickFrom(w, '米')
+        await w.find('[data-testid="food-pick"]').trigger('click')
+        await flushPromises()
+        expect(document.activeElement).toBe(w.find('[data-testid="ing-replace"]').element)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('儲存中替換鈕與加一項停用', async () => {
+      let done!: (v: unknown) => void
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation((m: string, path: string) => (m === 'PUT' ? new Promise((r) => { done = r }) : base(m, path)))
+      await mountEditor('f-r')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.find('[data-testid="ing-replace"]').attributes('disabled')).toBeDefined()
+      expect(w.find('[data-testid="ing-add"]').attributes('disabled')).toBeDefined()
+      done(recipe)
+      await flushPromises()
+    })
+
     it('替換面板不出現組合自己；與加一項同時只開一個', async () => {
       vi.useFakeTimers()
       try {

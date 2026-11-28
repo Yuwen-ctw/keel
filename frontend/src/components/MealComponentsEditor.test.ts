@@ -276,6 +276,38 @@ describe('MealComponentsEditor', () => {
       expect(lastModel(w)[0].nutrients.energy).toBe('126')
     })
 
+    it('取消替換或按 Esc 時焦點回到該項的替換鈕；選取後（不需確認）也回到替換鈕', async () => {
+      w = mountEditor()
+      await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
+      await button(w, '取消')!.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(rows(w)[1].find('[data-testid="component-replace"]').element)
+      await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
+      await rows(w)[1].find('input[type="search"]').trigger('keydown', { key: 'Escape' })
+      await flushPromises()
+      expect(rows(w)[1].find('input[type="search"]').exists()).toBe(false)
+      expect(document.activeElement).toBe(rows(w)[1].find('[data-testid="component-replace"]').element)
+      await replaceWith(0, tfdaFood())
+      expect(document.activeElement).toBe(rows(w)[0].find('[data-testid="component-replace"]').element)
+    })
+
+    it('加一項取消或選取後焦點回到「＋ 加一項」', async () => {
+      vi.useFakeTimers()
+      apiMock.mockResolvedValue({ foods: [tfdaFood()], has_more: false })
+      w = mountEditor()
+      await button(w, '＋ 加一項')!.trigger('click')
+      await button(w, '取消')!.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(button(w, '＋ 加一項')!.element)
+      await button(w, '＋ 加一項')!.trigger('click')
+      await w.find('input[type="search"]').setValue('洋蔥')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      await w.find('[data-testid="food-pick"]').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(button(w, '＋ 加一項')!.element)
+    })
+
     it('替換面板與加一項同時只開一個', async () => {
       w = mountEditor()
       await button(w, '＋ 加一項')!.trigger('click')

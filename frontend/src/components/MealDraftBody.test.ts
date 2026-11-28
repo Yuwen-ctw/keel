@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h, ref } from 'vue'
 
 const apiMock = vi.fn()
 vi.mock('../lib/api', async (orig) => ({
@@ -374,24 +375,63 @@ describe('MealDraftBody 拆解明細', () => {
     expect(parts[1].find('[data-testid="component-nutrients"]').exists()).toBe(true)
   })
 
-  it('替換後用量待確認的標示在寫回重建後仍保留', async () => {
-    vi.useFakeTimers()
-    apiMock.mockResolvedValue({
-      foods: [{ id: 't5', name: '橄欖油', owner: 'tfda', brand: '', base_amount: '100', base_unit: 'ml', units: [], source: 'tfda', nutrients: cnut('880') }],
-      has_more: false,
+  describe('替換後寫回', () => {
+    const oil = { id: 't5', name: '橄欖油', owner: 'tfda', brand: '', base_amount: '100', base_unit: 'ml', units: [], source: 'tfda', nutrients: cnut('880') }
+    // 伺服器寫回成功後回傳的草稿：第二項換成橄欖油 100 ml
+    const replaced = (): EventDoc => {
+      const ev = dishEvent()
+      const e = (ev.payload!.diet!.entries as { components: object[] }[])[0]
+      e.components[1] = { id: 'c9', name: '橄欖油', food_id: 't5', food_name: '橄欖油', owner: 'tfda', quantity: '100', unit: 'ml', nutrients: cnut('880'), source: 'tfda' }
+      return ev
+    }
+    async function replaceOil(w: ReturnType<typeof mount>) {
+      vi.useFakeTimers()
+      apiMock.mockResolvedValue({ foods: [oil], has_more: false })
+      const part = w.findAll('[data-testid="component-row"]')[1]
+      await part.find('[data-testid="component-replace"]').trigger('click')
+      await part.find('input[type="search"]').setValue('橄欖油')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      await part.find('[data-testid="food-pick"]').trigger('click')
+      vi.useRealTimers()
+    }
+    const qty = (w: ReturnType<typeof mount>) => w.findAll('[data-testid="component-row"]')[1].find('input')
+    // 模擬草稿卡片：收到 update 立即設為寫回中（不可編輯），finish 時換上伺服器內容並恢復可編輯
+    function mountCard() {
+      const event = ref(dishEvent())
+      const editable = ref(true)
+      const Card = defineComponent({
+        setup: () => () => h(MealDraftBody, { event: event.value, editable: editable.value, onUpdate: () => { editable.value = false } }),
+      })
+      const w = mount(Card, { attachTo: document.body })
+      const finish = async (next?: EventDoc) => {
+        if (next) event.value = next
+        await flushPromises()
+        editable.value = true
+        await flushPromises()
+      }
+      return { w, finish }
+    }
+
+    it('寫回成功重建後，待確認標示保留，用量框取得焦點', async () => {
+      const { w, finish } = mountCard()
+      await replaceOil(w)
+      expect(document.activeElement).not.toBe(qty(w).element)
+      await finish(replaced())
+      expect(qty(w).attributes('data-review')).toBe('true')
+      expect(document.activeElement).toBe(qty(w).element)
+      w.unmount()
     })
-    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
-    const part = () => w.findAll('[data-testid="component-row"]')[1]
-    await part().find('[data-testid="component-replace"]').trigger('click')
-    await part().find('input[type="search"]').setValue('橄欖油')
-    vi.advanceTimersByTime(300)
-    await flushPromises()
-    await part().find('[data-testid="food-pick"]').trigger('click')
-    expect(part().find('input').attributes('data-review')).toBe('true')
-    await w.setProps({ editable: false })
-    await w.setProps({ editable: true })
-    expect(part().find('input').attributes('data-review')).toBe('true')
-    vi.useRealTimers()
+
+    it('寫回失敗回到原內容時，原本那項不顯示待確認、不搶焦點', async () => {
+      const { w, finish } = mountCard()
+      await replaceOil(w)
+      await finish()
+      expect(w.findAll('[data-testid="component-row"]')[1].text()).toContain('沙拉油')
+      expect(qty(w).attributes('data-review')).toBeUndefined()
+      expect(document.activeElement).not.toBe(qty(w).element)
+      w.unmount()
+    })
   })
 
   it('寫回中（不可編輯）替換鈕停用', () => {

@@ -8,8 +8,18 @@ const props = defineProps<{ pageSize: number; label: string; exclude?: string[];
 const emit = defineEmits<{ pick: [food: Food]; cancel: [] }>()
 
 const search = useFoodSearch({ pageSize: props.pageSize, scope: () => 'all', emptyQuery: 'none' })
-const { q, hasMore, loadingMore, loadMoreError } = search
+const { q, hasMore, loadingMore, loadMoreError, error } = search
 const results = computed(() => search.items.value.filter((f) => !props.exclude?.includes(f.id)))
+// 已查完且沒有可選的結果（輸入中、載入中、失敗時不顯示）
+const empty = computed(
+  () =>
+    q.value.trim() !== '' &&
+    !search.pending.value &&
+    !search.loading.value &&
+    !error.value &&
+    results.value.length === 0 &&
+    !hasMore.value,
+)
 
 const input = ref<HTMLInputElement | null>(null)
 onMounted(() => input.value?.focus())
@@ -21,7 +31,7 @@ function pick(f: Food) {
 </script>
 
 <template>
-  <section class="fp" :aria-label="label">
+  <section class="fp" :aria-label="label" @keydown.esc.prevent="emit('cancel')">
     <input
       ref="input"
       v-model="q"
@@ -31,6 +41,11 @@ function pick(f: Food) {
       :disabled="disabled"
       @keydown.enter.prevent
     />
+    <p v-if="error" class="fp-err" role="alert">
+      {{ error }}
+      <button type="button" class="fp-retry" @click="search.reload()">重試</button>
+    </p>
+    <p v-else-if="empty" class="fp-muted">無符合的食品</p>
     <ul v-if="results.length" class="fp-results">
       <li v-for="f in results" :key="f.id">
         <button type="button" class="fp-pick" data-testid="food-pick" :disabled="disabled" @click="pick(f)">
@@ -133,6 +148,20 @@ function pick(f: Food) {
   margin: 0;
   color: var(--danger);
   font-size: 13px;
+}
+.fp-muted {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+.fp-retry {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
 }
 .fp-actions {
   display: flex;

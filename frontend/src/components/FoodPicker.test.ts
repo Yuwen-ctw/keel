@@ -92,4 +92,31 @@ describe('FoodPicker', () => {
     await w.findAll('button').find((b) => b.text() === '取消')!.trigger('click')
     expect(w.emitted('cancel')).toHaveLength(1)
   })
+
+  it('第一頁失敗顯示錯誤並可重試；沒有符合時顯示無符合', async () => {
+    apiMock.mockRejectedValueOnce(new Error('x'))
+    w = mountPicker()
+    await search(w, '蝦')
+    expect(w.find('[role="alert"]').text()).toContain('連線失敗，請稍後再試')
+    apiMock.mockResolvedValueOnce({ foods: [], has_more: false })
+    await w.findAll('button').find((b) => b.text() === '重試')!.trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+    expect(w.text()).toContain('無符合的食品')
+  })
+
+  it('全部被排除時也顯示無符合；輸入中不顯示', async () => {
+    apiMock.mockResolvedValue({ foods: [food('self')], has_more: false })
+    w = mountPicker({ exclude: ['self'] })
+    await search(w, '蝦')
+    expect(w.text()).toContain('無符合的食品')
+    await w.find('input[type="search"]').setValue('蝦仁')
+    expect(w.text()).not.toContain('無符合的食品')
+  })
+
+  it('按 Esc 關閉（emit cancel）', async () => {
+    w = mountPicker()
+    await w.find('input[type="search"]').trigger('keydown', { key: 'Escape' })
+    expect(w.emitted('cancel')).toHaveLength(1)
+  })
 })
