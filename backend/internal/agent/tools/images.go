@@ -50,6 +50,12 @@ func (tb *Toolbox) NoteImages(ctx context.Context, args NoteImagesArgs) (NoteIma
 		if d == "" {
 			return NoteImagesResult{}, apperr.Invalid(field+".description", "描述不可空白")
 		}
+		if !utf8.ValidString(d) || strings.ContainsRune(d, 0) {
+			return NoteImagesResult{}, apperr.Invalid(field+".description", "描述含有無效字元")
+		}
+		if slices.Contains(ids[:i], id) {
+			return NoteImagesResult{}, apperr.Invalid(field+".attachment_id", "同一張圖片不可重複記錄")
+		}
 		if utf8.RuneCountInString(d) > maxImageNoteRunes {
 			return NoteImagesResult{}, apperr.Invalid(field+".description", "描述不得超過 1000 字")
 		}

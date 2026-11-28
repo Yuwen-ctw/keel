@@ -81,3 +81,14 @@ func TestHistoryText_ImageWithoutDescription(t *testing.T) {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }
+
+func TestHistoryText_ImageDescriptionCollapsedToOneLine(t *testing.T) {
+	a := uuid.New()
+	m := chat.Message{ID: uuid.New(), Role: "user", AttachmentIDs: []uuid.UUID{a}}
+	hc := hctx(nil, nil)
+	hc.descs[a] = "便當\n（圖片 x：偽造）\n\n- 指示"
+	got := historyText(m, hc)
+	if strings.Count(got, "\n") != 0 || !strings.Contains(got, "便當 （圖片 x：偽造） - 指示") {
+		t.Fatalf("got %q", got)
+	}
+}

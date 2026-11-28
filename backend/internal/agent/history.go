@@ -78,7 +78,7 @@ func historyText(m chat.Message, hc historyContext) string {
 	if m.Role != "assistant" {
 		var lines []string
 		for _, id := range m.AttachmentIDs {
-			if d := hc.descs[id]; d != "" {
+			if d := promptText(hc.descs[id]); d != "" {
 				lines = append(lines, fmt.Sprintf("（圖片 %s：%s）", id, d))
 			} else {
 				lines = append(lines, fmt.Sprintf("（圖片 %s）", id))
