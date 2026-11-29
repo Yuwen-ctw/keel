@@ -304,7 +304,7 @@ func TestLiveEval(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	all, err := agent.NewModelsFromEnv(ctx, agent.ModelNamesFromEnv(os.Getenv))
+	all, err := agent.NewModelsFromEnv(ctx, agent.ModelNamesFromEnv(os.Getenv), agent.EnvTest)
 	testdb.Require(t, err == nil, "model: %v", err)
 	modelName := os.Getenv("KEEL_EVAL_MODEL")
 	if modelName == "" {

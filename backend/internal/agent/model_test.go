@@ -51,6 +51,6 @@ func TestModels_Resolve(t *testing.T) {
 
 func TestNewModelsFromEnv_RequiresProject(t *testing.T) {
 	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
-	_, err := agent.NewModelsFromEnv(context.Background(), []string{"a"})
+	_, err := agent.NewModelsFromEnv(context.Background(), []string{"a"}, agent.EnvDev)
 	testdb.Require(t, errors.Is(err, agent.ErrModelNotConfigured), "got %v", err)
 }

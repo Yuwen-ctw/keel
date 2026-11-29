@@ -337,7 +337,7 @@ func (s *Service) now() time.Time {
 // 每次模型呼叫結束後再送出一個非 Partial 的完整回應；只有後者計入回覆文字，避免重複。
 // 模型回應事件之外的用量（建立快取）由 context 的收集器取得，放在這一輪用量的最前面；失敗時同樣回傳。
 func (s *Service) run(ctx context.Context, uid uuid.UUID, llm model.LLM, tb *tools.Toolbox, prompt string, history []chat.Message, hc historyContext, msg *genai.Content, emit func(Delta)) (string, []chat.LLMCall, error) {
-	ctx, rec := WithUsageRecorder(ctx)
+	ctx, rec := WithUsageRecorder(WithCallLabels(ctx, uid, "reply"))
 	text, calls, err := s.runAgent(ctx, uid, llm, tb, prompt, history, hc, msg, emit)
 	return text, append(rec.Calls(), calls...), err
 }
@@ -583,7 +583,7 @@ func (s *Service) generate(ctx context.Context, system string, contents []*genai
 func (s *Service) generateTitle(ctx context.Context, uid, convID uuid.UUID, first string) {
 	title := ""
 	if first != "" {
-		out, call, err := s.generate(ctx, titlePrompt, []*genai.Content{genai.NewContentFromText(first, genai.RoleUser)})
+		out, call, err := s.generate(WithCallLabels(ctx, uid, "title"), titlePrompt, []*genai.Content{genai.NewContentFromText(first, genai.RoleUser)})
 		s.storeSideUsage(ctx, uid, convID, "title", call)
 		if err != nil {
 			log.Printf("agent title conversation=%s code=%s", convID, errCode(err))
@@ -661,7 +661,7 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 		}
 		sb.WriteString("\n" + who + "：" + historyText(m, hc))
 	}
-	out, call, err := s.generate(ctx, summaryPrompt, []*genai.Content{genai.NewContentFromText(sb.String(), genai.RoleUser)})
+	out, call, err := s.generate(WithCallLabels(ctx, uid, "summary"), summaryPrompt, []*genai.Content{genai.NewContentFromText(sb.String(), genai.RoleUser)})
 	s.storeSideUsage(ctx, uid, conv.ID, "summary", call)
 	if err == nil && strings.TrimSpace(out) == "" {
 		err = errors.New("empty summary")

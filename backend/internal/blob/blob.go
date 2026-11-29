@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,10 +40,32 @@ type Store interface {
 	WriteMarker(ctx context.Context, value string) error
 }
 
-// ValidKey 回報 key 是否為正規格式（小寫、含連字號）的 UUID 字串。
+// NewKey 回傳使用者 uid 的新附件 key：<user_id>/<uuid>，附件依使用者分資料夾，刪除使用者時可整個資料夾刪除。
+func NewKey(uid uuid.UUID) string {
+	return uid.String() + "/" + uuid.NewString()
+}
+
+// ValidKey 回報 key 是否為 NewKey 的格式：兩段正規格式（小寫、含連字號）的 UUID，以一個 / 分隔。
 func ValidKey(key string) bool {
-	id, err := uuid.Parse(key)
-	return err == nil && id.String() == key
+	user, id, ok := strings.Cut(key, "/")
+	return ok && canonicalUUID(user) && canonicalUUID(id)
+}
+
+// LegacyKey 回報 key 是否為改為使用者資料夾前的舊格式（單一 UUID）。舊格式只能讀取，不能寫入；
+// 部署空窗內舊版 API 仍可能寫入這種 key，所以讀取與對帳都要認得它。
+func LegacyKey(key string) bool { return canonicalUUID(key) }
+
+// readableKey 檢查讀取用的 key：新格式或舊格式。
+func readableKey(key string) error {
+	if ValidKey(key) || LegacyKey(key) {
+		return nil
+	}
+	return fmt.Errorf("blob: invalid key")
+}
+
+func canonicalUUID(s string) bool {
+	id, err := uuid.Parse(s)
+	return err == nil && id.String() == s
 }
 
 func validKey(key string) error {

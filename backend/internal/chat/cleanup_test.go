@@ -40,7 +40,7 @@ func fileExists(dir, name string) bool {
 
 func writeFile(t *testing.T, dir, name string) {
 	t.Helper()
-	testdb.Require(t, os.MkdirAll(dir, 0o755) == nil, "mkdir")
+	testdb.Require(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755) == nil, "mkdir")
 	testdb.Require(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644) == nil, "write %s", name)
 }
 
@@ -265,4 +265,46 @@ func TestCleaner_WaitsForConcurrentSend(t *testing.T) {
 	testdb.Require(t, <-sendDone == nil, "send failed")
 	<-cleanDone // 該批因附件已被引用而回錯，下一次執行會略過它
 	testdb.Require(t, attExists(t, s, a.ID) && fileExists(dir, key), "referenced attachment and file must stay")
+}
+
+// 改為使用者資料夾後，根目錄的舊格式附件（單一 UUID）沒有資料列，超過寬限期即刪除；
+// 新格式的孤兒同樣刪除，寬限期內的新檔案、有資料列的檔案與歸屬標記不動。
+func TestCleaner_DeletesOldFlatKeys(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	a, key := uploadAtt(t, s, uid)
+	referenceAtt(t, s, uid, a.ID)
+	ageAtt(t, s, a.ID, 25)
+	ageFile(t, dir, key, 25)
+	flat := uuid.NewString()
+	writeFile(t, dir, flat)
+	ageFile(t, dir, flat, 25)
+	oldOrphan, newOrphan := blob.NewKey(uid), blob.NewKey(uid)
+	for _, k := range []string{oldOrphan, newOrphan} {
+		writeFile(t, dir, k)
+	}
+	ageFile(t, dir, oldOrphan, 25)
+	ageFile(t, dir, newOrphan, 1)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.OrphanObjects == 2 && res.OK(), "res = %+v", res)
+	testdb.Require(t, !fileExists(dir, flat) && !fileExists(dir, oldOrphan), "old flat file and orphan should be gone")
+	testdb.Require(t, fileExists(dir, key) && fileExists(dir, newOrphan) && fileExists(dir, blob.MarkerName), "referenced, recent and marker should stay")
+}
+
+// 部署空窗：migration 之後、新版 API 上線之前，舊版 API 仍可能寫入無前綴的 key。
+// 有資料列的舊格式檔案不能當成孤兒刪除，讀取也要照常。
+func TestCleaner_KeepsLegacyKeyWithRow(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	legacy := uuid.NewString()
+	writeFile(t, dir, legacy)
+	ageFile(t, dir, legacy, 25)
+	var id uuid.UUID
+	err := testdb.Superuser(t, s.Pool).QueryRow(context.Background(), `INSERT INTO chat.attachments (user_id, content_type, size_bytes, sha256, storage_key)
+		VALUES ($1, 'image/png', 1, 'x', $2) RETURNING id`, uid, legacy).Scan(&id)
+	testdb.Require(t, err == nil, "insert: %v", err)
+	referenceAtt(t, s, uid, id)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.OrphanObjects == 0 && res.OK() && fileExists(dir, legacy), "legacy file with row should stay: %+v", res)
+	_, rc, err := s.Open(context.Background(), uid, id)
+	testdb.Require(t, err == nil, "open legacy: %v", err)
+	rc.Close()
 }

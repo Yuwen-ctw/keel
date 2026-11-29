@@ -55,8 +55,9 @@ func (g GCS) Put(ctx context.Context, key, contentType string, r io.Reader) erro
 	return g.put(ctx, g.obj(key), contentType, r)
 }
 
+// Get 讀取新格式或舊格式（LegacyKey）的 key。
 func (g GCS) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	if err := validKey(key); err != nil {
+	if err := readableKey(key); err != nil {
 		return nil, err
 	}
 	rc, err := g.obj(key).NewReader(ctx)
@@ -77,9 +78,9 @@ func (g GCS) Delete(ctx context.Context, name string) error {
 	return err
 }
 
-// List 只列出 GCSPrefix 下一層的物件（Delimiter 讓子資料夾只以前綴出現、不列出內容），Key 去掉前綴。
+// List 遞迴列出 GCSPrefix 下的所有物件（附件在使用者資料夾內；前綴下的物件都屬於本程式），Key 去掉前綴。
 func (g GCS) List(ctx context.Context, fn func(Object) error) error {
-	it := g.Client.Bucket(g.Bucket).Objects(ctx, &storage.Query{Prefix: GCSPrefix, Delimiter: "/"})
+	it := g.Client.Bucket(g.Bucket).Objects(ctx, &storage.Query{Prefix: GCSPrefix})
 	for {
 		attrs, err := it.Next()
 		if errors.Is(err, iterator.Done) {
@@ -88,8 +89,8 @@ func (g GCS) List(ctx context.Context, fn func(Object) error) error {
 		if err != nil {
 			return err
 		}
-		if attrs.Name == "" || attrs.Name == GCSPrefix {
-			continue // 子資料夾前綴，或資料夾佔位物件本身
+		if strings.HasSuffix(attrs.Name, "/") {
+			continue // 資料夾佔位物件
 		}
 		if err := fn(Object{Key: strings.TrimPrefix(attrs.Name, GCSPrefix), Created: attrs.Created}); err != nil {
 			return err

@@ -81,6 +81,6 @@ cat <<EOF
 部署（依序執行，migration 失敗就停止；第一次部署請依 docs/gcp/gcp-setup.html 第 9、10 步帶完整參數）：
   gcloud run jobs update keel-migrate --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
   gcloud run jobs execute keel-migrate --region=${REGION} --project=${PROJECT_ID} --wait
-  gcloud run deploy keel-api --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
+  gcloud run deploy keel-api --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID} --update-env-vars=KEEL_ENV=prod
   gcloud run jobs update keel-job-daily --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
 EOF

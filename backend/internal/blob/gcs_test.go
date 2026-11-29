@@ -54,7 +54,7 @@ func readAll(t *testing.T, s blob.Store, key string) string {
 func TestGCS_RejectsBadKey(t *testing.T) {
 	g := blob.GCS{Bucket: "x"} // Client 為 nil：key 驗證必須在使用 Client 之前
 	ctx := context.Background()
-	bad := []string{"../x", strings.ToUpper(uuid.NewString()), ""}
+	bad := []string{"../x", strings.ToUpper(blob.NewKey(uuid.New())), ""}
 	for _, k := range bad {
 		if err := g.Put(ctx, k, "image/png", bytes.NewReader([]byte("a"))); err == nil {
 			t.Errorf("Put(%q) should fail", k)
@@ -63,11 +63,14 @@ func TestGCS_RejectsBadKey(t *testing.T) {
 			t.Errorf("Get(%q) should fail", k)
 		}
 	}
+	if err := g.Put(ctx, uuid.NewString(), "image/png", bytes.NewReader([]byte("a"))); err == nil {
+		t.Error("Put of legacy key should fail")
+	}
 }
 
 func TestGCS_PutGet(t *testing.T) {
 	g := newTestGCS(t)
-	key := uuid.NewString()
+	key := blob.NewKey(uuid.New())
 	if err := g.Put(context.Background(), key, "image/png", strings.NewReader("hello")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -78,7 +81,7 @@ func TestGCS_PutGet(t *testing.T) {
 
 func TestGCS_GetMissing(t *testing.T) {
 	g := newTestGCS(t)
-	if _, err := g.Get(context.Background(), uuid.NewString()); !errors.Is(err, blob.ErrNotFound) {
+	if _, err := g.Get(context.Background(), blob.NewKey(uuid.New())); !errors.Is(err, blob.ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
 }
@@ -86,7 +89,7 @@ func TestGCS_GetMissing(t *testing.T) {
 func TestGCS_PutExistingKeyFails(t *testing.T) {
 	g := newTestGCS(t)
 	ctx := context.Background()
-	key := uuid.NewString()
+	key := blob.NewKey(uuid.New())
 	if err := g.Put(ctx, key, "image/png", strings.NewReader("a")); err != nil {
 		t.Fatalf("first put: %v", err)
 	}
@@ -115,7 +118,7 @@ func (r *failingReader) Read(p []byte) (int, error) {
 func TestGCS_PutReaderErrorLeavesNothing(t *testing.T) {
 	g := newTestGCS(t)
 	ctx := context.Background()
-	key := uuid.NewString()
+	key := blob.NewKey(uuid.New())
 	if err := g.Put(ctx, key, "image/png", &failingReader{data: []byte("abc")}); err == nil {
 		t.Fatal("put should fail")
 	}
@@ -127,7 +130,7 @@ func TestGCS_PutReaderErrorLeavesNothing(t *testing.T) {
 func TestGCS_PutSetsContentType(t *testing.T) {
 	g := newTestGCS(t)
 	ctx := context.Background()
-	key := uuid.NewString()
+	key := blob.NewKey(uuid.New())
 	if err := g.Put(ctx, key, "image/jpeg", strings.NewReader("x")); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +150,7 @@ func TestGCS_DeleteIsIdempotent(t *testing.T) {
 func TestGCS_ListSkipsMarker(t *testing.T) {
 	g := newTestGCS(t)
 	ctx := context.Background()
-	want := []string{uuid.NewString(), uuid.NewString()}
+	want := []string{blob.NewKey(uuid.New()), blob.NewKey(uuid.New())}
 	for _, k := range want {
 		if err := g.Put(ctx, k, "image/png", strings.NewReader("x")); err != nil {
 			t.Fatal(err)
@@ -166,37 +169,64 @@ func TestGCS_Marker(t *testing.T) {
 	checkMarker(t, newTestGCS(t))
 }
 
-func TestGCS_ObjectsLiveUnderPrefix(t *testing.T) {
+// 附件存在 attachments/<user_id>/<id>；List 遞迴列出 attachments/ 下所有物件（含舊格式與其他名稱，皆屬本程式），不列出前綴以外的物件。
+func TestGCS_ListRecursesUserDirs(t *testing.T) {
 	g := newTestGCS(t)
 	ctx := context.Background()
-	key := uuid.NewString()
+	uid := uuid.New()
+	key := blob.NewKey(uid)
 	if err := g.Put(ctx, key, "image/png", strings.NewReader("x")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.Client.Bucket(g.Bucket).Object(blob.GCSPrefix + key).Attrs(ctx); err != nil {
-		t.Fatalf("object should be stored under %q: %v", blob.GCSPrefix, err)
+	if _, err := g.Client.Bucket(g.Bucket).Object(blob.GCSPrefix + uid.String() + "/" + key[len(uid.String())+1:]).Attrs(ctx); err != nil {
+		t.Fatalf("object should be stored under %q: %v", blob.GCSPrefix+uid.String()+"/", err)
 	}
-	// 前綴以外與前綴下子資料夾的物件都不是附件：List 不回傳，也就不會被清理。
-	for _, name := range []string{"other.txt", blob.GCSPrefix + "sub/x"} {
+	flat := uuid.NewString()
+	for _, name := range []string{"other.txt", blob.GCSPrefix + flat, blob.GCSPrefix + "sub/x", blob.GCSPrefix + "folder/"} {
 		w := g.Client.Bucket(g.Bucket).Object(name).NewWriter(ctx)
 		w.Write([]byte("x"))
 		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := listKeys(t, g); !slices.Equal(got, []string{key}) {
-		t.Fatalf("List = %v, want only %v", got, key)
+	want := []string{flat, key, "sub/x"}
+	slices.Sort(want)
+	if got := listKeys(t, g); !slices.Equal(got, want) {
+		t.Fatalf("List = %v, want %v", got, want)
 	}
-	if err := g.Delete(ctx, key); err != nil {
-		t.Fatal(err)
+	for _, k := range want {
+		if err := g.Delete(ctx, k); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := g.Client.Bucket(g.Bucket).Object(blob.GCSPrefix + key).Attrs(ctx); err == nil {
-		t.Fatal("object under prefix should be deleted")
+	if got := listKeys(t, g); len(got) != 0 {
+		t.Fatalf("left after delete: %v", got)
 	}
 }
 
 func TestGCS_URI(t *testing.T) {
-	if got := (blob.GCS{Bucket: "b"}).URI("k"); got != "gs://b/attachments/k" {
+	key := blob.NewKey(uuid.New())
+	if got := (blob.GCS{Bucket: "b"}).URI(key); got != "gs://b/attachments/"+key {
 		t.Fatalf("URI = %q", got)
+	}
+}
+
+func TestGCS_LegacyKeyReadOnly(t *testing.T) {
+	g := newTestGCS(t)
+	ctx := context.Background()
+	legacy := uuid.NewString()
+	w := g.Client.Bucket(g.Bucket).Object(blob.GCSPrefix + legacy).NewWriter(ctx)
+	w.Write([]byte("old"))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := g.Get(ctx, legacy)
+	if err != nil {
+		t.Fatalf("get legacy: %v", err)
+	}
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(b) != "old" {
+		t.Fatalf("got %q", b)
 	}
 }

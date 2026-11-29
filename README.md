@@ -144,7 +144,7 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
   - 刪除建立超過 24 小時、未被任何訊息引用的附件（資料列與檔案）。
   - 刪除儲存區裡超過 24 小時、資料庫沒有對應資料列的檔案（含中止留下的 `.tmp-*`）。
 
-**一個儲存區（值區或本機目錄）只給一個資料庫使用。**儲存區根目錄的 `keel-storage-owner` 記錄它屬於哪個資料庫，API 啟動時寫入（已存在時驗證）。不符時 API 拒絕啟動；排程跳過「無資料列檔案」的清理並以 1 結束，不會誤刪。在 Cloud Run 工作中（有 `CLOUD_RUN_JOB`）卻沒設 `BLOB_BUCKET` 時，清理步驟直接回報失敗。過期附件每批 500 筆分批刪除。GCS 上的附件放在 `attachments/` 前綴下，清理只看這個前綴。本機要測 GCS 時另建開發用值區，不要指向正式值區。
+**一個儲存區（值區或本機目錄）只給一個資料庫使用。**儲存區根目錄的 `keel-storage-owner` 記錄它屬於哪個資料庫，API 啟動時寫入（已存在時驗證）。不符時 API 拒絕啟動；排程跳過「無資料列檔案」的清理並以 1 結束，不會誤刪。在 Cloud Run 工作中（有 `CLOUD_RUN_JOB`）卻沒設 `BLOB_BUCKET` 時，清理步驟直接回報失敗。過期附件每批 500 筆分批刪除。附件依使用者分資料夾：GCS 為 `attachments/<user_id>/<uuid>`，本機為 `BLOB_DIR/<user_id>/<uuid>`；清理只看 GCS 的 `attachments/` 前綴（含其下所有資料夾），前綴下沒有資料列的物件超過 24 小時即刪除。要刪除某個使用者的所有附件檔案，可刪除整個 `attachments/<user_id>/`。本機要測 GCS 時另建開發用值區，不要指向正式值區。
 
 日誌只記錄筆數：`cleanup: stale_rows=<n> orphan_objects=<n> failed=<n>`。
 
@@ -186,6 +186,7 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
    | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
    | `KEEL_GEMINI_MODELS` | 可選的 Gemini 模型，逗號分隔，第一個為預設（標題與摘要也用它），例如 `gemini-3.5-flash-lite,gemini-3.8-flash` | `gemini-3.5-flash-lite` |
    | `KEEL_AI_DAILY_TOKENS` | 每位使用者每天的 AI 計費 token 上限，`0` 表示不限制（見下方「用量與模型」） | `1000000` |
+   | `KEEL_ENV` | Vertex AI 請求的 `env` 標籤（`prod`／`dev`），供 BigQuery 帳單匯出依環境拆分；真模型測試固定為 `test`；其他值啟動失敗 | `dev` |
 
 #### 本機使用 AI 對話（與雲端相同的權限）
 

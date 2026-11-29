@@ -35,6 +35,7 @@ type CachingLLM struct {
 	Model  string        // 建立快取用的模型名稱
 	TTL    time.Duration // 0 表示 10 分鐘
 	Now    func() time.Time
+	Env    string // 請求的 env 標籤；空字串視為 dev
 
 	mu      sync.Mutex
 	entries map[string]*genai.CachedContent
@@ -45,7 +46,8 @@ var _ model.LLM = (*CachingLLM)(nil)
 func (c *CachingLLM) Name() string { return c.Inner.Name() }
 
 func (c *CachingLLM) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
-	if req == nil || req.Config == nil || !hasFunctions(req.Config.Tools) {
+	req = c.labeled(ctx, req)
+	if !hasFunctions(req.Config.Tools) {
 		return c.Inner.GenerateContent(ctx, req, stream)
 	}
 	key, name := c.cacheFor(ctx, req.Config)
@@ -154,6 +156,21 @@ func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentCon
 	c.remember(key, cc, now)
 	c.mu.Unlock()
 	return key, cc.Name
+}
+
+// labeled 回傳加上 env、user、kind 標籤的請求複本（帳單匯出依標籤拆分費用）；不修改呼叫端的請求與設定。
+func (c *CachingLLM) labeled(ctx context.Context, req *model.LLMRequest) *model.LLMRequest {
+	r := model.LLMRequest{}
+	if req != nil {
+		r = *req
+	}
+	cfg := genai.GenerateContentConfig{}
+	if r.Config != nil {
+		cfg = *r.Config
+	}
+	cfg.Labels = requestLabels(ctx, c.Env, cfg.Labels)
+	r.Config = &cfg
+	return &r
 }
 
 // remember 記下 key 對應的快取（Name 為空表示建立失敗），並移除已過期的項目，避免長時間執行時累積。呼叫端須持有 mu。
