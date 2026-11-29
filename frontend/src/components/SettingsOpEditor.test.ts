@@ -309,3 +309,83 @@ describe('SettingsOpEditor', () => {
     expect(btn(w, '儲存')!.attributes('disabled')).toBeUndefined()
   })
 })
+
+describe('SettingsOpEditor 食品', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+    route()
+  })
+  const nut = { energy: '100', protein: '5', fat: '1', saturated_fat: '0', trans_fat: '0', carbohydrate: '20', sugar: '1', sodium: '50', fiber: '1' }
+  const food = (over: Record<string, unknown> = {}) => ({
+    kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut,
+    source: 'web', source_urls: ['https://example.com'], looked_up_at: '2026-11-29T00:00:00Z', units: [], ...over,
+  })
+
+  it('food_update（重新查詢）改蛋白質後儲存：去掉 from_lookup、蛋白質為新值', async () => {
+    const w = await mountEditor({ ops: [{ op: 'food_update', id: 'f1', from_lookup: true, food: food() }] })
+    await w.find('input[aria-label="蛋白質"]').setValue('8')
+    await btn(w, '儲存')!.trigger('click')
+    const op = saved(w)!
+    expect(op).not.toHaveProperty('from_lookup')
+    expect(op.id).toBe('f1')
+    expect(op.food!.nutrients!.protein).toBe('8')
+    expect(op.food!.source_urls).toEqual(['https://example.com'])
+  })
+
+  it('food_create 未變動直接儲存：只 emit cancel', async () => {
+    const w = await mountEditor({ ops: [{ op: 'food_create', ref: 'a', food: food() }] })
+    await btn(w, '儲存')!.trigger('click')
+    expect(w.emitted('cancel')).toHaveLength(1)
+    expect(w.emitted('save')).toBeUndefined()
+  })
+
+  it('food_create 修改後來源改為 user', async () => {
+    const w = await mountEditor({ ops: [{ op: 'food_create', ref: 'a', food: food() }] })
+    await field(w, '名稱')!.find('input').setValue('無糖豆漿')
+    await btn(w, '儲存')!.trigger('click')
+    expect(saved(w)).toMatchObject({ op: 'food_create', ref: 'a', food: { name: '無糖豆漿', source: 'user' } })
+  })
+
+  it('組合引用前面 food_create 的 ref:醬：食材列顯示「醬」', async () => {
+    const w = await mountEditor(
+      {
+        ops: [
+          { op: 'food_create', ref: '醬', food: food({ name: '醬', base_unit: 'g' }) },
+          { op: 'food_create', ref: '麵', food: food({ kind: 'recipe', name: '拌麵', ingredients: [{ food_id: 'ref:醬', quantity: '10', unit: 'g' }] }) },
+        ],
+      },
+      1,
+    )
+    expect(w.find('.fe-ing-name').text()).toBe('醬')
+    // 組合的營養素由食材加總：草稿帶非 0 營養素、未修改時仍視為沒有變動
+    await btn(w, '儲存')!.trigger('click')
+    expect(w.emitted('cancel')).toHaveLength(1)
+    expect(w.emitted('save')).toBeUndefined()
+  })
+
+  it('food.kind 為 dish：種類選中「食品」', async () => {
+    const w = await mountEditor({ ops: [{ op: 'food_create', ref: 'a', food: food({ kind: 'dish' }) }] })
+    expect(field(w, '種類')!.find('option:checked').text()).toBe('食品')
+  })
+
+  it('取消與移除在食品表單中可用；本項食品欄位錯誤顯示在欄位下方，其他欄位錯誤顯示在上方', async () => {
+    const payload: SettingsPayload = {
+      ops: [
+        { op: 'food_create', ref: 'a', food: food() },
+        { op: 'food_archive', id: 'f9' },
+      ],
+    }
+    const w = await mountEditor(payload, 0, { error: new ApiError(422, 'invalid', '名稱必填', 'ops[0].food.name') })
+    expect(field(w, '名稱')!.find('.err').text()).toBe('名稱必填')
+    await btn(w, '取消')!.trigger('click')
+    expect(w.emitted('cancel')).toHaveLength(1)
+    await btn(w, '移除這一項')!.trigger('click')
+    await btn(w, '確定移除')!.trigger('click')
+    expect(w.emitted('remove')).toHaveLength(1)
+    const w2 = await mountEditor(payload, 0, { error: new ApiError(422, 'invalid', '營養素不正確', 'ops[0].food.nutrients.fat') })
+    expect(w2.text()).toContain('營養素不正確')
+    expect(w2.find('[role="alert"]').text()).toBe('營養素不正確')
+  })
+})

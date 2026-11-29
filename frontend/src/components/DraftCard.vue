@@ -10,6 +10,7 @@ import { showError } from '../lib/notice'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
 import { describeOp, foodUpdateIds, makeFoodNameOf, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
+import { canEditSettings, removeOp, replaceOp } from '../lib/settingsEdit'
 import { requestReapply } from '../lib/reapplyQueue'
 import { canSaveAsTemplate, editableLines, type Finance } from '../lib/financeLines'
 import { useFinanceDisplay } from '../lib/financeDisplay'
@@ -20,6 +21,7 @@ import SaveTemplateSheet from './SaveTemplateSheet.vue'
 import FinanceLinesBody from './FinanceLinesBody.vue'
 import FinanceLineEditor from './FinanceLineEditor.vue'
 import SettingsFoodDetail from './SettingsFoodDetail.vue'
+import SettingsOpEditor from './SettingsOpEditor.vue'
 import MealDraftBody from './MealDraftBody.vue'
 import MealForm from './MealForm.vue'
 import type { DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
@@ -316,6 +318,67 @@ function openEdit() {
   editing.value = true
 }
 
+// 設定變更逐項修改：每次開啟以新的 key 重新掛載編輯器
+const canEditOps = computed(() => ev.value?.status === 'draft' && isSettings.value && canEditSettings(settings.value))
+const opOpen = ref(false)
+const opIndex = ref(0)
+const opKey = ref(0)
+const opError = ref<ApiError | null>(null)
+
+function openOp(i: number) {
+  if (busy.value) return
+  opIndex.value = i
+  opError.value = null
+  opKey.value++
+  opOpen.value = true
+}
+
+// PUT 整份設定變更；settings 只送 ops（names、refs、applied 是讀取時附上的顯示資料）
+async function putSettings(ops: SettingsOp[]): Promise<void> {
+  const cur = ev.value
+  if (!cur || saving.value) return
+  saving.value = true
+  opError.value = null
+  try {
+    await api('PUT', `/v1/events/${props.eventId}`, {
+      kind: cur.kind,
+      occurred_on: cur.occurred_on,
+      note: cur.note,
+      source: cur.source,
+      payload: { ...cur.payload, settings: { ops } },
+    })
+    opOpen.value = false
+    await load()
+    await refreshDraftSummary()
+    emit('changed', { id: props.eventId, status: ev.value?.status ?? 'draft' })
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'conflict') {
+      // 草稿可能已在別處確認或捨棄：重新讀取，已非草稿就關閉面板
+      await load()
+      if (ev.value && ev.value.status !== 'draft') {
+        opOpen.value = false
+        await refreshDraftSummary()
+        emit('changed', { id: props.eventId, status: ev.value.status })
+      } else {
+        opError.value = e
+      }
+    } else if (e instanceof ApiError) {
+      opError.value = e
+    } else {
+      showError(e)
+    }
+  } finally {
+    saving.value = false
+  }
+}
+
+function saveOp(op: SettingsOp) {
+  void putSettings(replaceOp(settings.value.ops, opIndex.value, op))
+}
+function removeCurrentOp() {
+  void putSettings(removeOp(settings.value.ops, opIndex.value))
+}
+
 async function save(v: { finance: Finance; occurred_on: string | null }) {
   if (!ev.value || saving.value) return
   saving.value = true
@@ -377,9 +440,10 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
 
       <template v-else-if="isSettings">
         <ul class="rows">
-          <li v-for="r in settingsRows" :key="r.key" class="row">
-            <template v-if="r.expandable">
+          <li v-for="(r, i) in settingsRows" :key="r.key" class="row">
+            <div class="row-head">
               <button
+                v-if="r.expandable"
                 type="button"
                 class="row-toggle"
                 :aria-expanded="!!expandedRows[r.key]"
@@ -388,9 +452,16 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
                 <span class="change">{{ r.text }}</span>
                 <Icon name="down" size="sm" class="chev" :class="{ on: expandedRows[r.key] }" />
               </button>
-              <SettingsFoodDetail v-if="expandedRows[r.key]" :op="r.op" :status="ev.status" :food-name="makeFoodNameOf(settings)" :cache="foodCache" />
-            </template>
-            <span v-else class="change">{{ r.text }}</span>
+              <span v-else class="change grow">{{ r.text }}</span>
+              <Button v-if="canEditOps" variant="secondary" :disabled="busy" @click="openOp(i)">修改</Button>
+            </div>
+            <SettingsFoodDetail
+              v-if="r.expandable && expandedRows[r.key]"
+              :op="r.op"
+              :status="ev.status"
+              :food-name="makeFoodNameOf(settings)"
+              :cache="foodCache"
+            />
           </li>
         </ul>
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
@@ -422,10 +493,10 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
 
       <p v-if="actionError" class="err" role="alert">{{ actionError }}</p>
       <div v-if="ev.status === 'draft'" class="actions">
-        <Button :disabled="busy" @click="act('confirm')">{{ isRevision ? '確認更新' : isSettings ? '確認套用' : '確認入帳' }}</Button>
+        <Button :disabled="busy || saving" @click="act('confirm')">{{ isRevision ? '確認更新' : isSettings ? '確認套用' : '確認入帳' }}</Button>
         <Button v-if="!isRevision && !isSettings && ev.kind !== 'meal_amendment'" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
         <Button v-if="canTemplate" variant="secondary" :disabled="busy" @click="savingTemplate = true">存成範本</Button>
-        <Button variant="danger" :disabled="busy" @click="confirmDiscard = true">捨棄</Button>
+        <Button variant="danger" :disabled="busy || saving" @click="confirmDiscard = true">捨棄</Button>
       </div>
     </template>
 
@@ -438,6 +509,20 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
     </Sheet>
 
     <SaveTemplateSheet v-if="ev && canTemplate" v-model="savingTemplate" :event="ev" />
+
+    <Sheet v-if="isSettings" v-model="opOpen" title="修改設定變更">
+      <SettingsOpEditor
+        v-if="opOpen && settings.ops[opIndex]"
+        :key="opKey"
+        :payload="settings"
+        :index="opIndex"
+        :busy="saving"
+        :error="opError"
+        @save="saveOp"
+        @remove="removeCurrentOp"
+        @cancel="opOpen = false"
+      />
+    </Sheet>
 
     <Sheet v-model="editing" title="修改草稿">
       <template v-if="ev && ev.kind === 'meal' && canEditMeal">
@@ -543,12 +628,22 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
   flex-direction: column;
   gap: 2px;
 }
+.row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
 .row-toggle {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   padding: 0;
   border: 0;
   background: none;

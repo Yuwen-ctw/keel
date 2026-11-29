@@ -2,12 +2,23 @@
 import { computed, ref } from 'vue'
 import type { ApiError } from '../lib/api'
 import { useCatalog, type Category } from '../lib/catalog'
-import { NUTRIENTS, type Food } from '../lib/diet'
-import { categoryChoices, categoryCurrency, routeError, type Choice } from '../lib/settingsEdit'
-import { makeNameOf, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
+import { NUTRIENTS, type Food, type FoodInput } from '../lib/diet'
+import type { IngredientSource } from '../lib/recipeTotals'
+import {
+  categoryChoices,
+  categoryCurrency,
+  markEdited,
+  routeError,
+  sameFood,
+  toFoodInput,
+  type Choice,
+} from '../lib/settingsEdit'
+import { makeFoodNameOf, makeNameOf, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
 import Button from './Button.vue'
+import FoodForm from './FoodForm.vue'
 import FoodPicker from './FoodPicker.vue'
 import FormField from './FormField.vue'
+import SettingsOpFooter from './SettingsOpFooter.vue'
 
 const props = defineProps<{
   payload: SettingsPayload
@@ -72,7 +83,6 @@ const min = ref(orig.min ?? '')
 const max = ref(orig.max ?? '')
 const foodName = ref(orig.op === 'food_archive' ? nameOf.value(orig.id) : '')
 const picking = ref(false)
-const confirming = ref(false)
 const localErrors = ref<Record<string, string>>({})
 
 // category_create
@@ -153,6 +163,36 @@ function retryLoad() {
 const topError = computed(() => (routed.value && !inForm.value ? routed.value.message : ''))
 const err = (f: string) => localErrors.value[f] || (inForm.value && routed.value?.field === f ? routed.value.message : '')
 
+// food_create、food_update：以 FoodForm 編輯該項提出的 food
+const isFood = orig.op === 'food_create' || orig.op === 'food_update'
+const foodInitial: FoodInput | null = isFood ? toFoodInput(orig.food ?? {}) : null
+const foodExclude = orig.op === 'food_update' && orig.id ? [orig.id] : []
+const foodNameOf = makeFoodNameOf(props.payload)
+// 同草稿較前面新增的食品，供料理食材以 ref:<代稱> 引用
+const draftFoods: Record<string, IngredientSource & { name: string }> = {}
+props.payload.ops.forEach((o, j) => {
+  if (j < props.index && o.op === 'food_create' && o.ref && o.food)
+    draftFoods[`ref:${o.ref}`] = { ...toFoodInput(o.food), name: o.food.name ?? '' }
+})
+// 料理的營養素由食材加總，FoodForm 一律送 0；比較時初始值也視為 0，避免未修改卻判為有變動
+const zeroNutrients = () => Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as FoodInput['nutrients']
+const foodBaseline = (f: FoodInput): FoodInput => (f.kind === 'recipe' ? { ...f, nutrients: zeroNutrients() } : f)
+function submitFood(input: FoodInput) {
+  if (props.busy || !foodInitial) return
+  if (sameFood(foodBaseline(foodInitial), input)) emit('cancel')
+  else emit('save', markEdited(orig, input))
+}
+// FoodForm 上的欄位；units[0].name、ingredients[1].quantity 等歸到該區塊，其餘顯示在上方
+const FOOD_FIELDS = ['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', 'ingredients']
+const foodField = computed(() => {
+  const f = routed.value?.field?.split(/[.[]/)[0] ?? ''
+  return FOOD_FIELDS.includes(f) ? f : ''
+})
+const foodErrors = computed<Record<string, string>>(() =>
+  foodField.value && routed.value ? { [foodField.value]: routed.value.message } : {},
+)
+const foodGeneral = computed(() => (routed.value && !foodField.value ? routed.value.message : ''))
+
 function build(): SettingsOp {
   const t = (s: string | null | undefined) => (s ?? '').trim()
   // 空值欄位一律不帶
@@ -216,7 +256,22 @@ function save() {
 </script>
 
 <template>
-  <form class="editor" novalidate @submit.prevent="save">
+  <FoodForm
+    v-if="isFood && foodInitial"
+    :initial="foodInitial"
+    :exclude="foodExclude"
+    :busy="busy"
+    :errors="foodErrors"
+    :general="foodGeneral"
+    :draft-foods="draftFoods"
+    :name-of="foodNameOf"
+    @submit="submitFood"
+  >
+    <template #actions>
+      <SettingsOpFooter :busy="busy" :removable="payload.ops.length > 1" @cancel="emit('cancel')" @remove="emit('remove')" />
+    </template>
+  </FoodForm>
+  <form v-else class="editor" novalidate @submit.prevent="save">
     <p v-if="loadError" class="err top-err" role="alert">
       {{ loadError }}
       <button type="button" class="retry" @click="retryLoad">重試</button>
@@ -314,16 +369,14 @@ function save() {
       <FoodPicker v-if="picking" :page-size="8" label="更換" scope="mine" :disabled="busy" @pick="pickFood" @cancel="picking = false" />
     </template>
 
-    <div v-if="confirming" class="actions">
-      <span class="confirm">移除後無法復原</span>
-      <Button variant="secondary" :disabled="busy" @click="confirming = false">取消</Button>
-      <Button variant="danger" :disabled="busy" @click="emit('remove')">確定移除</Button>
-    </div>
-    <div v-else class="actions">
-      <Button v-if="payload.ops.length > 1" class="remove" variant="danger" :disabled="busy" @click="confirming = true">移除這一項</Button>
-      <Button variant="secondary" :disabled="busy" @click="emit('cancel')">取消</Button>
-      <Button type="submit" :disabled="busy || !!loadError">儲存</Button>
-    </div>
+    <SettingsOpFooter
+      :busy="busy"
+      :removable="payload.ops.length > 1"
+      show-save
+      :save-disabled="!!loadError"
+      @cancel="emit('cancel')"
+      @remove="emit('remove')"
+    />
   </form>
 </template>
 
@@ -372,15 +425,5 @@ function save() {
   color: var(--accent);
   font: inherit;
   cursor: pointer;
-}
-.actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-}
-.remove,
-.confirm {
-  margin-right: auto;
 }
 </style>

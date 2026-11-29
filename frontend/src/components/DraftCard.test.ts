@@ -666,13 +666,14 @@ describe('DraftCard 設定變更', () => {
     expect(w.find('details.def').exists()).toBe(false)
   })
 
-  it('顯示標題與白話描述，按鈕為確認套用且沒有修改', async () => {
+  it('顯示標題與白話描述，按鈕為確認套用，卡片層級沒有修改（修改在每一列）', async () => {
     route({ '/v1/events/e4': () => settingsEvent() })
     const w = await mountCard('e4')
     expect(w.text()).toContain('設定變更')
     expect(w.text()).toContain('新增支出分類「外食」（上層：餐飲）')
     expect(w.text()).toContain('自 2026-12-01 起「外食」從「生活費」預算扣款')
-    const labels = w.findAll('button').map((b) => b.text())
+    expect(w.findAll('.rows button').filter((b) => b.text() === '修改')).toHaveLength(2)
+    const labels = w.findAll('.actions button').map((b) => b.text())
     expect(labels).toContain('確認套用')
     expect(labels).not.toContain('修改')
     expect(labels).not.toContain('確認入帳')
@@ -1055,5 +1056,198 @@ describe('DraftCard 存成範本', () => {
       expect(saveBtn(w), id).toBeUndefined()
       w.unmount()
     }
+  })
+})
+
+describe('DraftCard 設定變更逐項修改', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+  const ops = () => [
+    { op: 'category_rename', id: 'cat1', name: '吃飯' },
+    { op: 'budget_rule_create', expense_category_id: 'cat1', budget_id: 'bud1', effective_from: '2026-12-01' },
+  ]
+  const settingsEv = (status = 'draft', list: object[] = ops()) => ({
+    id: 'e5', kind: 'settings_change', status, occurred_on: '2026-11-27', note: '備註',
+    source: { type: 'chat', ref: 'c1' },
+    payload: { settings: { ops: list, names: { cat1: '餐飲', bud1: '生活費' }, refs: {}, applied: false } },
+  })
+  const puts = () => apiMock.mock.calls.filter((c) => c[0] === 'PUT')
+  const editBtns = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('button').filter((b) => b.text() === '修改')
+  const bodyBtn = (t: string) =>
+    [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t) as HTMLButtonElement | undefined
+  const sheetField = (label: string) =>
+    [...document.body.querySelectorAll('.ff')].find((f) => f.querySelector('.lbl')?.textContent?.startsWith(label))!
+  const setInput = async (el: Element, v: string) => {
+    ;(el as HTMLInputElement).value = v
+    el.dispatchEvent(new Event('input'))
+    await flushPromises()
+  }
+  const sheetOpen = () => document.body.textContent?.includes('修改設定變更') ?? false
+
+  it('修改分類名稱：PUT 的 settings 只含 ops，其他項原樣', async () => {
+    let put: { kind: string; occurred_on: string; note: string; payload: { settings: unknown } } | undefined
+    route({
+      '/v1/events/e5': (m, body) => {
+        if (m === 'PUT') {
+          put = body as typeof put
+          return {}
+        }
+        return settingsEv()
+      },
+    })
+    const w = await mountCard('e5')
+    expect(editBtns(w)).toHaveLength(2)
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    await setInput(sheetField('名稱').querySelector('input')!, '外食')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    expect(put!.kind).toBe('settings_change')
+    expect(put!.note).toBe('備註')
+    expect(put!.payload.settings).toEqual({ ops: [{ op: 'category_rename', id: 'cat1', name: '外食' }, ops()[1]] })
+    expect(sheetOpen()).toBe(false)
+  })
+
+  it('移除一項：PUT 的 ops 只剩原第 2 項', async () => {
+    route({ '/v1/events/e5': (m) => (m === 'PUT' ? {} : settingsEv()) })
+    const w = await mountCard('e5')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    bodyBtn('移除這一項')!.click()
+    await flushPromises()
+    bodyBtn('確定移除')!.click()
+    await flushPromises()
+    expect(puts()).toHaveLength(1)
+    expect((puts()[0][2] as { payload: { settings: unknown } }).payload.settings).toEqual({ ops: [ops()[1]] })
+  })
+
+  it('含已移除功能（metric）的草稿沒有修改', async () => {
+    route({ '/v1/events/e5': () => settingsEv('draft', [...ops(), { op: 'metric_add' }]) })
+    const w = await mountCard('e5')
+    expect(editBtns(w)).toHaveLength(0)
+  })
+
+  it('已套用不可修改', async () => {
+    route({ '/v1/events/e5': () => settingsEv('confirmed') })
+    const w = await mountCard('e5')
+    expect(editBtns(w)).toHaveLength(0)
+  })
+
+  it('invalid：面板保留，其他項的錯誤標明項次', async () => {
+    route({
+      '/v1/events/e5': (m) => {
+        if (m === 'PUT') throw new ApiError(422, 'invalid', '分類不存在', 'ops[1].budget_id')
+        return settingsEv()
+      },
+    })
+    const w = await mountCard('e5')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setInput(sheetField('名稱').querySelector('input')!, '外食')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    expect(document.body.querySelector('.top-err')!.textContent).toMatch(/^第 2 項（.+）：分類不存在$/)
+    expect((sheetField('名稱').querySelector('input') as HTMLInputElement).value).toBe('外食')
+  })
+
+  it('conflict：重讀已套用時關閉面板並顯示已套用', async () => {
+    let confirmed = false
+    route({
+      '/v1/events/e5': (m) => {
+        if (m === 'PUT') {
+          confirmed = true
+          throw new ApiError(409, 'conflict', '草稿已確認')
+        }
+        return settingsEv(confirmed ? 'confirmed' : 'draft')
+      },
+    })
+    const w = await mountCard('e5')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setInput(sheetField('名稱').querySelector('input')!, '外食')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    expect(sheetOpen()).toBe(false)
+    expect(w.text()).toContain('已套用')
+    expect(w.emitted('changed')?.at(-1)).toEqual([{ id: 'e5', status: 'confirmed' }])
+  })
+
+  it('忙碌：儲存中確認套用、捨棄停用，連按儲存只送一次', async () => {
+    let resolve!: (v: unknown) => void
+    route({ '/v1/events/e5': (m) => (m === 'PUT' ? new Promise((r) => (resolve = r)) : settingsEv()) })
+    const w = await mountCard('e5')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setInput(sheetField('名稱').querySelector('input')!, '外食')
+    const form = document.body.querySelector('.editor') as HTMLFormElement
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(puts()).toHaveLength(1)
+    const card = (t: string) => w.findAll('button').find((b) => b.text() === t)!
+    expect(card('確認套用').attributes('disabled')).toBeDefined()
+    expect(card('捨棄').attributes('disabled')).toBeDefined()
+    expect(bodyBtn('儲存')!.disabled).toBe(true)
+    resolve({})
+    await flushPromises()
+    expect(card('確認套用').attributes('disabled')).toBeUndefined()
+  })
+
+  it('確認進行中「修改」停用', async () => {
+    route({
+      '/v1/events/e5': () => settingsEv(),
+      '/v1/events/e5/confirm': () => new Promise(() => {}),
+    })
+    const w = await mountCard('e5')
+    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
+    await flushPromises()
+    expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
+  })
+
+  it('修改 food_update 後確認：照舊詢問是否套用到過去紀錄', async () => {
+    const nut = { energy: '100', protein: '5', fat: '1', saturated_fat: '0', trans_fat: '0', carbohydrate: '20', sugar: '1', sodium: '50', fiber: '1' }
+    const foodOp = (protein: string, lookup: boolean) => ({
+      op: 'food_update', id: 'f1', ...(lookup ? { from_lookup: true } : {}),
+      food: { kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: { ...nut, protein }, source: 'web', source_urls: [], looked_up_at: null, units: [] },
+    })
+    let current = settingsEv('draft', [foodOp('5', true)])
+    let put: { payload: { settings: { ops: Record<string, unknown>[] } } } | undefined
+    route({
+      '/v1/events/e5': (m, body) => {
+        if (m === 'PUT') {
+          put = body as typeof put
+          current = settingsEv('draft', put!.payload.settings.ops)
+          return {}
+        }
+        return current
+      },
+      '/v1/events/e5/confirm': () => {
+        current = { ...current, status: 'confirmed' }
+        return current
+      },
+      '/v1/diet/foods/f1/usage': () => ({ entries: 3 }),
+    })
+    const prompt = mount(ReapplyPrompt, { attachTo: document.body }) // 全域詢問視窗（正式環境在 AppShell）
+    onTestFinished(() => prompt.unmount())
+    const w = await mountCard('e5')
+    expect(w.text()).toContain('（重新查詢）')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setInput(document.body.querySelector('input[aria-label="蛋白質"]')!, '8')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    const op = put!.payload.settings.ops[0]
+    expect(op).not.toHaveProperty('from_lookup')
+    expect((op.food as { nutrients: { protein: string } }).nutrients.protein).toBe('8')
+    expect(w.text()).not.toContain('（重新查詢）')
+    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('共有 3 筆紀錄使用此食物，是否以新的營養數值更新？')
   })
 })
