@@ -72,15 +72,34 @@ describe('TruncatedName', () => {
     expect(tip()).toBeNull()
   })
 
-  it('提示框不超出畫面左右 16px', async () => {
-    const el = setup('很長很長的名稱', 200, 100, { left: 300, bottom: 40, width: 80 })
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
-    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 200 })
-    el.click()
-    await tick()
-    await tick()
-    expect(tip()?.style.left).toBe('159px')
-    expect(tip()?.style.top).toBe('44px')
-    delete (HTMLElement.prototype as any).offsetWidth
+  describe('位置夾限', () => {
+    const origWidth = window.innerWidth
+    afterEach(() => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth })
+      delete (HTMLElement.prototype as any).offsetWidth
+    })
+    function mock() {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
+      Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 200 })
+    }
+
+    it('提示框不超出畫面右側 16px', async () => {
+      const el = setup('很長很長的名稱', 200, 100, { left: 300, bottom: 40, width: 80 })
+      mock()
+      el.click()
+      await tick()
+      await tick()
+      expect(tip()?.style.left).toBe('159px')
+      expect(tip()?.style.top).toBe('44px')
+    })
+
+    it('提示框不超出畫面左側 16px', async () => {
+      const el = setup('很長很長的名稱', 200, 100, { left: 4, bottom: 40, width: 80 })
+      mock()
+      el.click()
+      await tick()
+      await tick()
+      expect(tip()?.style.left).toBe('16px')
+    })
   })
 })

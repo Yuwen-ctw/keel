@@ -56,11 +56,16 @@ function onScroll(e: Event) {
   box-shadow: 6px 0 6px -6px rgb(0 0 0 / 0.25);
 }
 .ft-table :slotted(.num) {
+  min-width: 4.2em;
   font-variant-numeric: tabular-nums;
 }
+/* 熱量欄：每列都淡色底（class 權重高於通用 th/td 背景） */
 .ft-table :slotted(.hot) {
-  color: var(--accent-strong);
-  font-weight: 600;
+  background: var(--accent-soft);
+  font-weight: 700;
+}
+.ft-table :slotted(th.hot) {
+  color: var(--accent);
 }
 /* 營養素標題：名稱與單位兩行 */
 .ft-table :slotted(.nh) {

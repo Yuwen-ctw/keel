@@ -2,11 +2,13 @@
 import { nextTick, onBeforeUnmount, ref } from 'vue'
 
 // 單行省略的名稱；被截斷時點擊顯示全名提示框（不往上傳），沒截斷則事件照常往上傳
+defineOptions({ inheritAttrs: false })
 defineProps<{ text: string }>()
 
 const el = ref<HTMLElement | null>(null)
 const tip = ref<HTMLElement | null>(null)
 const open = ref(false)
+const ready = ref(false)
 const pos = ref({ top: 0, left: 0 })
 
 async function onClick(e: MouseEvent) {
@@ -15,16 +17,18 @@ async function onClick(e: MouseEvent) {
   e.stopPropagation()
   if (open.value) return close()
   const rect = n.getBoundingClientRect()
-  pos.value = { top: rect.bottom + 4, left: rect.left }
+  // 先在 left:0、隱藏狀態量自然寬度，再定位並顯示
+  pos.value = { top: rect.bottom + 4, left: 0 }
+  ready.value = false
   open.value = true
   document.addEventListener('pointerdown', onPointerDown, true)
-  document.addEventListener('scroll', close, true)
   window.addEventListener('scroll', close, true)
   // 下一個 tick 才量得到提示框寬度，再夾在畫面左右 16px 內
   await nextTick()
   const w = tip.value?.offsetWidth ?? 0
   const max = window.innerWidth - 16 - w
   pos.value = { top: pos.value.top, left: Math.max(16, Math.min(rect.left, max)) }
+  ready.value = true
 }
 
 function onPointerDown(e: Event) {
@@ -33,8 +37,8 @@ function onPointerDown(e: Event) {
 
 function close() {
   open.value = false
+  ready.value = false
   document.removeEventListener('pointerdown', onPointerDown, true)
-  document.removeEventListener('scroll', close, true)
   window.removeEventListener('scroll', close, true)
 }
 
@@ -42,7 +46,7 @@ onBeforeUnmount(close)
 </script>
 
 <template>
-  <span ref="el" class="tn" data-testid="truncated-name" @click="onClick">{{ text }}</span>
+  <span ref="el" class="tn" v-bind="$attrs" data-testid="truncated-name" @click="onClick">{{ text }}</span>
   <Teleport to="body">
     <div
       v-if="open"
@@ -50,7 +54,7 @@ onBeforeUnmount(close)
       class="tn-tip"
       role="tooltip"
       data-testid="truncated-tip"
-      :style="{ top: pos.top + 'px', left: pos.left + 'px' }"
+      :style="{ top: pos.top + 'px', left: pos.left + 'px', visibility: ready ? 'visible' : 'hidden' }"
     >{{ text }}</div>
   </Teleport>
 </template>
