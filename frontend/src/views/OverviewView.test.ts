@@ -137,6 +137,23 @@ describe('OverviewView', () => {
     expect(w.find('svg[role="img"]').exists()).toBe(true)
   })
 
+  it('投資卡只顯示股票比重，不並列債券比重', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="equity-ratio"]').text()).toBe('94%')
+    expect(w.text()).toContain('股票比重')
+    expect(w.text()).not.toContain('股債比')
+    expect(w.text()).not.toContain('6%')
+  })
+
+  it('股票比重沒有資料時顯示「—」', async () => {
+    setup({ summary: { equity_ratio: null, bond_ratio: null } })
+    const w = mountView()
+    await flushPromises()
+    expect(w.get('[data-testid="equity-ratio"]').text()).toBe('—')
+  })
+
   it('未分配每個幣別一列，台幣在前，下方顯示台幣約當合計與匯率日期', async () => {
     setup({
       unalloc: {

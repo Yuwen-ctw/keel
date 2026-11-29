@@ -8,6 +8,7 @@ import { formatMoney, type Currency } from '../lib/money'
 import { showError } from '../lib/notice'
 import Button from '../components/Button.vue'
 import Card from '../components/Card.vue'
+import Icon from '../components/Icon.vue'
 import Sheet from '../components/Sheet.vue'
 import PostedFinanceLine from '../components/PostedFinanceLine.vue'
 
@@ -318,6 +319,14 @@ const subtitle = (it: Item) =>
 const groupSubtitle = (it: Item) =>
   [it.parent_name ? it.category_name : '', it.item && it.merchant ? it.merchant : ''].filter(Boolean).join(' · ')
 
+// 各日展開的消費類型，比照飲食紀錄預設收合；重新查詢不清空，已不存在的類型自然不顯示
+const openByDay = reactive<Record<string, string[]>>({})
+const isOpen = (date: string, name: string) => (openByDay[date] ?? []).includes(name)
+function toggleType(date: string, name: string) {
+  const cur = openByDay[date] ?? []
+  openByDay[date] = cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name]
+}
+
 // 明細
 const selected = ref<Item | null>(null)
 const showDetail = computed({
@@ -426,32 +435,56 @@ onBeforeUnmount(() => {
     <Card v-for="d in days" :key="d.date" class="day">
       <div class="dhead" data-testid="day-head">
         <span>{{ formatDateY(d.date) }}（{{ weekday(d.date) }}）</span>
-        <span class="num">{{ d.subtotal }}</span>
+        <span>{{ d.rows.length }} 筆</span>
       </div>
-      <template v-if="d.groups.length">
-        <section v-for="g in d.groups" :key="g.name" class="grp-day" :aria-label="g.name" data-testid="type-group">
-          <div class="ghead">
-            <span>{{ g.name }}</span>
-            <span class="num">{{ g.subtotal }}</span>
-          </div>
-          <button v-for="it in g.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
-            <span class="main">
-              <span class="name">{{ title(it) }}</span>
-              <span v-if="groupSubtitle(it)" class="sub">{{ groupSubtitle(it) }}</span>
-            </span>
-            <span class="num">{{ formatMoney(it.amount, { currency: it.currency }) }}</span>
-          </button>
-        </section>
-      </template>
-      <template v-else>
-        <button v-for="it in d.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
-          <span class="main">
-            <span class="name">{{ title(it) }}</span>
-            <span class="sub">{{ subtitle(it) }}</span>
-          </span>
-          <span class="num">{{ formatMoney(it.amount, { currency: it.currency }) }}</span>
-        </button>
-      </template>
+      <table class="dtab" :aria-label="`${kindText.label}紀錄 ${formatDateY(d.date)}`">
+        <thead>
+          <tr>
+            <th scope="col">{{ kind === 'expense' ? '類型' : '項目' }}</th>
+            <th scope="col" class="num">金額</th>
+          </tr>
+        </thead>
+        <tbody>
+          <template v-for="g in d.groups" :key="g.name">
+            <tr class="ghead" :aria-label="g.name" data-testid="type-group" @click="toggleType(d.date, g.name)">
+              <td class="first">
+                <button type="button" class="cellbtn" :aria-expanded="isOpen(d.date, g.name)" @click.stop="toggleType(d.date, g.name)">
+                  <span class="name">{{ g.name }}</span>
+                  <span class="cnt">{{ g.rows.length }}</span>
+                  <Icon name="forward" size="sm" class="chev" :class="{ on: isOpen(d.date, g.name) }" />
+                </button>
+              </td>
+              <td class="num">{{ g.subtotal }}</td>
+            </tr>
+            <template v-if="isOpen(d.date, g.name)">
+              <tr v-for="it in g.rows" :key="it.line_id" class="rec" data-testid="record" @click="selected = it">
+                <td class="first">
+                  <button type="button" class="cellbtn main" @click.stop="selected = it">
+                    <span class="name">{{ title(it) }}</span>
+                    <span v-if="groupSubtitle(it)" class="sub">{{ groupSubtitle(it) }}</span>
+                  </button>
+                </td>
+                <td class="num">{{ formatMoney(it.amount, { currency: it.currency }) }}</td>
+              </tr>
+            </template>
+          </template>
+          <template v-if="!d.groups.length">
+            <tr v-for="it in d.rows" :key="it.line_id" class="rec" data-testid="record" @click="selected = it">
+              <td class="first">
+                <button type="button" class="cellbtn main" @click.stop="selected = it">
+                  <span class="name">{{ title(it) }}</span>
+                  <span v-if="subtitle(it)" class="sub">{{ subtitle(it) }}</span>
+                </button>
+              </td>
+              <td class="num">{{ formatMoney(it.amount, { currency: it.currency }) }}</td>
+            </tr>
+          </template>
+          <tr class="sum" data-testid="day-total">
+            <td class="first">當日合計</td>
+            <td class="num">{{ d.subtotal }}</td>
+          </tr>
+        </tbody>
+      </table>
     </Card>
 
     <div ref="sentinel" class="sentinel" />
@@ -574,42 +607,84 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
   padding-bottom: 6px;
 }
-.grp-day + .grp-day {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
+/* 每日表格：字級、列高、分隔線比照飲食紀錄的表格（FrozenTable） */
+.dtab {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-body-sm);
 }
-.ghead {
-  display: flex;
-  justify-content: space-between;
-  font-size: var(--fs-sm);
-  font-weight: 700;
+.dtab th,
+.dtab td {
+  height: 2.6em;
+  padding: 0 10px;
+  text-align: right;
+  border-bottom: 1px solid var(--border);
+}
+.dtab th {
+  font-size: var(--fs-xs);
+  font-weight: 600;
   color: var(--text-muted);
 }
-.rec {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
+/* 首欄吃掉剩餘寬度，過長的名稱省略而不撐寬表格 */
+.dtab .first,
+.dtab th:first-child {
   width: 100%;
-  min-height: var(--tap);
-  border: 0;
-  background: transparent;
-  color: inherit;
+  max-width: 0;
   text-align: left;
-  padding: 4px 0;
 }
-.main {
+.ghead,
+.rec {
+  cursor: pointer;
+}
+.ghead td {
+  font-weight: 600;
+}
+.sum td {
+  font-weight: 700;
+}
+.cellbtn {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
   min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cellbtn.main {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+.cnt {
+  flex: none;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.chev {
+  flex: none;
+  color: var(--text-muted);
+  transition: transform 0.15s;
+}
+.chev.on {
+  transform: rotate(90deg);
 }
 .name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-sm);
   color: var(--text-muted);
 }

@@ -135,10 +135,10 @@ const CURRENCY_NAMES: Record<string, string> = { TWD: '台幣', USD: '美元' }
 
 const showHow = ref(false)
 const money = (s: string | null) => (s === null ? '—' : formatMoney(s))
-const ratioText = computed(() => {
-  const s = summary.data.value
-  if (!s || s.equity_ratio === null || s.bond_ratio === null) return '—'
-  return `${formatPercent(s.equity_ratio)} / ${formatPercent(s.bond_ratio)}`
+// 只顯示股票比重，債券比重即其餘部分；兩個數字並列時最大字體的半欄放不下
+const equityText = computed(() => {
+  const r = summary.data.value?.equity_ratio
+  return r == null ? '—' : formatPercent(r)
 })
 </script>
 
@@ -279,7 +279,7 @@ const ratioText = computed(() => {
         <template v-else-if="summary.data.value">
           <div class="grid">
             <div class="metric"><span class="mlabel">總市值</span><span class="mval">{{ money(summary.data.value.total_value_twd) }}</span></div>
-            <div class="metric"><span class="mlabel">股債比</span><span class="mval">{{ ratioText }}</span></div>
+            <div class="metric"><span class="mlabel">股票比重</span><span class="mval" data-testid="equity-ratio">{{ equityText }}</span></div>
           </div>
           <table v-if="summary.data.value.baskets.length" class="rates">
             <thead><tr><th scope="col">籃子</th><th scope="col">報酬率（含息）</th><th scope="col">XIRR</th></tr></thead>

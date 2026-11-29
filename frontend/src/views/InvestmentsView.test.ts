@@ -65,10 +65,12 @@ describe('InvestmentsView', () => {
     })
   })
 
-  it('頂部總市值與股債比，依帳戶分組顯示持股欄位', async () => {
+  it('頂部總市值與股票比重，依帳戶分組顯示持股欄位', async () => {
     const w = await mountAt('/investments')
     expect(w.get('[data-testid="total"]').text()).toBe('456,789')
-    expect(w.get('[data-testid="ratio"]').text()).toBe('94% / 6%')
+    expect(w.get('[data-testid="equity-ratio"]').text()).toBe('94%')
+    expect(w.text()).toContain('股票比重')
+    expect(w.text()).not.toContain('股債比')
     const t = w.text()
     expect(t).toContain('美股籃')
     expect(t).toContain('台股')

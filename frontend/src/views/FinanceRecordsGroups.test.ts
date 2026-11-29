@@ -42,7 +42,7 @@ async function mountView(url = '/records') {
 }
 
 describe('財務紀錄依消費類型分組', () => {
-  it('支出在當日內依消費類型分組，依設定頁順序排列並有小計', async () => {
+  it('支出在當日內依消費類型分組，依設定頁順序排列，類型列有筆數與小計，底部當日合計', async () => {
     expenses = [
       row('a', '2026-11-29', '120', '午餐', '飲食', { item: '便當', merchant: '好吃店' }),
       row('b', '2026-11-29', '50', '交通', ''),
@@ -53,15 +53,11 @@ describe('財務紀錄依消費類型分組', () => {
     const w = await mountView()
     const days = w.findAll('.day')
     expect(days).toHaveLength(2)
+    expect(days[0].get('[data-testid="day-head"]').text()).toContain('3 筆')
 
     const g1 = days[0].findAll('[data-testid="type-group"]')
-    expect(g1.map((g) => g.find('.ghead').text())).toEqual(['交通50', '飲食430'])
-    const food = g1[1].findAll('[data-testid="record"]')
-    expect(food.map((r) => r.find('.name').text())).toEqual(['便當', '拉麵'])
-    // 組標題已有消費類型，副標只列子類與店家
-    expect(food[0].find('.sub').text()).toBe('午餐 · 好吃店')
-    expect(food[1].find('.sub').text()).toBe('晚餐')
-    expect(g1[0].find('.sub').exists()).toBe(false)
+    expect(g1.map((g) => g.text())).toEqual(['交通150', '飲食2430'])
+    expect(days[0].get('[data-testid="day-total"]').text()).toBe('當日合計480')
 
     // 目錄找不到的大類排最後
     const g2 = days[1].findAll('[data-testid="type-group"]').map((g) => g.attributes('aria-label'))
@@ -69,11 +65,38 @@ describe('財務紀錄依消費類型分組', () => {
     w.unmount()
   })
 
-  it('收入不分組', async () => {
+  it('類型預設收合，點類型列展開明細、再點收合', async () => {
+    expenses = [
+      row('a', '2026-11-29', '120', '午餐', '飲食', { item: '便當', merchant: '好吃店' }),
+      row('c', '2026-11-29', '310', '晚餐', '飲食', { item: '拉麵' }),
+      row('b', '2026-11-29', '50', '交通', ''),
+    ]
+    const w = await mountView()
+    expect(w.findAll('[data-testid="record"]')).toHaveLength(0)
+
+    const food = w.findAll('[data-testid="type-group"]')[1]
+    const btn = food.get('button')
+    expect(btn.attributes('aria-expanded')).toBe('false')
+    await btn.trigger('click')
+    expect(btn.attributes('aria-expanded')).toBe('true')
+    const recs = w.findAll('[data-testid="record"]')
+    expect(recs.map((r) => r.find('.name').text())).toEqual(['便當', '拉麵'])
+    // 類型已在類型列，副標只列子類與店家
+    expect(recs[0].find('.sub').text()).toBe('午餐 · 好吃店')
+    expect(recs[1].find('.sub').text()).toBe('晚餐')
+
+    // 點整列也能切換
+    await food.trigger('click')
+    expect(w.findAll('[data-testid="record"]')).toHaveLength(0)
+    w.unmount()
+  })
+
+  it('收入不分組，明細直接列出並有當日合計', async () => {
     expenses = []
     const w = await mountView('/records?k=income')
     expect(w.findAll('[data-testid="type-group"]')).toHaveLength(0)
     expect(w.findAll('[data-testid="record"]')).toHaveLength(1)
+    expect(w.get('[data-testid="day-total"]').text()).toBe('當日合計100')
     w.unmount()
   })
 })

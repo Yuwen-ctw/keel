@@ -44,10 +44,10 @@ const groups = computed(() => {
 })
 const cur = (c: string) => (c === 'USD' ? 'USD' : 'TWD')
 
-const ratioText = computed(() => {
-  const s = summary.data.value
-  if (!s || s.equity_ratio === null || s.bond_ratio === null) return '—'
-  return `${formatPercent(s.equity_ratio)} / ${formatPercent(s.bond_ratio)}`
+// 只顯示股票比重，債券比重即其餘部分；兩個數字並列時最大字體的半欄放不下
+const equityText = computed(() => {
+  const r = summary.data.value?.equity_ratio
+  return r == null ? '—' : formatPercent(r)
 })
 
 const money = (s: string | null, c: string) => (s === null ? '—' : formatMoney(s, { currency: cur(c) }))
@@ -83,7 +83,7 @@ const priceSource = (h: HoldingItem) => SOURCE_LABEL[h.price_source] ?? h.price_
           </p>
           <div v-else-if="summary.data.value" class="grid">
             <div class="metric"><span class="mlabel">總市值</span><span class="mval" data-testid="total">{{ summary.data.value.total_value_twd === null ? '—' : formatMoney(summary.data.value.total_value_twd) }}</span></div>
-            <div class="metric"><span class="mlabel">股債比</span><span class="mval" data-testid="ratio">{{ ratioText }}</span></div>
+            <div class="metric"><span class="mlabel">股票比重</span><span class="mval" data-testid="equity-ratio">{{ equityText }}</span></div>
           </div>
           <p v-else class="muted">載入中…</p>
           <p v-if="invMissing" class="warn" data-testid="inv-missing">{{ invMissing }}</p>

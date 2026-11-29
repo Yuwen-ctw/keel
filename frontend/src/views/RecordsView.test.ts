@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 const apiMock = vi.fn()
@@ -55,6 +55,11 @@ async function mountView(url = '/records') {
   const w = mount(RecordsView, { global: { plugins: [router] }, attachTo: document.body })
   await flushPromises()
   return { w, router }
+}
+
+// 消費類型預設收合：展開所有尚未展開的類型
+async function expandAll(w: VueWrapper) {
+  for (const b of w.findAll('[data-testid="type-group"] button[aria-expanded="false"]')) await b.trigger('click')
 }
 
 beforeEach(() => {
@@ -150,10 +155,10 @@ describe('RecordsView', () => {
       totals: { count: 2, by_currency: [{ currency: 'TWD', amount: '120' }, { currency: 'USD', amount: '12.5' }] },
     })
     const { w } = await mountView()
+    await expandAll(w)
     const nums = w.findAll('[data-testid="record"] .num').map((x) => x.text())
     expect(nums).toEqual(['US$12.50', '120'])
-    expect(w.get('[data-testid="day-head"]').text()).toContain('US$12.50')
-    expect(w.get('[data-testid="day-head"]').text()).toContain('120')
+    expect(w.get('[data-testid="day-total"]').text()).toBe('當日合計120 + US$12.50')
     expect(w.get('[data-testid="summary"]').text()).toBe('共 2 筆 · 合計 120 + US$12.50')
   })
 
@@ -182,6 +187,7 @@ describe('RecordsView', () => {
   it('篩選後請求失敗時清空舊資料並顯示錯誤', async () => {
     expenses = () => ({ items: [row()], next: '', totals: { count: 1, by_currency: [{ currency: 'TWD', amount: '120' }] } })
     const { w } = await mountView()
+    await expandAll(w)
     expect(w.findAll('[data-testid="record"]').length).toBe(1)
     expenses = () => {
       throw new Error('boom')
@@ -206,9 +212,11 @@ describe('RecordsView', () => {
     expect(w.get('[data-testid="summary"]').text()).toBe('共 3 筆 · 合計 231')
     const heads = w.findAll('[data-testid="day-head"]').map((h) => h.text())
     expect(heads[0]).toContain('11/22（日）')
-    expect(heads[0]).toContain('201')
+    expect(heads[0]).toContain('2 筆')
     expect(heads[1]).toContain('11/21（六）')
-    expect(heads[1]).toContain('30')
+    expect(heads[1]).toContain('1 筆')
+    expect(w.findAll('[data-testid="day-total"]').map((t) => t.text())).toEqual(['當日合計201', '當日合計30'])
+    await expandAll(w)
     const rows = w.findAll('[data-testid="record"]').map((r) => r.text())
     expect(rows[0]).toContain('便當')
     // 依消費類型分組後，大類在組標題，副標只列子類
@@ -227,6 +235,7 @@ describe('RecordsView', () => {
     await w.findAll('button').find((b) => b.text() === '載入更多')!.trigger('click')
     await flushPromises()
     expect(new URLSearchParams(lastExpense().split('?')[1]).get('before')).toBe('CUR1')
+    await expandAll(w)
     expect(w.findAll('[data-testid="record"]').length).toBe(2)
     expect(w.findAll('button').some((b) => b.text() === '載入更多')).toBe(false)
   })
@@ -234,6 +243,7 @@ describe('RecordsView', () => {
   it('點一列會打開修改表單', async () => {
     expenses = () => ({ items: [row()], next: '', totals: { count: 1, by_currency: [{ currency: 'TWD', amount: '120' }] } })
     const { w } = await mountView()
+    await expandAll(w)
     await w.get('[data-testid="record"]').trigger('click')
     const dlg = document.body.querySelector('[role="dialog"]')!
     expect(dlg.textContent).toContain('2026-11-22')

@@ -48,6 +48,8 @@ async function mountView(url = '/records') {
   await router.isReady()
   const w = mount(FinanceRecords, { global: { plugins: [router] }, attachTo: document.body })
   await flushPromises()
+  // 消費類型預設收合，先展開才點得到明細
+  for (const b of w.findAll('[data-testid="type-group"] button[aria-expanded="false"]')) await b.trigger('click')
   await w.get('[data-testid="record"]').trigger('click')
   await flushPromises()
   return w
