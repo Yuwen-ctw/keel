@@ -104,10 +104,10 @@ describe('MealDayTable', () => {
   })
 
   it('草稿只讓內容變淡，凍結首欄儲存格本身不透明', () => {
-    const rules = [...source.matchAll(/([^{}]+){([^}]*opacity[^}]*)}/g)].map((m) => m[1])
+    const rules = [...source.matchAll(/([^{}]+)\{([^}]*opacity[^}]*)\}/g)].map((m) => m[1])
     const draft = rules.filter((sel) => sel.includes('data-draft'))
     expect(draft.length).toBeGreaterThan(0)
-    for (const sel of draft) for (const part of sel.split(',')) expect(part.trim()).not.toMatch(/(^|s)tds*$|.fzs*$/)
+    for (const sel of draft) for (const part of sel.split(',')) expect(part.trim()).not.toMatch(/(^|\s)td$|\.fz$/)
   })
 
   it('只有草稿的餐別仍列出、合計為 0，展開後為未入帳', () => {
