@@ -7,6 +7,10 @@ import { registerSW } from 'virtual:pwa-register'
 import { initAppUpdate } from './lib/appUpdate'
 import { setSignOutHandler, setTokenProvider, setUnauthorizedHandler } from './lib/api'
 import { getIdToken, initAuth, signOutAll } from './lib/auth'
+import { applyFontSize } from './lib/fontSize'
+
+// 掛載前套用裝置的字體大小，避免閃動
+applyFontSize()
 
 setTokenProvider(getIdToken)
 setSignOutHandler(signOutAll)

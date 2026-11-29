@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import LineChart from './LineChart.vue'
 
@@ -153,5 +153,27 @@ describe('LineChart', () => {
     expect(w.find('[data-testid="x-mid"]').exists()).toBe(false)
     expect(w.find('[data-testid="x-start"]').exists()).toBe(true)
     expect(w.find('[data-testid="x-end"]').exists()).toBe(true)
+  })
+})
+
+describe('LineChart 字體大小', () => {
+  it('切換字體大小後左邊距依新的根字級重算', async () => {
+    const { nextTick } = await import('vue')
+    const { setFontSize } = await import('../lib/fontSize')
+    let px = '18px'
+    const orig = window.getComputedStyle
+    const spy = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation((el: Element) => (el === document.documentElement ? ({ fontSize: px } as CSSStyleDeclaration) : orig(el)))
+    setFontSize('md')
+    const w = mount(LineChart, { props: { points: pts } })
+    const firstX = () => Number(w.get('polyline').attributes('points')!.split(' ')[0].split(',')[0])
+    const before = firstX()
+    px = '20px'
+    setFontSize('lg')
+    await nextTick()
+    expect(firstX()).toBeGreaterThan(before)
+    spy.mockRestore()
+    setFontSize('md')
   })
 })

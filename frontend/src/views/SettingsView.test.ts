@@ -148,3 +148,31 @@ describe('SettingsView 帳號區塊', () => {
     expect(replace).toHaveBeenCalledWith('/login')
   })
 })
+
+describe('SettingsView 顯示區塊', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('字體大小三段切換，目前值為按下狀態，點選後更新', async () => {
+    const { fontSize } = await import('../lib/fontSize')
+    fontSize.value = 'md'
+    const w = mountView()
+    const group = w.get('[aria-label="顯示"] [role="group"][aria-label="字體大小"]')
+    const btns = group.findAll('button')
+    expect(btns.map((b) => b.text())).toEqual(['小', '標準', '大'])
+    expect(btns[1].attributes('aria-pressed')).toBe('true')
+    await btns[2].trigger('click')
+    expect(fontSize.value).toBe('lg')
+    expect(btns[2].attributes('aria-pressed')).toBe('true')
+    expect(document.documentElement.style.getPropertyValue('--font-base')).toBe('20px')
+  })
+
+  it('子頁不顯示顯示區塊', async () => {
+    route.path = '/settings/accounts'
+    const w = mountView()
+    expect(w.find('[aria-label="顯示"]').exists()).toBe(false)
+    route.path = '/settings'
+  })
+})

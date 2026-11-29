@@ -7,6 +7,7 @@ import { fetchTodayUsage } from '../lib/aiUsage'
 import { resetSession } from '../lib/session'
 import { showNotice } from '../lib/notice'
 import Button from '../components/Button.vue'
+import { FONT_SIZES, fontSize, setFontSize } from '../lib/fontSize'
 
 const route = useRoute()
 const router = useRouter()
@@ -94,6 +95,25 @@ watch(
         </router-link>
       </li>
     </ul>
+
+    <section v-if="!current" class="account" aria-label="顯示">
+      <h2 class="account-title">顯示</h2>
+      <div class="row">
+        <span class="label">字體大小</span>
+        <div class="seg" role="group" aria-label="字體大小">
+          <button
+            v-for="s in FONT_SIZES"
+            :key="s.key"
+            type="button"
+            class="segbtn"
+            :aria-pressed="fontSize === s.key"
+            @click="setFontSize(s.key)"
+          >
+            {{ s.label }}
+          </button>
+        </div>
+      </div>
+    </section>
 
     <section v-if="!current && currentUser" class="account" aria-label="帳號">
       <h2 class="account-title">帳號</h2>
@@ -207,6 +227,26 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.seg {
+  display: flex;
+  gap: 6px;
+}
+.segbtn {
+  flex: 1;
+  min-height: var(--tap);
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.segbtn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  font-weight: 600;
 }
 .uid {
   flex: 1;
