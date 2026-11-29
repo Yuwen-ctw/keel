@@ -50,7 +50,7 @@ select[aria-invalid='true'] {
   min-height: var(--tap);
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-tag);
 }
 .tag input {
   width: 20px;

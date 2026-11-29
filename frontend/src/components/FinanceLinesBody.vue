@@ -80,7 +80,7 @@ const otherLines = computed<string[]>(() => {
 }
 .chip {
   padding: 2px 10px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-tag);
   background: var(--bg-subtle);
   font-size: var(--fs-md);
   color: var(--text-muted);

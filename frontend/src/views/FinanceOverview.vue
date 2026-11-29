@@ -369,7 +369,7 @@ const ratioText = computed(() => {
 .muted { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
 small.muted { margin: 0; }
 .ranges { display: flex; gap: 6px; margin: 8px 0 4px; flex-wrap: wrap; }
-.chip { padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-md); cursor: pointer; }
+.chip { padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-tag); background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-md); cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .partial { margin-left: 8px; font-size: var(--fs-sm); color: var(--text-muted); }
 </style>

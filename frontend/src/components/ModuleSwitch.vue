@@ -25,7 +25,7 @@ const options: { key: ModuleTab; label: string }[] = [
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .chip {
   padding: 0 16px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-tag);
   background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-body-sm);
 }
 .chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }

@@ -96,7 +96,7 @@ function applyView(v: NonNullable<PanelTarget['view']>) {
 .ptext { font-size: var(--fs-lg); font-weight: 600; font-variant-numeric: tabular-nums; padding: 0 4px; min-width: 4em; text-align: center; }
 .nav { min-width: 36px; border: 0; background: none; color: var(--text); border-radius: var(--radius-pill); display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .nav:disabled { color: var(--border-strong); }
-.seg { display: flex; background: var(--bg-subtle); border-radius: var(--radius-pill); padding: 2px; }
-.segbtn { border: 0; background: transparent; font: inherit; font-size: var(--fs-body-sm); color: var(--text-muted); border-radius: var(--radius-pill); padding: 0 12px; min-width: 40px; }
+.seg { display: flex; background: var(--bg-subtle); border-radius: var(--radius-tag); padding: 2px; }
+.segbtn { border: 0; background: transparent; font: inherit; font-size: var(--fs-body-sm); color: var(--text-muted); border-radius: var(--radius-tag); padding: 0 12px; min-width: 40px; }
 .segbtn[aria-pressed='true'] { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
 </style>

@@ -168,7 +168,7 @@ function reloadToday() {
 .ranges { display: flex; gap: 6px; margin: 0 0 12px; flex-wrap: wrap; }
 .trends { display: flex; flex-direction: column; gap: 16px; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
-.chip { padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-md); cursor: pointer; }
+.chip { padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-tag); background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-md); cursor: pointer; }
 .chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .link { display: inline-flex; align-items: center; background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
 .err { color: var(--danger); font-size: var(--fs-md); margin: 6px 0 0; }

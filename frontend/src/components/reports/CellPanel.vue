@@ -198,8 +198,8 @@ function goView() {
 <style scoped>
 .cp { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .tap { min-height: var(--tap); }
-.tabs { align-self: flex-end; display: flex; background: var(--bg-subtle); border-radius: var(--radius-pill); padding: 2px; }
-.tabbtn { border: 0; background: transparent; font: inherit; font-size: var(--fs-md); color: var(--text-muted); border-radius: var(--radius-pill); padding: 0 14px; }
+.tabs { align-self: flex-end; display: flex; background: var(--bg-subtle); border-radius: var(--radius-tag); padding: 2px; }
+.tabbtn { border: 0; background: transparent; font: inherit; font-size: var(--fs-md); color: var(--text-muted); border-radius: var(--radius-tag); padding: 0 14px; }
 .tabbtn[aria-pressed='true'] { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
 .list { max-height: 55dvh; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 .rows { list-style: none; margin: 0; padding: 0; }

@@ -486,7 +486,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
 }
 .pill {
   padding: 2px 10px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-tag);
   font-size: var(--fs-sm);
   font-weight: 600;
   background: var(--warn-bg);

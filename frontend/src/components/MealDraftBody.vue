@@ -282,7 +282,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
 }
 .chip {
   padding: 2px 10px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-tag);
   background: var(--bg-subtle);
   font-size: var(--fs-sm);
   color: var(--text-muted);
