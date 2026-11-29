@@ -1,0 +1,128 @@
+// 設定變更草稿修改的共用邏輯（純函式）
+import type { ApiError } from './api'
+import { categoryLabel, type Category } from './catalog'
+import { NUTRIENTS, type FoodInput } from './diet'
+import { describeOp, type SettingsFood, type SettingsOp, type SettingsPayload } from './settingsOps'
+
+// 可在草稿卡片修改的九種 op
+export const EDITABLE_OPS: readonly string[] = [
+  'category_create',
+  'category_rename',
+  'category_merge',
+  'category_archive',
+  'budget_rule_create',
+  'nutrient_target_set',
+  'food_create',
+  'food_update',
+  'food_archive',
+]
+
+// 每個 op 都可修改才開放修改
+export function canEditSettings(s: SettingsPayload): boolean {
+  return s.ops.every((o) => EDITABLE_OPS.includes(o.op))
+}
+
+export function replaceOp(ops: SettingsOp[], i: number, op: SettingsOp): SettingsOp[] {
+  return ops.map((o, j) => (j === i ? op : o))
+}
+
+export function removeOp(ops: SettingsOp[], i: number): SettingsOp[] {
+  return ops.filter((_, j) => j !== i)
+}
+
+// 草稿中的食物轉成表單用的 FoodInput；缺欄位補預設，recipe 才帶 ingredients
+export function toFoodInput(f: SettingsFood): FoodInput {
+  const extra = f as SettingsFood & { source_urls?: string[]; looked_up_at?: string | null }
+  const kind = f.kind === 'recipe' ? 'recipe' : 'food'
+  const out: FoodInput = {
+    kind,
+    name: f.name ?? '',
+    brand: f.brand ?? '',
+    base_amount: f.base_amount ?? '',
+    base_unit: f.base_unit ?? '',
+    nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, f.nutrients?.[n.key] ?? '0'])) as FoodInput['nutrients'],
+    source: f.source ?? 'user',
+    source_urls: extra.source_urls ?? [],
+    looked_up_at: extra.looked_up_at ?? null,
+    units: (f.units ?? []).map((u) => ({ name: u.name, amount: u.amount })),
+  }
+  if (kind === 'recipe') out.ingredients = (f.ingredients ?? []).map((i) => ({ ...i }))
+  return out
+}
+
+// 正規化後比較（鍵序固定）
+function normalize(f: FoodInput) {
+  return JSON.stringify([
+    f.kind,
+    f.name,
+    f.brand,
+    f.base_amount,
+    f.base_unit,
+    NUTRIENTS.map((n) => f.nutrients[n.key]),
+    f.source,
+    f.source_urls,
+    f.looked_up_at,
+    f.units.map((u) => [u.name, u.amount]),
+    f.kind === 'recipe' ? (f.ingredients ?? []).map((i) => [i.food_id, i.quantity, i.unit]) : [],
+  ])
+}
+
+export function sameFood(a: FoodInput, b: FoodInput): boolean {
+  return normalize(a) === normalize(b)
+}
+
+// 套上修改後的食物；來源改為使用者自訂
+export function markEdited(op: SettingsOp, food: FoodInput): SettingsOp {
+  if (op.op === 'food_create') return { ...op, food: { ...food, source: 'user' } }
+  if (op.op === 'food_update') {
+    const { from_lookup: _drop, ...rest } = op
+    void _drop
+    return { ...rest, food }
+  }
+  return { ...op, food }
+}
+
+export interface RoutedError {
+  field?: string
+  message: string
+}
+
+// 依錯誤欄位判斷屬於哪一項：本項取出欄位名，其他項加上項次與描述
+export function routeError(e: ApiError, index: number, s: SettingsPayload): RoutedError {
+  const m = /^ops\[(\d+)\](?:\.(.+))?$/.exec(e.field ?? '')
+  if (!m) return { message: e.message }
+  const j = Number(m[1])
+  if (j !== index) {
+    const op = s.ops[j]
+    const desc = op ? describeOp(op, s) : ''
+    return { message: `第 ${j + 1} 項（${desc}）：${e.message}` }
+  }
+  if (!m[2]) return { message: e.message }
+  const field = m[2].startsWith('food.') ? m[2].slice(5) : m[2]
+  return { field, message: e.message }
+}
+
+export interface Choice {
+  value: string
+  label: string
+}
+
+// 分類下拉選項：使用中的同種類分類，加上同草稿前面項目新增的分類
+export function categoryChoices(
+  cats: Category[],
+  s: SettingsPayload,
+  index: number,
+  opts: { kind: string; topOnly?: boolean; currency?: string | null; excludeId?: string },
+): Choice[] {
+  const out: Choice[] = cats
+    .filter((c) => c.kind === opts.kind && c.status === 'active' && !c.merged_into)
+    .filter((c) => !opts.topOnly || c.parent_id === null)
+    .filter((c) => opts.currency == null || (c.currency ?? null) === opts.currency)
+    .map((c) => ({ value: c.id, label: categoryLabel(cats, c.id) }))
+  s.ops.forEach((o, j) => {
+    if (j >= index || o.op !== 'category_create' || o.kind !== opts.kind || !o.ref) return
+    if (opts.topOnly && o.parent_id) return
+    out.push({ value: `ref:${o.ref}`, label: o.name ?? '' })
+  })
+  return out.filter((c) => c.value !== opts.excludeId)
+}
