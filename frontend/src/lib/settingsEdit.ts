@@ -32,7 +32,6 @@ export function removeOp(ops: SettingsOp[], i: number): SettingsOp[] {
 
 // 草稿中的食物轉成表單用的 FoodInput；缺欄位補預設，recipe 才帶 ingredients
 export function toFoodInput(f: SettingsFood): FoodInput {
-  const extra = f as SettingsFood & { source_urls?: string[]; looked_up_at?: string | null }
   const kind = f.kind === 'recipe' ? 'recipe' : 'food'
   const out: FoodInput = {
     kind,
@@ -42,8 +41,8 @@ export function toFoodInput(f: SettingsFood): FoodInput {
     base_unit: f.base_unit ?? '',
     nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, f.nutrients?.[n.key] ?? '0'])) as FoodInput['nutrients'],
     source: f.source ?? 'user',
-    source_urls: extra.source_urls ?? [],
-    looked_up_at: extra.looked_up_at ?? null,
+    source_urls: f.source_urls ?? [],
+    looked_up_at: f.looked_up_at ?? null,
     units: (f.units ?? []).map((u) => ({ name: u.name, amount: u.amount })),
   }
   if (kind === 'recipe') out.ingredients = (f.ingredients ?? []).map((i) => ({ ...i }))
@@ -94,8 +93,7 @@ export function routeError(e: ApiError, index: number, s: SettingsPayload): Rout
   const j = Number(m[1])
   if (j !== index) {
     const op = s.ops[j]
-    const desc = op ? describeOp(op, s) : ''
-    return { message: `第 ${j + 1} 項（${desc}）：${e.message}` }
+    return { message: op ? `第 ${j + 1} 項（${describeOp(op, s)}）：${e.message}` : `第 ${j + 1} 項：${e.message}` }
   }
   if (!m[2]) return { message: e.message }
   const field = m[2].startsWith('food.') ? m[2].slice(5) : m[2]
@@ -119,9 +117,26 @@ export function categoryChoices(
     .filter((c) => !opts.topOnly || c.parent_id === null)
     .filter((c) => opts.currency == null || (c.currency ?? null) === opts.currency)
     .map((c) => ({ value: c.id, label: categoryLabel(cats, c.id) }))
+  // 同草稿新增分類的幣別：預算分類自己的幣別，否則沿用上層，最後預設 TWD
+  const refCurrency = (o: SettingsOp, depth = 0): string | null => {
+    if (o.kind !== 'budget') return null
+    if (o.currency) return o.currency
+    const pid = o.parent_id
+    if (pid && depth < 10) {
+      if (pid.startsWith('ref:')) {
+        const p = s.ops.find((x, k) => k < index && x.op === 'category_create' && x.ref === pid.slice(4))
+        if (p) return refCurrency(p, depth + 1)
+      } else {
+        const p = cats.find((c) => c.id === pid)
+        if (p) return p.currency ?? null
+      }
+    }
+    return 'TWD'
+  }
   s.ops.forEach((o, j) => {
     if (j >= index || o.op !== 'category_create' || o.kind !== opts.kind || !o.ref) return
     if (opts.topOnly && o.parent_id) return
+    if (opts.currency != null && refCurrency(o) !== opts.currency) return
     out.push({ value: `ref:${o.ref}`, label: o.name ?? '' })
   })
   return out.filter((c) => c.value !== opts.excludeId)

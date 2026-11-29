@@ -88,7 +88,7 @@ describe('markEdited', () => {
     const food = { ...toFoodInput({ kind: 'food', name: 'a', source: 'web' }), source_urls: ['https://x'] }
     const r = markEdited(op, food)
     expect(r.food?.source).toBe('user')
-    expect((r.food as { source_urls?: string[] }).source_urls).toEqual(['https://x'])
+    expect(r.food?.source_urls).toEqual(['https://x'])
   })
 })
 
@@ -111,6 +111,9 @@ describe('routeError', () => {
   it('ops[i] 或無 field 只有 message', () => {
     expect(routeError(new ApiError(400, 'invalid', '錯', 'ops[2]'), 2, s)).toEqual({ message: '錯' })
     expect(routeError(new ApiError(400, 'invalid', '錯'), 2, s)).toEqual({ message: '錯' })
+  })
+  it('指向不存在的項目時只加項次', () => {
+    expect(routeError(new ApiError(400, 'invalid', '錯', 'ops[9].name'), 1, s).message).toBe('第 10 項：錯')
   })
   it('其他項的錯誤加上項次與描述', () => {
     const r = routeError(new ApiError(400, 'invalid', '預算不存在', 'ops[3].budget_id'), 1, s)
@@ -151,6 +154,18 @@ describe('categoryChoices', () => {
     const v = categoryChoices(cats, s, 2, { kind: 'budget' })
     expect(v).toContainEqual({ value: 'ref:旅遊', label: '旅遊' })
     expect(v.map((c) => c.value)).not.toContain('ref:後面')
+  })
+  it('currency 也套用在同草稿新增的分類', () => {
+    const s2 = payload([
+      { op: 'category_create', kind: 'budget', ref: 'usd', name: '美元預算', currency: 'USD' },
+      { op: 'category_create', kind: 'budget', ref: 'sub', name: '子預算', parent_id: 'p' },
+      { op: 'category_create', kind: 'budget', ref: 'top', name: '新預算' },
+      { op: 'category_archive', id: 'p' },
+    ])
+    const v = categoryChoices(cats, s2, 3, { kind: 'budget', currency: 'TWD' }).map((c) => c.value)
+    expect(v).not.toContain('ref:usd')
+    expect(v).toContain('ref:sub')
+    expect(v).toContain('ref:top')
   })
   it('excludeId 排除', () => {
     expect(categoryChoices(cats, s, 1, { kind: 'budget', excludeId: 'p' }).map((c) => c.value)).not.toContain('p')
