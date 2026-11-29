@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -138,4 +139,48 @@ func TestLocal_ListRecursesUserDirs(t *testing.T) {
 
 func TestLocal_Marker(t *testing.T) {
 	checkMarker(t, blob.Local{Dir: filepath.Join(t.TempDir(), "nested")})
+}
+
+// 舊格式（單一 UUID）的 key 只能讀取，不能寫入。
+func TestLocal_LegacyKeyReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	l := blob.Local{Dir: dir}
+	legacy := uuid.NewString()
+	if err := os.WriteFile(filepath.Join(dir, legacy), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := l.Get(context.Background(), legacy)
+	if err != nil {
+		t.Fatalf("get legacy: %v", err)
+	}
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(b) != "old" {
+		t.Fatalf("got %q", b)
+	}
+	if err := l.Put(context.Background(), uuid.NewString(), "image/png", strings.NewReader("x")); err == nil {
+		t.Fatal("legacy key put should fail")
+	}
+}
+
+// List 列出的名稱都要刪得掉：Linux 檔名可以含 : 與 \，不能因此被 Delete 拒絕而每天重複算成孤兒。
+func TestLocal_DeleteNamesLegalOnLinux(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 檔名不能含 : 與 \\")
+	}
+	dir := t.TempDir()
+	l := blob.Local{Dir: dir}
+	for _, name := range []string{"a:b", `a\b`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("t"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range listKeys(t, l) {
+		if err := l.Delete(context.Background(), name); err != nil {
+			t.Fatalf("delete %q: %v", name, err)
+		}
+	}
+	if got := listKeys(t, l); len(got) != 0 {
+		t.Fatalf("left after delete: %v", got)
+	}
 }

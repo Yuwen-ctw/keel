@@ -55,8 +55,9 @@ func (g GCS) Put(ctx context.Context, key, contentType string, r io.Reader) erro
 	return g.put(ctx, g.obj(key), contentType, r)
 }
 
+// Get 讀取新格式或舊格式（LegacyKey）的 key。
 func (g GCS) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	if err := validKey(key); err != nil {
+	if err := readableKey(key); err != nil {
 		return nil, err
 	}
 	rc, err := g.obj(key).NewReader(ctx)

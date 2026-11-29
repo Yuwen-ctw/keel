@@ -289,3 +289,22 @@ func TestCleaner_DeletesOldFlatKeys(t *testing.T) {
 	testdb.Require(t, !fileExists(dir, flat) && !fileExists(dir, oldOrphan), "old flat file and orphan should be gone")
 	testdb.Require(t, fileExists(dir, key) && fileExists(dir, newOrphan) && fileExists(dir, blob.MarkerName), "referenced, recent and marker should stay")
 }
+
+// 部署空窗：migration 之後、新版 API 上線之前，舊版 API 仍可能寫入無前綴的 key。
+// 有資料列的舊格式檔案不能當成孤兒刪除，讀取也要照常。
+func TestCleaner_KeepsLegacyKeyWithRow(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	legacy := uuid.NewString()
+	writeFile(t, dir, legacy)
+	ageFile(t, dir, legacy, 25)
+	var id uuid.UUID
+	err := testdb.Superuser(t, s.Pool).QueryRow(context.Background(), `INSERT INTO chat.attachments (user_id, content_type, size_bytes, sha256, storage_key)
+		VALUES ($1, 'image/png', 1, 'x', $2) RETURNING id`, uid, legacy).Scan(&id)
+	testdb.Require(t, err == nil, "insert: %v", err)
+	referenceAtt(t, s, uid, id)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.OrphanObjects == 0 && res.OK() && fileExists(dir, legacy), "legacy file with row should stay: %+v", res)
+	_, rc, err := s.Open(context.Background(), uid, id)
+	testdb.Require(t, err == nil, "open legacy: %v", err)
+	rc.Close()
+}

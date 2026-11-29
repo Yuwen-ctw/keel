@@ -51,6 +51,18 @@ func ValidKey(key string) bool {
 	return ok && canonicalUUID(user) && canonicalUUID(id)
 }
 
+// LegacyKey 回報 key 是否為改為使用者資料夾前的舊格式（單一 UUID）。舊格式只能讀取，不能寫入；
+// 部署空窗內舊版 API 仍可能寫入這種 key，所以讀取與對帳都要認得它。
+func LegacyKey(key string) bool { return canonicalUUID(key) }
+
+// readableKey 檢查讀取用的 key：新格式或舊格式。
+func readableKey(key string) error {
+	if ValidKey(key) || LegacyKey(key) {
+		return nil
+	}
+	return fmt.Errorf("blob: invalid key")
+}
+
 func canonicalUUID(s string) bool {
 	id, err := uuid.Parse(s)
 	return err == nil && id.String() == s

@@ -556,3 +556,30 @@ func TestMigration0036_ClearsAttachments(t *testing.T) {
 	_, err = provider.Up(ctx)
 	testdb.Require(t, err == nil, "up again: %v", err)
 }
+
+// 0036 刪除大量附件時不能逐列觸發守門 trigger（每列一個 advisory lock，會耗盡共享鎖表）。
+func TestMigration0036_ManyAttachments(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	cfg := pool.Config().ConnConfig
+	ownerCfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://keel_owner:keel_owner@%s:%d/%s", cfg.Host, cfg.Port, cfg.Database))
+	testdb.Require(t, err == nil, "parse owner url: %v", err)
+	sqlDB := stdlib.OpenDB(*ownerCfg)
+	defer sqlDB.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	testdb.Require(t, err == nil, "provider: %v", err)
+	_, err = provider.DownTo(ctx, 35)
+	testdb.Require(t, err == nil, "down to 35: %v", err)
+
+	su := testdb.Superuser(t, pool)
+	defer su.Close(ctx)
+	uid := testdb.NewUser(t, pool)
+	_, err = su.Exec(ctx, `INSERT INTO chat.attachments (user_id, content_type, size_bytes, sha256, storage_key)
+		SELECT $1, 'image/png', 10, 'x', gen_random_uuid()::text FROM generate_series(1, 100000)`, uid)
+	testdb.Require(t, err == nil, "seed: %v", err)
+
+	_, err = provider.UpTo(ctx, 36)
+	testdb.Require(t, err == nil, "up to 36: %v", err)
+	var n int
+	testdb.Require(t, su.QueryRow(ctx, `SELECT count(*) FROM chat.attachments`).Scan(&n) == nil && n == 0, "attachments left: %d", n)
+}

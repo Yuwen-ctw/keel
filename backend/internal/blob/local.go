@@ -58,12 +58,12 @@ func (l Local) Put(_ context.Context, key, _ string, r io.Reader) error {
 	return os.Rename(tmp, p)
 }
 
+// Get 讀取新格式或舊格式（LegacyKey）的 key。
 func (l Local) Get(_ context.Context, key string) (io.ReadCloser, error) {
-	p, err := l.path(key)
-	if err != nil {
+	if err := readableKey(key); err != nil {
 		return nil, err
 	}
-	f, err := os.Open(p)
+	f, err := os.Open(filepath.Join(l.Dir, filepath.FromSlash(key)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNotFound
 	}
@@ -86,14 +86,15 @@ func (l Local) Delete(_ context.Context, name string) error {
 	return err
 }
 
-// listedName 回報 name 是否為一或兩段、每段都是單純檔名（不含路徑分隔字元、不是 . 或 ..）的名稱。
+// listedName 回報 name 是否為一或兩段、每段都是單純檔名（不含本機的路徑分隔字元與磁碟代號、不是 . 或 ..）的名稱。
+// List 列出的名稱都符合；Windows 的 \ 與 C: 由 filepath.Base 與 IsLocal 擋下，Linux 上它們是合法檔名字元。
 func listedName(name string) bool {
 	parts := strings.Split(name, "/")
 	if len(parts) > 2 {
 		return false
 	}
 	for _, p := range parts {
-		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, `\:`) || filepath.Base(p) != p {
+		if p == "" || p == "." || p == ".." || filepath.Base(p) != p || !filepath.IsLocal(p) {
 			return false
 		}
 	}

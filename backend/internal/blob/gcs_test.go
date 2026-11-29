@@ -54,7 +54,7 @@ func readAll(t *testing.T, s blob.Store, key string) string {
 func TestGCS_RejectsBadKey(t *testing.T) {
 	g := blob.GCS{Bucket: "x"} // Client 為 nil：key 驗證必須在使用 Client 之前
 	ctx := context.Background()
-	bad := []string{"../x", strings.ToUpper(blob.NewKey(uuid.New())), "", uuid.NewString()}
+	bad := []string{"../x", strings.ToUpper(blob.NewKey(uuid.New())), ""}
 	for _, k := range bad {
 		if err := g.Put(ctx, k, "image/png", bytes.NewReader([]byte("a"))); err == nil {
 			t.Errorf("Put(%q) should fail", k)
@@ -62,6 +62,9 @@ func TestGCS_RejectsBadKey(t *testing.T) {
 		if _, err := g.Get(ctx, k); err == nil {
 			t.Errorf("Get(%q) should fail", k)
 		}
+	}
+	if err := g.Put(ctx, uuid.NewString(), "image/png", bytes.NewReader([]byte("a"))); err == nil {
+		t.Error("Put of legacy key should fail")
 	}
 }
 
@@ -205,5 +208,25 @@ func TestGCS_URI(t *testing.T) {
 	key := blob.NewKey(uuid.New())
 	if got := (blob.GCS{Bucket: "b"}).URI(key); got != "gs://b/attachments/"+key {
 		t.Fatalf("URI = %q", got)
+	}
+}
+
+func TestGCS_LegacyKeyReadOnly(t *testing.T) {
+	g := newTestGCS(t)
+	ctx := context.Background()
+	legacy := uuid.NewString()
+	w := g.Client.Bucket(g.Bucket).Object(blob.GCSPrefix + legacy).NewWriter(ctx)
+	w.Write([]byte("old"))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := g.Get(ctx, legacy)
+	if err != nil {
+		t.Fatalf("get legacy: %v", err)
+	}
+	b, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(b) != "old" {
+		t.Fatalf("got %q", b)
 	}
 }

@@ -453,7 +453,7 @@ gcloud run deploy keel-api \
   --min-instances=<span data-v="RUN_MIN"></span> --max-instances=1 \
   --timeout=300 \
   --set-cloudsql-instances=<span data-v="CONN"></span> \
-  --set-env-vars="^;^FIREBASE_PROJECT_ID=<span data-v="PROJECT_ID"></span>;KEEL_FIREBASE_API_KEY=$KEEL_FIREBASE_API_KEY;KEEL_GOOGLE_CLIENT_ID=$KEEL_GOOGLE_CLIENT_ID;KEEL_ALLOWED_EMAILS=<span data-v="ALLOWED_EMAILS"></span>;GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>;GOOGLE_CLOUD_LOCATION=global;KEEL_GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash;BLOB_BUCKET=<span data-v="BUCKET"></span>" \
+  --set-env-vars="^;^FIREBASE_PROJECT_ID=<span data-v="PROJECT_ID"></span>;KEEL_FIREBASE_API_KEY=$KEEL_FIREBASE_API_KEY;KEEL_GOOGLE_CLIENT_ID=$KEEL_GOOGLE_CLIENT_ID;KEEL_ALLOWED_EMAILS=<span data-v="ALLOWED_EMAILS"></span>;GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>;GOOGLE_CLOUD_LOCATION=global;KEEL_GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash;BLOB_BUCKET=<span data-v="BUCKET"></span>;KEEL_ENV=prod" \
   --set-secrets=DATABASE_URL=keel-database-url:1</code></pre>
 <div class="only-console">
 <p><strong>Cloud Run → 部署容器（Deploy container）→ 服務（Service）</strong>：</p>
@@ -474,6 +474,7 @@ gcloud run deploy keel-api \
 </div>
 <ul>
 <li>已部署的服務要套用 <code>KEEL_GEMINI_MODELS</code>：<code>gcloud run services update keel-api --region=<span data-v="REGION"></span> --update-env-vars="^;^KEEL_GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash"</code>（Console 則到「編輯並部署新修訂版本」的環境變數新增）。清單第一個為新對話預設模型，對話畫面可切換清單內的其他模型。</li>
+<li>已部署的服務要套用 <code>KEEL_ENV</code>：<code>gcloud run services update keel-api --region=<span data-v="REGION"></span> --update-env-vars=KEEL_ENV=prod</code>。Vertex AI 請求會帶 <code>env=prod</code> 標籤，BigQuery 帳單匯出才能區分正式與本機；沒設定時為 <code>dev</code>。<code>scripts/push-image.sh</code> 印出的部署指令也會帶上。</li>
 <li>執行個體上限 1：限流是記憶體內、單一執行個體的設計，多個執行個體會讓限制失準。</li>
 <li>逾時 300 秒：單次 AI 回覆最長 3 分鐘，SSE 連線需要比它長。</li>
 <li><strong>不要</strong>在 Cloud Run 設定 <code>FIREBASE_AUTH_EMULATOR_HOST</code>：那是本機模擬器專用，設了服務會拒絕啟動。</li>
