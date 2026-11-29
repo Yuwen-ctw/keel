@@ -1,0 +1,77 @@
+<script setup lang="ts">
+import { nextTick, onBeforeUnmount, ref } from 'vue'
+
+// 單行省略的名稱；被截斷時點擊顯示全名提示框（不往上傳），沒截斷則事件照常往上傳
+defineProps<{ text: string }>()
+
+const el = ref<HTMLElement | null>(null)
+const tip = ref<HTMLElement | null>(null)
+const open = ref(false)
+const pos = ref({ top: 0, left: 0 })
+
+async function onClick(e: MouseEvent) {
+  const n = el.value
+  if (!n || n.scrollWidth <= n.clientWidth) return
+  e.stopPropagation()
+  if (open.value) return close()
+  const rect = n.getBoundingClientRect()
+  pos.value = { top: rect.bottom + 4, left: rect.left }
+  open.value = true
+  document.addEventListener('pointerdown', onPointerDown, true)
+  document.addEventListener('scroll', close, true)
+  window.addEventListener('scroll', close, true)
+  // 下一個 tick 才量得到提示框寬度，再夾在畫面左右 16px 內
+  await nextTick()
+  const w = tip.value?.offsetWidth ?? 0
+  const max = window.innerWidth - 16 - w
+  pos.value = { top: pos.value.top, left: Math.max(16, Math.min(rect.left, max)) }
+}
+
+function onPointerDown(e: Event) {
+  if (!el.value?.contains(e.target as Node)) close()
+}
+
+function close() {
+  open.value = false
+  document.removeEventListener('pointerdown', onPointerDown, true)
+  document.removeEventListener('scroll', close, true)
+  window.removeEventListener('scroll', close, true)
+}
+
+onBeforeUnmount(close)
+</script>
+
+<template>
+  <span ref="el" class="tn" data-testid="truncated-name" @click="onClick">{{ text }}</span>
+  <Teleport to="body">
+    <div
+      v-if="open"
+      ref="tip"
+      class="tn-tip"
+      role="tooltip"
+      data-testid="truncated-tip"
+      :style="{ top: pos.top + 'px', left: pos.left + 'px' }"
+    >{{ text }}</div>
+  </Teleport>
+</template>
+
+<style scoped>
+.tn {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tn-tip {
+  position: fixed;
+  z-index: 100;
+  max-width: calc(100vw - 32px);
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  background: var(--text);
+  color: var(--bg);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+</style>
