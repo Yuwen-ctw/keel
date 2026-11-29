@@ -10,10 +10,11 @@ const max = computed(() => props.target?.max ?? null)
 const min = computed(() => props.target?.min ?? null)
 
 const title = computed(() => {
-  const parts: string[] = []
-  if (min.value !== null) parts.push(`下限 ${formatNutrient(min.value)}`)
-  if (max.value !== null) parts.push(`上限 ${formatNutrient(max.value)}`)
-  return parts.length ? `${meta.value.label}（${parts.join('、')}）` : meta.value.label
+  const label = meta.value.label
+  if (min.value !== null && max.value !== null) return `${label} ${formatNutrient(min.value)}–${formatNutrient(max.value)}`
+  if (max.value !== null) return `${label} ≤${formatNutrient(max.value)}`
+  if (min.value !== null) return `${label} ≥${formatNutrient(min.value)}`
+  return label
 })
 
 // 每組的超標／未達天數：優先採用後端的 breaches；沒有時以數值與門檻比較（只在 day）
@@ -48,7 +49,7 @@ const maxPct = computed(() => (max.value === null ? null : (Number(max.value) / 
 const minPct = computed(() => (min.value === null ? null : (Number(min.value) / top.value) * 100))
 
 const summary = computed(() => {
-  if (max.value === null && min.value === null) return ''
+  if (max.value === null && min.value === null) return null
   let over = 0
   let under = 0
   let days = 0
@@ -58,8 +59,11 @@ const summary = computed(() => {
     under += b.under
     days += g.days
   }
-  if (max.value !== null && min.value !== null) return `超標 ${over}、未達 ${under} / ${days} 天`
-  return max.value !== null ? `超標 ${over}/${days} 天` : `未達 ${under}/${days} 天`
+  const marks: string[] = []
+  const spoken: string[] = []
+  if (max.value !== null) { marks.push(`▲${over}`); spoken.push(`超標 ${over} 天`) }
+  if (min.value !== null) { marks.push(`▼${under}`); spoken.push(`未達 ${under} 天`) }
+  return { text: `${marks.join(' ')} / ${days} 天`, label: `${spoken.join('、')}，共 ${days} 天` }
 })
 
 const picked = ref<string | null>(null)
@@ -71,7 +75,7 @@ const periodText = (g: SummaryGroup) => (g.from === g.to ? formatDate(g.from) : 
   <div class="trend">
     <div class="head">
       <span class="ttl">{{ title }}</span>
-      <span v-if="summary" class="sum" data-testid="trend-summary">{{ summary }}</span>
+      <span v-if="summary" class="sum" role="img" :aria-label="summary.label" data-testid="trend-summary">{{ summary.text }}</span>
     </div>
     <div class="plot">
       <div v-if="maxPct !== null" class="line" :style="{ bottom: maxPct + '%' }" />

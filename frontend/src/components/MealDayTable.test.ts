@@ -68,12 +68,14 @@ describe('MealDayTable', () => {
     w.unmount()
   })
 
-  it('草稿列帶 data-draft 與「未入帳」，點擊仍 emit select', async () => {
+  it('草稿列帶 data-draft、沒有可見標籤、螢幕閱讀器唸出未入帳，點擊仍 emit select', async () => {
     const w = mountTable(['lunch'])
     const rows = w.findAll('[data-testid="meal-row"]')
     expect(rows[0].attributes('data-draft')).toBeUndefined()
     expect(rows[1].attributes('data-draft')).toBeDefined()
-    expect(rows[1].text()).toContain('未入帳')
+    expect(rows[1].find('.badge').exists()).toBe(false)
+    expect(rows[1].get('.sr-only').text()).toBe('（未入帳）')
+    expect(rows[0].find('.sr-only').exists()).toBe(false)
     await rows[1].trigger('click')
     expect((w.emitted('select')![0][0] as MealEntry).id).toBe('c')
     w.unmount()
@@ -123,7 +125,7 @@ describe('MealDayTable', () => {
     expect(g.find('[data-col="energy"]').text()).toBe('0')
     const row = w.find('[data-testid="meal-row"]')
     expect(row.attributes('data-draft')).toBeDefined()
-    expect(row.text()).toContain('未入帳')
+    expect(row.get('.sr-only').text()).toBe('（未入帳）')
     w.unmount()
   })
 })

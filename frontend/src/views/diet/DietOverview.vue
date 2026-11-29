@@ -45,12 +45,8 @@ const todayRows = computed(() =>
   NUTRIENTS.map((n) => {
     const v = todayGroup.value?.values[n.key] ?? '0'
     const t = targetOf(todayTargets.value, n.key)
-    const parts: string[] = []
-    if (t?.min != null) parts.push(`下限 ${formatNutrient(t.min)}`)
-    if (t?.max != null) parts.push(`上限 ${formatNutrient(t.max)}`)
     const alert = !!t && ((t.max != null && Number(v) > Number(t.max)) || (t.min != null && Number(v) < Number(t.min)))
-    const text = parts.length ? `${formatNutrient(v)} / ${parts.join('、')} ${n.unit}` : `${formatNutrient(v)} ${n.unit}`
-    return { key: n.key, label: n.label, text, alert }
+    return { key: n.key, label: n.label, text: `${formatNutrient(v)} ${n.unit}`, alert }
   }),
 )
 

@@ -11,11 +11,19 @@ import Button from '../components/Button.vue'
 const route = useRoute()
 const router = useRouter()
 
+// 帳號 ID 平常只顯示前 8 碼；複製失敗時改顯示完整 ID 供長按手動複製
+const uidFull = ref(false)
+const uidText = computed(() => {
+  const uid = currentUser.value?.uid ?? ''
+  return uidFull.value || uid.length <= 8 ? uid : `${uid.slice(0, 8)}…`
+})
+
 async function copyUid() {
   try {
     await navigator.clipboard.writeText(currentUser.value?.uid ?? '')
     showNotice('已複製帳號 ID')
   } catch {
+    uidFull.value = true
     showNotice('無法複製，請長按帳號 ID 手動複製')
   }
 }
@@ -96,7 +104,7 @@ watch(
       <div class="row">
         <span class="label">帳號 ID</span>
         <span class="uid-line">
-          <code class="uid">{{ currentUser.uid }}</code>
+          <span class="value uid" data-testid="uid">{{ uidText }}</span>
           <Button variant="secondary" @click="copyUid">複製</Button>
         </span>
       </div>
@@ -203,9 +211,6 @@ watch(
 .uid {
   flex: 1;
   min-width: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: var(--fs-md);
-  overflow-wrap: anywhere;
   user-select: all;
 }
 </style>

@@ -5,7 +5,7 @@ const signOutAll = vi.fn(async () => {})
 vi.mock('../lib/auth', async () => {
   const { ref } = await import('vue')
   return {
-    currentUser: ref({ uid: 'uid-123', email: 'me@example.com' }),
+    currentUser: ref({ uid: 'abcdefgh12345678', email: 'me@example.com' }),
     signOutAll: () => signOutAll(),
   }
 })
@@ -38,10 +38,19 @@ describe('SettingsView 帳號區塊', () => {
     vi.clearAllMocks()
   })
 
-  it('選單頁顯示目前 email 與帳號 ID（uid）', () => {
+  it('選單頁顯示目前 email 與帳號 ID 前 8 碼加「…」', () => {
     const w = mountView()
     expect(w.text()).toContain('me@example.com')
-    expect(w.text()).toContain('uid-123')
+    expect(w.get('[data-testid="uid"]').text()).toBe('abcdefgh…')
+    expect(w.text()).not.toContain('abcdefgh12345678')
+  })
+
+  it('複製失敗時改顯示完整帳號 ID 供手動複製', async () => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn(async () => { throw new Error('x') }) }, configurable: true })
+    const w = mountView()
+    await w.findAll('button').find((b) => b.text() === '複製')!.trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="uid"]').text()).toBe('abcdefgh12345678')
   })
 
   it('食品資料庫選項以「組合」稱呼自訂組合', () => {
@@ -127,7 +136,7 @@ describe('SettingsView 帳號區塊', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     const w = mountView()
     await w.findAll('button').find((b) => b.text() === '複製')!.trigger('click')
-    expect(writeText).toHaveBeenCalledWith('uid-123')
+    expect(writeText).toHaveBeenCalledWith('abcdefgh12345678')
   })
 
   it('按「登出」呼叫 signOutAll、resetSession 並導向 /login', async () => {

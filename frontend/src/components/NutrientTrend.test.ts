@@ -14,8 +14,8 @@ describe('NutrientTrend', () => {
   it('day：超標的長條為提醒色，並顯示超標天數', () => {
     const groups = Array.from({ length: 14 }, (_, i) => (i === 3 ? group(i, '1900', 1) : group(i, '1500')))
     const w = mount(NutrientTrend, { props: { groups, nutrient: 'energy', target: maxT, period: 'day' } })
-    expect(w.text()).toContain('熱量（上限 1,800）')
-    expect(w.text()).toContain('超標 1/14 天')
+    expect(w.text()).toContain('熱量 ≤1,800')
+    expect(w.get('[data-testid="trend-summary"]').text()).toBe('▲1 / 14 天')
     const bars = w.findAll('[data-testid="bar"]')
     expect(bars).toHaveLength(14)
     expect(bars[3].classes()).toContain('alert')
@@ -37,8 +37,8 @@ describe('NutrientTrend', () => {
   it('只有下限時文字為未達；點選長條顯示期間與數值', async () => {
     const t: Target = { nutrient: 'energy', min: '1200', max: null }
     const w = mount(NutrientTrend, { props: { groups: [group(0, '1000', 0, 1)], nutrient: 'energy', target: t, period: 'day' } })
-    expect(w.text()).toContain('熱量（下限 1,200）')
-    expect(w.text()).toContain('未達 1/1 天')
+    expect(w.text()).toContain('熱量 ≥1,200')
+    expect(w.get('[data-testid="trend-summary"]').text()).toBe('▼1 / 1 天')
     await w.find('[data-testid="bar"]').trigger('click')
     expect(w.find('[data-testid="picked"]').text()).toContain('1,000')
   })
@@ -46,7 +46,9 @@ describe('NutrientTrend', () => {
   it('兩者都有時文字合併', () => {
     const t: Target = { nutrient: 'energy', min: '1200', max: '1800' }
     const w = mount(NutrientTrend, { props: { groups: [group(0, '1900', 1, 0), group(1, '1000', 0, 1)], nutrient: 'energy', target: t, period: 'day' } })
-    expect(w.text()).toContain('超標 1、未達 1 / 2 天')
+    expect(w.text()).toContain('熱量 1,200–1,800')
+    expect(w.get('[data-testid="trend-summary"]').text()).toBe('▲1 ▼1 / 2 天')
+    expect(w.get('[data-testid="trend-summary"]').attributes('aria-label')).toBe('超標 1 天、未達 1 天，共 2 天')
   })
 
   it('沒有 breaches 時 day 以數值與門檻比較', () => {
@@ -55,7 +57,7 @@ describe('NutrientTrend', () => {
     const bars = w.findAll('[data-testid="bar"]')
     expect(bars[0].classes()).toContain('alert')
     expect(bars[1].classes()).not.toContain('alert')
-    expect(w.text()).toContain('超標 1/2 天')
+    expect(w.get('[data-testid="trend-summary"]').text()).toBe('▲1 / 2 天')
   })
 
   it('week 分級邊界：25% 為第一級、50% 為第二級、超過 50% 為第三級', () => {
@@ -65,6 +67,12 @@ describe('NutrientTrend', () => {
     expect(cls(2)).toContain('lvl-1')
     expect(cls(4)).toContain('lvl-2')
     expect(cls(5)).toContain('lvl-3')
+  })
+
+  it('沒有門檻時只顯示名稱、不顯示摘要', () => {
+    const w = mount(NutrientTrend, { props: { groups: [group(0, '1500')], nutrient: 'energy', period: 'day' } })
+    expect(w.find('.ttl').text()).toBe('熱量')
+    expect(w.find('[data-testid="trend-summary"]').exists()).toBe(false)
   })
 
   it('數值為 0 的長條仍可點選', async () => {

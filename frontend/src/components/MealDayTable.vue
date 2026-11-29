@@ -71,7 +71,7 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
             <td class="fz mdt-col">
               <button type="button" class="mdt-item" @click.stop="emit('select', m)">
                 <TruncatedName :text="m.name" />
-                <span v-if="isDraft(m)" class="badge">未入帳</span>
+                <span v-if="isDraft(m)" class="sr-only">（未入帳）</span>
               </button>
             </td>
             <td class="num hot" data-col="energy">{{ formatNutrient(m.nutrients.energy) }}</td>
@@ -140,14 +140,6 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
   display: flex;
   align-items: center;
   gap: 4px;
-}
-.badge {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  font-size: var(--fs-2xs);
 }
 /* 草稿只讓內容變淡；凍結首欄的儲存格本身維持不透明 */
 tr[data-draft] .fz > *,
