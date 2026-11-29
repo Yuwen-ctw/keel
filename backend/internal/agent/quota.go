@@ -20,7 +20,7 @@ import (
 
 const (
 	envDailyTokens     = "KEEL_AI_DAILY_TOKENS"
-	defaultDailyTokens = 500_000
+	defaultDailyTokens = 1_000_000
 	msgDailyLimit      = "今日 AI 用量已達上限，明天 00:00 重置"
 )
 

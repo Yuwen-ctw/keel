@@ -278,7 +278,7 @@ func TestDailyTokenLimitFromEnv(t *testing.T) {
 			return ""
 		}
 	}
-	for v, want := range map[string]int64{"": 500_000, "0": 0, "250000": 250_000, " 42 ": 42} {
+	for v, want := range map[string]int64{"": 1_000_000, "0": 0, "250000": 250_000, " 42 ": 42} {
 		got, err := agent.DailyTokenLimitFromEnv(env(v))
 		testdb.Require(t, err == nil && got == want, "%q: got %d %v, want %d", v, got, err, want)
 	}

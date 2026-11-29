@@ -11,7 +11,7 @@ export function formatTokensK(n: number): string {
   return `${(Math.round(n / 100) / 10).toFixed(1)}k`
 }
 
-/** 123.5k / 500.0k；上限為 0 時只顯示已用量。 */
+/** 123.5k / 1000.0k；上限為 0 時只顯示已用量。 */
 export function formatTodayUsage(u: TodayUsage): string {
   return u.limit > 0 ? `${formatTokensK(u.used)} / ${formatTokensK(u.limit)}` : formatTokensK(u.used)
 }

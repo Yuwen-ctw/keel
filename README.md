@@ -185,7 +185,7 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
    | `GOOGLE_CLOUD_PROJECT` | GCP 專案 ID，必填才會啟用 AI | 無 |
    | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
    | `KEEL_GEMINI_MODELS` | 可選的 Gemini 模型，逗號分隔，第一個為預設（標題與摘要也用它），例如 `gemini-3.5-flash-lite,gemini-3.8-flash` | `gemini-3.5-flash-lite` |
-   | `KEEL_AI_DAILY_TOKENS` | 每位使用者每天的 AI 計費 token 上限，`0` 表示不限制（見下方「用量與模型」） | `500000` |
+   | `KEEL_AI_DAILY_TOKENS` | 每位使用者每天的 AI 計費 token 上限，`0` 表示不限制（見下方「用量與模型」） | `1000000` |
 
 #### 本機使用 AI 對話（與雲端相同的權限）
 
@@ -221,7 +221,7 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
 - `GET /v1/conversations/{id}/stats` 回 `{messages, tokens, by_model: [{model, calls, tokens}]}`，為該對話的訊息數與累計用量。前端在標題旁的 ⓘ 資訊卡顯示建立時間、訊息數與 Token，使用過兩個以上模型時另列各模型用量。
 - `DELETE /v1/conversations/{id}` 刪除對話與其訊息，成功回 204。對話的訊息若連到仍是草稿的事件，回 409 `conflict`「這個對話還有 N 筆草稿，請先確認或捨棄」。事件與 `chat.llm_usage` 紀錄會保留（用量紀錄的對話欄位在刪除後設為空），每日上限的計算不受影響；附件變成未被引用，由每日清理工作移除。訊息只會隨對話一併刪除，不會被修改。前端在資訊卡與對話列表都有「刪除」，該對話回覆串流中停用。
 - 要和 GCP 對帳：Cloud Monitoring 的指標 `aiplatform.googleapis.com/publisher/online_serving/token_count`（依 `type` 分 input、output）是 Vertex AI 端的 token 數；實際費用看帳單報表。
-- 每日上限：`KEEL_AI_DAILY_TOKENS`（預設 500,000，`0` 表示不限制）。依使用者加總當天（Asia/Taipei 00:00 起）的計費 token。`GET /v1/ai/usage/today` 回 `{used, limit}`（今天已用的計費 token 與上限，`limit` 為 0 表示不限制），設定頁帳號區塊顯示為「今日 AI 用量」。送出訊息時若已達上限，在保存訊息與呼叫模型之前回 429 `rate_limited`「今日 AI 用量已達上限，明天 00:00 重置」，`Retry-After` 為到台北隔日 00:00 的秒數；前端在輸入框上方顯示這個訊息並保留輸入內容。檢查發生在每則訊息開始時，同時送出的訊息與進行中的回覆可能讓當天用量略超過上限。設定值不是不小於 0 的整數時，對話端點與今日用量端點回 `internal`「AI 用量上限設定錯誤」。
+- 每日上限：`KEEL_AI_DAILY_TOKENS`（預設 1,000,000，`0` 表示不限制）。依使用者加總當天（Asia/Taipei 00:00 起）的計費 token。`GET /v1/ai/usage/today` 回 `{used, limit}`（今天已用的計費 token 與上限，`limit` 為 0 表示不限制），設定頁帳號區塊顯示為「今日 AI 用量」。送出訊息時若已達上限，在保存訊息與呼叫模型之前回 429 `rate_limited`「今日 AI 用量已達上限，明天 00:00 重置」，`Retry-After` 為到台北隔日 00:00 的秒數；前端在輸入框上方顯示這個訊息並保留輸入內容。檢查發生在每則訊息開始時，同時送出的訊息與進行中的回覆可能讓當天用量略超過上限。設定值不是不小於 0 的整數時，對話端點與今日用量端點回 `internal`「AI 用量上限設定錯誤」。
 
 #### AI 的寫入權限與草稿規則
 
