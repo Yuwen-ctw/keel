@@ -44,7 +44,7 @@ func (s *Service) describeMissing(ctx context.Context, uid, convID uuid.UUID, at
 			return
 		}
 		content := &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{genai.NewPartFromBytes(a.Data, a.ContentType)}}
-		out, call, err := s.generate(ctx, imageNotePrompt, []*genai.Content{content})
+		out, call, err := s.generate(WithCallLabels(ctx, uid, "image_note"), imageNotePrompt, []*genai.Content{content})
 		s.storeSideUsage(ctx, uid, convID, "image_note", call)
 		if err != nil {
 			log.Printf("agent image_note conversation=%s code=%s", convID, errCode(err))

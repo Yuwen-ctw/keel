@@ -59,7 +59,7 @@ func (l *SearchLookup) Lookup(ctx context.Context, uid, convID uuid.UUID, items 
 	if !ok {
 		return tools.LookupBatch{}, nil, ErrModelNotConfigured
 	}
-	cctx, cancel := context.WithTimeout(ctx, sideCallTime)
+	cctx, cancel := context.WithTimeout(WithCallLabels(ctx, uid, "food_lookup"), sideCallTime)
 	defer cancel()
 	var q strings.Builder
 	for i, it := range items {
