@@ -278,7 +278,7 @@ gcloud iam service-accounts add-iam-policy-binding <span data-v="API_SA"></span>
 <li><strong>保持允許註冊：</strong>現在先不要關閉註冊，否則你自己也登不進去；第 9 節首次登入後再關閉。</li>
 </ol>
 <div class="box warn">API 金鑰<strong>不要</strong>設定「HTTP 參照網址」應用程式限制：App 送出 <code>Referrer-Policy: no-referrer</code>，瀏覽器不會帶參照網址，設了反而會讓所有登入請求被擋。以 API 限制縮小用途即可；這把金鑰本來就會出現在前端，不是祕密，真正的存取控制是後端的 <code>KEEL_ALLOWED_EMAILS</code> 名單。</div>
-<p>本機開發（Firebase 模擬器、本機使用 AI 對話）見 repo 根目錄的 <a href="../../README.md">README</a>。</p>
+<p>本機開發（Firebase 模擬器、本機使用 AI 對話）見<a href="../development.md">開發指南</a>。</p>
 </section>
 
 <section id="s5">
