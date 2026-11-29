@@ -211,7 +211,9 @@ describe('RecordsView', () => {
     expect(heads[1]).toContain('30')
     const rows = w.findAll('[data-testid="record"]').map((r) => r.text())
     expect(rows[0]).toContain('便當')
-    expect(rows[0]).toContain('飲食／午餐')
+    // 依消費類型分組後，大類在組標題，副標只列子類
+    expect(rows[0]).toContain('午餐')
+    expect(w.findAll('[data-testid="type-group"]').map((g) => g.attributes('aria-label'))).toContain('飲食')
     expect(rows[1]).toContain('捷運')
     expect(rows[2]).toContain('支出')
   })

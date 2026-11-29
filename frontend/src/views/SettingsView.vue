@@ -47,6 +47,14 @@ const items = [
   { to: '/settings/instructions', label: '分析指示', hint: 'AI 分析時遵守的規則' },
 ]
 const current = computed(() => items.find((i) => route.path === i.to || route.path.startsWith(i.to + '/')))
+// 子頁（例如某項食品）返回所屬清單；上一頁就是清單時沿用它的網址，保留搜尋關鍵字
+const back = computed(() => {
+  const c = current.value
+  if (!c || route.path === c.to) return { to: '/settings', label: '回到設定選單' }
+  const prev: unknown = window.history.state?.back
+  const to = typeof prev === 'string' && prev.split('?')[0] === c.to ? prev : c.to
+  return { to, label: `回到${c.label}` }
+})
 
 // 當前版本是這個畫面建置時的版本，最新版本是伺服器的版本；兩者不同代表畫面是舊的。
 const appVersion = currentVersion()
@@ -79,7 +87,7 @@ watch(
 <template>
   <section class="page">
     <header class="head">
-      <router-link v-if="current" to="/settings" class="back" aria-label="回到設定選單">
+      <router-link v-if="current" :to="back.to" class="back" :aria-label="back.label">
         <Icon name="back" />
       </router-link>
       <h1 class="title">{{ current ? current.label : '設定' }}</h1>
@@ -136,13 +144,15 @@ watch(
 
     <section v-if="!current" class="block" aria-label="版本" data-testid="version">
       <h2 class="block-title">版本</h2>
-      <div class="row">
-        <span class="label">當前版本</span>
-        <span class="value">{{ appVersion }}</span>
-      </div>
-      <div class="row">
-        <span class="label">最新版本</span>
-        <span class="value">{{ latestVersion ?? '讀取中…' }}</span>
+      <div class="versions">
+        <div class="row">
+          <span class="label">當前版本</span>
+          <span class="ver">{{ appVersion }}</span>
+        </div>
+        <div class="row latest">
+          <span class="label">最新版本</span>
+          <span class="ver">{{ latestVersion ?? '讀取中…' }}</span>
+        </div>
       </div>
     </section>
   </section>
@@ -221,6 +231,21 @@ watch(
 }
 .value {
   overflow-wrap: anywhere;
+}
+/* 當前與最新版本左右並排、不換行；字級隨卡片寬度縮小，最大 --fs-sm */
+.versions {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.versions .latest {
+  text-align: right;
+}
+.ver {
+  white-space: nowrap;
+  font-size: min(var(--fs-sm), 4cqi);
+  font-variant-numeric: tabular-nums;
 }
 .uid-line {
   display: flex;

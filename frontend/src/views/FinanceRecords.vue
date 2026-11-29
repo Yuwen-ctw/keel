@@ -259,27 +259,47 @@ function fromScaled(v: bigint): string {
 function weekday(date: string): string {
   return WEEKDAYS[new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay()]
 }
+// 小計依幣別分別加總（台幣在前），不同幣別不相加
+function subtotalText(rows: Item[]): string {
+  const sums = new Map<string, bigint>()
+  for (const it of rows) sums.set(it.currency, addMoney(sums.get(it.currency) ?? 0n, it.amount))
+  return [...sums.entries()]
+    .sort(([a], [b]) => (a === 'TWD' ? -1 : b === 'TWD' ? 1 : a.localeCompare(b)))
+    .map(([c, v]) => formatMoney(fromScaled(v), { currency: c as Currency }))
+    .join(' + ')
+}
+// 消費類型（大類）依設定頁的順序排列；目錄裡找不到的（例如已刪除）排在最後
+const topOrder = computed(() => {
+  const all = catalog.expense.data.value ?? []
+  const order = new Map<string, number>()
+  all.filter((c) => !c.parent_id).forEach((c, i) => order.set(c.name, i))
+  return order
+})
+const topName = (it: Item) => it.parent_name || it.category_name
 const days = computed(() => {
-  const out: { date: string; rows: Item[]; sums: Map<string, bigint> }[] = []
+  const out: { date: string; rows: Item[] }[] = []
   for (const it of items.value) {
     let g = out[out.length - 1]
     if (!g || g.date !== it.date) {
-      g = { date: it.date, rows: [], sums: new Map() }
+      g = { date: it.date, rows: [] }
       out.push(g)
     }
     g.rows.push(it)
-    const c = it.currency
-    g.sums.set(c, addMoney(g.sums.get(c) ?? 0n, it.amount))
   }
-  // 當日小計依幣別分別加總（台幣在前），不同幣別不相加
-  return out.map((g) => ({
-    date: g.date,
-    rows: g.rows,
-    subtotal: [...g.sums.entries()]
-      .sort(([a], [b]) => (a === 'TWD' ? -1 : b === 'TWD' ? 1 : a.localeCompare(b)))
-      .map(([c, v]) => formatMoney(fromScaled(v), { currency: c as Currency }))
-      .join(' + '),
-  }))
+  return out.map((d) => {
+    // 支出在當日內依消費類型分組，各組有小計；收入不分組
+    const byTop = new Map<string, Item[]>()
+    if (kind.value === 'expense') for (const it of d.rows) byTop.set(topName(it), [...(byTop.get(topName(it)) ?? []), it])
+    const rank = (n: string) => topOrder.value.get(n) ?? Number.MAX_SAFE_INTEGER
+    return {
+      date: d.date,
+      rows: d.rows,
+      subtotal: subtotalText(d.rows),
+      groups: [...byTop.entries()]
+        .sort(([a], [b]) => rank(a) - rank(b))
+        .map(([name, rows]) => ({ name, rows, subtotal: subtotalText(rows) })),
+    }
+  })
 })
 
 // 總合計採後端依幣別分列的結果（涵蓋全部符合條件的明細，不只已載入的頁面），以 + 串接
@@ -294,6 +314,9 @@ const subtitle = (it: Item) =>
   kind.value === 'income'
     ? [it.account_name, it.basket_account_name ? `${it.basket_account_name} 配息` : '', it.note].filter(Boolean).join(' · ')
     : catLabel(it)
+// 分組後消費類型已在組標題，副標只列子類與店家（品項為主標時）
+const groupSubtitle = (it: Item) =>
+  [it.parent_name ? it.category_name : '', it.item && it.merchant ? it.merchant : ''].filter(Boolean).join(' · ')
 
 // 明細
 const selected = ref<Item | null>(null)
@@ -405,13 +428,30 @@ onBeforeUnmount(() => {
         <span>{{ formatDateY(d.date) }}（{{ weekday(d.date) }}）</span>
         <span class="num">{{ d.subtotal }}</span>
       </div>
-      <button v-for="it in d.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
-        <span class="main">
-          <span class="name">{{ title(it) }}</span>
-          <span class="sub">{{ subtitle(it) }}</span>
-        </span>
-        <span class="num">{{ formatMoney(it.amount, { currency: it.currency }) }}</span>
-      </button>
+      <template v-if="d.groups.length">
+        <section v-for="g in d.groups" :key="g.name" class="grp-day" :aria-label="g.name" data-testid="type-group">
+          <div class="ghead">
+            <span>{{ g.name }}</span>
+            <span class="num">{{ g.subtotal }}</span>
+          </div>
+          <button v-for="it in g.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
+            <span class="main">
+              <span class="name">{{ title(it) }}</span>
+              <span v-if="groupSubtitle(it)" class="sub">{{ groupSubtitle(it) }}</span>
+            </span>
+            <span class="num">{{ formatMoney(it.amount, { currency: it.currency }) }}</span>
+          </button>
+        </section>
+      </template>
+      <template v-else>
+        <button v-for="it in d.rows" :key="it.line_id" type="button" class="rec" data-testid="record" @click="selected = it">
+          <span class="main">
+            <span class="name">{{ title(it) }}</span>
+            <span class="sub">{{ subtitle(it) }}</span>
+          </span>
+          <span class="num">{{ formatMoney(it.amount, { currency: it.currency }) }}</span>
+        </button>
+      </template>
     </Card>
 
     <div ref="sentinel" class="sentinel" />
@@ -462,7 +502,7 @@ onBeforeUnmount(() => {
   min-height: 36px;
   padding: 0 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-tag);
   background: transparent;
   color: var(--text);
 }
@@ -533,6 +573,18 @@ onBeforeUnmount(() => {
   font-size: var(--fs-md);
   color: var(--text-muted);
   padding-bottom: 6px;
+}
+.grp-day + .grp-day {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.ghead {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text-muted);
 }
 .rec {
   display: flex;

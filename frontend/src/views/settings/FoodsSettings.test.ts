@@ -6,7 +6,9 @@ vi.mock('../../lib/api', async (orig) => ({
   ...(await orig<typeof import('../../lib/api')>()),
   api: (...a: unknown[]) => apiMock(...a),
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+const routerReplace = vi.fn(async () => {})
+const route = { query: {} as Record<string, string> }
+vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: vi.fn(), replace: routerReplace }) }))
 
 import FoodsSettings from './FoodsSettings.vue'
 
@@ -194,5 +196,30 @@ describe('FoodsSettings 重查', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('FoodsSettings 關鍵字與網址', () => {
+  afterEach(() => {
+    route.query = {}
+    routerReplace.mockClear()
+  })
+
+  it('網址帶 q 時以該關鍵字搜尋（含衛福部）', async () => {
+    route.query = { q: '紫米' }
+    await mountPage()
+    expect((w.get('input[type="search"]').element as HTMLInputElement).value).toBe('紫米')
+    const first = foodCalls()[0][1] as string
+    expect(first).toContain(`q=${encodeURIComponent('紫米')}`)
+    expect(first).toContain('scope=all')
+    expect(foodCalls()).toHaveLength(1)
+  })
+
+  it('輸入關鍵字時同步到網址，清空時移除', async () => {
+    await mountPage()
+    await w.get('input[type="search"]').setValue(' 燕麥 ')
+    expect(routerReplace).toHaveBeenLastCalledWith({ query: { q: '燕麥' } })
+    await w.get('input[type="search"]').setValue('')
+    expect(routerReplace).toHaveBeenLastCalledWith({ query: {} })
   })
 })

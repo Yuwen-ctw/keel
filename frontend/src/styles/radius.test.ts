@@ -43,6 +43,17 @@ describe('圓角', () => {
     expect(pillUses().filter((u) => !ALLOWED.has(u))).toEqual([])
   })
 
+  it('圓角不寫死膠囊值，一律用變數', () => {
+    const hits = files(SRC).flatMap((f) => {
+      const path = relative(SRC, f).split(sep).join('/')
+      if (path === 'styles/tokens.css') return []
+      return readFileSync(f, 'utf8')
+        .split('\n')
+        .flatMap((line, i) => (/border-radius:[^;]*\b\d{3,}px/.test(line) ? [`${path}:${i + 1}`] : []))
+    })
+    expect(hits).toEqual([])
+  })
+
   it('tokens.css 定義標籤圓角 6px', () => {
     expect(readFileSync(join(SRC, 'styles/tokens.css'), 'utf8')).toMatch(/--radius-tag:\s*6px/)
   })

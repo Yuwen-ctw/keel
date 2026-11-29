@@ -750,7 +750,7 @@ onBeforeUnmount(() => {
 .day-sep {
   align-self: center;
   padding: 2px 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-tag);
   background: var(--bg-subtle);
   color: var(--text-muted);
   font-size: var(--fs-sm);

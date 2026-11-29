@@ -4,14 +4,25 @@ import { formatNutrient, listArchivedFoods, type Food } from '../../lib/diet'
 import { useResource } from '../../lib/useResource'
 import { useFoodSearch } from '../../lib/useFoodSearch'
 import Button from '../../components/Button.vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
 
+const route = useRoute()
 const router = useRouter()
 // 沒有關鍵字時只列我的食品，有關鍵字時含衛福部；每頁 20 筆，可載入更多
-const search = useFoodSearch({ pageSize: 20, scope: () => (search.q.value.trim() ? 'all' : 'mine'), emptyQuery: 'list' })
+// 關鍵字同步到網址 ?q=，從食品頁返回清單時保留搜尋結果
+const search = useFoodSearch({
+  pageSize: 20,
+  scope: () => (search.q.value.trim() ? 'all' : 'mine'),
+  emptyQuery: 'list',
+  initialQuery: typeof route.query.q === 'string' ? route.query.q : '',
+})
 const { q } = search
 void search.reload()
+watch(q, (v) => {
+  const keyword = v.trim()
+  void router.replace({ query: keyword ? { q: keyword } : {} })
+})
 // 已封存的食物：展開時才載入
 // 展開狀態記在 sessionStorage，從編輯頁回來時保留（連續解除封存時不必重新展開）
 const ARCHIVED_KEY = 'foods.showArchived'
@@ -156,7 +167,7 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
   margin-left: 8px;
   padding: 1px 8px;
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: var(--radius-tag);
   font-size: var(--fs-sm);
 }
 .fs-row {

@@ -22,8 +22,9 @@ export function useFoodSearch(opts: {
   pageSize: number
   scope: () => 'mine' | 'all'
   emptyQuery: 'none' | 'list'
+  initialQuery?: string
 }): FoodSearch {
-  const q = ref('')
+  const q = ref(opts.initialQuery ?? '')
   const items = ref<Food[]>([])
   const more = ref(false)
   const loading = ref(false)

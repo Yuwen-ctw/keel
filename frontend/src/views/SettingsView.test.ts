@@ -176,3 +176,42 @@ describe('SettingsView 顯示區塊', () => {
     route.path = '/settings'
   })
 })
+
+describe('SettingsView 返回', () => {
+  const backTo = () => {
+    const w = mount(SettingsView, {
+      global: { stubs: { 'router-view': true, 'router-link': { props: ['to'], template: '<a :data-to="to"><slot /></a>' } } },
+    })
+    return w.get('.back')
+  }
+  afterEach(() => {
+    route.path = '/settings'
+    history.replaceState(null, '')
+  })
+
+  it('子頁清單返回設定選單', () => {
+    route.path = '/settings/foods'
+    const a = backTo()
+    expect(a.attributes('data-to')).toBe('/settings')
+    expect(a.attributes('aria-label')).toBe('回到設定選單')
+  })
+
+  it('食品頁返回食品清單，不退出食品資料庫', () => {
+    route.path = '/settings/foods/f1'
+    const a = backTo()
+    expect(a.attributes('data-to')).toBe('/settings/foods')
+    expect(a.attributes('aria-label')).toBe('回到食品資料庫')
+  })
+
+  it('上一頁是帶關鍵字的清單時保留關鍵字', () => {
+    history.replaceState({ back: '/settings/foods?q=%E7%B4%AB%E7%B1%B3' }, '')
+    route.path = '/settings/foods/tfda/t1'
+    expect(backTo().attributes('data-to')).toBe('/settings/foods?q=%E7%B4%AB%E7%B1%B3')
+  })
+
+  it('上一頁不是清單時直接回清單', () => {
+    history.replaceState({ back: '/diet/records' }, '')
+    route.path = '/settings/foods/f1'
+    expect(backTo().attributes('data-to')).toBe('/settings/foods')
+  })
+})
