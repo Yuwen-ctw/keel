@@ -26,7 +26,7 @@ describe('圖示', () => {
 
   it('不以字元當圖示', () => {
     const bad = sources.flatMap(({ path, src }) =>
-      src.split('\n').flatMap((line, i) => (/>\s*[‹›×✓]\s*</.test(line) ? [`${path}:${i + 1}: ${line.trim()}`] : [])),
+      src.split('\n').flatMap((line, i) => (/>\s*[‹›×✓▾▸▴]\s*<|['"]\s*[‹›×✓▾▸▴]\s*['"]/.test(line) ? [`${path}:${i + 1}: ${line.trim()}`] : [])),
     )
     expect(bad).toEqual([])
   })

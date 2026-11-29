@@ -52,6 +52,8 @@ describe('字體大小', () => {
     localStorage.setItem(KEY, 'xl')
     const m = await load()
     expect(m.fontSize.value).toBe('md')
+    m.setFontSize('lg')
+    expect(localStorage.getItem(KEY)).toBe('lg')
   })
 
   it('localStorage 丟例外時仍可切換', async () => {

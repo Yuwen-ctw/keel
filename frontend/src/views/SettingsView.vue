@@ -95,8 +95,8 @@ watch(
       </li>
     </ul>
 
-    <section v-if="!current" class="account" aria-label="顯示">
-      <h2 class="account-title">顯示</h2>
+    <section v-if="!current" class="block" aria-label="顯示">
+      <h2 class="block-title">顯示</h2>
       <div class="row">
         <span class="label">字體大小</span>
         <div class="seg" role="group" aria-label="字體大小">
@@ -114,8 +114,8 @@ watch(
       </div>
     </section>
 
-    <section v-if="!current && currentUser" class="account" aria-label="帳號">
-      <h2 class="account-title">帳號</h2>
+    <section v-if="!current && currentUser" class="block" aria-label="帳號">
+      <h2 class="block-title">帳號</h2>
       <div class="row">
         <span class="label">Email</span>
         <span class="value">{{ currentUser.email }}</span>
@@ -134,8 +134,8 @@ watch(
       <Button variant="secondary" block @click="logout">登出</Button>
     </section>
 
-    <section v-if="!current" class="account" aria-label="版本" data-testid="version">
-      <h2 class="account-title">版本</h2>
+    <section v-if="!current" class="block" aria-label="版本" data-testid="version">
+      <h2 class="block-title">版本</h2>
       <div class="row">
         <span class="label">當前版本</span>
         <span class="value">{{ appVersion }}</span>
@@ -201,7 +201,7 @@ watch(
   font-size: var(--fs-md);
   color: var(--text-muted);
 }
-.account {
+.block {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -210,7 +210,7 @@ watch(
   border: 1px solid var(--border);
   border-radius: var(--radius-card-sm);
 }
-.account-title {
+.block-title {
   font-size: var(--fs-lg);
   font-weight: 700;
 }

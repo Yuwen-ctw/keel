@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from '../Icon.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useCatalog } from '../../lib/catalog'
 import { formatMoney } from '../../lib/money'
@@ -154,7 +155,7 @@ function open(parent: string, sub: string | null, col: string, value: string) {
                     class="rowbtn tap"
                     :aria-expanded="!!expanded[r]"
                     @click="toggle(r)"
-                  >{{ expanded[r] ? '▾' : '▸' }} {{ r }}</button>
+                  ><Icon name="forward" size="sm" class="caret" :class="{ on: expanded[r] }" /><span class="rowtext">{{ r }}</span></button>
                   <span v-else class="rowname">{{ r }}</span>
                 </th>
                 <td v-for="c in colKeys" :key="c">
@@ -224,7 +225,10 @@ function open(parent: string, sub: string | null, col: string, value: string) {
 }
 .tbl .tot, .tbl tfoot th, .tbl tfoot td { font-weight: 600; }
 .tbl tfoot td, .tbl tfoot th { border-top: 1px solid var(--border-strong); border-bottom: 0; }
-.rowbtn { background: none; border: 0; font: inherit; color: var(--text); padding: 0 4px; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.rowbtn { background: none; border: 0; font: inherit; color: var(--text); padding: 0 4px; text-align: left; max-width: 100%; display: inline-flex; align-items: center; gap: 2px; }
+.rowtext { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.caret { color: var(--text-muted); transition: transform 0.15s; }
+.caret.on { transform: rotate(90deg); }
 .rowname { padding: 0 4px; }
 .indent { padding-left: 20px; color: var(--text-muted); }
 .sub td, .sub th { color: var(--text-muted); }

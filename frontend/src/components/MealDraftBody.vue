@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from './Icon.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { MEAL_TAG_LABEL, NUTRIENTS, draftEntryInput, formatNutrient, type MealComponent } from '../lib/diet'
 import { timeTaipei } from '../lib/dates'
@@ -172,7 +173,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
     <ul v-if="entries.length" class="rows">
       <li v-for="(e, i) in entries" :key="i" class="entry" data-testid="meal-row">
         <button type="button" class="line" :aria-expanded="!!open[i]" @click="open[i] = !open[i]">
-          <span v-if="!e.components?.length || refName(e, i) !== null" class="caret" aria-hidden="true">{{ open[i] ? '▾' : '▸' }}</span>
+          <Icon v-if="!e.components?.length || refName(e, i) !== null" name="forward" size="sm" class="caret" :class="{ on: open[i] }" />
           <span class="time">{{ timeTaipei(e.eaten_at) }}</span>
           <span v-if="e.meal_tag" class="chip">{{ MEAL_TAG_LABEL[e.meal_tag] ?? e.meal_tag }}</span>
           <span class="name">{{ e.name }}</span>
@@ -292,8 +293,11 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
   color: var(--warn-text);
 }
 .caret {
-  font-size: var(--fs-sm);
   color: var(--text-muted);
+  transition: transform 0.15s;
+}
+.caret.on {
+  transform: rotate(90deg);
 }
 .parts {
   margin: 4px 0 4px 12px;

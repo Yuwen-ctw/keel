@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from './Icon.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { categoryLabel, reloadCatalog, useCatalog } from '../lib/catalog'
@@ -385,7 +386,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
                 @click="expandedRows[r.key] = !expandedRows[r.key]"
               >
                 <span class="change">{{ r.text }}</span>
-                <span class="chev" aria-hidden="true">{{ expandedRows[r.key] ? '▴' : '▾' }}</span>
+                <Icon name="down" size="sm" class="chev" :class="{ on: expandedRows[r.key] }" />
               </button>
               <SettingsFoodDetail v-if="expandedRows[r.key]" :op="r.op" :status="ev.status" :food-name="makeFoodNameOf(settings)" :cache="foodCache" />
             </template>
@@ -557,8 +558,11 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
   cursor: pointer;
 }
 .chev {
-  flex: none;
   color: var(--text-muted);
+  transition: transform 0.15s;
+}
+.chev.on {
+  transform: rotate(180deg);
 }
 .tag-label {
   font-size: var(--fs-sm);

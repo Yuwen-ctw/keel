@@ -481,8 +481,8 @@ async function submitRecipe() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: calc(var(--icon-sm) + 8px);
+  height: calc(var(--icon-sm) + 8px);
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-input);
