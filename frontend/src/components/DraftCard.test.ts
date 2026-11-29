@@ -78,6 +78,8 @@ beforeEach(() => resetReapplyQueue())
 
 const mountCard = async (id = 'e1') => {
   const w = mount(DraftCard, { props: { eventId: id }, attachTo: document.body })
+  // 每個測試結束都卸載，避免卡片與面板留在 body，影響之後的查詢與版本號遞增
+  onTestFinished(() => w.unmount())
   await flushPromises()
   return w
 }
@@ -1087,12 +1089,6 @@ describe('DraftCard 設定變更逐項修改', () => {
     await flushPromises()
   }
   const sheetOpen = () => document.body.textContent?.includes('修改設定變更') ?? false
-  // 會遞增版本號的測試用獨立的事件 id，測試結束卸載，避免其他測試留下的卡片一起重新讀取
-  const mountIsolated = async () => {
-    const w = await mountCard('e8')
-    onTestFinished(() => w.unmount())
-    return w
-  }
 
   it('修改分類名稱：PUT 的 settings 只含 ops，其他項原樣', async () => {
     let put: { kind: string; occurred_on: string; note: string; payload: { settings: unknown } } | undefined
@@ -1379,7 +1375,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     it('移除成功後展開狀態清空，不會讓遞補的項目展開', async () => {
       let current = settingsEv('draft', foodOps())
       route({
-        '/v1/events/e8': (m, body) => {
+        '/v1/events/e5': (m, body) => {
           if (m === 'PUT') {
             current = settingsEv('draft', (body as { payload: { settings: { ops: object[] } } }).payload.settings.ops)
             return {}
@@ -1387,7 +1383,7 @@ describe('DraftCard 設定變更逐項修改', () => {
           return current
         },
       })
-      const w = await mountIsolated()
+      const w = await mountCard('e5')
       await w.findAll('.row-toggle')[1].trigger('click')
       expect(w.findAll('.row-toggle')[1].attributes('aria-expanded')).toBe('true')
       await editBtns(w)[0].trigger('click')
@@ -1400,7 +1396,7 @@ describe('DraftCard 設定變更逐項修改', () => {
       expect(w.findAll('.row-toggle')).toHaveLength(1)
       expect(w.findAll('.row-toggle')[0].attributes('aria-expanded')).toBe('false')
       current = settingsEv('draft', foodOps())
-      bumpEvents(['e8'])
+      bumpEvents(['e5'])
       await flushPromises()
       expect(w.findAll('.row-toggle')[1].attributes('aria-expanded')).toBe('false')
     })
@@ -1408,13 +1404,13 @@ describe('DraftCard 設定變更逐項修改', () => {
 
   it('面板開啟中草稿被取代：關閉面板，不以舊內容儲存', async () => {
     let current = settingsEv()
-    route({ '/v1/events/e8': (m) => (m === 'PUT' ? {} : current) })
-    const w = await mountIsolated()
+    route({ '/v1/events/e5': (m) => (m === 'PUT' ? {} : current) })
+    const w = await mountCard('e5')
     await editBtns(w)[0].trigger('click')
     await flushPromises()
     expect(sheetOpen()).toBe(true)
     current = settingsEv('draft', [{ op: 'category_rename', id: 'cat1', name: '外食' }, ops()[1], { op: 'category_archive', id: 'cat1' }])
-    bumpEvents(['e8'])
+    bumpEvents(['e5'])
     await flushPromises()
     expect(sheetOpen()).toBe(false)
     expect(puts()).toHaveLength(0)
@@ -1422,11 +1418,11 @@ describe('DraftCard 設定變更逐項修改', () => {
   })
 
   it('草稿重新讀取但內容相同時面板維持開啟', async () => {
-    route({ '/v1/events/e8': () => settingsEv() })
-    const w = await mountIsolated()
+    route({ '/v1/events/e5': () => settingsEv() })
+    const w = await mountCard('e5')
     await editBtns(w)[0].trigger('click')
     await flushPromises()
-    bumpEvents(['e8'])
+    bumpEvents(['e5'])
     await flushPromises()
     expect(sheetOpen()).toBe(true)
   })
