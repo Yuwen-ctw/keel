@@ -40,6 +40,13 @@ describe('recipeTotals', () => {
       B: src({ kind: 'recipe', ingredients: [ing('A', '100', 'g')] }),
     }
     const r = recipeTotals([ing('A', '100', 'g')], (id) => m[id])
-    expect(Number.isFinite(r.protein)).toBe(true)
+    expect(r.protein).toBe(0)
+  })
+
+  it('缺少的營養素視為 0 而非 NaN', () => {
+    const m: Record<string, IngredientSource> = { a: src({ nutrients: { protein: '23' } }) }
+    const r = recipeTotals([ing('a', '100', 'g')], (id) => m[id])
+    expect(r.protein).toBeCloseTo(23)
+    expect(r.fat).toBe(0)
   })
 })

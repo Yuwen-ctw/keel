@@ -28,7 +28,11 @@ function sum(lines: Line[], lookup: Lookup, visiting: Set<string>): Record<Nutri
     } else {
       nut = Object.fromEntries(NUTRIENTS.map((n) => [n.key, Number(f.nutrients[n.key])]))
     }
-    for (const n of NUTRIENTS) out[n.key] += ((nut[n.key] ?? 0) * q * per) / base
+    for (const n of NUTRIENTS) {
+      const v = nut[n.key]
+      // 缺值或非數字的營養素該項視為 0，不影響其他營養素
+      if (v !== undefined && Number.isFinite(v)) out[n.key] += (v * q * per) / base
+    }
   }
   return out
 }
