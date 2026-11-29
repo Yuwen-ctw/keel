@@ -236,6 +236,7 @@ describe('MealComponentsEditor', () => {
     expect(rows(w)[0].attributes('data-replacing')).toBeUndefined()
     expect(w.find('[aria-label="替換 紅蘿蔔"] input[type="search"]').exists()).toBe(true)
     expect(rows(w).some((r) => r.find('input[type="search"]').exists())).toBe(false)
+    expect(w.get('[data-testid="replace-title"]').text()).toBe('替換 紅蘿蔔')
   })
 
   it('替換中刪除前面一列：標示與替換面板仍對應同一筆', async () => {
@@ -246,6 +247,7 @@ describe('MealComponentsEditor', () => {
     expect(rows(w)[1].attributes('data-replacing')).toBeDefined()
     expect(rows(w)[0].attributes('data-replacing')).toBeUndefined()
     expect(w.find('section[aria-label="替換 沙拉油"]').exists()).toBe(true)
+    expect(w.get('[data-testid="replace-title"]').text()).toBe('替換 沙拉油')
   })
 
   describe('替換', () => {

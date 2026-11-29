@@ -384,15 +384,17 @@ async function submitRecipe() {
       <li v-for="r in errorRows" :key="r.key" :id="errId(r)">{{ r.comp.name }}：{{ r.error }}</li>
     </ul>
 
-    <FoodPicker
-      v-if="replacingRow"
-      class="mce-replace"
-      :page-size="8"
-      :label="`替換 ${replacingRow.comp.name}`"
-      :disabled="disabled"
-      @pick="replace(replacingRow, $event)"
-      @cancel="cancelReplace(replacingRow)"
-    />
+    <template v-if="replacingRow">
+      <p class="mce-replace-title" data-testid="replace-title">替換 {{ replacingRow.comp.name }}</p>
+      <FoodPicker
+        class="mce-replace"
+        :page-size="8"
+        :label="`替換 ${replacingRow.comp.name}`"
+        :disabled="disabled"
+        @pick="replace(replacingRow, $event)"
+        @cancel="cancelReplace(replacingRow)"
+      />
+    </template>
 
     <template v-if="adding === 'none'">
       <button
@@ -533,6 +535,12 @@ tr[data-replacing] {
   color: var(--text-muted);
   white-space: nowrap;
 }
+.mce-replace-title {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
 .mce-errors {
   list-style: none;
   margin: 0;
