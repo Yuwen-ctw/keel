@@ -18,6 +18,8 @@ const props = defineProps<{
   draftFoods?: Record<string, IngredientSource & { name: string }>
   // 讀不到食品（404）時的名稱
   nameOf?: (foodId: string) => string
+  // 隱藏「儲存」（例如 actions 顯示確認列時）
+  hideSubmit?: boolean
 }>()
 const emit = defineEmits<{ submit: [input: FoodInput] }>()
 
@@ -324,7 +326,7 @@ function submit() {
       <button v-else type="button" class="fe-add" data-testid="ing-add" data-focus="add" :disabled="busy" @click="panel = 'add'">＋ 加一項</button>
     </section>
 
-    <Button type="submit" variant="primary" block :disabled="busy || blocked">儲存</Button>
+    <Button v-if="!hideSubmit" type="submit" variant="primary" block :disabled="busy || blocked">儲存</Button>
     <slot name="actions" />
   </form>
 </template>

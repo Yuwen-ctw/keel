@@ -68,6 +68,13 @@ describe('FoodForm', () => {
     expect(second.ingredients).toEqual([])
   })
 
+  it('hideSubmit 時不顯示「儲存」', async () => {
+    await mountForm({ initial: food(), hideSubmit: true })
+    expect(w.findAll('button').some((b) => b.text() === '儲存')).toBe(false)
+    await w.setProps({ hideSubmit: false })
+    expect(w.findAll('button').some((b) => b.text() === '儲存')).toBe(true)
+  })
+
   it('ref 食材：名稱與單位取 draftFoods、沒有替換鈕，加總遞迴計算其資料庫食材，不讀取 ref', async () => {
     await mountForm({
       initial: recipe([{ food_id: 'ref:醬', quantity: '2', unit: '份' }]),

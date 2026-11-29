@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import type { ApiError } from '../lib/api'
 import { useCatalog, type Category } from '../lib/catalog'
+import { NATURES } from '../lib/categoryLabels'
 import { NUTRIENTS, type Food, type FoodInput } from '../lib/diet'
 import type { IngredientSource } from '../lib/recipeTotals'
 import {
@@ -25,6 +26,8 @@ const props = defineProps<{
   index: number
   busy: boolean
   error: ApiError | null
+  // error 來自移除這一項的請求
+  removed?: boolean
 }>()
 const emit = defineEmits<{ save: [op: SettingsOp]; remove: []; cancel: [] }>()
 
@@ -34,7 +37,6 @@ const KINDS = [
   { key: 'budget', label: '預算' },
   { key: 'tag', label: '標籤' },
 ]
-const NATURES: Record<string, string> = { consumption: '消費', business_cost: '事業成本' }
 // 各操作的表單欄位（category_create 依目前顯示的欄位決定）；不在其中的錯誤欄位顯示在上方
 const FIELDS: Record<string, string[]> = {
   category_rename: ['name'],
@@ -83,6 +85,8 @@ const min = ref(orig.min ?? '')
 const max = ref(orig.max ?? '')
 const foodName = ref(orig.op === 'food_archive' ? nameOf.value(orig.id) : '')
 const picking = ref(false)
+// 顯示移除確認列時，食品表單隱藏「儲存」
+const confirmingRemove = ref(false)
 const localErrors = ref<Record<string, string>>({})
 
 // category_create
@@ -135,8 +139,10 @@ function pickFood(f: Food) {
   picking.value = false
 }
 
-// 錯誤
-const routed = computed(() => (props.error ? routeError(props.error, props.index, props.payload) : null))
+// 錯誤；移除請求的錯誤（removed）項次依送出的陣列，換回原本編號且一律視為其他項
+const routed = computed(() =>
+  props.error ? routeError(props.error, props.index, props.payload, props.removed ? props.index : undefined) : null,
+)
 const visibleFields = computed(() => {
   if (orig.op !== 'category_create') return FIELDS[orig.op] ?? []
   const out = ['kind', 'name']
@@ -266,10 +272,17 @@ function save() {
     :general="foodGeneral"
     :draft-foods="draftFoods"
     :name-of="foodNameOf"
+    :hide-submit="confirmingRemove"
     @submit="submitFood"
   >
     <template #actions>
-      <SettingsOpFooter :busy="busy" :removable="payload.ops.length > 1" @cancel="emit('cancel')" @remove="emit('remove')" />
+      <SettingsOpFooter
+        v-model:confirming="confirmingRemove"
+        :busy="busy"
+        :removable="payload.ops.length > 1"
+        @cancel="emit('cancel')"
+        @remove="emit('remove')"
+      />
     </template>
   </FoodForm>
   <form v-else class="editor" novalidate @submit.prevent="save">

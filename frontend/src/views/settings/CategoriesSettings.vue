@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../../lib/api'
 import { reloadCatalog } from '../../lib/catalog'
+import { NATURES } from '../../lib/categoryLabels'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
 import Button from '../../components/Button.vue'
@@ -25,7 +26,6 @@ const KINDS = [
   { key: 'income', label: '收入類型' },
   { key: 'tag', label: '標籤' },
 ]
-const NATURES: Record<string, string> = { consumption: '消費', business_cost: '事業成本' }
 
 const kind = ref('expense')
 const list = useResource(async () => (await api<{ items: Cat[] }>('GET', `/v1/categories?kind=${kind.value}`)).items)

@@ -22,16 +22,16 @@ function sum(lines: Line[], lookup: Lookup, visiting: Set<string>): Record<Nutri
     const per = i.unit === f.base_unit ? 1 : Number(f.units.find((u) => u.name === i.unit)?.amount)
     const base = Number(f.base_amount)
     if (!Number.isFinite(q) || !Number.isFinite(per) || !base) continue
-    let nut: Partial<Record<NutrientKey, number>>
+    let nut: Record<NutrientKey, number>
     if (f.kind === 'recipe' && f.ingredients) {
       nut = sum(f.ingredients, lookup, new Set(visiting).add(i.food_id))
     } else {
-      nut = Object.fromEntries(NUTRIENTS.map((n) => [n.key, Number(f.nutrients[n.key])]))
+      nut = Object.fromEntries(NUTRIENTS.map((n) => [n.key, Number(f.nutrients[n.key])])) as Record<NutrientKey, number>
     }
     for (const n of NUTRIENTS) {
       const v = nut[n.key]
       // 缺值或非數字的營養素該項視為 0，不影響其他營養素
-      if (v !== undefined && Number.isFinite(v)) out[n.key] += (v * q * per) / base
+      if (Number.isFinite(v)) out[n.key] += (v * q * per) / base
     }
   }
   return out

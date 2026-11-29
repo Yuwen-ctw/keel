@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
 import Button from './Button.vue'
 
-// 設定變更修改面板的底部按鈕：取消、移除這一項（含確認列），一般操作另有儲存
+// 設定變更修改面板的底部按鈕：取消、移除這一項（含確認列），一般操作另有儲存。
+// confirming 為是否顯示移除確認列，讓上層在確認時隱藏其他儲存按鈕
 const props = defineProps<{ busy: boolean; removable: boolean; showSave?: boolean; saveDisabled?: boolean }>()
 const emit = defineEmits<{ cancel: []; remove: [] }>()
 
-const confirming = ref(false)
+const confirming = defineModel<boolean>('confirming', { default: false })
 function remove() {
   if (!props.busy) emit('remove')
 }

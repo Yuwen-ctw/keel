@@ -12,6 +12,7 @@ import ReapplyPrompt from './ReapplyPrompt.vue'
 import { resetReapplyQueue } from '../lib/reapplyQueue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
+import { bumpEvents } from '../lib/eventRevision'
 import { formatMoney } from '../lib/money'
 
 const expenseEvent = (status = 'draft') => ({
@@ -1086,6 +1087,12 @@ describe('DraftCard 設定變更逐項修改', () => {
     await flushPromises()
   }
   const sheetOpen = () => document.body.textContent?.includes('修改設定變更') ?? false
+  // 會遞增版本號的測試用獨立的事件 id，測試結束卸載，避免其他測試留下的卡片一起重新讀取
+  const mountIsolated = async () => {
+    const w = await mountCard('e8')
+    onTestFinished(() => w.unmount())
+    return w
+  }
 
   it('修改分類名稱：PUT 的 settings 只含 ops，其他項原樣', async () => {
     let put: { kind: string; occurred_on: string; note: string; payload: { settings: unknown } } | undefined
@@ -1302,5 +1309,125 @@ describe('DraftCard 設定變更逐項修改', () => {
     await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('共有 3 筆紀錄使用此食物，是否以新的營養數值更新？')
+  })
+
+  describe('移除一項的錯誤依原本的項次', () => {
+    const nut = { energy: '40', protein: '3', fat: '1', saturated_fat: '0', trans_fat: '0', carbohydrate: '2', sugar: '1', sodium: '10', fiber: '0' }
+    const foodOps = () => [
+      {
+        op: 'food_create', ref: 'a',
+        food: { kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut, source: 'user', source_urls: [], looked_up_at: null, units: [] },
+      },
+      {
+        op: 'food_create', ref: 'b',
+        food: {
+          kind: 'recipe', name: '早餐', brand: '', base_amount: '1', base_unit: '份', nutrients: nut, source: 'user', source_urls: [], looked_up_at: null, units: [],
+          ingredients: [{ food_id: 'ref:a', quantity: '100', unit: 'ml' }],
+        },
+      },
+    ]
+    const removeFirst = async (list: object[], field: string) => {
+      route({
+        '/v1/events/e5': (m) => {
+          if (m === 'PUT') throw new ApiError(422, 'invalid', '引用的項目不存在', field)
+          return settingsEv('draft', list)
+        },
+      })
+      const w = await mountCard('e5')
+      await editBtns(w)[0].trigger('click')
+      await flushPromises()
+      bodyBtn('移除這一項')!.click()
+      await flushPromises()
+      bodyBtn('確定移除')!.click()
+      await flushPromises()
+      return w
+    }
+    const alerts = () => [...document.body.querySelectorAll('[role="alert"]')].map((e) => e.textContent?.trim() ?? '')
+
+    it('食品：移除被組合引用的食品，錯誤標明第 2 項，面板維持開啟、草稿不變', async () => {
+      const w = await removeFirst(foodOps(), 'ops[0].food.ingredients[0].food_id')
+      expect(sheetOpen()).toBe(true)
+      expect(alerts().some((t) => /^第 2 項（.+）：引用的項目不存在$/.test(t))).toBe(true)
+      expect(w.findAll('.rows > .row')).toHaveLength(2)
+    })
+
+    it('分類：移除被扣款規則引用的分類，上方顯示第 2 項的錯誤，面板維持開啟', async () => {
+      const list = [
+        { op: 'category_create', ref: 'a', kind: 'budget', name: '旅遊' },
+        { op: 'budget_rule_create', expense_category_id: 'cat1', budget_id: 'ref:a', effective_from: '2026-12-01' },
+      ]
+      await removeFirst(list, 'ops[0].budget_id')
+      expect(sheetOpen()).toBe(true)
+      expect(document.body.querySelector('.top-err')!.textContent).toMatch(/^第 2 項（.+）：引用的項目不存在$/)
+    })
+
+    it('食品面板確認移除時不顯示「儲存」，取消確認後恢復', async () => {
+      route({ '/v1/events/e5': () => settingsEv('draft', foodOps()) })
+      const w = await mountCard('e5')
+      await editBtns(w)[0].trigger('click')
+      await flushPromises()
+      expect(bodyBtn('儲存')).toBeDefined()
+      bodyBtn('移除這一項')!.click()
+      await flushPromises()
+      expect(bodyBtn('確定移除')).toBeDefined()
+      expect(bodyBtn('儲存')).toBeUndefined()
+      bodyBtn('取消')!.click()
+      await flushPromises()
+      expect(bodyBtn('儲存')).toBeDefined()
+    })
+
+    it('移除成功後展開狀態清空，不會讓遞補的項目展開', async () => {
+      let current = settingsEv('draft', foodOps())
+      route({
+        '/v1/events/e8': (m, body) => {
+          if (m === 'PUT') {
+            current = settingsEv('draft', (body as { payload: { settings: { ops: object[] } } }).payload.settings.ops)
+            return {}
+          }
+          return current
+        },
+      })
+      const w = await mountIsolated()
+      await w.findAll('.row-toggle')[1].trigger('click')
+      expect(w.findAll('.row-toggle')[1].attributes('aria-expanded')).toBe('true')
+      await editBtns(w)[0].trigger('click')
+      await flushPromises()
+      bodyBtn('移除這一項')!.click()
+      await flushPromises()
+      bodyBtn('確定移除')!.click()
+      await flushPromises()
+      // 原第 2 項遞補為第 1 項；舊的展開鍵不再留著
+      expect(w.findAll('.row-toggle')).toHaveLength(1)
+      expect(w.findAll('.row-toggle')[0].attributes('aria-expanded')).toBe('false')
+      current = settingsEv('draft', foodOps())
+      bumpEvents(['e8'])
+      await flushPromises()
+      expect(w.findAll('.row-toggle')[1].attributes('aria-expanded')).toBe('false')
+    })
+  })
+
+  it('面板開啟中草稿被取代：關閉面板，不以舊內容儲存', async () => {
+    let current = settingsEv()
+    route({ '/v1/events/e8': (m) => (m === 'PUT' ? {} : current) })
+    const w = await mountIsolated()
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    current = settingsEv('draft', [{ op: 'category_rename', id: 'cat1', name: '外食' }, ops()[1], { op: 'category_archive', id: 'cat1' }])
+    bumpEvents(['e8'])
+    await flushPromises()
+    expect(sheetOpen()).toBe(false)
+    expect(puts()).toHaveLength(0)
+    expect(w.findAll('.rows > .row')).toHaveLength(3)
+  })
+
+  it('草稿重新讀取但內容相同時面板維持開啟', async () => {
+    route({ '/v1/events/e8': () => settingsEv() })
+    const w = await mountIsolated()
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    bumpEvents(['e8'])
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
   })
 })

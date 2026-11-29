@@ -324,6 +324,11 @@ const opOpen = ref(false)
 const opIndex = ref(0)
 const opKey = ref(0)
 const opError = ref<ApiError | null>(null)
+// opError 來自移除這一項的請求（後端的 ops[j] 指送出的、少一項的陣列）
+const opErrorRemoved = ref(false)
+// 開啟面板時的 ops；重新讀取後內容不同（例如 AI 取代了草稿）就關閉面板，不以舊的項次儲存
+let opSnapshot = ''
+const opsJson = () => JSON.stringify(settings.value.ops)
 
 // 儲存中不可關閉面板（✕、背景、Esc），避免錯誤遺失或改開其他項
 function setOpOpen(v: boolean) {
@@ -334,16 +339,31 @@ function openOp(i: number) {
   if (busy.value || saving.value) return
   opIndex.value = i
   opError.value = null
+  opErrorRemoved.value = false
+  opSnapshot = opsJson()
   opKey.value++
   opOpen.value = true
 }
 
+watch(
+  () => settings.value.ops,
+  () => {
+    if (opOpen.value && opsJson() !== opSnapshot) opOpen.value = false
+  },
+)
+
 // PUT 整份設定變更；settings 只送 ops（names、refs、applied 是讀取時附上的顯示資料）
-async function putSettings(ops: SettingsOp[]): Promise<void> {
+async function putSettings(ops: SettingsOp[], removed: boolean): Promise<void> {
   const cur = ev.value
   if (!cur || saving.value) return
+  // 草稿內容已與開啟時不同：關閉面板，不覆蓋新內容
+  if (opsJson() !== opSnapshot) {
+    opOpen.value = false
+    return
+  }
   saving.value = true
   opError.value = null
+  opErrorRemoved.value = removed
   try {
     await api('PUT', `/v1/events/${props.eventId}`, {
       kind: cur.kind,
@@ -353,6 +373,8 @@ async function putSettings(ops: SettingsOp[]): Promise<void> {
       payload: { ...cur.payload, settings: { ops } },
     })
     opOpen.value = false
+    // 移除後項次往前遞補，以項次為鍵的展開狀態不再對應
+    if (removed) expandedRows.value = {}
     await load()
     await refreshDraftSummary()
     emit('changed', { id: props.eventId, status: ev.value?.status ?? 'draft' })
@@ -378,10 +400,10 @@ async function putSettings(ops: SettingsOp[]): Promise<void> {
 }
 
 function saveOp(op: SettingsOp) {
-  void putSettings(replaceOp(settings.value.ops, opIndex.value, op))
+  void putSettings(replaceOp(settings.value.ops, opIndex.value, op), false)
 }
 function removeCurrentOp() {
-  void putSettings(removeOp(settings.value.ops, opIndex.value))
+  void putSettings(removeOp(settings.value.ops, opIndex.value), true)
 }
 
 async function save(v: { finance: Finance; occurred_on: string | null }) {
@@ -523,6 +545,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
         :index="opIndex"
         :busy="saving"
         :error="opError"
+        :removed="opErrorRemoved"
         @save="saveOp"
         @remove="removeCurrentOp"
         @cancel="setOpOpen(false)"

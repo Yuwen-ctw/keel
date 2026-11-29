@@ -88,12 +88,15 @@ export interface RoutedError {
   message: string
 }
 
-// 依錯誤欄位判斷屬於哪一項：本項取出欄位名，其他項加上項次與描述
-export function routeError(e: ApiError, index: number, s: SettingsPayload): RoutedError {
+// 依錯誤欄位判斷屬於哪一項：本項取出欄位名，其他項加上項次與描述。
+// removed 為移除請求中被移除的項次：錯誤的 ops[j] 指送出的陣列（少一項），
+// j >= removed 換回原本的 j + 1，且一律是其他項的錯誤（被移除的項目已不在送出內容）
+export function routeError(e: ApiError, index: number, s: SettingsPayload, removed?: number): RoutedError {
   const m = /^ops\[(\d+)\](?:\.(.+))?$/.exec(e.field ?? '')
   if (!m) return { message: e.message }
-  const j = Number(m[1])
-  if (j !== index) {
+  let j = Number(m[1])
+  if (removed !== undefined && j >= removed) j++
+  if (removed !== undefined || j !== index) {
     const op = s.ops[j]
     return { message: op ? `第 ${j + 1} 項（${describeOp(op, s)}）：${e.message}` : `第 ${j + 1} 項：${e.message}` }
   }
