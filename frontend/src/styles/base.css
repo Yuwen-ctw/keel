@@ -4,6 +4,10 @@
   box-sizing: border-box;
 }
 
+html {
+  font-size: var(--font-base);
+}
+
 html,
 body,
 #app {
@@ -15,7 +19,7 @@ body {
   background: var(--bg-subtle);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: var(--fs-body);
   line-height: 1.5;
   -webkit-text-size-adjust: 100%;
 }
@@ -43,13 +47,13 @@ textarea {
   color: inherit;
 }
 
-/* iOS Safari 聚焦字級小於 16px 的輸入框時會放大畫面；觸控裝置上一律用 16px。
+/* iOS Safari 聚焦字級小於 16px 的輸入框時會放大畫面；觸控裝置上至少 16px，已大於 16px 的維持原字級。
    用 !important 才蓋得過元件內以 class 設定的 font（例如 font: inherit）。 */
 @media (pointer: coarse) {
   input,
   select,
   textarea {
-    font-size: 16px !important;
+    font-size: max(16px, 1em) !important;
   }
 }
 
@@ -133,11 +137,11 @@ textarea {
   overflow-wrap: anywhere;
 }
 .st-sub {
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
 }
 .st-badge {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-pill);
   padding: 2px 8px;
@@ -178,12 +182,12 @@ textarea {
 }
 .st-err {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
   margin: 0;
 }
 .st-muted {
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   margin: 0;
 }
 .st-tabs {

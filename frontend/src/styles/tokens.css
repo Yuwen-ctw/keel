@@ -18,6 +18,20 @@
 
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", sans-serif;
 
+  /* 字級：--font-base 是全 App 的基準（html 字級），其餘以 rem 隨基準等比例縮放 */
+  --font-base: 18px;
+  --fs-2xs: 0.6667rem;
+  --fs-xs: 0.7333rem;
+  --fs-sm: 0.8rem;
+  --fs-md: 0.8667rem;
+  --fs-body-sm: 0.9333rem;
+  --fs-body: 1rem;
+  --fs-lg: 1.1333rem;
+  --fs-xl: 1.3333rem;
+  --fs-2xl: 1.4667rem;
+  --fs-3xl: 1.8667rem;
+  --fs-display: 2.2667rem;
+
   --radius-card: 16px;
   --radius-card-sm: 14px;
   --radius-control: 10px;
