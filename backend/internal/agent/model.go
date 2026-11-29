@@ -101,7 +101,9 @@ func (m *Models) Resolve(name string) string {
 // 每個模型各自包一層 CachingLLM（顯式快取各自獨立），共用一個 genai.Client 的 Caches。
 //   - GOOGLE_CLOUD_PROJECT：必填
 //   - GOOGLE_CLOUD_LOCATION：預設 global
-func NewModelsFromEnv(ctx context.Context, names []string) (*Models, error) {
+//
+// env 是每次請求的 env 標籤（EnvProd、EnvDev、EnvTest）。
+func NewModelsFromEnv(ctx context.Context, names []string, env string) (*Models, error) {
 	project := os.Getenv("GOOGLE_CLOUD_PROJECT")
 	if project == "" {
 		return nil, ErrModelNotConfigured
@@ -125,7 +127,7 @@ func NewModelsFromEnv(ctx context.Context, names []string) (*Models, error) {
 			return nil, fmt.Errorf("agent: 建立模型 %s: %w", name, err)
 		}
 		// 系統提示與工具定義走顯式快取（global 端點的隱式快取不會命中）。
-		llms = append(llms, &CachingLLM{Inner: m, Caches: client.Caches, Model: name})
+		llms = append(llms, &CachingLLM{Inner: m, Caches: client.Caches, Model: name, Env: env})
 	}
 	return NewModels(llms...), nil
 }

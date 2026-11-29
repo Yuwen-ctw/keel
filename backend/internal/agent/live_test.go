@@ -30,7 +30,7 @@ func TestLive_RecordsLunchAsDraft(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	m, err := agent.NewModelsFromEnv(ctx, agent.ModelNamesFromEnv(os.Getenv))
+	m, err := agent.NewModelsFromEnv(ctx, agent.ModelNamesFromEnv(os.Getenv), agent.EnvTest)
 	testdb.Require(t, err == nil, "model: %v", err)
 
 	pool := testdb.New(t)

@@ -173,7 +173,7 @@ func TestCachingLLM_SkipsWithoutTools(t *testing.T) {
 	req.Config.Tools, req.Config.ToolConfig = nil, nil
 	f.call(t, req)
 	testdb.Require(t, len(f.caches.calls) == 0, "creates %d", len(f.caches.calls))
-	testdb.Require(t, f.inner.reqs[0] == req, "request not passed through")
+	testdb.Require(t, passedThrough(f.inner.reqs[0], req), "request not passed through")
 }
 
 // 只有內建工具（例如 Google 搜尋）、沒有 FunctionDeclarations 的請求不建立 cachedContents，原樣送出。
@@ -183,7 +183,7 @@ func TestCache_SkipsBuiltinOnlyTools(t *testing.T) {
 	req.Config.Tools, req.Config.ToolConfig = []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}}, nil
 	f.call(t, req)
 	testdb.Require(t, len(f.caches.calls) == 0, "creates %d", len(f.caches.calls))
-	testdb.Require(t, f.inner.reqs[0] == req, "request not passed through")
+	testdb.Require(t, passedThrough(f.inner.reqs[0], req), "request not passed through")
 }
 
 func TestCachingLLM_FallsBackOnCreateError(t *testing.T) {
@@ -191,7 +191,7 @@ func TestCachingLLM_FallsBackOnCreateError(t *testing.T) {
 	f.caches.err = errors.New("too few tokens")
 	req := toolReq("提示")
 	f.call(t, req)
-	testdb.Require(t, len(f.inner.reqs) == 1 && f.inner.reqs[0] == req && req.Config.CachedContent == "", "fallback req %+v", f.inner.reqs)
+	testdb.Require(t, len(f.inner.reqs) == 1 && passedThrough(f.inner.reqs[0], req) && req.Config.CachedContent == "", "fallback req %+v", f.inner.reqs)
 
 	// 同樣的內容在 TTL 內不再嘗試建立（例如不到 4,096 token 的最低門檻），過了 TTL 才重試。
 	f.call(t, toolReq("提示"))
@@ -207,7 +207,7 @@ func TestCachingLLM_RetriesWithoutCacheOnError(t *testing.T) {
 	f.inner.failCached = true
 	req := toolReq("提示")
 	f.call(t, req)
-	testdb.Require(t, len(f.inner.reqs) == 2 && f.inner.reqs[0].Config.CachedContent != "" && f.inner.reqs[1] == req, "retry reqs %+v", f.inner.reqs)
+	testdb.Require(t, len(f.inner.reqs) == 2 && f.inner.reqs[0].Config.CachedContent != "" && passedThrough(f.inner.reqs[1], req), "retry reqs %+v", f.inner.reqs)
 	f.call(t, toolReq("提示"))
 	testdb.Require(t, len(f.inner.reqs) == 3 && f.inner.reqs[2].Config.CachedContent == "" && len(f.caches.calls) == 1, "cache still used: %+v", f.inner.reqs[2].Config)
 }
@@ -238,4 +238,12 @@ func TestCachingLLM_CreateDoesNotBlockOtherKeys(t *testing.T) {
 	}
 	close(release)
 	<-done
+}
+
+// passedThrough 回報 got 是否為 req 原樣送出（只多了標籤）：內容、系統提示、工具相同且沒有帶快取。
+func passedThrough(got, req *model.LLMRequest) bool {
+	g, r := got.Config, req.Config
+	return len(got.Contents) == len(req.Contents) && got.Contents[0] == req.Contents[0] &&
+		g.CachedContent == "" && g.SystemInstruction == r.SystemInstruction &&
+		len(g.Tools) == len(r.Tools) && g.ToolConfig == r.ToolConfig && len(g.Labels) == 3
 }

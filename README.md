@@ -186,6 +186,7 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
    | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
    | `KEEL_GEMINI_MODELS` | 可選的 Gemini 模型，逗號分隔，第一個為預設（標題與摘要也用它），例如 `gemini-3.5-flash-lite,gemini-3.8-flash` | `gemini-3.5-flash-lite` |
    | `KEEL_AI_DAILY_TOKENS` | 每位使用者每天的 AI 計費 token 上限，`0` 表示不限制（見下方「用量與模型」） | `1000000` |
+   | `KEEL_ENV` | Vertex AI 請求的 `env` 標籤（`prod`／`dev`），供 BigQuery 帳單匯出依環境拆分；真模型測試固定為 `test`；其他值啟動失敗 | `dev` |
 
 #### 本機使用 AI 對話（與雲端相同的權限）
 

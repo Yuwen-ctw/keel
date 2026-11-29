@@ -77,7 +77,12 @@ func main() {
 	// 模型清單與 GOOGLE_CLOUD_PROJECT 無關，永遠非空；模型未設定時 API 仍照常啟動，只有送出訊息的端點回錯誤。
 	modelNames := agent.ModelNamesFromEnv(os.Getenv)
 	log.Printf("模型清單：%s（預設 %s）", strings.Join(modelNames, ", "), modelNames[0])
-	models, err := agent.NewModelsFromEnv(ctx, modelNames)
+	env, err := agent.EnvFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	log.Printf("環境標籤：%s", env)
+	models, err := agent.NewModelsFromEnv(ctx, modelNames, env)
 	if errors.Is(err, agent.ErrModelNotConfigured) {
 		log.Printf("GOOGLE_CLOUD_PROJECT 未設定：AI 對話端點停用，其他 API 照常")
 		models = nil
