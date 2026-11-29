@@ -215,7 +215,7 @@ func TestModelParts_URIStore(t *testing.T) {
 	parts, err := s.ModelParts(ctx, uid, []uuid.UUID{b.ID, a.ID})
 	testdb.Require(t, err == nil && len(parts) == 2, "parts %v err %v", parts, err)
 	for _, p := range parts {
-		testdb.Require(t, p.InlineData == nil && p.FileData != nil && strings.HasPrefix(p.FileData.FileURI, "gs://bucket/attachments/") && p.FileData.MIMEType == "image/png", "part %+v", p)
+		testdb.Require(t, p.InlineData == nil && p.FileData != nil && strings.HasPrefix(p.FileData.FileURI, "gs://bucket/attachments/"+uid.String()+"/") && p.FileData.MIMEType == "image/png", "part %+v", p)
 	}
 	testdb.Require(t, parts[0].FileData.FileURI != parts[1].FileData.FileURI, "兩張應不同")
 }
@@ -227,4 +227,10 @@ func TestModelParts_OtherUserNotFound(t *testing.T) {
 	testdb.Require(t, err == nil, "upload: %v", err)
 	_, err = s.ModelParts(ctx, other, []uuid.UUID{a.ID})
 	wantApp(t, err, "not_found", "")
+}
+
+func TestUpload_KeyHasUserPrefix(t *testing.T) {
+	s, uid, _ := attSetup(t)
+	_, key := uploadAtt(t, s, uid)
+	testdb.Require(t, strings.HasPrefix(key, uid.String()+"/") && blob.ValidKey(key), "storage_key %q", key)
 }

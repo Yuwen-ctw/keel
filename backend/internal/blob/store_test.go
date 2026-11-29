@@ -17,7 +17,7 @@ import (
 func checkDeleteIsIdempotent(t *testing.T, s blob.Store) {
 	t.Helper()
 	ctx := context.Background()
-	key := uuid.NewString()
+	key := blob.NewKey(uuid.New())
 	if err := s.Put(ctx, key, "image/png", strings.NewReader("x")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -70,12 +70,23 @@ func checkMarker(t *testing.T, s blob.Store) {
 }
 
 func TestValidKey(t *testing.T) {
-	if !blob.ValidKey(uuid.NewString()) {
-		t.Fatal("uuid should be valid")
+	if !blob.ValidKey(blob.NewKey(uuid.New())) {
+		t.Fatal("NewKey should be valid")
 	}
-	for _, k := range []string{"", "../x", ".tmp-1", strings.ToUpper(uuid.NewString()), blob.MarkerName} {
+	u, v := uuid.NewString(), uuid.NewString()
+	bad := []string{"", "../x", ".tmp-1", blob.MarkerName, u, u + "/" + v + "/" + u, u + "/", "/" + u,
+		u + "/../" + v, strings.ToUpper(u) + "/" + strings.ToUpper(v), u + "\\" + v}
+	for _, k := range bad {
 		if blob.ValidKey(k) {
 			t.Errorf("%q should be invalid", k)
 		}
+	}
+}
+
+func TestNewKey_UserPrefix(t *testing.T) {
+	uid := uuid.New()
+	k := blob.NewKey(uid)
+	if !strings.HasPrefix(k, uid.String()+"/") || k == blob.NewKey(uid) {
+		t.Fatalf("NewKey = %q", k)
 	}
 }

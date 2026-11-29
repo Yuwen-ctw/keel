@@ -151,7 +151,7 @@ func (c *Cleaner) deleteOrphans(ctx context.Context, cutoff time.Time, res *Clea
 			return nil
 		}
 		if !blob.ValidKey(o.Key) {
-			remove(o.Key) // 不是附件 key（例如中止留下的 .tmp-*），一定沒有資料列
+			remove(o.Key) // 不是附件 key（例如中止留下的 .tmp-*、改為使用者資料夾前的舊格式附件），一定沒有資料列
 			return nil
 		}
 		batch = append(batch, o.Key)

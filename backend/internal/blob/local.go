@@ -10,14 +10,14 @@ import (
 	"strings"
 )
 
-// Local 把內容存在本機目錄；key 只能是 uuid 字串，避免路徑穿越。
+// Local 把內容存在本機目錄的 <user_id>/<uuid>；key 只能是 NewKey 的格式，避免路徑穿越。
 type Local struct{ Dir string }
 
 func (l Local) path(key string) (string, error) {
 	if err := validKey(key); err != nil {
 		return "", err
 	}
-	return filepath.Join(l.Dir, key), nil
+	return filepath.Join(l.Dir, filepath.FromSlash(key)), nil
 }
 
 // writeTemp 把 r 寫入同目錄的暫存檔並回傳路徑；呼叫端負責改名或刪除。
@@ -52,6 +52,9 @@ func (l Local) Put(_ context.Context, key, _ string, r io.Reader) error {
 		return err
 	}
 	defer os.Remove(tmp)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
 	return os.Rename(tmp, p)
 }
 
@@ -70,22 +73,41 @@ func (l Local) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	return f, nil
 }
 
-// Delete 只取名稱的最後一段，不會刪到目錄以外的檔案；不存在時回 nil。
+// Delete 刪除 List 列出的名稱：根目錄的檔名，或「資料夾/檔名」；其他形式（含 ..、絕對路徑、更多層）不刪除任何檔案。
+// 不存在時回 nil。
 func (l Local) Delete(_ context.Context, name string) error {
-	base := filepath.Base(name)
-	if base == "." || base == ".." || base == string(filepath.Separator) {
+	if !listedName(name) || name == MarkerName {
 		return nil
 	}
-	err := os.Remove(filepath.Join(l.Dir, base))
+	err := os.Remove(filepath.Join(l.Dir, filepath.FromSlash(name)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	return err
 }
 
-// List 列出目錄內的一般檔案（不遞迴，不含歸屬標記）；目錄不存在時視為空。
+// listedName 回報 name 是否為一或兩段、每段都是單純檔名（不含路徑分隔字元、不是 . 或 ..）的名稱。
+func listedName(name string) bool {
+	parts := strings.Split(name, "/")
+	if len(parts) > 2 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, `\:`) || filepath.Base(p) != p {
+			return false
+		}
+	}
+	return true
+}
+
+// List 列出根目錄的一般檔案（不含歸屬標記）與每個子資料夾內的一般檔案（Key 為「資料夾/檔名」，不再往下）；
+// 目錄不存在時視為空。
 func (l Local) List(_ context.Context, fn func(Object) error) error {
-	entries, err := os.ReadDir(l.Dir)
+	return l.list("", fn)
+}
+
+func (l Local) list(sub string, fn func(Object) error) error {
+	entries, err := os.ReadDir(filepath.Join(l.Dir, sub))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -93,7 +115,13 @@ func (l Local) List(_ context.Context, fn func(Object) error) error {
 		return err
 	}
 	for _, e := range entries {
-		if !e.Type().IsRegular() || e.Name() == MarkerName {
+		if e.IsDir() && sub == "" {
+			if err := l.list(e.Name(), fn); err != nil {
+				return err
+			}
+			continue
+		}
+		if !e.Type().IsRegular() || (sub == "" && e.Name() == MarkerName) {
 			continue
 		}
 		info, err := e.Info()
@@ -103,7 +131,11 @@ func (l Local) List(_ context.Context, fn func(Object) error) error {
 		if err != nil {
 			return err
 		}
-		if err := fn(Object{Key: e.Name(), Created: info.ModTime()}); err != nil {
+		key := e.Name()
+		if sub != "" {
+			key = sub + "/" + key
+		}
+		if err := fn(Object{Key: key, Created: info.ModTime()}); err != nil {
 			return err
 		}
 	}

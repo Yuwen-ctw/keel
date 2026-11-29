@@ -40,7 +40,7 @@ func fileExists(dir, name string) bool {
 
 func writeFile(t *testing.T, dir, name string) {
 	t.Helper()
-	testdb.Require(t, os.MkdirAll(dir, 0o755) == nil, "mkdir")
+	testdb.Require(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755) == nil, "mkdir")
 	testdb.Require(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644) == nil, "write %s", name)
 }
 
@@ -265,4 +265,27 @@ func TestCleaner_WaitsForConcurrentSend(t *testing.T) {
 	testdb.Require(t, <-sendDone == nil, "send failed")
 	<-cleanDone // 該批因附件已被引用而回錯，下一次執行會略過它
 	testdb.Require(t, attExists(t, s, a.ID) && fileExists(dir, key), "referenced attachment and file must stay")
+}
+
+// 改為使用者資料夾後，根目錄的舊格式附件（單一 UUID）沒有資料列，超過寬限期即刪除；
+// 新格式的孤兒同樣刪除，寬限期內的新檔案、有資料列的檔案與歸屬標記不動。
+func TestCleaner_DeletesOldFlatKeys(t *testing.T) {
+	s, c, dir, uid := cleanSetup(t)
+	a, key := uploadAtt(t, s, uid)
+	referenceAtt(t, s, uid, a.ID)
+	ageAtt(t, s, a.ID, 25)
+	ageFile(t, dir, key, 25)
+	flat := uuid.NewString()
+	writeFile(t, dir, flat)
+	ageFile(t, dir, flat, 25)
+	oldOrphan, newOrphan := blob.NewKey(uid), blob.NewKey(uid)
+	for _, k := range []string{oldOrphan, newOrphan} {
+		writeFile(t, dir, k)
+	}
+	ageFile(t, dir, oldOrphan, 25)
+	ageFile(t, dir, newOrphan, 1)
+	res := runCleaner(t, c)
+	testdb.Require(t, res.OrphanObjects == 2 && res.OK(), "res = %+v", res)
+	testdb.Require(t, !fileExists(dir, flat) && !fileExists(dir, oldOrphan), "old flat file and orphan should be gone")
+	testdb.Require(t, fileExists(dir, key) && fileExists(dir, newOrphan) && fileExists(dir, blob.MarkerName), "referenced, recent and marker should stay")
 }

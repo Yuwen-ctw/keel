@@ -8,7 +8,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -24,14 +23,13 @@ import (
 	"keel/internal/server"
 )
 
+// blobFiles 回傳 dir 內的檔案數（含使用者資料夾內的檔案；空的使用者資料夾不算）。
 func blobFiles(t *testing.T, dir string) int {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0
-	}
-	testdb.Require(t, err == nil, "readdir: %v", err)
-	return len(entries)
+	n := 0
+	err := blob.Local{Dir: dir}.List(context.Background(), func(blob.Object) error { n++; return nil })
+	testdb.Require(t, err == nil, "list: %v", err)
+	return n
 }
 
 func TestUpload_DeletesBlobWhenInsertFails(t *testing.T) {
