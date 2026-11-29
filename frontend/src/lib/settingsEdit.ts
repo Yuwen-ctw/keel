@@ -105,6 +105,29 @@ export interface Choice {
   label: string
 }
 
+// 分類的幣別（值可為資料庫 ID 或 `ref:<代稱>`）：非預算或找不到為 null；
+// 預算取自己的幣別，沒有就沿用上層，最後預設 TWD
+export function categoryCurrency(cats: Category[], s: SettingsPayload, value: string, index: number): string | null {
+  const walk = (v: string, depth: number): string | null => {
+    let kind: string | undefined
+    let currency: string | null | undefined
+    let parent: string | null | undefined
+    if (v.startsWith('ref:')) {
+      const o = s.ops.find((x, k) => k < index && x.op === 'category_create' && x.ref === v.slice(4))
+      if (!o) return null
+      ;({ kind, currency, parent_id: parent } = o)
+    } else {
+      const c = cats.find((x) => x.id === v)
+      if (!c) return null
+      ;({ kind, currency, parent_id: parent } = c)
+    }
+    if (kind !== 'budget') return null
+    if (currency) return currency
+    return (parent && depth < 10 && walk(parent, depth + 1)) || 'TWD'
+  }
+  return walk(value, 0)
+}
+
 // 分類下拉選項：使用中的同種類分類，加上同草稿前面項目新增的分類
 export function categoryChoices(
   cats: Category[],
@@ -112,31 +135,16 @@ export function categoryChoices(
   index: number,
   opts: { kind: string; topOnly?: boolean; currency?: string | null; excludeId?: string },
 ): Choice[] {
+  const cur = (v: string) => categoryCurrency(cats, s, v, index)
   const out: Choice[] = cats
     .filter((c) => c.kind === opts.kind && c.status === 'active' && !c.merged_into)
     .filter((c) => !opts.topOnly || c.parent_id === null)
-    .filter((c) => opts.currency == null || (c.currency ?? null) === opts.currency)
+    .filter((c) => opts.currency == null || cur(c.id) === opts.currency)
     .map((c) => ({ value: c.id, label: categoryLabel(cats, c.id) }))
-  // 同草稿新增分類的幣別：預算分類自己的幣別，否則沿用上層，最後預設 TWD
-  const refCurrency = (o: SettingsOp, depth = 0): string | null => {
-    if (o.kind !== 'budget') return null
-    if (o.currency) return o.currency
-    const pid = o.parent_id
-    if (pid && depth < 10) {
-      if (pid.startsWith('ref:')) {
-        const p = s.ops.find((x, k) => k < index && x.op === 'category_create' && x.ref === pid.slice(4))
-        if (p) return refCurrency(p, depth + 1)
-      } else {
-        const p = cats.find((c) => c.id === pid)
-        if (p) return p.currency ?? null
-      }
-    }
-    return 'TWD'
-  }
   s.ops.forEach((o, j) => {
     if (j >= index || o.op !== 'category_create' || o.kind !== opts.kind || !o.ref) return
     if (opts.topOnly && o.parent_id) return
-    if (opts.currency != null && refCurrency(o) !== opts.currency) return
+    if (opts.currency != null && cur(`ref:${o.ref}`) !== opts.currency) return
     out.push({ value: `ref:${o.ref}`, label: o.name ?? '' })
   })
   return out.filter((c) => c.value !== opts.excludeId)

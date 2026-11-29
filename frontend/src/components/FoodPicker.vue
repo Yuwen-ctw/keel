@@ -66,7 +66,7 @@ function pick(f: Food) {
       {{ loadingMore ? '載入中…' : '載入更多' }}
     </button>
     <div class="fp-actions">
-      <Button variant="secondary" @click="emit('cancel')">取消</Button>
+      <Button variant="secondary" :disabled="disabled" @click="emit('cancel')">取消</Button>
       <slot name="actions" />
     </div>
   </section>

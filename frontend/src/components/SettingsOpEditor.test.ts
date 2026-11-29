@@ -22,8 +22,9 @@ const cat = (id: string, kind: string, name: string, over: Record<string, unknow
   ...over,
 })
 
-function route() {
+function route(over: Record<string, () => unknown> = {}) {
   apiMock.mockImplementation(async (method: string, path: string) => {
+    for (const k of Object.keys(over)) if (path.startsWith(k)) return over[k]()
     if (path.startsWith('/v1/categories?kind=expense'))
       return { items: [cat('cat1', 'expense', '餐飲'), cat('cat2', 'expense', '交通')] }
     if (path.startsWith('/v1/categories?kind=budget'))
@@ -232,5 +233,79 @@ describe('SettingsOpEditor', () => {
       { busy: true },
     )
     for (const t of ['儲存', '取消', '移除這一項']) expect(btn(w, t)!.attributes('disabled')).toBeDefined()
+  })
+
+  it('隱藏欄位的錯誤改顯示在上方', async () => {
+    const w = await mountEditor(
+      { ops: [{ op: 'category_create', ref: 'x', kind: 'budget', name: '海外', currency: 'USD' }] },
+      0,
+      { error: new ApiError(400, 'invalid', '幣別不正確', 'ops[0].currency') },
+    )
+    expect(field(w, '幣別')!.find('.err').text()).toBe('幣別不正確')
+    expect(w.find('.top-err').exists()).toBe(false)
+    await field(w, '上層分類')!.find('select').setValue('bud1')
+    expect(w.find('.top-err').text()).toBe('幣別不正確')
+    await field(w, '種類')!.find('select').setValue('tag')
+    await w.setProps({ error: new ApiError(400, 'invalid', '上層不正確', 'ops[0].parent_id') })
+    expect(w.find('.top-err').text()).toBe('上層不正確')
+    await w.setProps({ error: new ApiError(400, 'invalid', '性質不正確', 'ops[0].nature') })
+    expect(w.find('.top-err').text()).toBe('性質不正確')
+  })
+
+  it('原本沒有幣別且仍為 TWD：改名稱後仍不帶 currency；改成 USD 才帶', async () => {
+    const w = await mountEditor({ ops: [{ op: 'category_create', ref: 'y', kind: 'budget', name: '海外' }] })
+    await field(w, '名稱')!.find('input').setValue('出國')
+    await btn(w, '儲存')!.trigger('click')
+    expect(saved(w)).toEqual({ op: 'category_create', ref: 'y', kind: 'budget', name: '出國' })
+    const w2 = await mountEditor({ ops: [{ op: 'category_create', ref: 'y', kind: 'budget', name: '海外', currency: 'USD' }] })
+    await field(w2, '幣別')!.find('select').setValue('TWD')
+    await btn(w2, '儲存')!.trigger('click')
+    expect(saved(w2)).toEqual({ op: 'category_create', ref: 'y', kind: 'budget', name: '海外', currency: 'TWD' })
+  })
+
+  it('必填欄位留空時不帶該欄位', async () => {
+    const w = await mountEditor({ ops: [{ op: 'category_rename', id: 'cat1', name: '吃飯' }] })
+    await field(w, '名稱')!.find('input').setValue('  ')
+    await btn(w, '儲存')!.trigger('click')
+    expect(saved(w)).toEqual({ op: 'category_rename', id: 'cat1' })
+    const w2 = await mountEditor({
+      ops: [{ op: 'budget_rule_create', expense_category_id: 'cat1', budget_id: 'bud1', effective_from: '2026-12-01' }],
+    })
+    await field(w2, '生效日')!.find('input').setValue('')
+    await btn(w2, '儲存')!.trigger('click')
+    expect(saved(w2)).toEqual({ op: 'budget_rule_create', expense_category_id: 'cat1', budget_id: 'bud1' })
+    const w3 = await mountEditor({ ops: [{ op: 'category_create', ref: 'z', kind: 'expense', name: '寵物' }] })
+    await field(w3, '名稱')!.find('input').setValue('')
+    await btn(w3, '儲存')!.trigger('click')
+    expect(saved(w3)).toEqual({ op: 'category_create', ref: 'z', kind: 'expense' })
+  })
+
+  it('分類清單讀取失敗：上方顯示錯誤與重試，儲存停用', async () => {
+    let fail = true
+    route({
+      '/v1/categories?kind=tag': () => {
+        if (fail) throw new ApiError(500, 'internal', '讀取失敗')
+        return { items: [] }
+      },
+    })
+    const w = await mountEditor({ ops: [{ op: 'category_archive', id: 'cat1' }] })
+    expect(w.find('.top-err').text()).toContain('讀取失敗')
+    expect(btn(w, '儲存')!.attributes('disabled')).toBeDefined()
+    fail = false
+    await btn(w, '重試')!.trigger('click')
+    await flushPromises()
+    expect(w.find('.top-err').exists()).toBe(false)
+    expect(btn(w, '儲存')!.attributes('disabled')).toBeUndefined()
+  })
+
+  it('不需要分類清單的操作不受讀取失敗影響', async () => {
+    route({
+      '/v1/categories?kind=tag': () => {
+        throw new ApiError(500, 'internal', '讀取失敗')
+      },
+    })
+    const w = await mountEditor({ ops: [{ op: 'nutrient_target_set', nutrient: 'sodium', max: '2000' }] })
+    expect(w.find('.top-err').exists()).toBe(false)
+    expect(btn(w, '儲存')!.attributes('disabled')).toBeUndefined()
   })
 })

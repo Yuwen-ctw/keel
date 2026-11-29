@@ -46,6 +46,13 @@ describe('FoodPicker', () => {
     expect((w.emitted('pick')![0][0] as Food).id).toBe('1')
   })
 
+  it('disabled 時取消也停用', async () => {
+    apiMock.mockResolvedValue({ foods: [], has_more: false })
+    w = mountPicker({ disabled: true })
+    const cancel = w.findAll('button').find((b) => b.text() === '取消')!
+    expect(cancel.attributes('disabled')).toBeDefined()
+  })
+
   it('hasMore 時顯示載入更多，按下後追加；沒有更多時不顯示', async () => {
     apiMock.mockResolvedValueOnce({ foods: [food('1'), food('2')], has_more: true })
     w = mountPicker()

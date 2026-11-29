@@ -5,6 +5,7 @@ import type { SettingsOp, SettingsPayload } from './settingsOps'
 import {
   canEditSettings,
   categoryChoices,
+  categoryCurrency,
   EDITABLE_OPS,
   markEdited,
   removeOp,
@@ -169,5 +170,37 @@ describe('categoryChoices', () => {
   })
   it('excludeId 排除', () => {
     expect(categoryChoices(cats, s, 1, { kind: 'budget', excludeId: 'p' }).map((c) => c.value)).not.toContain('p')
+  })
+})
+
+describe('categoryCurrency', () => {
+  const cats: Category[] = [
+    { id: 'u', kind: 'budget', name: '美金', parent_id: null, status: 'active', merged_into: null, currency: 'USD' },
+    { id: 'uc', kind: 'budget', name: '美金子', parent_id: 'u', status: 'active', merged_into: null },
+    { id: 'n', kind: 'budget', name: '無幣別', parent_id: null, status: 'active', merged_into: null },
+    { id: 'e', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null },
+  ]
+  const s = payload([
+    { op: 'category_create', kind: 'budget', ref: 'a', name: 'A', currency: 'USD' },
+    { op: 'category_create', kind: 'budget', ref: 'b', name: 'B', parent_id: 'ref:a' },
+    { op: 'category_create', kind: 'budget', ref: 'c', name: 'C' },
+    { op: 'category_create', kind: 'expense', ref: 'd', name: 'D' },
+    { op: 'category_create', kind: 'budget', ref: 'f', name: 'F', parent_id: 'u' },
+    { op: 'category_archive', id: 'u' },
+  ])
+  it('資料庫分類：自己的幣別、沿用上層、預設 TWD；非預算或找不到為 null', () => {
+    expect(categoryCurrency(cats, s, 'u', 5)).toBe('USD')
+    expect(categoryCurrency(cats, s, 'uc', 5)).toBe('USD')
+    expect(categoryCurrency(cats, s, 'n', 5)).toBe('TWD')
+    expect(categoryCurrency(cats, s, 'e', 5)).toBeNull()
+    expect(categoryCurrency(cats, s, 'zz', 5)).toBeNull()
+  })
+  it('同草稿新增：自己的幣別、沿用上層、預設 TWD；位置在後的不算', () => {
+    expect(categoryCurrency(cats, s, 'ref:a', 5)).toBe('USD')
+    expect(categoryCurrency(cats, s, 'ref:b', 5)).toBe('USD')
+    expect(categoryCurrency(cats, s, 'ref:c', 5)).toBe('TWD')
+    expect(categoryCurrency(cats, s, 'ref:d', 5)).toBeNull()
+    expect(categoryCurrency(cats, s, 'ref:f', 5)).toBe('USD')
+    expect(categoryCurrency(cats, s, 'ref:c', 1)).toBeNull()
   })
 })

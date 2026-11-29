@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import type { ApiError } from '../lib/api'
 import { useCatalog, type Category } from '../lib/catalog'
 import { NUTRIENTS, type Food } from '../lib/diet'
-import { categoryChoices, routeError, type Choice } from '../lib/settingsEdit'
+import { categoryChoices, categoryCurrency, routeError, type Choice } from '../lib/settingsEdit'
 import { makeNameOf, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
 import Button from './Button.vue'
 import FoodPicker from './FoodPicker.vue'
@@ -24,9 +24,8 @@ const KINDS = [
   { key: 'tag', label: '標籤' },
 ]
 const NATURES: Record<string, string> = { consumption: '消費', business_cost: '事業成本' }
-// 各操作的表單欄位；不在其中的錯誤欄位顯示在上方
+// 各操作的表單欄位（category_create 依目前顯示的欄位決定）；不在其中的錯誤欄位顯示在上方
 const FIELDS: Record<string, string[]> = {
-  category_create: ['kind', 'name', 'parent_id', 'nature', 'currency'],
   category_rename: ['name'],
   category_merge: ['id', 'into'],
   category_archive: ['id'],
@@ -94,26 +93,18 @@ function onParent() {
 const groups = computed(() => KINDS.map((k) => ({ label: k.label, items: choices({ kind: k.key }) })))
 const targetExtra = computed(() => current(groups.value.flatMap((g) => g.items), target.value))
 
-// 合併來源的種類與幣別：資料庫分類或同草稿新增的分類
-function sourceInfo(id: string): { kind: string; currency: string | null } | null {
+// 合併來源的種類：資料庫分類或同草稿新增的分類
+function sourceKind(id: string): string | undefined {
   const c = allCats.value.find((x) => x.id === id)
-  if (c) return { kind: c.kind, currency: c.kind === 'budget' ? (c.currency ?? null) : null }
-  if (!id.startsWith('ref:')) return null
-  const op = props.payload.ops.find((o, j) => j < props.index && o.op === 'category_create' && o.ref === id.slice(4))
-  if (!op?.kind) return null
-  if (op.kind !== 'budget') return { kind: op.kind, currency: null }
-  if (op.currency) return { kind: 'budget', currency: op.currency }
-  const pid = op.parent_id
-  if (pid?.startsWith('ref:')) {
-    const p = props.payload.ops.find((o, j) => j < props.index && o.op === 'category_create' && o.ref === pid.slice(4))
-    return { kind: 'budget', currency: p?.currency ?? 'TWD' }
-  }
-  if (pid) return { kind: 'budget', currency: allCats.value.find((x) => x.id === pid)?.currency ?? null }
-  return { kind: 'budget', currency: 'TWD' }
+  if (c) return c.kind
+  if (!id.startsWith('ref:')) return undefined
+  return props.payload.ops.find((o, j) => j < props.index && o.op === 'category_create' && o.ref === id.slice(4))?.kind
 }
 const mergeTargets = computed(() => {
-  const info = sourceInfo(target.value)
-  return info ? choices({ kind: info.kind, currency: info.currency, excludeId: target.value }) : []
+  const k = sourceKind(target.value)
+  if (!k) return []
+  const cur = categoryCurrency(allCats.value, props.payload, target.value, props.index)
+  return choices({ kind: k, currency: cur, excludeId: target.value })
 })
 const intoChoices = computed(() => withCurrent(mergeTargets.value, into.value))
 function onSource() {
@@ -136,47 +127,75 @@ function pickFood(f: Food) {
 
 // 錯誤
 const routed = computed(() => (props.error ? routeError(props.error, props.index, props.payload) : null))
-const inForm = computed(() => !!routed.value?.field && (FIELDS[orig.op] ?? []).includes(routed.value.field))
+const visibleFields = computed(() => {
+  if (orig.op !== 'category_create') return FIELDS[orig.op] ?? []
+  const out = ['kind', 'name']
+  if (showParent.value) out.push('parent_id')
+  if (showNature.value) out.push('nature')
+  if (showCurrency.value) out.push('currency')
+  return out
+})
+const inForm = computed(() => !!routed.value?.field && visibleFields.value.includes(routed.value.field))
+
+// 此操作需要的分類清單；讀取失敗時上方顯示錯誤與重試，並停用儲存
+type CatKind = 'expense' | 'income' | 'budget' | 'tag'
+const NEEDS: Record<string, CatKind[]> = {
+  category_create: ['expense', 'income', 'budget', 'tag'],
+  category_merge: ['expense', 'income', 'budget', 'tag'],
+  category_archive: ['expense', 'income', 'budget', 'tag'],
+  budget_rule_create: ['expense', 'budget'],
+}
+const failedLists = computed(() => (NEEDS[orig.op] ?? []).map((k) => catalog[k]).filter((r) => r.error.value))
+const loadError = computed(() => failedLists.value[0]?.error.value?.message ?? '')
+function retryLoad() {
+  for (const r of failedLists.value) void r.reload()
+}
 const topError = computed(() => (routed.value && !inForm.value ? routed.value.message : ''))
 const err = (f: string) => localErrors.value[f] || (inForm.value && routed.value?.field === f ? routed.value.message : '')
 
 function build(): SettingsOp {
   const t = (s: string | null | undefined) => (s ?? '').trim()
+  // 空值欄位一律不帶
+  const pick = (base: SettingsOp, fields: Partial<Record<keyof SettingsOp, string | null | undefined>>) => {
+    const op: SettingsOp = { ...base }
+    for (const [k, v] of Object.entries(fields)) if (t(v)) (op as unknown as Record<string, string>)[k] = t(v)
+    return op
+  }
+  const id = orig.id === undefined ? {} : { id: orig.id }
   switch (orig.op) {
     case 'category_create': {
-      const op: SettingsOp = { op: orig.op }
-      if (orig.ref !== undefined) op.ref = orig.ref
-      op.kind = kind.value
-      op.name = t(name.value)
-      if (showParent.value && parent.value) op.parent_id = parent.value
-      if (showNature.value && nature.value) op.nature = nature.value
-      if (showCurrency.value && currency.value) op.currency = currency.value
-      return op
+      // 原本沒帶幣別、目前仍是預設 TWD 時不帶，避免其他修改讓描述多出幣別
+      const keepCurrency = showCurrency.value && (currency.value !== 'TWD' || !!orig.currency)
+      return pick(orig.ref === undefined ? { op: orig.op } : { op: orig.op, ref: orig.ref }, {
+        kind: kind.value,
+        name: name.value,
+        parent_id: showParent.value ? parent.value : '',
+        nature: showNature.value ? nature.value : '',
+        currency: keepCurrency ? currency.value : '',
+      })
     }
     case 'category_rename':
-      return { op: orig.op, id: orig.id, name: t(name.value) }
+      return pick({ op: orig.op, ...id }, { name: name.value })
     case 'category_merge':
-      return { op: orig.op, id: target.value, into: into.value }
+      return pick({ op: orig.op }, { id: target.value, into: into.value })
     case 'category_archive':
     case 'food_archive':
-      return { op: orig.op, id: target.value }
+      return pick({ op: orig.op }, { id: target.value })
     case 'budget_rule_create':
-      return { op: orig.op, expense_category_id: expense.value, budget_id: budget.value, effective_from: from.value }
-    case 'nutrient_target_set': {
-      const op: SettingsOp = { op: orig.op, nutrient: orig.nutrient }
-      if (t(min.value)) op.min = t(min.value)
-      if (t(max.value)) op.max = t(max.value)
-      return op
-    }
+      return pick(
+        { op: orig.op },
+        { expense_category_id: expense.value, budget_id: budget.value, effective_from: from.value },
+      )
+    case 'nutrient_target_set':
+      return pick({ op: orig.op, nutrient: orig.nutrient }, { min: min.value, max: max.value })
     default:
       return orig
   }
 }
 
-// 正規化後比較：去掉空值、固定鍵序；頂層預算未帶幣別視為 TWD
+// 正規化後比較：去掉空值、固定鍵序
 function normalize(op: SettingsOp): string {
   const o: Record<string, unknown> = { ...op }
-  if (o.op === 'category_create' && o.kind === 'budget' && !o.parent_id && !o.currency) o.currency = 'TWD'
   const keys = Object.keys(o)
     .filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '')
     .sort()
@@ -184,7 +203,7 @@ function normalize(op: SettingsOp): string {
 }
 
 function save() {
-  if (props.busy) return
+  if (props.busy || loadError.value) return
   localErrors.value = {}
   if (orig.op === 'category_merge' && !into.value) {
     localErrors.value = { into: '請選擇合併目標' }
@@ -198,6 +217,10 @@ function save() {
 
 <template>
   <form class="editor" novalidate @submit.prevent="save">
+    <p v-if="loadError" class="err top-err" role="alert">
+      {{ loadError }}
+      <button type="button" class="retry" @click="retryLoad">重試</button>
+    </p>
     <p v-if="topError" class="err top-err" role="alert">{{ topError }}</p>
 
     <template v-if="orig.op === 'category_create'">
@@ -299,7 +322,7 @@ function save() {
     <div v-else class="actions">
       <Button v-if="payload.ops.length > 1" class="remove" variant="danger" :disabled="busy" @click="confirming = true">移除這一項</Button>
       <Button variant="secondary" :disabled="busy" @click="emit('cancel')">取消</Button>
-      <Button type="submit" :disabled="busy">儲存</Button>
+      <Button type="submit" :disabled="busy || !!loadError">儲存</Button>
     </div>
   </form>
 </template>
@@ -340,6 +363,15 @@ function save() {
   margin: 0;
   color: var(--danger);
   font-size: var(--fs-md);
+}
+.retry {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
 }
 .actions {
   display: flex;
