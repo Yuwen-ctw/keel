@@ -772,7 +772,7 @@ describe('DraftCard 設定變更', () => {
     await flushPromises()
     expect(apiMock.mock.calls.some((c) => c[0] === 'PUT')).toBe(true)
     expect((w.find('[data-testid="component-row"] input').element as HTMLInputElement).value).toBe('150')
-    expect(w.find('[data-testid="components-total"]').text()).toContain('122.9 kcal')
+    expect(w.find('[data-testid="components-total"]').find('[data-col="energy"]').text()).toBe('122.9')
   })
 
   it('飲食修改提案：標題「飲食修改提案」，沒有修改按鈕', async () => {

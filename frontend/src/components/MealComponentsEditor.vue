@@ -19,7 +19,8 @@ import { SOURCE_LABEL } from '../views/settings/foodLabels'
 import Button from './Button.vue'
 import FoodPicker from './FoodPicker.vue'
 import FormField from './FormField.vue'
-import NutrientGrid from './NutrientGrid.vue'
+import FrozenTable from './FrozenTable.vue'
+import TruncatedName from './TruncatedName.vue'
 
 const props = defineProps<{ modelValue: MealComponent[]; entryName: string; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [list: MealComponent[]]; invalid: [invalid: boolean] }>()
@@ -61,19 +62,7 @@ watch(invalid, (v) => emit('invalid', v))
 
 const total = computed(() => sumComponents(rows.value.map((r) => r.comp)))
 
-// 展開狀態可由父層保存：草稿卡片寫回後會重建編輯器，展開的營養素不收合
-const totalOpen = defineModel<boolean>('totalOpen', { default: false })
-const openRows = defineModel<number[]>('openRows', { default: () => [] })
-
-function isOpen(i: number): boolean {
-  return openRows.value.includes(i)
-}
-
-function toggleRow(i: number) {
-  openRows.value = isOpen(i) ? openRows.value.filter((x) => x !== i) : [...openRows.value, i]
-}
-
-// 替換後用量待確認的列，同展開狀態由父層保存（草稿寫回後編輯器會重建）。
+// 替換後用量待確認的列，由父層保存（草稿寫回後編輯器會重建）。
 // 以「位置:食品」記：寫回失敗回到原內容時，原本那項的食品不同，不會被標示。修改用量或再次替換後解除。
 const reviewRows = defineModel<string[]>('reviewRows', { default: () => [] })
 const rowFoodKey = (i: number) => `${i}:${rows.value[i]?.comp.food_id ?? ''}`
@@ -98,6 +87,11 @@ function applyFocus() {
 }
 onMounted(applyFocus)
 watch([focusTarget, () => props.disabled], applyFocus, { flush: 'post' })
+
+// 替換中的那一列（以 Row.key 找回，刪除前面的列後仍對應同一筆）
+const replacingRow = computed(() => rows.value.find((r) => r.key === replacing.value) ?? null)
+const errorRows = computed(() => rows.value.filter((r) => r.error !== ''))
+const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
 
 const QTY_ERROR = '請輸入大於 0 的數量'
 
@@ -126,7 +120,6 @@ function commitQuantity(r: Row) {
 
 function remove(i: number) {
   rows.value.splice(i, 1)
-  openRows.value = openRows.value.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x))
   if (reviewRows.value.length) {
     reviewRows.value = reviewRows.value.flatMap((k) => {
       const [pos, food] = [Number(k.slice(0, k.indexOf(':'))), k.slice(k.indexOf(':') + 1)]
@@ -287,87 +280,114 @@ async function submitRecipe() {
 
 <template>
   <div ref="root" class="mce">
-    <ul class="mce-rows">
-      <li v-for="(r, i) in rows" :key="r.key" class="mce-row" data-testid="component-row">
-        <div class="mce-line">
-          <button
-            type="button"
-            class="mce-name mce-toggle"
-            data-testid="component-toggle"
-            :aria-expanded="isOpen(i)"
-            @click="toggleRow(i)"
-          >
-            <span class="mce-caret" aria-hidden="true">{{ isOpen(i) ? '▾' : '▸' }}</span>
-            <span>{{ r.comp.name }}</span>
-          </button>
-          <span class="mce-qty">
-            <input
-              :value="r.qty"
-              type="text"
-              inputmode="decimal"
-              :aria-label="`${r.comp.name} 用量`"
-              :aria-invalid="!!r.error"
-              :data-focus="`qty:${rowFoodKey(i)}`"
-              :data-review="needsReview(i) || undefined"
-              :disabled="disabled"
-              @input="onQuantity(r, ($event.target as HTMLInputElement).value)"
-              @change="commitQuantity(r)"
-              @keydown.enter.prevent="commitQuantity(r)"
-            />
-            <span class="mce-unit">{{ r.comp.unit }}</span>
-          </span>
-          <span class="mce-chip">{{ SOURCE_LABEL[r.comp.source] ?? r.comp.source }}</span>
-          <span class="mce-num">{{ formatNutrient(r.comp.nutrients.energy) }} kcal</span>
-          <button
-            type="button"
-            class="mce-x"
-            data-testid="component-replace"
-            :data-focus="`replace:${i}`"
-            :aria-label="`替換 ${r.comp.name}`"
-            :aria-expanded="replacing === r.key"
-            :disabled="disabled"
-            @click="openReplace(r)"
-          >
-            ⇄
-          </button>
-          <button
-            type="button"
-            class="mce-x"
-            data-testid="component-remove"
-            :aria-label="`刪除 ${r.comp.name}`"
-            :disabled="disabled || rows.length <= 1"
-            @click="remove(i)"
-          >
-            ✕
-          </button>
-        </div>
-        <p v-if="r.error" class="mce-err" role="alert">{{ r.error }}</p>
-        <NutrientGrid v-if="isOpen(i)" class="mce-grid" data-testid="component-nutrients" :nutrients="r.comp.nutrients" />
-        <FoodPicker
-          v-if="replacing === r.key"
-          class="mce-replace"
-          :page-size="8"
-          :label="`替換 ${r.comp.name}`"
-          :disabled="disabled"
-          @pick="replace(r, $event)"
-          @cancel="cancelReplace(r)"
-        />
-      </li>
+    <FrozenTable label="明細">
+      <thead>
+        <tr>
+          <th class="fz name-col">品項</th>
+          <th class="num hot">
+            <span class="nh"><span>熱量</span><span class="nu">kcal</span></span>
+          </th>
+          <th>份量</th>
+          <th v-for="n in OTHER_NUTRIENTS" :key="n.key" class="num">
+            <span class="nh"><span>{{ n.label }}</span><span class="nu">{{ n.unit }}</span></span>
+          </th>
+          <th>來源</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="(r, i) in rows"
+          :key="r.key"
+          data-testid="component-row"
+          :data-replacing="replacing === r.key || undefined"
+        >
+          <td class="fz name-col">
+            <div class="mce-item">
+              <button
+                type="button"
+                class="mce-x"
+                data-testid="component-replace"
+                :data-focus="`replace:${i}`"
+                :aria-label="`替換 ${r.comp.name}`"
+                :aria-expanded="replacing === r.key"
+                :disabled="disabled"
+                @click="openReplace(r)"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M17 2l4 4-4 4" />
+                  <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+                  <path d="M7 22l-4-4 4-4" />
+                  <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                class="mce-x"
+                data-testid="component-remove"
+                :aria-label="`刪除 ${r.comp.name}`"
+                :disabled="disabled || rows.length <= 1"
+                @click="remove(i)"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 6h18" />
+                  <path d="M8 6V4h8v2" />
+                  <path d="M19 6l-1 14H6L5 6" />
+                  <path d="M10 11v6" />
+                  <path d="M14 11v6" />
+                </svg>
+              </button>
+              <TruncatedName class="mce-tn" :text="r.comp.name" />
+            </div>
+          </td>
+          <td class="num hot" data-col="energy">{{ formatNutrient(r.comp.nutrients.energy) }}</td>
+          <td>
+            <span class="mce-qty">
+              <input
+                :value="r.qty"
+                type="text"
+                inputmode="decimal"
+                :aria-label="`${r.comp.name} 用量`"
+                :aria-invalid="!!r.error"
+                :data-focus="`qty:${rowFoodKey(i)}`"
+                :data-review="needsReview(i) || undefined"
+                :disabled="disabled"
+                @input="onQuantity(r, ($event.target as HTMLInputElement).value)"
+                @change="commitQuantity(r)"
+                @keydown.enter.prevent="commitQuantity(r)"
+              />
+              <span class="mce-unit">{{ r.comp.unit }}</span>
+            </span>
+          </td>
+          <td v-for="n in OTHER_NUTRIENTS" :key="n.key" class="num" :data-col="n.key">
+            {{ formatNutrient(r.comp.nutrients[n.key]) }}
+          </td>
+          <td><span class="mce-chip">{{ SOURCE_LABEL[r.comp.source] ?? r.comp.source }}</span></td>
+        </tr>
+        <tr class="mce-sum" data-testid="components-total">
+          <td class="fz name-col">合計</td>
+          <td class="num hot" data-col="energy">{{ formatNutrient(total.energy) }}</td>
+          <td></td>
+          <td v-for="n in OTHER_NUTRIENTS" :key="n.key" class="num" :data-col="n.key">
+            {{ formatNutrient(total[n.key]) }}
+          </td>
+          <td></td>
+        </tr>
+      </tbody>
+    </FrozenTable>
+
+    <ul v-if="errorRows.length" class="mce-errors" data-testid="component-errors">
+      <li v-for="r in errorRows" :key="r.key" role="alert">{{ r.comp.name }}：{{ r.error }}</li>
     </ul>
 
-    <button
-      type="button"
-      class="mce-total mce-toggle"
-      data-testid="components-total"
-      :aria-expanded="totalOpen"
-      @click="totalOpen = !totalOpen"
-    >
-      <span class="mce-caret" aria-hidden="true">{{ totalOpen ? '▾' : '▸' }}</span>
-      <span>合計</span>
-      <span>{{ formatNutrient(total.energy) }} kcal</span>
-      <span>蛋白質 {{ formatNutrient(total.protein) }} g</span>
-    </button>
-    <NutrientGrid v-if="totalOpen" class="mce-grid" data-testid="components-total-nutrients" :nutrients="total" />
+    <FoodPicker
+      v-if="replacingRow"
+      class="mce-replace"
+      :page-size="8"
+      :label="`替換 ${replacingRow.comp.name}`"
+      :disabled="disabled"
+      @pick="replace(replacingRow, $event)"
+      @cancel="cancelReplace(replacingRow)"
+    />
 
     <template v-if="adding === 'none'">
       <button
@@ -447,49 +467,43 @@ async function submitRecipe() {
   flex-direction: column;
   gap: 8px;
 }
-.mce-rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.name-col {
+  width: 9.6em;
+  min-width: 9.6em;
+  max-width: 9.6em;
 }
-.mce-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.mce-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-}
-.mce-toggle {
+.mce-item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: var(--tap);
+  gap: 4px;
+}
+.mce-tn {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.mce-x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-input);
   background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
+  color: var(--text-muted);
   cursor: pointer;
 }
-.mce-caret {
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
+.mce-x:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
-.mce-name {
-  flex: 1 1 6em;
-  min-width: 0;
-  overflow-wrap: anywhere;
+tr[data-replacing] {
+  --ft-row-bg: var(--accent-soft);
 }
-.mce-grid {
-  margin-left: 18px;
+.mce-sum td {
+  font-weight: 600;
 }
 .mce-qty {
   display: inline-flex;
@@ -498,18 +512,13 @@ async function submitRecipe() {
 }
 .mce-qty input {
   width: 4.8rem;
-  min-height: 36px;
+  min-height: 2em;
   padding: 0 8px;
   text-align: right;
 }
-.mce-unit,
-.mce-num {
+.mce-unit {
   font-size: var(--fs-body-sm);
   color: var(--text-muted);
-}
-.mce-num {
-  min-width: 64px;
-  text-align: right;
 }
 .mce-chip {
   padding: 2px 10px;
@@ -519,30 +528,12 @@ async function submitRecipe() {
   color: var(--text-muted);
   white-space: nowrap;
 }
-.mce-x {
-  width: var(--tap);
-  height: var(--tap);
-  border: 0;
-  background: none;
-  color: var(--text-muted);
-  font: inherit;
-  cursor: pointer;
-}
-.mce-x:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.mce-err {
+.mce-errors {
+  list-style: none;
   margin: 0;
+  padding: 0;
   color: var(--danger);
   font-size: var(--fs-md);
-}
-.mce-total {
-  justify-content: flex-end;
-  gap: 8px;
-  width: 100%;
-  font-size: var(--fs-body-sm);
-  font-weight: 600;
 }
 .mce-add {
   align-self: flex-start;
@@ -600,9 +591,6 @@ input {
 input[data-review='true'] {
   border-color: var(--warn-text);
   background: var(--warn-bg);
-}
-.mce-replace {
-  margin-top: 4px;
 }
 input[aria-invalid='true'] {
   border-color: var(--danger);

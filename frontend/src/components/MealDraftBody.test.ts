@@ -351,28 +351,15 @@ describe('MealDraftBody 拆解明細', () => {
     await w.setProps({ editable: false })
     await w.setProps({ editable: true })
     expect((w.find('[data-testid="component-row"] input').element as HTMLInputElement).value).toBe('150')
-    expect(w.find('[data-testid="components-total"]').text()).toContain('122.9 kcal')
+    expect(w.find('[data-testid="components-total"] [data-col="energy"]').text()).toBe('122.9')
   })
 
-  it('有明細的紀錄：點標題列不重複顯示營養素，點合計才展開', async () => {
+  it('有明細的紀錄：點標題列不顯示營養素格，明細表格直接顯示九種營養素', async () => {
     const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
     const row = w.findAll('[data-testid="meal-row"]')[0]
     await row.find('button.line').trigger('click')
-    expect(row.text()).not.toContain('膳食纖維')
-    await row.find('[data-testid="components-total"]').trigger('click')
-    expect(row.find('[data-testid="components-total-nutrients"]').text()).toContain('膳食纖維')
-  })
-
-  it('寫回後明細編輯器重建，展開的合計與明細仍保持展開', async () => {
-    const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: true } })
-    await w.find('[data-testid="components-total"]').trigger('click')
-    await w.findAll('[data-testid="component-toggle"]')[1].trigger('click')
-    await w.setProps({ editable: false })
-    await w.setProps({ editable: true })
-    expect(w.find('[data-testid="components-total-nutrients"]').exists()).toBe(true)
-    const parts = w.findAll('[data-testid="component-row"]')
-    expect(parts[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
-    expect(parts[1].find('[data-testid="component-nutrients"]').exists()).toBe(true)
+    expect(row.find('.ng').exists()).toBe(false)
+    expect(row.find('[data-testid="components-total"] [data-col="fiber"]').exists()).toBe(true)
   })
 
   describe('替換後寫回', () => {
@@ -389,10 +376,10 @@ describe('MealDraftBody 拆解明細', () => {
       apiMock.mockResolvedValue({ foods: [oil], has_more: false })
       const part = w.findAll('[data-testid="component-row"]')[1]
       await part.find('[data-testid="component-replace"]').trigger('click')
-      await part.find('input[type="search"]').setValue('橄欖油')
+      await w.find('input[type="search"]').setValue('橄欖油')
       vi.advanceTimersByTime(300)
       await flushPromises()
-      await part.find('[data-testid="food-pick"]').trigger('click')
+      await w.find('[data-testid="food-pick"]').trigger('click')
       vi.useRealTimers()
     }
     const qty = (w: ReturnType<typeof mount>) => w.findAll('[data-testid="component-row"]')[1].find('input')

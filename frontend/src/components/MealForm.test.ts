@@ -317,7 +317,7 @@ describe('MealForm', () => {
       await field(w, 'quantity').setValue('2')
       const first = w.findAll('[data-testid="component-row"]')[0]
       expect((first.find('input').element as HTMLInputElement).value).toBe('300')
-      expect(w.find('[data-testid="components-total"]').text()).toContain('245.8 kcal')
+      expect(w.find('[data-testid="components-total"]').find('[data-col="energy"]').text()).toBe('245.8')
       await w.find('form').trigger('submit')
       await flushPromises()
       const set = commitBody().payload.diet.amendments[0].set

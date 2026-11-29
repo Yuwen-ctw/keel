@@ -27,7 +27,8 @@ const tfdaFood = (over: Partial<Food> = {}): Food => ({
 const mountEditor = (list = comps()) =>
   mount(MealComponentsEditor, { props: { modelValue: list, entryName: '炒高麗菜' }, attachTo: document.body })
 const rows = (w: ReturnType<typeof mountEditor>) => w.findAll('[data-testid="component-row"]')
-const total = (w: ReturnType<typeof mountEditor>) => w.find('[data-testid="components-total"]').text()
+const total = (w: ReturnType<typeof mountEditor>) => w.find('[data-testid="components-total"]')
+const cell = (row: { find: (s: string) => { text: () => string } }, key: string) => row.find(`[data-col="${key}"]`).text()
 const button = (w: ReturnType<typeof mountEditor>, text: string) => w.findAll('button').find((b) => b.text() === text)
 const lastModel = (w: ReturnType<typeof mountEditor>) => w.emitted('update:modelValue')!.at(-1)![0] as MealComponent[]
 
@@ -50,14 +51,14 @@ describe('MealComponentsEditor', () => {
     expect(rows(w)[0].text()).toContain('g')
     expect(rows(w)[0].text()).toContain('衛福部')
     expect(rows(w)[2].text()).toContain('估算')
-    expect(total(w)).toContain('130.7 kcal')
+    expect(cell(total(w), 'energy')).toBe('130.7')
   })
 
   it('高麗菜用量 150 → 300：該項與合計營養更新，emit 新明細', async () => {
     w = mountEditor()
     await rows(w)[0].find('input').setValue('300')
-    expect(rows(w)[0].text()).toContain('69 kcal')
-    expect(total(w)).toContain('165.2 kcal')
+    expect(cell(rows(w)[0], 'energy')).toBe('69')
+    expect(cell(total(w), 'energy')).toBe('165.2')
     const list = lastModel(w)
     expect(list[0].quantity).toBe('300')
     expect(list[0].nutrients.energy).toBe('69')
@@ -76,11 +77,12 @@ describe('MealComponentsEditor', () => {
   it('用量不是正數：顯示欄位錯誤、不重算也不 emit', async () => {
     w = mountEditor()
     await rows(w)[0].find('input').setValue('abc')
-    expect(rows(w)[0].text()).toContain('請輸入大於 0 的數量')
-    expect(total(w)).toContain('130.7 kcal')
+    expect(w.find('[data-testid="component-errors"]').text()).toBe('高麗菜：請輸入大於 0 的數量')
+    expect(rows(w)[0].find('input').attributes('aria-invalid')).toBe('true')
+    expect(cell(total(w), 'energy')).toBe('130.7')
     expect(w.emitted('update:modelValue')).toBeUndefined()
     await rows(w)[0].find('input').setValue('0')
-    expect(rows(w)[0].text()).toContain('請輸入大於 0 的數量')
+    expect(w.find('[data-testid="component-errors"]').text()).toContain('請輸入大於 0 的數量')
     expect(w.emitted('update:modelValue')).toBeUndefined()
     expect(w.emitted('invalid')!.at(-1)).toEqual([true])
   })
@@ -89,7 +91,7 @@ describe('MealComponentsEditor', () => {
     w = mountEditor()
     await rows(w)[2].find('[data-testid="component-remove"]').trigger('click')
     expect(rows(w)).toHaveLength(2)
-    expect(total(w)).toContain('42.3 kcal')
+    expect(cell(total(w), 'energy')).toBe('42.3')
     expect(lastModel(w).map((c) => c.name)).toEqual(['高麗菜', '紅蘿蔔'])
   })
 
@@ -115,7 +117,7 @@ describe('MealComponentsEditor', () => {
     const added = lastModel(w)[3]
     expect(added).toMatchObject({ name: '洋蔥', food_id: 't9', quantity: '100', unit: 'g', source: 'tfda' })
     expect(added.nutrients.energy).toBe('42')
-    expect(total(w)).toContain('172.7 kcal')
+    expect(cell(total(w), 'energy')).toBe('172.7')
   })
 
   it('加一項選我的食品：預設為該食品的基準份量與單位', async () => {
@@ -154,7 +156,7 @@ describe('MealComponentsEditor', () => {
     expect(added).toMatchObject({ name: '醬油', food_id: null, quantity: '5', unit: 'ml', source: 'user' })
     expect(added.nutrients).toEqual({ ...nut('3', '0'), sodium: '280' })
     expect(rows(w)[3].text()).toContain('使用者')
-    expect(total(w)).toContain('133.7 kcal')
+    expect(cell(total(w), 'energy')).toBe('133.7')
   })
 
   it('disabled 時用量、刪除與加一項都不能操作', () => {
@@ -186,43 +188,53 @@ describe('MealComponentsEditor', () => {
     expect(w.emitted('update:modelValue')).toBeUndefined()
   })
 
-  it('點某一項展開該項九種營養素，再點收合', async () => {
+  it('每列與合計都顯示九種營養素，標題為全名與單位', () => {
     w = mountEditor()
-    const toggle = rows(w)[0].find('[data-testid="component-toggle"]')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect(rows(w)[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
-    await toggle.trigger('click')
-    expect(toggle.attributes('aria-expanded')).toBe('true')
-    const grid = rows(w)[0].find('[data-testid="component-nutrients"]').text()
-    expect(grid).toContain('膳食纖維')
-    expect(grid).toContain('1.5 g')
-    expect(rows(w)[1].find('[data-testid="component-nutrients"]').exists()).toBe(false)
-    await toggle.trigger('click')
-    expect(rows(w)[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
+    const head = w.find('thead').text()
+    expect(head).toContain('膳食纖維')
+    expect(head).toContain('mg')
+    const order = ['品項', '熱量', '份量', '蛋白質', '脂肪', '飽和脂肪', '反式脂肪', '碳水化合物', '糖', '鈉', '膳食纖維', '來源']
+    let pos = -1
+    for (const t of order) {
+      const at = head.indexOf(t, pos + 1)
+      expect(at, t).toBeGreaterThan(pos)
+      pos = at
+    }
+    expect(cell(rows(w)[0], 'protein')).toBe('1.5')
+    expect(cell(total(w), 'protein')).toBe('1.7')
+    expect(cell(total(w), 'fiber')).toBe('0')
   })
 
-  it('點合計展開合計的九種營養素，用量變更時跟著更新', async () => {
+  it('合計列的份量與來源格空白', () => {
     w = mountEditor()
-    const head = w.find('[data-testid="components-total"]')
-    expect(w.find('[data-testid="components-total-nutrients"]').exists()).toBe(false)
-    await head.trigger('click')
-    expect(head.attributes('aria-expanded')).toBe('true')
-    const grid = () => w!.find('[data-testid="components-total-nutrients"]').text()
-    expect(grid()).toContain('飽和脂肪')
-    expect(grid()).toContain('130.7 kcal')
-    expect(grid()).toContain('蛋白質1.7 g')
-    await rows(w)[0].find('input').setValue('300')
-    expect(grid()).toContain('165.2 kcal')
+    const cells = total(w).findAll('td')
+    expect(cells[0].text()).toBe('合計')
+    expect(cells[2].text()).toBe('')
+    expect(cells[cells.length - 1].text()).toBe('')
   })
 
-  it('刪除一項後，其後已展開的項目仍保持展開', async () => {
+  it('名稱以 TruncatedName 顯示', () => {
     w = mountEditor()
-    await rows(w)[2].find('[data-testid="component-toggle"]').trigger('click')
+    expect(rows(w)[0].find('[data-testid="truncated-name"]').text()).toBe('高麗菜')
+  })
+
+  it('替換中的列標示，FoodPicker 在表格下方，標題為「替換 紅蘿蔔」', async () => {
+    w = mountEditor()
+    await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
+    expect(rows(w)[1].attributes('data-replacing')).toBeDefined()
+    expect(rows(w)[0].attributes('data-replacing')).toBeUndefined()
+    expect(w.find('[aria-label="替換 紅蘿蔔"] input[type="search"]').exists()).toBe(true)
+    expect(rows(w).some((r) => r.find('input[type="search"]').exists())).toBe(false)
+  })
+
+  it('替換中刪除前面一列：標示與替換面板仍對應同一筆', async () => {
+    w = mountEditor()
+    await rows(w)[2].find('[data-testid="component-replace"]').trigger('click')
     await rows(w)[0].find('[data-testid="component-remove"]').trigger('click')
     expect(rows(w)).toHaveLength(2)
-    expect(rows(w)[0].find('[data-testid="component-nutrients"]').exists()).toBe(false)
-    expect(rows(w)[1].find('[data-testid="component-nutrients"]').exists()).toBe(true)
-    expect(lastModel(w)).toHaveLength(2)
+    expect(rows(w)[1].attributes('data-replacing')).toBeDefined()
+    expect(rows(w)[0].attributes('data-replacing')).toBeUndefined()
+    expect(w.find('section[aria-label="替換 沙拉油"]').exists()).toBe(true)
   })
 
   describe('替換', () => {
@@ -230,10 +242,10 @@ describe('MealComponentsEditor', () => {
       vi.useFakeTimers()
       apiMock.mockResolvedValue({ foods: [food], has_more: false })
       await rows(w!)[row].find('[data-testid="component-replace"]').trigger('click')
-      await rows(w!)[row].find('input[type="search"]').setValue(food.name)
+      await w!.find('input[type="search"]').setValue(food.name)
       vi.advanceTimersByTime(300)
       await flushPromises()
-      await rows(w!)[row].find('[data-testid="food-pick"]').trigger('click')
+      await w!.find('[data-testid="food-pick"]').trigger('click')
       await flushPromises()
     }
 
@@ -246,12 +258,12 @@ describe('MealComponentsEditor', () => {
       expect(list[1]).toEqual(comps()[1])
       expect(list[2]).toEqual(comps()[2])
       expect(rows(w)[0].text()).toContain('洋蔥')
-      expect(rows(w)[0].find('input[type="search"]').exists()).toBe(false)
+      expect(w.find('input[type="search"]').exists()).toBe(false)
       expect(rows(w)[0].find('input').attributes('data-review')).toBeUndefined()
-      expect(total(w)).toContain('159.2 kcal')
+      expect(cell(total(w), 'energy')).toBe('159.2')
       // 換算基準改成新食品：再改用量依洋蔥換算
       await rows(w)[0].find('input').setValue('300')
-      expect(rows(w)[0].text()).toContain('126 kcal')
+      expect(cell(rows(w)[0], 'energy')).toBe('126')
     })
 
     it('新食品沒有原單位時改為基準用量並標示待確認，修改用量後解除', async () => {
@@ -283,9 +295,9 @@ describe('MealComponentsEditor', () => {
       await flushPromises()
       expect(document.activeElement).toBe(rows(w)[1].find('[data-testid="component-replace"]').element)
       await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
-      await rows(w)[1].find('input[type="search"]').trigger('keydown', { key: 'Escape' })
+      await w.find('input[type="search"]').trigger('keydown', { key: 'Escape' })
       await flushPromises()
-      expect(rows(w)[1].find('input[type="search"]').exists()).toBe(false)
+      expect(w.find('input[type="search"]').exists()).toBe(false)
       expect(document.activeElement).toBe(rows(w)[1].find('[data-testid="component-replace"]').element)
       await replaceWith(0, tfdaFood())
       expect(document.activeElement).toBe(rows(w)[0].find('[data-testid="component-replace"]').element)
@@ -314,12 +326,12 @@ describe('MealComponentsEditor', () => {
       expect(w.findAll('input[type="search"]')).toHaveLength(1)
       await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
       expect(w.findAll('input[type="search"]')).toHaveLength(1)
-      expect(rows(w)[1].find('input[type="search"]').exists()).toBe(true)
+      expect(w.find('section[aria-label="替換 紅蘿蔔"]').exists()).toBe(true)
       await rows(w)[0].find('[data-testid="component-replace"]').trigger('click')
       expect(w.findAll('input[type="search"]')).toHaveLength(1)
-      expect(rows(w)[0].find('input[type="search"]').exists()).toBe(true)
+      expect(w.find('section[aria-label="替換 高麗菜"]').exists()).toBe(true)
       await button(w, '＋ 加一項')!.trigger('click')
-      expect(rows(w)[0].find('input[type="search"]').exists()).toBe(false)
+      expect(w.find('section[aria-label="替換 高麗菜"]').exists()).toBe(false)
       expect(w.findAll('input[type="search"]')).toHaveLength(1)
     })
 
@@ -328,12 +340,12 @@ describe('MealComponentsEditor', () => {
       apiMock.mockResolvedValue({ foods: [tfdaFood()], has_more: false })
       w = mountEditor()
       await rows(w)[0].find('[data-testid="component-replace"]').trigger('click')
-      await rows(w)[0].find('input[type="search"]').setValue('洋蔥')
+      await w.find('input[type="search"]').setValue('洋蔥')
       vi.advanceTimersByTime(300)
       await flushPromises()
       await w.setProps({ disabled: true })
       expect(rows(w)[1].find('[data-testid="component-replace"]').attributes('disabled')).toBeDefined()
-      await rows(w)[0].find('[data-testid="food-pick"]').trigger('click')
+      await w.find('[data-testid="food-pick"]').trigger('click')
       expect(w.emitted('update:modelValue')).toBeUndefined()
       expect(rows(w)[0].text()).toContain('高麗菜')
     })
@@ -349,12 +361,12 @@ describe('MealComponentsEditor', () => {
     it('用量有錯誤的那一項替換後錯誤清除，用量回到最後的有效值', async () => {
       w = mountEditor()
       await rows(w)[0].find('input').setValue('abc')
-      expect(rows(w)[0].text()).toContain('請輸入大於 0 的數量')
+      expect(w.find('[data-testid="component-errors"]').text()).toContain('請輸入大於 0 的數量')
       await replaceWith(0, tfdaFood())
-      expect(rows(w)[0].text()).not.toContain('請輸入大於 0 的數量')
+      expect(w.find('[data-testid="component-errors"]').exists()).toBe(false)
       expect(lastModel(w)[0]).toMatchObject({ name: '洋蔥', quantity: '150' })
       expect(w.emitted('invalid')!.at(-1)![0]).toBe(false)
-      expect(total(w)).toContain('159.2 kcal')
+      expect(cell(total(w), 'energy')).toBe('159.2')
     })
   })
 
@@ -371,7 +383,7 @@ describe('MealComponentsEditor', () => {
     w = mountEditor()
     await w.setProps({ modelValue: comps().slice(0, 2) })
     expect(rows(w)).toHaveLength(2)
-    expect(total(w)).toContain('42.3 kcal')
+    expect(cell(total(w), 'energy')).toBe('42.3')
   })
 
   describe('存成組合', () => {

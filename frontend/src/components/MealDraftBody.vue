@@ -15,9 +15,7 @@ const newFoods = computed(() => diet.value.new_foods ?? [])
 const isDraft = computed(() => props.event.status === 'draft')
 
 const open = reactive<Record<number, boolean>>({})
-// 明細的展開狀態放在這裡：寫回後明細編輯器會重建
-const totalOpen = reactive<Record<number, boolean>>({})
-const openParts = reactive<Record<number, number[]>>({})
+// 替換待確認與焦點目標放在這裡：寫回後明細編輯器會重建
 const reviewParts = reactive<Record<number, string[]>>({})
 const focusParts = reactive<Record<number, string | null>>({})
 
@@ -190,10 +188,6 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
           :model-value="e.components"
           :entry-name="e.name"
           :disabled="!editable || !isDraft"
-          :total-open="!!totalOpen[i]"
-          :open-rows="openParts[i] ?? []"
-          @update:total-open="totalOpen[i] = $event"
-          @update:open-rows="openParts[i] = $event"
           :review-rows="reviewParts[i] ?? []"
           @update:review-rows="reviewParts[i] = $event"
           :focus-target="focusParts[i] ?? null"
