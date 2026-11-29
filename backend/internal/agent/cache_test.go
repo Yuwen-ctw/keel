@@ -39,12 +39,12 @@ func (r *recordLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ 
 }
 
 type fakeCaches struct {
-	mu    sync.Mutex
-	calls []*genai.CreateCachedContentConfig
+	mu     sync.Mutex
+	calls  []*genai.CreateCachedContentConfig
 	err    error
 	tokens int32 // 建立成功時回傳的 UsageMetadata.TotalTokenCount
 	now    func() time.Time
-	block map[string]chan struct{} // 系統提示 → 等到關閉才回傳
+	block  map[string]chan struct{} // 系統提示 → 等到關閉才回傳
 }
 
 func (f *fakeCaches) Create(_ context.Context, _ string, cfg *genai.CreateCachedContentConfig) (*genai.CachedContent, error) {
