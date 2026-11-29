@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { todayTaipei, timeTaipei } from '../../lib/dates'
-import { formatNutrient, listMeals, MEAL_TAG_LABEL, type MealEntry } from '../../lib/diet'
+import { todayTaipei } from '../../lib/dates'
+import { listMeals, type MealEntry } from '../../lib/diet'
+import type { MealGroupKey } from '../../lib/mealGroups'
 import { useResource } from '../../lib/useResource'
 import Card from '../../components/Card.vue'
+import MealDayTable from '../../components/MealDayTable.vue'
 import MealForm from '../../components/MealForm.vue'
 import Sheet from '../../components/Sheet.vue'
 
@@ -68,7 +70,7 @@ const res = useResource(async () => {
 })
 watch(() => [filters.period, filters.from, filters.to, filters.q], () => { void res.reload() })
 
-interface Day { date: string; label: string; energy: string; protein: string; meals: MealEntry[] }
+interface Day { date: string; label: string; meals: MealEntry[] }
 const weekday = (d: string) => WEEKDAYS[new Date(`${d}T00:00:00Z`).getUTCDay()]
 const days = computed<Day[]>(() => {
   const by = new Map<string, MealEntry[]>()
@@ -78,18 +80,14 @@ const days = computed<Day[]>(() => {
   }
   return [...by.entries()]
     .sort(([a], [b]) => b.localeCompare(a))
-    .map(([date, list]) => {
-      const meals = [...list].sort((a, b) => a.eaten_at.localeCompare(b.eaten_at))
-      const sum = (k: 'energy' | 'protein') => String(Math.round(meals.reduce((s, m) => s + Number(m.nutrients[k]), 0) * 1000) / 1000)
-      return {
-        date,
-        label: `${date.slice(5, 7)}/${date.slice(8, 10)}（${weekday(date)}）`,
-        energy: sum('energy'),
-        protein: sum('protein'),
-        meals,
-      }
-    })
+    .map(([date, list]) => ({
+      date,
+      label: `${date.slice(5, 7)}/${date.slice(8, 10)}（${weekday(date)}）`,
+      meals: [...list].sort((a, b) => a.eaten_at.localeCompare(b.eaten_at)),
+    }))
 })
+// 各日展開的餐別；重新查詢不清空，已不存在的餐別自然不顯示
+const openByDay = ref<Record<string, MealGroupKey[]>>({})
 
 const selected = ref<MealEntry | null>(null)
 const open = computed({ get: () => selected.value !== null, set: (v) => { if (!v) selected.value = null } })
@@ -129,20 +127,14 @@ function saved() {
       <Card v-for="d in days" :key="d.date">
         <div class="dhead" data-testid="day-head">
           <span>{{ d.label }}</span>
-          <span>熱量 {{ formatNutrient(d.energy) }} · 蛋白質 {{ formatNutrient(d.protein) }} g</span>
+          <span>{{ d.meals.length }} 筆</span>
         </div>
-        <button
-          v-for="m in d.meals"
-          :key="m.id"
-          type="button"
-          class="meal tap"
-          data-testid="meal-row"
-          @click="selected = m"
-        >
-          <span class="mt">{{ timeTaipei(m.eaten_at) }}</span>
-          <span class="mn">{{ m.meal_tag ? (MEAL_TAG_LABEL[m.meal_tag] ?? m.meal_tag) + ' ' : '' }}{{ m.name }}</span>
-          <span class="me">{{ formatNutrient(m.nutrients.energy) }} kcal</span>
-        </button>
+        <MealDayTable
+          :entries="d.meals"
+          :open="openByDay[d.date] ?? []"
+          @update:open="openByDay[d.date] = $event"
+          @select="selected = $event"
+        />
       </Card>
     </template>
 
@@ -163,10 +155,6 @@ function saved() {
 .custom input { min-height: var(--tap); }
 .search { min-height: 36px; min-width: 0; }
 .dhead { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-md); color: var(--text-muted); padding-bottom: 6px; font-variant-numeric: tabular-nums; }
-.meal { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 0; border: 0; background: none; color: inherit; font: inherit; font-size: var(--fs-body-sm); text-align: left; cursor: pointer; }
-.mt { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
-.mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.me { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .link { display: inline-flex; align-items: center; background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
 .err { color: var(--danger); font-size: var(--fs-md); margin: 0; }
 .muted { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); }

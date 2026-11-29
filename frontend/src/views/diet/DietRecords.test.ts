@@ -38,10 +38,14 @@ describe('DietRecords', () => {
     const heads = w.findAll('[data-testid="day-head"]').map((h) => h.text())
     expect(heads).toHaveLength(2)
     expect(heads[0]).toContain('11/26（四）')
-    expect(heads[0]).toContain('熱量 1,420')
-    expect(heads[0]).toContain('蛋白質 68 g')
+    expect(heads[0]).toContain('2 筆')
     expect(heads[1]).toContain('11/25（三）')
-    expect(w.findAll('[data-testid="meal-row"]')).toHaveLength(3)
+    expect(heads[1]).toContain('1 筆')
+    const total = w.find('[data-testid="day-total"]')
+    expect(total.find('[data-col="energy"]').text()).toBe('1,420')
+    expect(total.find('[data-col="protein"]').text()).toBe('68')
+    expect(w.findAll('[data-testid="meal-row"]')).toHaveLength(0)
+    expect(w.findAll('[data-testid="meal-group"]')).toHaveLength(2)
     expect(mealPaths()[0]).not.toContain('include_drafts')
   })
 
@@ -138,15 +142,54 @@ describe('DietRecords', () => {
     }))
     const w = mount(DietRecords)
     await flushPromises()
-    expect(w.find('[data-testid="day-head"]').text()).toContain('熱量 0.3 · 蛋白質 0.3 g')
+    const total = w.find('[data-testid="day-total"]')
+    expect(total.find('[data-col="energy"]').text()).toBe('0.3')
+    expect(total.find('[data-col="protein"]').text()).toBe('0.3')
   })
 
   it('點列開啟修改表單', async () => {
     const w = mount(DietRecords, { attachTo: document.body })
     await flushPromises()
+    await w.find('[data-testid="meal-group"]').trigger('click')
     await w.find('[data-testid="meal-row"]').trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('修改飲食紀錄')
     w.unmount()
+  })
+
+  it('重新查詢後保留同一天同一餐別的展開狀態', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(DietRecords)
+      await flushPromises()
+      await w.find('[data-testid="meal-group"]').trigger('click')
+      expect(w.findAll('[data-testid="meal-row"]')).toHaveLength(2)
+      await w.find('input[type="search"]').setValue('牛')
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+      expect(w.findAll('[data-testid="meal-row"]')).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('重新查詢後該餐別已無紀錄：不報錯，其他照常顯示', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(DietRecords)
+      await flushPromises()
+      await w.find('[data-testid="meal-group"]').trigger('click')
+      apiMock.mockImplementation(async () => ({ entries: [meals[2]] }))
+      await w.find('input[type="search"]').setValue('沙')
+      await vi.advanceTimersByTimeAsync(400)
+      await flushPromises()
+      const heads = w.findAll('[data-testid="day-head"]')
+      expect(heads).toHaveLength(1)
+      expect(heads[0].text()).toContain('11/25（三）')
+      expect(w.findAll('[data-testid="meal-group"]')).toHaveLength(1)
+      expect(w.findAll('[data-testid="meal-row"]')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
