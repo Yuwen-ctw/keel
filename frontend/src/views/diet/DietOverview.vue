@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { todayTaipei, timeTaipei } from '../../lib/dates'
+import { todayTaipei } from '../../lib/dates'
 import {
-  dietDraftSummary, formatNutrient, listMeals, MEAL_TAG_LABEL, NUTRIENTS, nutritionSummary,
+  dietDraftSummary, formatNutrient, listMeals, NUTRIENTS, nutritionSummary,
   type MealEntry, type NutrientKey, type Target,
 } from '../../lib/diet'
 import { DIET_RANGES, rangeFor, type DietRange } from '../../lib/dietRanges'
+import { MEAL_GROUP_ORDER, type MealGroupKey } from '../../lib/mealGroups'
 import { useResource } from '../../lib/useResource'
 import Card from '../../components/Card.vue'
 import DraftCard from '../../components/DraftCard.vue'
+import MealDayTable from '../../components/MealDayTable.vue'
 import MealForm from '../../components/MealForm.vue'
 import NutrientTrend from '../../components/NutrientTrend.vue'
 import Sheet from '../../components/Sheet.vue'
@@ -64,6 +66,8 @@ const recorded = computed(() => {
   return { r: g.reduce((s, x) => s + x.recorded_days, 0), d: g.reduce((s, x) => s + x.days, 0) }
 })
 
+// 今日各餐別展開狀態，預設全部展開；重新載入不重設
+const todayOpen = ref<MealGroupKey[]>([...MEAL_GROUP_ORDER])
 const isDraft = (m: MealEntry) => m.event_status === 'draft'
 const selectedDraft = ref<string | null>(null)
 const selectedPosted = ref<MealEntry | null>(null)
@@ -109,20 +113,7 @@ function reloadToday() {
 
       <Card v-if="todayRes.data.value && todayRes.data.value.meals.length">
         <h2 class="h2">今日飲食紀錄</h2>
-        <button
-          v-for="m in todayRes.data.value.meals"
-          :key="m.id"
-          type="button"
-          class="meal tap"
-          :class="{ draft: isDraft(m) }"
-          data-testid="meal-row"
-          @click="open(m)"
-        >
-          <span class="mt">{{ timeTaipei(m.eaten_at) }}</span>
-          <span class="mn">{{ m.meal_tag ? MEAL_TAG_LABEL[m.meal_tag] + ' ' : '' }}{{ m.name }}</span>
-          <span v-if="isDraft(m)" class="badge">未入帳</span>
-          <span class="me">{{ formatNutrient(m.nutrients.energy) }} kcal</span>
-        </button>
+        <MealDayTable :entries="todayRes.data.value.meals" v-model:open="todayOpen" @select="open" />
       </Card>
 
       <Card>
@@ -178,12 +169,6 @@ function reloadToday() {
 .nl { font-size: var(--fs-sm); color: var(--text-muted); }
 .nv { font-size: var(--fs-body-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
 .n.alert .nv { color: var(--danger); }
-.meal { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 0; border: 0; background: none; color: inherit; font: inherit; font-size: var(--fs-body-sm); text-align: left; cursor: pointer; }
-.meal.draft { opacity: 0.55; }
-.mt { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: var(--fs-sm); }
-.mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.me { font-variant-numeric: tabular-nums; }
-.badge { font-size: var(--fs-xs); padding: 0 6px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); color: var(--text-muted); }
 .ranges { display: flex; gap: 6px; margin: 0 0 12px; flex-wrap: wrap; }
 .trends { display: flex; flex-direction: column; gap: 16px; }
 .tap { min-height: var(--tap); min-width: var(--tap); }

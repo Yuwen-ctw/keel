@@ -66,6 +66,16 @@ describe('DietOverview', () => {
     expect(w.text()).toContain('另有 2 筆、共 350 kcal 未入帳')
   })
 
+  it('今日飲食紀錄預設全部展開，當日合計不含草稿', async () => {
+    setup([], [meal({ nutrients: { ...zero, energy: '500' } }), meal({ id: 'm2', event_id: 'e2', event_status: 'draft', name: '拿鐵', nutrients: { ...zero, energy: '350' } })], { count: 1, energy: '350' })
+    const w = mount(DietOverview)
+    await flushPromises()
+    const rows = w.findAll('[data-testid="meal-row"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[1].attributes('data-draft')).toBeDefined()
+    expect(w.find('[data-testid="day-total"] td[data-col="energy"]').text()).toBe('500')
+  })
+
   const stubs = {
     DraftCard: { name: 'DraftCard', props: ['eventId'], emits: ['changed'], template: '<div data-testid="dc" />' },
     MealForm: { name: 'MealForm', props: ['entry', 'mode'], emits: ['saved', 'cancel'], template: '<div data-testid="mf" />' },
