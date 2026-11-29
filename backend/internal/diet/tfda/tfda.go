@@ -16,17 +16,17 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"keel/internal/diet"
+	"keel/internal/diet/nutrient"
 )
 
 // Food 是一個衛福部樣品，營養為每 100 g。
 type Food struct {
-	ExternalID  string         `json:"external_id"`
-	Name        string         `json:"name"`
-	Aliases     string         `json:"aliases"`
-	Category    string         `json:"category"`
-	Description string         `json:"description"`
-	Nutrients   diet.Nutrients `json:"nutrients"`
+	ExternalID  string             `json:"external_id"`
+	Name        string             `json:"name"`
+	Aliases     string             `json:"aliases"`
+	Category    string             `json:"category"`
+	Description string             `json:"description"`
+	Nutrients   nutrient.Nutrients `json:"nutrients"`
 }
 
 //go:embed foods.json.gz
@@ -35,7 +35,7 @@ var embedded []byte
 // Embedded 解出嵌入的衛福部食品資料。
 func Embedded() ([]Food, error) { return decode(embedded) }
 
-// 分析項名稱對應的營養素索引（依 diet.NutrientKeys 順序）。
+// 分析項名稱對應的營養素索引（依 nutrient.Keys 順序）。
 var analyteIndex = map[string]int{
 	"修正熱量": 0, "粗蛋白": 1, "粗脂肪": 2, "飽和脂肪": 3, "反式脂肪": 4,
 	"總碳水化合物": 5, "糖質總量": 6, "鈉": 7, "膳食纖維": 8,

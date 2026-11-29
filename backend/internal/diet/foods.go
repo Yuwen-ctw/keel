@@ -259,7 +259,7 @@ func loadFood(ctx context.Context, tx pgx.Tx, id uuid.UUID, path map[uuid.UUID]b
 }
 
 func nutrientDests(n *Nutrients) []any {
-	ps := n.fields()
+	ps := n.Fields()
 	out := make([]any, len(ps))
 	for i, p := range ps {
 		out[i] = p
@@ -403,7 +403,7 @@ func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (
 }
 
 func nutrientValues(n Nutrients) []any {
-	ps := n.fields()
+	ps := n.Fields()
 	out := make([]any, len(ps))
 	for i, p := range ps {
 		out[i] = *p
