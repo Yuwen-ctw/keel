@@ -37,7 +37,7 @@ type CachingLLM struct {
 	Now    func() time.Time
 	Env    string // 請求的 env 標籤；空字串視為 dev
 
-	mu     sync.Mutex
+	mu      sync.Mutex
 	entries map[string]*genai.CachedContent
 }
 
