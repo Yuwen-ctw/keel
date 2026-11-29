@@ -321,6 +321,7 @@ async function submit() {
   border: 0;
   padding: 0;
   margin: 0;
+  min-width: 0;
 }
 .nutrients legend {
   padding: 0;
