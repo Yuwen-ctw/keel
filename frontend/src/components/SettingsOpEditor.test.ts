@@ -1,0 +1,236 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import SettingsOpEditor from './SettingsOpEditor.vue'
+import { ApiError } from '../lib/api'
+import { resetCatalog } from '../lib/catalog'
+import type { SettingsOp, SettingsPayload } from '../lib/settingsOps'
+
+const cat = (id: string, kind: string, name: string, over: Record<string, unknown> = {}) => ({
+  id,
+  kind,
+  name,
+  parent_id: null,
+  status: 'active',
+  merged_into: null,
+  ...over,
+})
+
+function route() {
+  apiMock.mockImplementation(async (method: string, path: string) => {
+    if (path.startsWith('/v1/categories?kind=expense'))
+      return { items: [cat('cat1', 'expense', '餐飲'), cat('cat2', 'expense', '交通')] }
+    if (path.startsWith('/v1/categories?kind=budget'))
+      return {
+        items: [
+          cat('bud1', 'budget', '日常', { currency: 'TWD' }),
+          cat('bud2', 'budget', '美股', { currency: 'USD' }),
+          cat('bud3', 'budget', '旅費', { currency: 'USD' }),
+        ],
+      }
+    if (path.startsWith('/v1/categories?kind=income')) return { items: [cat('inc1', 'income', '薪資')] }
+    if (path.startsWith('/v1/categories?kind=tag')) return { items: [cat('tag1', 'tag', '出差')] }
+    if (path.startsWith('/v1/accounts')) return { items: [] }
+    if (path.startsWith('/v1/diet/foods'))
+      return { foods: [{ id: 'food9', name: '燕麥', brand: '', owner: 'me' }], has_more: false }
+    throw new Error('unexpected ' + method + ' ' + path)
+  })
+}
+
+const mountEditor = async (
+  payload: SettingsPayload,
+  index = 0,
+  extra: { busy?: boolean; error?: ApiError | null } = {},
+) => {
+  const w = mount(SettingsOpEditor, {
+    props: { payload, index, busy: extra.busy ?? false, error: extra.error ?? null },
+    attachTo: document.body,
+  })
+  await flushPromises()
+  return w
+}
+
+type W = Awaited<ReturnType<typeof mountEditor>>
+const btn = (w: W, text: string) => w.findAll('button').find((b) => b.text() === text)
+const field = (w: W, label: string) => w.findAll('.ff').find((f) => f.find('.lbl').text().startsWith(label))
+const saved = (w: W) => w.emitted('save')?.[0]?.[0] as SettingsOp | undefined
+const optionValues = (w: W, label: string) =>
+  field(w, label)!
+    .findAll('option')
+    .map((o) => (o.element as HTMLOptionElement).value)
+
+describe('SettingsOpEditor', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+    route()
+  })
+
+  it('改名：送出新名稱', async () => {
+    const w = await mountEditor({ ops: [{ op: 'category_rename', id: 'cat1', name: '吃飯' }], names: { cat1: '餐飲' } })
+    expect(w.text()).toContain('餐飲')
+    await field(w, '名稱')!.find('input').setValue('外食')
+    await btn(w, '儲存')!.trigger('click')
+    expect(saved(w)).toEqual({ op: 'category_rename', id: 'cat1', name: '外食' })
+  })
+
+  it('新增分類規則：標籤無上層、子預算無幣別、頂層預算可選 USD、ref 保留', async () => {
+    const w = await mountEditor({ ops: [{ op: 'category_create', ref: 'x', kind: 'expense', name: '寵物' }] })
+    expect(field(w, '資金性質')).toBeDefined()
+    const kind = () => field(w, '種類')!.find('select')
+    await kind().setValue('tag')
+    expect(field(w, '上層分類')).toBeUndefined()
+    expect(field(w, '資金性質')).toBeUndefined()
+    await kind().setValue('budget')
+    expect(field(w, '幣別')).toBeDefined()
+    await field(w, '上層分類')!.find('select').setValue('bud1')
+    expect(field(w, '幣別')).toBeUndefined()
+    await btn(w, '儲存')!.trigger('click')
+    expect(saved(w)).toEqual({ op: 'category_create', ref: 'x', kind: 'budget', name: '寵物', parent_id: 'bud1' })
+
+    const w2 = await mountEditor({ ops: [{ op: 'category_create', ref: 'y', kind: 'budget', name: '海外' }] })
+    expect((field(w2, '幣別')!.find('select').element as HTMLSelectElement).value).toBe('TWD')
+    await field(w2, '幣別')!.find('select').setValue('USD')
+    await btn(w2, '儲存')!.trigger('click')
+    expect(saved(w2)).toEqual({ op: 'category_create', ref: 'y', kind: 'budget', name: '海外', currency: 'USD' })
+  })
+
+  it('合併目標過濾：同種類同幣別、改來源清空、目標空白不送出', async () => {
+    const w = await mountEditor({
+      ops: [{ op: 'category_merge', id: 'bud2', into: 'bud3' }],
+      names: { bud2: '美股', bud3: '旅費' },
+    })
+    expect(optionValues(w, '合併到')).not.toContain('bud1')
+    expect(optionValues(w, '合併到')).toContain('bud3')
+    expect(optionValues(w, '合併到')).not.toContain('bud2')
+    expect(w.findAll('optgroup').map((g) => g.attributes('label'))).toEqual(['支出', '收入', '預算', '標籤'])
+    await field(w, '被合併的分類')!.find('select').setValue('cat1')
+    expect((field(w, '合併到')!.find('select').element as HTMLSelectElement).value).toBe('')
+    expect(optionValues(w, '合併到')).toContain('cat2')
+    await btn(w, '儲存')!.trigger('click')
+    expect(w.text()).toContain('請選擇合併目標')
+    expect(w.emitted('save')).toBeUndefined()
+    await field(w, '合併到')!.find('select').setValue('cat2')
+    await btn(w, '儲存')!.trigger('click')
+    expect(saved(w)).toEqual({ op: 'category_merge', id: 'cat1', into: 'cat2' })
+  })
+
+  it('扣款規則選項含同草稿新增的分類', async () => {
+    const w = await mountEditor(
+      {
+        ops: [
+          { op: 'category_create', ref: '旅遊', kind: 'budget', name: '旅遊' },
+          { op: 'budget_rule_create', expense_category_id: 'cat1', budget_id: 'bud1', effective_from: '2026-12-01' },
+        ],
+      },
+      1,
+    )
+    const opt = field(w, '預算')!.findAll('option').find((o) => o.text() === '旅遊')
+    expect((opt!.element as HTMLOptionElement).value).toBe('ref:旅遊')
+    expect(field(w, '生效日')!.find('input').attributes('type')).toBe('date')
+    await field(w, '預算')!.find('select').setValue('ref:旅遊')
+    await btn(w, '儲存')!.trigger('click')
+    expect(saved(w)).toEqual({
+      op: 'budget_rule_create',
+      expense_category_id: 'cat1',
+      budget_id: 'ref:旅遊',
+      effective_from: '2026-12-01',
+    })
+  })
+
+  it('營養門檻：清空上限後不帶 max', async () => {
+    const w = await mountEditor({ ops: [{ op: 'nutrient_target_set', nutrient: 'sodium', min: '100', max: '2000' }] })
+    expect(field(w, '上限')!.find('.lbl').text()).toContain('mg')
+    expect(field(w, '上限')!.find('input').attributes('inputmode')).toBe('decimal')
+    await field(w, '上限')!.find('input').setValue('')
+    await btn(w, '儲存')!.trigger('click')
+    expect(saved(w)).toEqual({ op: 'nutrient_target_set', nutrient: 'sodium', min: '100' })
+  })
+
+  it('封存食品：以只搜尋自己的 FoodPicker 更換', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = await mountEditor({ ops: [{ op: 'food_archive', id: 'food1' }], names: { food1: '吐司' } })
+      expect(w.text()).toContain('吐司')
+      await btn(w, '更換')!.trigger('click')
+      await w.find('input[type="search"]').setValue('燕')
+      vi.advanceTimersByTime(250)
+      await flushPromises()
+      const call = apiMock.mock.calls.find((c) => String(c[1]).startsWith('/v1/diet/foods'))!
+      expect(String(call[1])).not.toContain('scope=')
+      await w.find('[data-testid="food-pick"]').trigger('click')
+      expect(w.text()).toContain('燕麥')
+      expect(w.find('input[type="search"]').exists()).toBe(false)
+      await btn(w, '儲存')!.trigger('click')
+      expect(saved(w)).toEqual({ op: 'food_archive', id: 'food9' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('目前值已封存：select 仍選中，標籤取 names', async () => {
+    const w = await mountEditor({ ops: [{ op: 'category_archive', id: 'old1' }], names: { old1: '舊分類' } })
+    const sel = field(w, '要封存的分類')!.find('select')
+    expect((sel.element as HTMLSelectElement).value).toBe('old1')
+    expect(sel.find('option:checked').text()).toBe('舊分類')
+  })
+
+  it('移除：只有一項時沒有移除，兩項時需確認', async () => {
+    const one = await mountEditor({ ops: [{ op: 'category_archive', id: 'cat1' }] })
+    expect(btn(one, '移除這一項')).toBeUndefined()
+    const w = await mountEditor({
+      ops: [
+        { op: 'category_archive', id: 'cat1' },
+        { op: 'category_archive', id: 'cat2' },
+      ],
+    })
+    await btn(w, '移除這一項')!.trigger('click')
+    expect(w.text()).toContain('移除後無法復原')
+    expect(w.emitted('remove')).toBeUndefined()
+    await btn(w, '確定移除')!.trigger('click')
+    expect(w.emitted('remove')).toHaveLength(1)
+  })
+
+  it('錯誤：本項欄位顯示在欄位下方，其他項顯示在上方並標明項次', async () => {
+    const payload: SettingsPayload = {
+      ops: [
+        { op: 'category_create', ref: 'a', kind: 'budget', name: '旅遊' },
+        { op: 'budget_rule_create', expense_category_id: 'cat1', budget_id: 'ref:a', effective_from: '2026-12-01' },
+      ],
+      names: { cat1: '餐飲' },
+    }
+    const w = await mountEditor(payload, 0, { error: new ApiError(400, 'invalid', '名稱重複', 'ops[0].name') })
+    expect(field(w, '名稱')!.find('.err').text()).toBe('名稱重複')
+    const w2 = await mountEditor(payload, 0, { error: new ApiError(400, 'invalid', '必須是預算分類', 'ops[1].budget_id') })
+    const top = w2.find('.top-err')
+    expect(top.text()).toMatch(/^第 2 項（.+）：必須是預算分類$/)
+  })
+
+  it('未變動：按儲存只 emit cancel', async () => {
+    const w = await mountEditor({ ops: [{ op: 'category_create', ref: 'x', kind: 'budget', name: '海外', parent_id: null }] })
+    await btn(w, '儲存')!.trigger('click')
+    expect(w.emitted('cancel')).toHaveLength(1)
+    expect(w.emitted('save')).toBeUndefined()
+  })
+
+  it('忙碌：儲存、取消、移除皆停用', async () => {
+    const w = await mountEditor(
+      {
+        ops: [
+          { op: 'category_archive', id: 'cat1' },
+          { op: 'category_archive', id: 'cat2' },
+        ],
+      },
+      0,
+      { busy: true },
+    )
+    for (const t of ['儲存', '取消', '移除這一項']) expect(btn(w, t)!.attributes('disabled')).toBeDefined()
+  })
+})
