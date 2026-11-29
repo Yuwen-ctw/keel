@@ -164,10 +164,18 @@ describe('DietRecords', () => {
       await flushPromises()
       await w.find('[data-testid="meal-group"]').trigger('click')
       expect(w.findAll('[data-testid="meal-row"]')).toHaveLength(2)
-      await w.find('input[type="search"]').setValue('牛')
+      // 第二次回傳不同的紀錄（同一天、同一餐別），以證明列來自重新載入的資料
+      apiMock.mockImplementation(async () => ({
+        entries: [meal({ id: 'n', eaten_at: '2026-11-26T05:00:00Z', name: '新的滷肉飯' }, '700', '25')],
+      }))
+      const before = mealPaths().length
+      await w.find('input[type="search"]').setValue('滷')
       await vi.advanceTimersByTimeAsync(400)
       await flushPromises()
-      expect(w.findAll('[data-testid="meal-row"]')).toHaveLength(2)
+      expect(mealPaths()).toHaveLength(before + 1)
+      const rows = w.findAll('[data-testid="meal-row"]')
+      expect(rows).toHaveLength(1)
+      expect(rows[0].text()).toContain('新的滷肉飯')
     } finally {
       vi.useRealTimers()
     }
