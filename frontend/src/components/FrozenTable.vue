@@ -50,7 +50,6 @@ function onScroll(e: Event) {
   left: 0;
   z-index: 1;
   text-align: left;
-  background: var(--ft-row-bg, var(--bg));
 }
 .ft.scrolled :slotted(.fz) {
   box-shadow: 6px 0 6px -6px rgb(0 0 0 / 0.25);

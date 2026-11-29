@@ -18,9 +18,15 @@ const entries = () => [
   entry('c', 'lunch', '2026-11-29T13:00:00Z', '200', 'draft'),
 ]
 const mountTable = (open: MealGroupKey[] = [], list = entries()) =>
-  mount(MealDayTable, { props: { entries: list, open }, attachTo: document.body })
+  mount(MealDayTable, { props: { entries: list, open, label: '飲食紀錄 11/29（日）' }, attachTo: document.body })
 
 describe('MealDayTable', () => {
+  it('表格區域名稱使用傳入的 label', () => {
+    const w = mountTable()
+    expect(w.get('[role="region"]').attributes('aria-label')).toBe('飲食紀錄 11/29（日）')
+    w.unmount()
+  })
+
   it('open 為空時只顯示餐別列與當日合計', () => {
     const w = mountTable()
     expect(w.findAll('[data-testid="meal-group"]')).toHaveLength(2)

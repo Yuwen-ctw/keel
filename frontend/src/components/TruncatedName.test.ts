@@ -55,6 +55,14 @@ describe('TruncatedName', () => {
     expect(tip()).toBeNull()
   })
 
+  it('量寬度等待期間已關閉：不再顯示提示框', async () => {
+    const el = setup('很長很長的名稱', 200, 100)
+    el.click()
+    window.dispatchEvent(new Event('scroll'))
+    await tick()
+    expect(tip()).toBeNull()
+  })
+
   it('提示框開著時捲動（表格或頁面）關閉', async () => {
     const el = setup('很長很長的名稱', 200, 100)
     el.click()

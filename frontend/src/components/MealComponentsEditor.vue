@@ -284,7 +284,7 @@ async function submitRecipe() {
 
 <template>
   <div ref="root" class="mce">
-    <FrozenTable label="明細">
+    <FrozenTable :label="`${entryName} 明細`">
       <thead>
         <tr>
           <th class="fz name-col">品項</th>
@@ -340,7 +340,7 @@ async function submitRecipe() {
                   <path d="M14 11v6" />
                 </svg>
               </button>
-              <TruncatedName class="mce-tn" :text="r.comp.name" />
+              <TruncatedName :text="r.comp.name" />
             </div>
           </td>
           <td class="num hot" data-col="energy">{{ formatNutrient(r.comp.nutrients.energy) }}</td>
@@ -380,16 +380,18 @@ async function submitRecipe() {
       </tbody>
     </FrozenTable>
 
-    <ul v-if="errorRows.length" class="mce-errors" data-testid="component-errors" role="alert">
-      <li v-for="r in errorRows" :key="r.key" :id="errId(r)">{{ r.comp.name }}：{{ r.error }}</li>
-    </ul>
+    <div v-if="errorRows.length" data-testid="component-errors" role="alert">
+      <ul class="mce-errors">
+        <li v-for="r in errorRows" :key="r.key" :id="errId(r)">{{ r.comp.name }}：{{ r.error }}</li>
+      </ul>
+    </div>
 
     <template v-if="replacingRow">
-      <p class="mce-replace-title" data-testid="replace-title">替換 {{ replacingRow.comp.name }}</p>
+      <p :id="`${uid}-replace-title`" class="mce-replace-title" data-testid="replace-title">替換 {{ replacingRow.comp.name }}</p>
       <FoodPicker
         class="mce-replace"
         :page-size="8"
-        :label="`替換 ${replacingRow.comp.name}`"
+        :labelledby="`${uid}-replace-title`"
         :disabled="disabled"
         @pick="replace(replacingRow, $event)"
         @cancel="cancelReplace(replacingRow)"
@@ -483,10 +485,6 @@ async function submitRecipe() {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-.mce-tn {
-  flex: 1 1 0;
-  min-width: 0;
 }
 .mce-x {
   flex: none;

@@ -25,6 +25,7 @@ async function onClick(e: MouseEvent) {
   window.addEventListener('scroll', close, true)
   // 下一個 tick 才量得到提示框寬度，再夾在畫面左右 16px 內
   await nextTick()
+  if (!open.value) return // 等待期間已關閉就不再寫入位置
   const w = tip.value?.offsetWidth ?? 0
   const max = window.innerWidth - 16 - w
   pos.value = { top: pos.value.top, left: Math.max(16, Math.min(rect.left, max)) }
@@ -62,6 +63,9 @@ onBeforeUnmount(close)
 <style scoped>
 .tn {
   display: block;
+  /* 位於 flex 容器時撐滿剩餘寬度並允許縮小；非 flex 父層時這兩項無作用 */
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

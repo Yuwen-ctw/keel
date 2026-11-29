@@ -4,7 +4,7 @@ import type { Food } from '../lib/diet'
 import { useFoodSearch } from '../lib/useFoodSearch'
 import Button from './Button.vue'
 
-const props = defineProps<{ pageSize: number; label: string; exclude?: string[]; disabled?: boolean }>()
+const props = defineProps<{ pageSize: number; label?: string; labelledby?: string; exclude?: string[]; disabled?: boolean }>()
 const emit = defineEmits<{ pick: [food: Food]; cancel: [] }>()
 
 const search = useFoodSearch({ pageSize: props.pageSize, scope: () => 'all', emptyQuery: 'none' })
@@ -31,7 +31,7 @@ function pick(f: Food) {
 </script>
 
 <template>
-  <section class="fp" :aria-label="label" @keydown.esc.prevent="emit('cancel')">
+  <section class="fp" :aria-label="labelledby ? undefined : label" :aria-labelledby="labelledby" @keydown.esc.prevent="emit('cancel')">
     <input
       ref="input"
       v-model="q"

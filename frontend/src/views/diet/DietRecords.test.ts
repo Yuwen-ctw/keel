@@ -47,6 +47,7 @@ describe('DietRecords', () => {
     expect(w.findAll('[data-testid="meal-row"]')).toHaveLength(0)
     expect(w.findAll('[data-testid="meal-group"]')).toHaveLength(2)
     expect(mealPaths()[0]).not.toContain('include_drafts')
+    expect(w.findAll('[role="region"]').map((r) => r.attributes('aria-label'))).toEqual(['飲食紀錄 11/26（四）', '飲食紀錄 11/25（三）'])
   })
 
   it('輸入關鍵字後以 q 重新查詢', async () => {

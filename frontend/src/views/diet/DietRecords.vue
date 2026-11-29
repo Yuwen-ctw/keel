@@ -130,6 +130,7 @@ function saved() {
           <span>{{ d.meals.length }} 筆</span>
         </div>
         <MealDayTable
+          :label="`飲食紀錄 ${d.label}`"
           :entries="d.meals"
           :open="openByDay[d.date] ?? []"
           @update:open="openByDay[d.date] = $event"

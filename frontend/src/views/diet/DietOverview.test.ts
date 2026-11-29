@@ -72,6 +72,7 @@ describe('DietOverview', () => {
     await flushPromises()
     const rows = w.findAll('[data-testid="meal-row"]')
     expect(rows).toHaveLength(2)
+    expect(w.get('[role="region"]').attributes('aria-label')).toBe('今日飲食紀錄')
     expect(rows[1].attributes('data-draft')).toBeDefined()
     expect(w.find('[data-testid="day-total"] td[data-col="energy"]').text()).toBe('500')
   })

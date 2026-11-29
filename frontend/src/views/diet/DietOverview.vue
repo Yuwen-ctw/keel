@@ -113,7 +113,7 @@ function reloadToday() {
 
       <Card v-if="todayRes.data.value && todayRes.data.value.meals.length">
         <h2 class="h2">今日飲食紀錄</h2>
-        <MealDayTable :entries="todayRes.data.value.meals" v-model:open="todayOpen" @select="open" />
+        <MealDayTable label="今日飲食紀錄" :entries="todayRes.data.value.meals" v-model:open="todayOpen" @select="open" />
       </Card>
 
       <Card>

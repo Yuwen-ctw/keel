@@ -79,7 +79,10 @@ describe('MealComponentsEditor', () => {
     await rows(w)[0].find('input').setValue('abc')
     expect(w.find('[data-testid="component-errors"]').text()).toBe('高麗菜：請輸入大於 0 的數量')
     expect(rows(w)[0].find('input').attributes('aria-invalid')).toBe('true')
-    expect(w.find('[data-testid="component-errors"]').attributes('role')).toBe('alert')
+    const box = w.get('[data-testid="component-errors"]')
+    expect(box.attributes('role')).toBe('alert')
+    expect(box.find('ul').attributes('role')).toBeUndefined()
+    expect(box.findAll('ul > li')).toHaveLength(1)
     const describedby = rows(w)[0].find('input').attributes('aria-describedby')!
     expect(w.find(`#${describedby}`).text()).toBe('高麗菜：請輸入大於 0 的數量')
     expect(cell(total(w), 'energy')).toBe('130.7')
@@ -212,7 +215,7 @@ describe('MealComponentsEditor', () => {
     w = mountEditor()
     await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
     await rows(w)[1].find('[data-testid="component-remove"]').trigger('click')
-    expect(w.find('section[aria-label="替換 紅蘿蔔"]').exists()).toBe(false)
+    expect(w.find('section[aria-labelledby$="-replace-title"]').exists()).toBe(false)
     expect(rows(w).some((r) => r.attributes('data-replacing') !== undefined)).toBe(false)
   })
 
@@ -222,6 +225,11 @@ describe('MealComponentsEditor', () => {
     expect(cells[0].text()).toBe('合計')
     expect(cells[2].text()).toBe('')
     expect(cells[cells.length - 1].text()).toBe('')
+  })
+
+  it('明細表格區域名稱含餐點名稱', () => {
+    w = mountEditor()
+    expect(w.get('[role="region"]').attributes('aria-label')).toBe('炒高麗菜 明細')
   })
 
   it('名稱以 TruncatedName 顯示', () => {
@@ -234,9 +242,13 @@ describe('MealComponentsEditor', () => {
     await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
     expect(rows(w)[1].attributes('data-replacing')).toBeDefined()
     expect(rows(w)[0].attributes('data-replacing')).toBeUndefined()
-    expect(w.find('[aria-label="替換 紅蘿蔔"] input[type="search"]').exists()).toBe(true)
+    expect(w.find('section[aria-labelledby$="-replace-title"] input[type="search"]').exists()).toBe(true)
     expect(rows(w).some((r) => r.find('input[type="search"]').exists())).toBe(false)
-    expect(w.get('[data-testid="replace-title"]').text()).toBe('替換 紅蘿蔔')
+    const title = w.get('[data-testid="replace-title"]')
+    expect(title.text()).toBe('替換 紅蘿蔔')
+    const panel = w.get('section[aria-labelledby$="-replace-title"]')
+    expect(panel.attributes('aria-labelledby')).toBe(title.attributes('id'))
+    expect(panel.attributes('aria-label')).toBeUndefined()
   })
 
   it('替換中刪除前面一列：標示與替換面板仍對應同一筆', async () => {
@@ -246,7 +258,7 @@ describe('MealComponentsEditor', () => {
     expect(rows(w)).toHaveLength(2)
     expect(rows(w)[1].attributes('data-replacing')).toBeDefined()
     expect(rows(w)[0].attributes('data-replacing')).toBeUndefined()
-    expect(w.find('section[aria-label="替換 沙拉油"]').exists()).toBe(true)
+    expect(w.find('section[aria-labelledby$="-replace-title"]').exists()).toBe(true)
     expect(w.get('[data-testid="replace-title"]').text()).toBe('替換 沙拉油')
   })
 
@@ -339,12 +351,12 @@ describe('MealComponentsEditor', () => {
       expect(w.findAll('input[type="search"]')).toHaveLength(1)
       await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
       expect(w.findAll('input[type="search"]')).toHaveLength(1)
-      expect(w.find('section[aria-label="替換 紅蘿蔔"]').exists()).toBe(true)
+      expect(w.find('section[aria-labelledby$="-replace-title"]').exists()).toBe(true)
       await rows(w)[0].find('[data-testid="component-replace"]').trigger('click')
       expect(w.findAll('input[type="search"]')).toHaveLength(1)
-      expect(w.find('section[aria-label="替換 高麗菜"]').exists()).toBe(true)
+      expect(w.find('section[aria-labelledby$="-replace-title"]').exists()).toBe(true)
       await button(w, '＋ 加一項')!.trigger('click')
-      expect(w.find('section[aria-label="替換 高麗菜"]').exists()).toBe(false)
+      expect(w.find('section[aria-labelledby$="-replace-title"]').exists()).toBe(false)
       expect(w.findAll('input[type="search"]')).toHaveLength(1)
     })
 

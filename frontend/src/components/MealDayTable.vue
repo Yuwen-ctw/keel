@@ -5,7 +5,7 @@ import { groupMeals, type MealGroupKey } from '../lib/mealGroups'
 import FrozenTable from './FrozenTable.vue'
 import TruncatedName from './TruncatedName.vue'
 
-const props = defineProps<{ entries: MealEntry[] }>()
+const props = defineProps<{ entries: MealEntry[]; label: string }>()
 const open = defineModel<MealGroupKey[]>('open', { default: () => [] })
 const emit = defineEmits<{ select: [entry: MealEntry] }>()
 
@@ -19,7 +19,7 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
 </script>
 
 <template>
-  <FrozenTable label="飲食紀錄">
+  <FrozenTable :label="label">
     <thead>
       <tr>
         <th class="fz mdt-col">餐別</th>
@@ -70,7 +70,7 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
           >
             <td class="fz mdt-col">
               <button type="button" class="mdt-item" @click.stop="emit('select', m)">
-                <TruncatedName class="mdt-tn" :text="m.name" />
+                <TruncatedName :text="m.name" />
                 <span v-if="isDraft(m)" class="badge">未入帳</span>
               </button>
             </td>
@@ -140,10 +140,6 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
   display: flex;
   align-items: center;
   gap: 4px;
-}
-.mdt-tn {
-  flex: 1 1 0;
-  min-width: 0;
 }
 .badge {
   flex: none;
