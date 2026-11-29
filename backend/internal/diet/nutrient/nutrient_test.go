@@ -1,4 +1,4 @@
-package diet_test
+package nutrient_test
 
 import (
 	"encoding/json"
@@ -7,12 +7,12 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"keel/internal/diet"
+	"keel/internal/diet/nutrient"
 	"keel/internal/platform/apperr"
 )
 
 func TestNutrients_DecodeMissingKeysAreZero(t *testing.T) {
-	var n diet.Nutrients
+	var n nutrient.Nutrients
 	if err := json.Unmarshal([]byte(`{"energy":"420"}`), &n); err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestNutrients_DecodeMissingKeysAreZero(t *testing.T) {
 }
 
 func TestNutrients_DecodeRejectsNegative(t *testing.T) {
-	var n diet.Nutrients
+	var n nutrient.Nutrients
 	err := json.Unmarshal([]byte(`{"sodium":"-1"}`), &n)
 	var ae *apperr.Error
 	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Field != "nutrients.sodium" {
@@ -32,7 +32,7 @@ func TestNutrients_DecodeRejectsNegative(t *testing.T) {
 
 func TestNutrients_DecodeRejectsBadValue(t *testing.T) {
 	for _, in := range []string{`{"fat":"abc"}`, `{"fat":12}`, `{"unknown":"1"}`} {
-		var n diet.Nutrients
+		var n nutrient.Nutrients
 		if err := json.Unmarshal([]byte(in), &n); err == nil {
 			t.Fatalf("%s should fail", in)
 		}
@@ -40,7 +40,7 @@ func TestNutrients_DecodeRejectsBadValue(t *testing.T) {
 }
 
 func TestNutrients_ParsePrefix(t *testing.T) {
-	_, err := diet.ParseNutrients([]byte(`{"fiber":"-2"}`), "entries[0].nutrients")
+	_, err := nutrient.Parse([]byte(`{"fiber":"-2"}`), "entries[0].nutrients")
 	var ae *apperr.Error
 	if !errors.As(err, &ae) || ae.Field != "entries[0].nutrients.fiber" {
 		t.Fatalf("got %v", err)
@@ -48,7 +48,7 @@ func TestNutrients_ParsePrefix(t *testing.T) {
 }
 
 func TestNutrients_MarshalAllKeys(t *testing.T) {
-	b, err := json.Marshal(diet.Nutrients{Energy: decimal.RequireFromString("1.5")})
+	b, err := json.Marshal(nutrient.Nutrients{Energy: decimal.RequireFromString("1.5")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,23 +72,23 @@ func TestNutrients_ScaleRatioRoundsTo4(t *testing.T) {
 		{"30", "1.5", "1", "45"},
 	}
 	for _, c := range cases {
-		got := diet.Nutrients{Energy: d(c.v)}.ScaleRatio(d(c.num), d(c.den))
+		got := nutrient.Nutrients{Energy: d(c.v)}.ScaleRatio(d(c.num), d(c.den))
 		if !got.Energy.Equal(d(c.want)) {
 			t.Errorf("%s×%s÷%s = %s, want %s", c.v, c.num, c.den, got.Energy, c.want)
 		}
 	}
 }
 func TestNutrients_AddAndGet(t *testing.T) {
-	a := diet.Nutrients{Sodium: decimal.NewFromInt(100)}
-	got := a.Add(diet.Nutrients{Sodium: decimal.NewFromInt(50), Fiber: decimal.NewFromInt(2)})
+	a := nutrient.Nutrients{Sodium: decimal.NewFromInt(100)}
+	got := a.Add(nutrient.Nutrients{Sodium: decimal.NewFromInt(50), Fiber: decimal.NewFromInt(2)})
 	if !got.Get("sodium").Equal(decimal.NewFromInt(150)) || !got.Get("fiber").Equal(decimal.NewFromInt(2)) {
 		t.Fatalf("got %+v", got)
 	}
-	if len(diet.NutrientKeys) != 9 {
+	if len(nutrient.Keys) != 9 {
 		t.Fatal("keys")
 	}
 	var sum decimal.Decimal
-	for _, k := range diet.NutrientKeys {
+	for _, k := range nutrient.Keys {
 		sum = sum.Add(got.Get(k))
 	}
 	if !sum.Equal(decimal.NewFromInt(152)) {

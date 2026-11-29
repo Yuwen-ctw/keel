@@ -9,12 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
-	"keel/internal/diet"
+	"keel/internal/diet/nutrient"
 	"keel/internal/platform/testdb"
 )
 
-func nut(energy, protein, fat string) diet.Nutrients {
-	return diet.Nutrients{
+func nut(energy, protein, fat string) nutrient.Nutrients {
+	return nutrient.Nutrients{
 		Energy:  decimal.RequireFromString(energy),
 		Protein: decimal.RequireFromString(protein),
 		Fat:     decimal.RequireFromString(fat),
