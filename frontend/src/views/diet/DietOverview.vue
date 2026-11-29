@@ -26,7 +26,7 @@ const todayRes = useResource(async () => {
   return { summary, drafts, meals: [...meals].sort((a, b) => a.eaten_at.localeCompare(b.eaten_at)) }
 })
 
-const rangeKey = ref<DietRange>('2w')
+const rangeKey = ref<DietRange>('1w')
 const trendRes = useResource(() => {
   const r = rangeFor(rangeKey.value, today)
   return nutritionSummary(r.from, r.to, r.period).then((s) => ({ ...s, period: r.period }))
