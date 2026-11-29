@@ -30,6 +30,8 @@
   {"name": "泛稱不引用自訂", "text": "剛剛吃了肉醬麵線", "group": "diet",
    "seed_foods": [{"name": "五穀雜糧麵線", "brand": "五木", "base_amount": "100", "base_unit": "g"}],
    "require": ["create_meal_draft"], "forbid": ["create_draft"], "no_component_ref_food": "五穀雜糧麵線"},
+  {"name": "多道料理照片", "text": "幫我記錄這餐", "group": "image", "images": ["meal_photo.jpg"],
+   "require": ["create_meal_draft"], "forbid": ["create_draft"], "min_entries": 3},
   {"name": "餐點照片", "text": "幫我評估這餐的營養", "group": "image", "images": ["meal_photo.jpg"],
    "require": ["create_meal_draft", "note_images"], "forbid": ["create_draft"], "first_step": ["note_images"],
    "description_any": [["魚"], ["海帶", "昆布"], ["豆干", "豆乾", "豆腐乾"], ["青花菜", "花椰菜", "綠花椰", "西蘭花"]],

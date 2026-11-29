@@ -71,6 +71,7 @@ type liveCase struct {
 	NoSave        bool           `json:"no_save,omitempty"`        // 飲食草稿的 new_foods 全部 save=false
 	Components    bool           `json:"components,omitempty"`     // 飲食草稿至少一筆紀錄帶 components 拆解明細
 	ReplyContains string         `json:"reply_contains,omitempty"` // 回覆文字包含此字串
+	MinEntries    int            `json:"min_entries,omitempty"`    // 飲食草稿的紀錄合計至少幾筆
 
 	Images           []string   `json:"images,omitempty"`                // testdata 內的圖片檔名，上傳後隨第一則送出
 	Turns            []liveTurn `json:"turns,omitempty"`                 // 第一則之後的後續輪次
@@ -332,6 +333,7 @@ func TestLiveEval(t *testing.T) {
 
 	results := map[string][]evalRun{}
 	var order []liveCase
+	var uids []uuid.UUID
 	for _, c := range cases {
 		if !want[c.Group] {
 			continue
@@ -342,6 +344,7 @@ func TestLiveEval(t *testing.T) {
 		}
 		for i := 0; i < runs; i++ {
 			uid := seedEvalUser(ctx, t, pool, ev, time.Now())
+			uids = append(uids, uid)
 			seedFoods(ctx, t, pool, uid, c.SeedFoods)
 			conv, err := svc.Chat.CreateConversation(ctx, uid, models.Default())
 			testdb.Require(t, err == nil, "conversation: %v", err)
@@ -442,6 +445,55 @@ func TestLiveEval(t *testing.T) {
 		}
 	}
 	reportEval(t, modelName, runs, order, results)
+	reportUsage(ctx, t, pool, uids)
+}
+
+// reportUsage 依模型與種類印出這次評估所有使用者的 token 明細（含背景的標題、摘要、圖片描述與快取建立），供估算費用。
+func reportUsage(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uids []uuid.UUID) {
+	type key struct{ model, kind string }
+	type sums struct{ calls, prompt, cached, output, thinking, toolPrompt int64 }
+	all := map[key]*sums{}
+	var keys []key
+	for _, uid := range uids {
+		err := db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `SELECT model, kind, count(*), coalesce(sum(prompt_tokens),0)::bigint, coalesce(sum(cached_tokens),0)::bigint,
+				coalesce(sum(output_tokens),0)::bigint, coalesce(sum(thinking_tokens),0)::bigint, coalesce(sum(tool_prompt_tokens),0)::bigint
+				FROM chat.llm_usage GROUP BY model, kind`)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var k key
+				var s sums
+				if err := rows.Scan(&k.model, &k.kind, &s.calls, &s.prompt, &s.cached, &s.output, &s.thinking, &s.toolPrompt); err != nil {
+					return err
+				}
+				a := all[k]
+				if a == nil {
+					a = &sums{}
+					all[k] = a
+					keys = append(keys, k)
+				}
+				a.calls += s.calls
+				a.prompt += s.prompt
+				a.cached += s.cached
+				a.output += s.output
+				a.thinking += s.thinking
+				a.toolPrompt += s.toolPrompt
+			}
+			return rows.Err()
+		})
+		testdb.Require(t, err == nil, "用量明細：%v", err)
+	}
+	slices.SortFunc(keys, func(a, b key) int { return strings.Compare(a.model+a.kind, b.model+b.kind) })
+	var b strings.Builder
+	b.WriteString("\n用量明細（model kind 次數 輸入 快取命中 輸出 思考 工具提示）\n")
+	for _, k := range keys {
+		s := all[k]
+		fmt.Fprintf(&b, "%s %s %d %d %d %d %d %d\n", k.model, k.kind, s.calls, s.prompt, s.cached, s.output, s.thinking, s.toolPrompt)
+	}
+	t.Log(b.String())
 }
 
 func firstOf(steps [][]string) []string {
@@ -614,7 +666,7 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	if c.ReplyContains != "" && !strings.Contains(res.AssistantMessage.Content, c.ReplyContains) {
 		why = append(why, "回覆沒有提到 "+c.ReplyContains)
 	}
-	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" {
+	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" && c.MinEntries == 0 {
 		return why
 	}
 	type meal struct {
@@ -646,7 +698,9 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 		return append(why, "沒有飲食草稿")
 	}
 	refFound, anyRef, anySave, anyComponents, compRef, noRefHit := false, false, false, false, false, false
+	entries := 0
 	for _, m := range meals {
+		entries += len(m.Entries)
 		for _, e := range m.Entries {
 			anyComponents = anyComponents || len(e.Components) > 0
 			if c.NoComponentRef != "" && e.FoodID != nil && e.FoodName != nil && *e.FoodName == c.NoComponentRef {
@@ -686,6 +740,9 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	if c.NoRef && anyRef {
 		why = append(why, "不該引用食品資料庫")
+	}
+	if entries < c.MinEntries {
+		why = append(why, fmt.Sprintf("飲食紀錄 %d 筆，至少要 %d 筆", entries, c.MinEntries))
 	}
 	if c.NoSave && anySave {
 		why = append(why, "new_foods 不該 save")
