@@ -650,7 +650,7 @@ onBeforeUnmount(() => {
 .title {
   min-width: 0;
   margin: 0;
-  font-size: 17px;
+  font-size: var(--fs-lg);
   font-weight: 700;
   text-align: center;
   overflow: hidden;
@@ -683,7 +683,7 @@ onBeforeUnmount(() => {
   min-height: var(--tap);
   background: var(--warn-bg);
   color: var(--warn-text);
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
 }
 .model-notice {
   margin: 0 calc(var(--gutter) * -1) 8px;
@@ -717,7 +717,7 @@ onBeforeUnmount(() => {
   border: 0;
   color: var(--text-muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-md);
   cursor: pointer;
 }
 .empty {
@@ -749,7 +749,7 @@ onBeforeUnmount(() => {
 }
 .msg-time {
   flex: none;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -759,7 +759,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: var(--bg-subtle);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .bubble {
   padding: 10px 14px;
@@ -794,7 +794,7 @@ onBeforeUnmount(() => {
 }
 .muted {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .error {
   align-self: stretch;
@@ -802,7 +802,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-card-sm);
   background: var(--danger-soft);
   color: var(--danger);
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
 }
 .composer {
   border-top: 1px solid var(--border);

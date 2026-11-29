@@ -142,7 +142,7 @@ async function confirmDelete() {
 }
 .when {
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-md);
   flex: none;
 }
 .delete {
@@ -152,7 +152,7 @@ async function confirmDelete() {
   border: 0;
   color: var(--danger);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-md);
   cursor: pointer;
 }
 .delete:disabled {

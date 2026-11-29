@@ -480,7 +480,7 @@ async function submitRecipe() {
   cursor: pointer;
 }
 .mce-caret {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 .mce-name {
@@ -504,7 +504,7 @@ async function submitRecipe() {
 }
 .mce-unit,
 .mce-num {
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   color: var(--text-muted);
 }
 .mce-num {
@@ -515,7 +515,7 @@ async function submitRecipe() {
   padding: 2px 10px;
   border-radius: var(--radius-pill);
   background: var(--bg-subtle);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -535,13 +535,13 @@ async function submitRecipe() {
 .mce-err {
   margin: 0;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .mce-total {
   justify-content: flex-end;
   gap: 8px;
   width: 100%;
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   font-weight: 600;
 }
 .mce-add {
@@ -585,7 +585,7 @@ async function submitRecipe() {
   gap: 10px;
 }
 .mce-done {
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   color: var(--accent-strong);
 }
 input {

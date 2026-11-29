@@ -271,7 +271,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
   cursor: pointer;
 }
 .time {
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
 }
 .name {
@@ -283,14 +283,14 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
 }
 .qty,
 .num {
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   color: var(--text-muted);
 }
 .chip {
   padding: 2px 10px;
   border-radius: var(--radius-pill);
   background: var(--bg-subtle);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 .chip.est {
@@ -298,14 +298,14 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
   color: var(--warn-text);
 }
 .caret {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 .parts {
   margin: 4px 0 4px 12px;
 }
 .change {
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -319,7 +319,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
 }
 .sub {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-muted);
 }

@@ -21,7 +21,7 @@ import { clearNotice, notice } from '../lib/notice'
   padding: 4px 4px 4px 16px;
   background: var(--warn-bg);
   color: var(--warn-text);
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
 }
 .msg {
   flex: 1;

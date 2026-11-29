@@ -327,49 +327,49 @@ const ratioText = computed(() => {
 <style scoped>
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; }
 .head { display: flex; justify-content: space-between; align-items: center; padding: 0 4px 8px; }
-.title { font-size: 22px; font-weight: 700; margin: 0; }
-.date { font-size: 12px; color: var(--text-muted); }
+.title { font-size: var(--fs-2xl); font-weight: 700; margin: 0; }
+.date { font-size: var(--fs-sm); color: var(--text-muted); }
 .stack { display: flex; flex-direction: column; gap: 12px; }
-.label { font-size: 13px; color: var(--text-muted); }
-.big { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.label { font-size: var(--fs-md); color: var(--text-muted); }
+.big { font-size: var(--fs-display); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .amounts { display: flex; flex-direction: column; gap: 2px; }
-.mid { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.split { display: flex; gap: 16px; font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; margin-bottom: 6px; }
+.mid { font-size: var(--fs-2xl); font-weight: 700; font-variant-numeric: tabular-nums; }
+.split { display: flex; gap: 16px; font-size: var(--fs-md); color: var(--text-muted); font-variant-numeric: tabular-nums; margin-bottom: 6px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.updates { list-style: none; margin: 0; padding: 0; font-size: 12px; color: var(--text-muted); text-align: right; line-height: 1.5; }
-.h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+.updates { list-style: none; margin: 0; padding: 0; font-size: var(--fs-sm); color: var(--text-muted); text-align: right; line-height: 1.5; }
+.h2 { font-size: var(--fs-body); font-weight: 600; margin: 0 0 8px; }
 .row .h2 { margin: 0; }
-.link { display: inline-flex; align-items: center; text-decoration: none; background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
+.link { display: inline-flex; align-items: center; text-decoration: none; background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 8px; }
 .metric { display: flex; flex-direction: column; gap: 2px; }
-.mlabel { font-size: 12px; color: var(--text-muted); }
-.mval { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.rates { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.mlabel { font-size: var(--fs-sm); color: var(--text-muted); }
+.mval { font-size: var(--fs-lg); font-weight: 700; font-variant-numeric: tabular-nums; }
+.rates { width: 100%; border-collapse: collapse; font-size: var(--fs-body-sm); font-variant-numeric: tabular-nums; }
 .rates th, .rates td { text-align: right; padding: 4px 0; font-weight: 400; }
 .rates th:first-child { text-align: left; }
-.rates thead th { font-size: 12px; color: var(--text-muted); }
+.rates thead th { font-size: var(--fs-sm); color: var(--text-muted); }
 .num { font-variant-numeric: tabular-nums; }
-.budget { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: 14px; color: inherit; text-decoration: none; }
-.sub { font-size: 12px; color: var(--text-muted); }
-.how { margin-top: 8px; font-size: 13px; }
-.parts { margin-top: 8px; font-size: 13px; display: flex; flex-direction: column; gap: 10px; }
+.budget { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: var(--fs-body-sm); color: inherit; text-decoration: none; }
+.sub { font-size: var(--fs-sm); color: var(--text-muted); }
+.how { margin-top: 8px; font-size: var(--fs-md); }
+.parts { margin-top: 8px; font-size: var(--fs-md); display: flex; flex-direction: column; gap: 10px; }
 .prow { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
 .ptitle { font-weight: 600; border-bottom: 1px solid var(--border); padding-bottom: 2px; }
 .pgroup { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
 .pgname { color: var(--text-muted); }
 .pitem { padding-left: 12px; }
-.pdate { margin-left: 6px; font-size: 12px; color: var(--text-muted); }
+.pdate { margin-left: 6px; font-size: var(--fs-sm); color: var(--text-muted); }
 .calc { margin-top: 4px; }
 .calc td { padding-left: 12px; }
 .calc .total th, .calc .total td { font-weight: 700; border-top: 1px solid var(--border); padding-top: 6px; }
 .over { color: var(--danger); }
-.warn { margin: 6px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
-.err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
-.muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.warn { margin: 6px 0 0; padding: 6px 10px; font-size: var(--fs-md); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
+.err { color: var(--danger); font-size: var(--fs-md); margin: 6px 0 0; }
+.muted { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
 small.muted { margin: 0; }
 .ranges { display: flex; gap: 6px; margin: 8px 0 4px; flex-wrap: wrap; }
-.chip { padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.chip { padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-md); cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.partial { margin-left: 8px; font-size: 12px; color: var(--text-muted); }
+.partial { margin-left: 8px; font-size: var(--fs-sm); color: var(--text-muted); }
 </style>

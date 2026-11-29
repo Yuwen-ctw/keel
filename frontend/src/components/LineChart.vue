@@ -200,15 +200,15 @@ const tip = computed(() => {
 <style scoped>
 .chart { position: relative; width: 100%; }
 .svg { display: block; touch-action: pan-y; user-select: none; }
-.tick { font-size: 11px; fill: var(--text-muted); font-variant-numeric: tabular-nums; }
-.empty { margin: 0; padding: 24px 0; text-align: center; font-size: 13px; color: var(--text-muted); }
+.tick { font-size: var(--fs-xs); fill: var(--text-muted); font-variant-numeric: tabular-nums; }
+.empty { margin: 0; padding: 24px 0; text-align: center; font-size: var(--fs-md); color: var(--text-muted); }
 .tip {
   position: absolute;
   top: 0;
   display: flex;
   flex-direction: column;
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   background: var(--bg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-control);

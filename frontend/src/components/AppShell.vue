@@ -48,7 +48,7 @@ watch(
   margin: 0;
   padding: 6px var(--space-4, 16px) 0;
   text-align: right;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 .content {

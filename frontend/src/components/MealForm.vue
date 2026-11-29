@@ -325,7 +325,7 @@ async function submit() {
 .nutrients legend {
   padding: 0;
   margin-bottom: 8px;
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   font-weight: 600;
 }
 .lock {
@@ -334,7 +334,7 @@ async function submit() {
   justify-content: space-between;
   gap: 10px;
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   color: var(--text-muted);
 }
 .confirm-text {
@@ -344,7 +344,7 @@ async function submit() {
 .err {
   margin: 0;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .actions {
   display: flex;

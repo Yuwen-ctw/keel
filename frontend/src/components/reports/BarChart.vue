@@ -68,5 +68,5 @@ const layout = computed(() => {
 .hit { fill: transparent; cursor: pointer; }
 .hit:focus { outline: none; }
 .hit:focus-visible { stroke: var(--accent); stroke-width: 1; }
-.tick { font-size: 9px; fill: var(--text-muted); }
+.tick { font-size: var(--fs-2xs); fill: var(--text-muted); }
 </style>

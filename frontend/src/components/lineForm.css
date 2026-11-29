@@ -12,7 +12,7 @@
   margin: 0;
 }
 .lbl {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text-muted);
 }
@@ -33,7 +33,7 @@ select[aria-invalid='true'] {
 }
 .err {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .tags {
   flex-direction: row;

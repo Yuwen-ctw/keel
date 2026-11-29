@@ -480,14 +480,14 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
   margin-bottom: 10px;
 }
 .title {
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text-muted);
 }
 .pill {
   padding: 2px 10px;
   border-radius: var(--radius-pill);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   background: var(--warn-bg);
   color: var(--warn-text);
@@ -511,20 +511,20 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
   overflow-wrap: anywhere;
 }
 .amount {
-  font-size: 22px;
+  font-size: var(--fs-2xl);
   font-weight: 700;
   white-space: nowrap;
 }
 .note {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
 .err {
   margin-top: 10px;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .muted {
   color: var(--text-muted);
@@ -561,7 +561,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
   color: var(--text-muted);
 }
 .tag-label {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-muted);
 }

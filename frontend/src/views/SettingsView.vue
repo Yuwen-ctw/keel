@@ -134,7 +134,7 @@ watch(
   gap: 4px;
 }
 .title {
-  font-size: 22px;
+  font-size: var(--fs-2xl);
   font-weight: 700;
 }
 .back {
@@ -171,7 +171,7 @@ watch(
   font-weight: 600;
 }
 .hint {
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
 }
 .account {
@@ -184,7 +184,7 @@ watch(
   border-radius: var(--radius-card-sm);
 }
 .account-title {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   font-weight: 700;
 }
 .row {
@@ -204,7 +204,7 @@ watch(
   flex: 1;
   min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 13px;
+  font-size: var(--fs-md);
   overflow-wrap: anywhere;
   user-select: all;
 }

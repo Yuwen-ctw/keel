@@ -199,22 +199,22 @@ function goView() {
 .cp { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .tap { min-height: var(--tap); }
 .tabs { align-self: flex-end; display: flex; background: var(--bg-subtle); border-radius: var(--radius-pill); padding: 2px; }
-.tabbtn { border: 0; background: transparent; font: inherit; font-size: 13px; color: var(--text-muted); border-radius: var(--radius-pill); padding: 0 14px; }
+.tabbtn { border: 0; background: transparent; font: inherit; font-size: var(--fs-md); color: var(--text-muted); border-radius: var(--radius-pill); padding: 0 14px; }
 .tabbtn[aria-pressed='true'] { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
 .list { max-height: 55dvh; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 .rows { list-style: none; margin: 0; padding: 0; }
 .row {
   display: grid; grid-template-columns: 3.2em minmax(0, 1fr) auto; gap: 8px; align-items: baseline;
-  padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14px;
+  padding: 10px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-body-sm);
 }
-.date { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.date { color: var(--text-muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .desc { display: flex; flex-direction: column; min-width: 0; }
 .merchant, .item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item { font-size: 12px; color: var(--text-muted); }
+.item { font-size: var(--fs-sm); color: var(--text-muted); }
 .amt { font-variant-numeric: tabular-nums; font-weight: 600; }
-.view { align-self: flex-end; border: 0; background: none; font: inherit; font-size: 14px; font-weight: 600; color: var(--accent); padding: 0 4px; }
-.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; padding: 0; }
-.warn { margin: 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
-.err { color: var(--danger); font-size: 13px; margin: 8px 0 0; }
-.muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.view { align-self: flex-end; border: 0; background: none; font: inherit; font-size: var(--fs-body-sm); font-weight: 600; color: var(--accent); padding: 0 4px; }
+.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; padding: 0; }
+.warn { margin: 0; padding: 6px 10px; font-size: var(--fs-md); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
+.err { color: var(--danger); font-size: var(--fs-md); margin: 8px 0 0; }
+.muted { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
 </style>

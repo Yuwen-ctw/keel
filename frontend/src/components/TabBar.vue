@@ -64,7 +64,7 @@ const currentKey = computed(() => {
   justify-content: center;
   gap: 2px;
   min-height: var(--tap);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
   text-decoration: none;
 }
@@ -84,7 +84,7 @@ const currentKey = computed(() => {
   border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--on-accent);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   line-height: 18px;
   text-align: center;

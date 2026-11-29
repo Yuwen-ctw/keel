@@ -71,7 +71,7 @@ const breakdown = computed(() =>
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   font-variant-numeric: tabular-nums;
 }
 .list {
@@ -94,7 +94,7 @@ dd {
   margin: 0;
   padding: 0 0 0 16px;
   list-style: none;
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
 }
 .by-model li {

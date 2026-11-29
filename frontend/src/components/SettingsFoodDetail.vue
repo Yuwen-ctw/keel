@@ -48,7 +48,7 @@ const lines = computed<DetailLine[]>(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .line {
   display: flex;

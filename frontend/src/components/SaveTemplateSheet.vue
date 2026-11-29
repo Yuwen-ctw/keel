@@ -90,6 +90,6 @@ async function submit() {
 }
 .err {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 </style>

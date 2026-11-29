@@ -214,9 +214,9 @@ function open(parent: string, sub: string | null, col: string, value: string) {
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .dim { opacity: 0.5; }
 .scroll { overflow-x: auto; margin: 8px -4px 0; max-width: 100%; -webkit-overflow-scrolling: touch; }
-.tbl { border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tbl { border-collapse: separate; border-spacing: 0; font-size: var(--fs-md); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tbl th, .tbl td { padding: 0 8px; height: 40px; text-align: right; font-weight: 400; border-bottom: 1px solid var(--border); }
-.tbl thead th { font-size: 12px; color: var(--text-muted); height: 32px; }
+.tbl thead th { font-size: var(--fs-sm); color: var(--text-muted); height: 32px; }
 .tbl .c1 {
   position: sticky; left: 0; z-index: 1; background: var(--bg); text-align: left;
   width: 104px; min-width: 104px; max-width: 104px; overflow: hidden; text-overflow: ellipsis;
@@ -233,8 +233,8 @@ function open(parent: string, sub: string | null, col: string, value: string) {
   min-height: var(--tap); width: 100%; text-align: right; cursor: pointer;
 }
 .cell:hover { color: var(--accent); }
-.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; padding: 0; }
-.warn { margin: 8px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
-.err { color: var(--danger); font-size: 13px; margin: 8px 0 0; }
-.muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; padding: 0; }
+.warn { margin: 8px 0 0; padding: 6px 10px; font-size: var(--fs-md); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
+.err { color: var(--danger); font-size: var(--fs-md); margin: 8px 0 0; }
+.muted { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
 </style>

@@ -51,7 +51,7 @@ watch(() => props.id, () => void food.reload())
 
 <style scoped>
 .tv-name {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   font-weight: 700;
 }
 .tv-meta {
@@ -67,7 +67,7 @@ watch(() => props.id, () => void food.reload())
   margin: 0;
 }
 .tv-title {
-  font-size: 15px;
+  font-size: var(--fs-body);
   font-weight: 700;
 }
 .tv-nut {

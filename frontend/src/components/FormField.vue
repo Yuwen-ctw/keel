@@ -24,7 +24,7 @@ defineProps<{ label: string; error?: string }>()
   gap: 4px;
 }
 .lbl {
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   font-weight: 600;
 }
 .lab :deep(input),
@@ -38,7 +38,7 @@ defineProps<{ label: string; error?: string }>()
 }
 .err {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
   margin: 0;
 }
 </style>

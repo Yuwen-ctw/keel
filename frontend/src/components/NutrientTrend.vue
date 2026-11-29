@@ -98,8 +98,8 @@ const periodText = (g: SummaryGroup) => (g.from === g.to ? formatDate(g.from) : 
 <style scoped>
 .trend { display: flex; flex-direction: column; gap: 6px; }
 .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.ttl { font-size: 14px; font-weight: 600; }
-.sum { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ttl { font-size: var(--fs-body-sm); font-weight: 600; }
+.sum { font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .plot { position: relative; height: 96px; border-bottom: 1px solid var(--border); }
 .line { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--border-strong); pointer-events: none; }
 .bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 2px; }
@@ -109,5 +109,5 @@ const periodText = (g: SummaryGroup) => (g.from === g.to ? formatDate(g.from) : 
 .bar.alert .fill, .bar.lvl-3 .fill { background: var(--danger); opacity: 1; }
 .bar.lvl-1 .fill { background: color-mix(in srgb, var(--danger) 35%, var(--accent)); }
 .bar.lvl-2 .fill { background: color-mix(in srgb, var(--danger) 65%, var(--accent)); }
-.picked-text { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.picked-text { font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 </style>

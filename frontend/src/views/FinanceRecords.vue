@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 .h1 {
-  font-size: 22px;
+  font-size: var(--fs-2xl);
   font-weight: 700;
 }
 .filters {
@@ -510,11 +510,11 @@ onBeforeUnmount(() => {
 }
 .err {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .summary {
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
 }
 .shortcuts {
   display: flex;
@@ -530,7 +530,7 @@ onBeforeUnmount(() => {
 .dhead {
   display: flex;
   justify-content: space-between;
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
   padding-bottom: 6px;
 }
@@ -558,7 +558,7 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .sub {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 .num {

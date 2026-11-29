@@ -208,7 +208,7 @@ async function voidLine() {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
 }
 .confirm-text {

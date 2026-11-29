@@ -113,24 +113,24 @@ function describe(e: Entry): string {
 <style scoped>
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; }
 .head { display: flex; align-items: center; gap: 8px; padding: 0 4px 8px; }
-.title { font-size: 20px; font-weight: 700; margin: 0; flex: 1; }
-.bal { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.title { font-size: var(--fs-xl); font-weight: 700; margin: 0; flex: 1; }
+.bal { font-size: var(--fs-xl); font-weight: 700; font-variant-numeric: tabular-nums; }
 .over { color: var(--danger); }
-.back, .nav { background: none; border: 0; font-size: 22px; color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.back, .nav { background: none; border: 0; font-size: var(--fs-2xl); color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .nav:disabled { color: var(--text-muted); opacity: 0.4; cursor: default; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .switch { display: flex; align-items: center; justify-content: center; gap: 8px; padding-bottom: 8px; }
-.month { font-size: 15px; font-weight: 600; min-width: 80px; text-align: center; font-variant-numeric: tabular-nums; }
-.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
+.month { font-size: var(--fs-body); font-weight: 600; min-width: 80px; text-align: center; font-variant-numeric: tabular-nums; }
+.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
 .list { list-style: none; margin: 0; padding: 0; }
-.item { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+.item { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-body-sm); }
 .item:last-child { border-bottom: 0; }
-.date { color: var(--text-muted); font-size: 12px; min-width: 44px; white-space: nowrap; }
+.date { color: var(--text-muted); font-size: var(--fs-sm); min-width: 44px; white-space: nowrap; }
 .amt, .after { font-variant-numeric: tabular-nums; text-align: right; }
-.after { min-width: 64px; color: var(--text-muted); font-size: 12px; }
+.after { min-width: 64px; color: var(--text-muted); font-size: var(--fs-sm); }
 .neg { color: var(--danger); }
-.err { color: var(--danger); font-size: 13px; margin: 0; }
-.opening { margin: 0 0 6px; font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.muted { margin: 0; font-size: 13px; color: var(--text-muted); }
-.foot { margin: 12px 4px 0; font-size: 12px; color: var(--text-muted); }
+.err { color: var(--danger); font-size: var(--fs-md); margin: 0; }
+.opening { margin: 0 0 6px; font-size: var(--fs-md); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.muted { margin: 0; font-size: var(--fs-md); color: var(--text-muted); }
+.foot { margin: 12px 4px 0; font-size: var(--fs-sm); color: var(--text-muted); }
 </style>

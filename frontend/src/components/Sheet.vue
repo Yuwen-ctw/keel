@@ -112,7 +112,7 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--border);
 }
 .title {
-  font-size: 17px;
+  font-size: var(--fs-lg);
   font-weight: 700;
 }
 .close {

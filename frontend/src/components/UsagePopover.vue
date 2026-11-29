@@ -23,7 +23,7 @@ defineProps<{ usage: MessageUsage }>()
   background: var(--bg);
   color: var(--text-muted);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;

@@ -26,7 +26,7 @@ const options: { key: ModuleTab; label: string }[] = [
 .chip {
   padding: 0 16px;
   border: 1px solid var(--border-strong); border-radius: var(--radius-pill);
-  background: var(--bg); color: var(--text); font: inherit; font-size: 14px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-body-sm);
 }
 .chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 </style>

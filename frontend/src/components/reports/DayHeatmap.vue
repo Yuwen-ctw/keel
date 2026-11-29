@@ -148,12 +148,12 @@ function open(day: string, value: string) {
 <style scoped>
 .dh { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin-top: 8px; }
 .tap { min-height: var(--tap); }
-.cat { min-height: var(--tap); font: inherit; font-size: 14px; max-width: 100%; }
+.cat { min-height: var(--tap); font: inherit; font-size: var(--fs-body-sm); max-width: 100%; }
 .dim { opacity: 0.5; }
-.summary { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: 13px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.summary { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: var(--fs-md); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .summary b { color: var(--text); font-weight: 600; }
 .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
-.wd { font-size: 11px; color: var(--text-muted); text-align: center; padding-bottom: 2px; }
+.wd { font-size: var(--fs-xs); color: var(--text-muted); text-align: center; padding-bottom: 2px; }
 .day {
   min-height: 48px; border: 0; border-radius: 6px; background: var(--bg-subtle);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
@@ -162,15 +162,15 @@ function open(day: string, value: string) {
 button.day { cursor: pointer; }
 .day.empty { background: transparent; }
 .day.future { opacity: 0.4; }
-.num { font-size: 11px; color: var(--text-muted); }
-.val { font-size: 10px; font-variant-numeric: tabular-nums; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.num { font-size: var(--fs-xs); color: var(--text-muted); }
+.val { font-size: var(--fs-2xs); font-variant-numeric: tabular-nums; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .lv1 { background: color-mix(in srgb, var(--accent) 20%, var(--bg)); }
 .lv2 { background: color-mix(in srgb, var(--accent) 40%, var(--bg)); }
 .lv3 { background: color-mix(in srgb, var(--accent) 65%, var(--bg)); color: var(--on-accent); }
 .lv4 { background: color-mix(in srgb, var(--accent) 90%, var(--bg)); color: var(--on-accent); }
 .lv3 .num, .lv4 .num { color: var(--on-accent); }
-.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; padding: 0; }
-.warn { margin: 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
-.err { color: var(--danger); font-size: 13px; margin: 8px 0 0; }
-.muted { margin: 0; font-size: 12px; color: var(--text-muted); }
+.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; padding: 0; }
+.warn { margin: 0; padding: 6px 10px; font-size: var(--fs-md); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
+.err { color: var(--danger); font-size: var(--fs-md); margin: 8px 0 0; }
+.muted { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); }
 </style>

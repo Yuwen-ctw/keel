@@ -125,7 +125,7 @@ function pick(f: Food) {
   padding: 2px 10px;
   border-radius: var(--radius-pill);
   background: var(--bg-subtle);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -147,12 +147,12 @@ function pick(f: Food) {
 .fp-err {
   margin: 0;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .fp-muted {
   margin: 0;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
 }
 .fp-retry {
   margin-left: 8px;

@@ -18,7 +18,7 @@ const emit = defineEmits<{ cancel: [] }>()
 <style scoped>
 .err {
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
   margin: 0;
 }
 .actions {

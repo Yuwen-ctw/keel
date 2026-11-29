@@ -142,7 +142,7 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
   gap: 8px;
 }
 .fs-title {
-  font-size: 15px;
+  font-size: var(--fs-body);
   font-weight: 700;
 }
 .fs-toggle {
@@ -157,7 +157,7 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
   padding: 1px 8px;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 .fs-row {
   color: inherit;

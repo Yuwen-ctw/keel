@@ -130,24 +130,24 @@ const priceSource = (h: HoldingItem) => SOURCE_LABEL[h.price_source] ?? h.price_
 <style scoped>
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; }
 .head { display: flex; align-items: center; gap: 8px; padding: 0 4px 8px; }
-.title { font-size: 22px; font-weight: 700; margin: 0; flex: 1; }
-.back { background: none; border: 0; font-size: 22px; color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.title { font-size: var(--fs-2xl); font-weight: 700; margin: 0; flex: 1; }
+.back { background: none; border: 0; font-size: var(--fs-2xl); color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .stack { display: flex; flex-direction: column; gap: 12px; }
-.h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+.h2 { font-size: var(--fs-body); font-weight: 600; margin: 0 0 8px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .metric { display: flex; flex-direction: column; gap: 2px; }
-.mlabel { font-size: 12px; color: var(--text-muted); }
-.mval { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.hold { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: 14px; color: inherit; text-decoration: none; }
-.muted-inline { font-weight: 400; font-size: 12px; color: var(--text-muted); }
-.sub { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.mlabel { font-size: var(--fs-sm); color: var(--text-muted); }
+.mval { font-size: var(--fs-lg); font-weight: 700; font-variant-numeric: tabular-nums; }
+.hold { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: var(--fs-body-sm); color: inherit; text-decoration: none; }
+.muted-inline { font-weight: 400; font-size: var(--fs-sm); color: var(--text-muted); }
+.sub { font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .num { font-variant-numeric: tabular-nums; }
 .pos { color: var(--accent); }
 .neg { color: var(--danger); }
-.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
-.err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
-.warn { margin: 6px 0 0; padding: 6px 10px; font-size: 13px; background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
-.muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
+.err { color: var(--danger); font-size: var(--fs-md); margin: 6px 0 0; }
+.warn { margin: 6px 0 0; padding: 6px 10px; font-size: var(--fs-md); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }
+.muted { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
 </style>

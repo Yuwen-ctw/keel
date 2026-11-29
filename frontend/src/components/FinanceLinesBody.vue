@@ -68,7 +68,7 @@ const otherLines = computed<string[]>(() => {
   overflow-wrap: anywhere;
 }
 .amount {
-  font-size: 22px;
+  font-size: var(--fs-2xl);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -82,13 +82,13 @@ const otherLines = computed<string[]>(() => {
   padding: 2px 10px;
   border-radius: var(--radius-pill);
   background: var(--bg-subtle);
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
 }
 .note,
 .line {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }

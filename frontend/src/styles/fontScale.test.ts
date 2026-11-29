@@ -1,8 +1,11 @@
+// @vitest-environment node
+// 讀檔需要 node 型別：本檔由 tsconfig.node.json 檢查，tsconfig.app.json 排除
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const SRC = resolve(__dirname, '..')
+const SRC = fileURLToPath(new URL('..', import.meta.url))
 const FIXED = /font-size:\s*[0-9.]+(px|rem)/
 
 function files(dir: string): string[] {
@@ -13,27 +16,34 @@ function files(dir: string): string[] {
   })
 }
 
+const sources = files(SRC).map((f) => ({ path: relative(SRC, f).replaceAll('\\', '/'), src: readFileSync(f, 'utf8') }))
+
 // 寫死 px 或 rem 字級的行；base.css 觸控輸入框的 max(16px, 1em) 是唯一例外
 function offenders(): string[] {
-  return files(SRC).flatMap((f) => {
-    const rel = relative(SRC, f).replaceAll('\\', '/')
-    return readFileSync(f, 'utf8')
+  return sources.flatMap(({ path, src }) =>
+    src
       .split('\n')
       .flatMap((line, i) =>
-        FIXED.test(line) && !(rel === 'styles/base.css' && line.includes('max(16px')) ? [`${rel}:${i + 1}: ${line.trim()}`] : [],
-      )
-  })
+        FIXED.test(line) && !(path === 'styles/base.css' && line.includes('max(16px')) ? [`${path}:${i + 1}: ${line.trim()}`] : [],
+      ),
+  )
 }
 
 describe('字級設定', () => {
+  it('掃描到元件與樣式檔', () => {
+    const paths = sources.map((s) => s.path)
+    expect(paths).toContain('styles/base.css')
+    expect(paths).toContain('components/TabBar.vue')
+  })
+
   it('元件不寫死 px 或 rem 字級', () => {
     expect(offenders()).toEqual([])
   })
 
   it('tokens.css 定義基準與字級變數', () => {
-    const css = readFileSync(resolve(__dirname, 'tokens.css'), 'utf8')
-    expect(css).toMatch(/--font-base:\s*18px/)
+    const tokens = sources.find((s) => s.path === 'styles/tokens.css')!.src
+    expect(tokens).toMatch(/--font-base:\s*18px/)
     for (const n of ['2xs', 'xs', 'sm', 'md', 'body-sm', 'body', 'lg', 'xl', '2xl', '3xl', 'display'])
-      expect(css).toMatch(new RegExp(`--fs-${n}:\\s*[0-9.]+rem`))
+      expect(tokens).toMatch(new RegExp(`--fs-${n}:\\s*[0-9.]+rem`))
   })
 })

@@ -87,15 +87,15 @@ function applyView(v: NonNullable<PanelTarget['view']>) {
 
 <style scoped>
 .page { width: 100%; padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.title { font-size: 22px; font-weight: 700; margin: 0; padding: 0 4px; }
+.title { font-size: var(--fs-2xl); font-weight: 700; margin: 0; padding: 0 4px; }
 .body { min-width: 0; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .period { display: flex; align-items: center; gap: 2px; }
-.ptext { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; padding: 0 4px; min-width: 4em; text-align: center; }
-.nav { min-width: 36px; border: 0; background: none; font: inherit; font-size: 22px; color: var(--text); border-radius: var(--radius-pill); }
+.ptext { font-size: var(--fs-lg); font-weight: 600; font-variant-numeric: tabular-nums; padding: 0 4px; min-width: 4em; text-align: center; }
+.nav { min-width: 36px; border: 0; background: none; font: inherit; font-size: var(--fs-2xl); color: var(--text); border-radius: var(--radius-pill); }
 .nav:disabled { color: var(--border-strong); }
 .seg { display: flex; background: var(--bg-subtle); border-radius: var(--radius-pill); padding: 2px; }
-.segbtn { border: 0; background: transparent; font: inherit; font-size: 14px; color: var(--text-muted); border-radius: var(--radius-pill); padding: 0 12px; min-width: 40px; }
+.segbtn { border: 0; background: transparent; font: inherit; font-size: var(--fs-body-sm); color: var(--text-muted); border-radius: var(--radius-pill); padding: 0 12px; min-width: 40px; }
 .segbtn[aria-pressed='true'] { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
 </style>

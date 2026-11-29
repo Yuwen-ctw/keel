@@ -47,7 +47,7 @@ import { recoveryState, repairAndReload, retry } from '../lib/chunkRecovery'
 }
 h1 {
   margin: 0;
-  font-size: 1.25rem;
+  font-size: var(--fs-xl);
 }
 p {
   margin: 0;
@@ -62,7 +62,7 @@ dl {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 6px 12px;
-  font-size: 0.875rem;
+  font-size: var(--fs-body-sm);
 }
 dt {
   color: var(--text-muted);

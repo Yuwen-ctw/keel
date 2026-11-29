@@ -19,7 +19,7 @@ defineProps<{ nutrients: Nutrients }>()
   grid-template-columns: auto 1fr;
   gap: 2px 16px;
   margin: 4px 0 0;
-  font-size: 14px;
+  font-size: var(--fs-body-sm);
 }
 .ng dt {
   color: var(--text-muted);

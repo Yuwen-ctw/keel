@@ -125,14 +125,14 @@ async function submitEdit() {
 <style scoped>
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; }
 .head { display: flex; align-items: center; gap: 8px; padding: 0 4px 8px; }
-.title { font-size: 22px; font-weight: 700; margin: 0; flex: 1; }
-.back { background: none; border: 0; font-size: 22px; color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.title { font-size: var(--fs-2xl); font-weight: 700; margin: 0; flex: 1; }
+.back { background: none; border: 0; font-size: var(--fs-2xl); color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.sub { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.sub { font-size: var(--fs-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .num { font-variant-numeric: tabular-nums; }
-.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 0; }
-.err { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
-.muted { margin: 6px 0 0; font-size: 12px; color: var(--text-muted); }
+.link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
+.err { color: var(--danger); font-size: var(--fs-md); margin: 6px 0 0; }
+.muted { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }
 </style>

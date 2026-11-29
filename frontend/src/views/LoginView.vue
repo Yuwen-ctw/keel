@@ -143,12 +143,12 @@ function google() {
   padding: 24px 20px;
 }
 .brand {
-  font-size: 28px;
+  font-size: var(--fs-3xl);
   font-weight: 700;
   color: var(--accent);
 }
 .hint {
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
 }
 .field {
@@ -157,11 +157,11 @@ function google() {
   gap: 6px;
 }
 .label {
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--text-muted);
 }
 .error {
-  font-size: 13px;
+  font-size: var(--fs-md);
   color: var(--danger);
 }
 .pending {

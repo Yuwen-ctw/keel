@@ -132,7 +132,7 @@ async function batchConfirm() {
   margin-bottom: 16px;
 }
 .title {
-  font-size: 22px;
+  font-size: var(--fs-2xl);
   font-weight: 700;
 }
 .bulk {
@@ -180,7 +180,7 @@ async function batchConfirm() {
 .fail {
   margin-top: 6px;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--fs-md);
 }
 .empty {
   color: var(--text-muted);

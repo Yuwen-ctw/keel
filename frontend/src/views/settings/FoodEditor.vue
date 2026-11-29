@@ -360,7 +360,7 @@ async function unarchive() {
   min-width: 120px;
 }
 .fe-title {
-  font-size: 15px;
+  font-size: var(--fs-body);
   font-weight: 700;
 }
 .fe-nut {

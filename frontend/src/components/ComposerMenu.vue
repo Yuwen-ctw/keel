@@ -141,7 +141,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 .item:disabled .current {
