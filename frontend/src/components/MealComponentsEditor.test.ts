@@ -79,6 +79,9 @@ describe('MealComponentsEditor', () => {
     await rows(w)[0].find('input').setValue('abc')
     expect(w.find('[data-testid="component-errors"]').text()).toBe('高麗菜：請輸入大於 0 的數量')
     expect(rows(w)[0].find('input').attributes('aria-invalid')).toBe('true')
+    expect(w.find('[data-testid="component-errors"]').attributes('role')).toBe('alert')
+    const describedby = rows(w)[0].find('input').attributes('aria-describedby')!
+    expect(w.find(`#${describedby}`).text()).toBe('高麗菜：請輸入大於 0 的數量')
     expect(cell(total(w), 'energy')).toBe('130.7')
     expect(w.emitted('update:modelValue')).toBeUndefined()
     await rows(w)[0].find('input').setValue('0')
@@ -203,6 +206,14 @@ describe('MealComponentsEditor', () => {
     expect(cell(rows(w)[0], 'protein')).toBe('1.5')
     expect(cell(total(w), 'protein')).toBe('1.7')
     expect(cell(total(w), 'fiber')).toBe('0')
+  })
+
+  it('替換中的那一列被刪除：替換面板關閉', async () => {
+    w = mountEditor()
+    await rows(w)[1].find('[data-testid="component-replace"]').trigger('click')
+    await rows(w)[1].find('[data-testid="component-remove"]').trigger('click')
+    expect(w.find('section[aria-label="替換 紅蘿蔔"]').exists()).toBe(false)
+    expect(rows(w).some((r) => r.attributes('data-replacing') !== undefined)).toBe(false)
   })
 
   it('合計列的份量與來源格空白', () => {

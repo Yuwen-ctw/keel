@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
 import {
   formatNutrient,
   componentFor,
@@ -38,6 +38,9 @@ interface Row {
 }
 
 let nextKey = 0
+// 錯誤訊息的 id 前綴：同頁多個編輯器時不重複
+const uid = `mce-${useId()}`
+const errId = (r: Row) => `${uid}-err-${r.key}`
 function rowOf(c: MealComponent): Row {
   return { key: nextKey++, comp: c, qty: c.quantity, error: '', dirty: false, origin: { quantity: c.quantity, nutrients: c.nutrients } }
 }
@@ -119,6 +122,7 @@ function commitQuantity(r: Row) {
 }
 
 function remove(i: number) {
+  if (rows.value[i]?.key === replacing.value) replacing.value = null
   rows.value.splice(i, 1)
   if (reviewRows.value.length) {
     reviewRows.value = reviewRows.value.flatMap((k) => {
@@ -348,6 +352,7 @@ async function submitRecipe() {
                 inputmode="decimal"
                 :aria-label="`${r.comp.name} 用量`"
                 :aria-invalid="!!r.error"
+                :aria-describedby="r.error ? errId(r) : undefined"
                 :data-focus="`qty:${rowFoodKey(i)}`"
                 :data-review="needsReview(i) || undefined"
                 :disabled="disabled"
@@ -375,8 +380,8 @@ async function submitRecipe() {
       </tbody>
     </FrozenTable>
 
-    <ul v-if="errorRows.length" class="mce-errors" data-testid="component-errors">
-      <li v-for="r in errorRows" :key="r.key" role="alert">{{ r.comp.name }}：{{ r.error }}</li>
+    <ul v-if="errorRows.length" class="mce-errors" data-testid="component-errors" role="alert">
+      <li v-for="r in errorRows" :key="r.key" :id="errId(r)">{{ r.comp.name }}：{{ r.error }}</li>
     </ul>
 
     <FoodPicker
