@@ -377,7 +377,7 @@ async function unarchive() {
   width: 100%;
 }
 .fe-nut-in input {
-  width: 120px;
+  width: 6.7em;
 }
 .fe-line input,
 .fe-line select,
@@ -395,7 +395,7 @@ async function unarchive() {
   min-width: 0;
 }
 .fe-line input {
-  width: 96px;
+  width: 5.4em;
 }
 .fe-ing-name {
   flex: 1;
