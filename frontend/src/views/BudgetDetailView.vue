@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from '../components/Icon.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
@@ -65,7 +66,7 @@ function describe(e: Entry): string {
 <template>
   <section class="page">
     <header class="head">
-      <RouterLink to="/overview" class="back tap" aria-label="回總覽">‹</RouterLink>
+      <RouterLink to="/overview" class="back tap" aria-label="回總覽"><Icon name="back" /></RouterLink>
       <h1 class="title" data-testid="bd-name">{{ res.data.value?.budget.name ?? '預算' }}</h1>
       <span v-if="res.data.value" class="bal" :class="{ over: res.data.value.budget.balance.startsWith('-') }" data-testid="bd-balance">
         {{ res.data.value.budget.balance.startsWith('-') ? '超支 ' + formatMoney(res.data.value.budget.balance.slice(1), { currency: cur }) : formatMoney(res.data.value.budget.balance, { currency: cur }) }}
@@ -74,9 +75,9 @@ function describe(e: Entry): string {
 
     <div class="switch">
       <template v-if="!all">
-        <button class="nav tap" type="button" aria-label="上個月" @click="shift(-1)">‹</button>
+        <button class="nav tap" type="button" aria-label="上個月" @click="shift(-1)"><Icon name="back" /></button>
         <span class="month" data-testid="bd-month">{{ ym.y }}/{{ pad(ym.m) }}</span>
-        <button class="nav tap" type="button" aria-label="下個月" :disabled="isCurrent" @click="shift(1)">›</button>
+        <button class="nav tap" type="button" aria-label="下個月" :disabled="isCurrent" @click="shift(1)"><Icon name="forward" /></button>
       </template>
       <span v-else class="month">全部</span>
       <button class="link tap" type="button" data-testid="bd-all" @click="all = !all">{{ all ? '依月份' : '全部' }}</button>

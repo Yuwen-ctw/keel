@@ -309,10 +309,10 @@ describe('ChatView', () => {
     }
   })
 
-  it('移除圖片按鈕：視覺 24px，點擊區以 ::before 擴到 var(--tap)（jsdom 不計算版面，改檢查樣式原始碼）', async () => {
+  it('移除圖片按鈕：視覺為圖示加 8px，點擊區以 ::before 擴到 var(--tap)（jsdom 不計算版面，改檢查樣式原始碼）', async () => {
     const src = (await import('./ChatView.vue?raw')).default
     expect(src).toContain('.remove::before')
-    expect(src).toContain('inset: calc((24px - var(--tap)) / 2)')
+    expect(src).toContain('inset: calc((var(--icon-sm) + 8px - var(--tap)) / 2)')
   })
 
   it('跨日插入日期分隔線，每則訊息顯示台北時間', async () => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import Icon from '../components/Icon.vue'
 import AttachmentImg from '../components/AttachmentImg.vue'
 import ConversationInfo from '../components/ConversationInfo.vue'
 import DraftCard from '../components/DraftCard.vue'
@@ -483,17 +484,12 @@ onBeforeUnmount(() => {
   <div class="chat">
     <header class="bar">
       <button type="button" class="icon" aria-label="對話列表" @click="listOpen = true">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M4 6h16M4 12h16M4 18h16" />
-        </svg>
+        <Icon name="menu" size="lg" />
       </button>
       <div class="title-wrap info-anchor">
         <h1 class="title">{{ title }}</h1>
         <button ref="infoBtn" type="button" class="icon info-btn" aria-label="對話資訊" :aria-expanded="infoOpen" @click="toggleInfo">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 11v5M12 8h.01" />
-          </svg>
+          <Icon name="info" size="lg" />
         </button>
         <ConversationInfo
           v-if="infoOpen && conversation"
@@ -506,9 +502,7 @@ onBeforeUnmount(() => {
         />
       </div>
       <button type="button" class="icon" aria-label="新對話" @click="startNew">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M12 5v14M5 12h14" />
-        </svg>
+        <Icon name="plus" size="lg" />
       </button>
     </header>
 
@@ -575,7 +569,7 @@ onBeforeUnmount(() => {
       <div v-if="attachments.length || uploading" class="previews">
         <div v-for="a in attachments" :key="a.id" class="preview">
           <AttachmentImg :id="a.id" :size="56" />
-          <button type="button" class="remove" aria-label="移除圖片" @click="removeAttachment(a.id)">×</button>
+          <button type="button" class="remove" aria-label="移除圖片" @click="removeAttachment(a.id)"><Icon name="close" size="sm" /></button>
         </div>
         <span v-if="uploading" class="muted">上傳中…</span>
       </div>
@@ -821,12 +815,16 @@ onBeforeUnmount(() => {
   flex: none;
 }
 .remove {
-  /* 視覺 24px，點擊區用 ::before 擴到 var(--tap) */
+  /* 視覺為圖示加 8px 的圓，點擊區用 ::before 擴到 var(--tap) */
   position: absolute;
   top: -8px;
   right: -8px;
-  width: 24px;
-  height: 24px;
+  width: calc(var(--icon-sm) + 8px);
+  height: calc(var(--icon-sm) + 8px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-strong);
   background: var(--bg);
@@ -837,7 +835,7 @@ onBeforeUnmount(() => {
 .remove::before {
   content: '';
   position: absolute;
-  inset: calc((24px - var(--tap)) / 2);
+  inset: calc((var(--icon-sm) + 8px - var(--tap)) / 2);
 }
 .row {
   display: flex;

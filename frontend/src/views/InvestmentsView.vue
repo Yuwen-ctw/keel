@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from '../components/Icon.vue'
 import { computed } from 'vue'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
@@ -71,7 +72,7 @@ const priceSource = (h: HoldingItem) => SOURCE_LABEL[h.price_source] ?? h.price_
 <template>
   <section class="page">
     <header class="head">
-      <RouterLink to="/overview" class="back tap" aria-label="回總覽">‹</RouterLink>
+      <RouterLink to="/overview" class="back tap" aria-label="回總覽"><Icon name="back" /></RouterLink>
       <h1 class="title">投資</h1>
     </header>
 

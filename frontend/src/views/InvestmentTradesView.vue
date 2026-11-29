@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from '../components/Icon.vue'
 import { computed, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../lib/api'
@@ -70,7 +71,7 @@ async function submitEdit() {
 <template>
   <section class="page">
     <header class="head">
-      <RouterLink to="/investments" class="back tap" aria-label="回投資">‹</RouterLink>
+      <RouterLink to="/investments" class="back tap" aria-label="回投資"><Icon name="back" /></RouterLink>
       <h1 class="title">{{ instrument.data.value ? `${instrument.data.value.symbol} ${instrument.data.value.name}` : '交易紀錄' }}</h1>
       <button
         v-if="instrument.data.value"

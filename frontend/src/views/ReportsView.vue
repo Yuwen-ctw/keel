@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from '../components/Icon.vue'
 import { computed, ref } from 'vue'
 import { todayTaipei } from '../lib/dates'
 import { shiftMonth } from '../lib/reportPeriods'
@@ -56,7 +57,7 @@ function applyView(v: NonNullable<PanelTarget['view']>) {
     <Card class="body">
       <div class="top">
         <div class="period">
-          <button v-if="mode !== 'year'" type="button" class="nav tap" :aria-label="`上一${unit}`" @click="step(-1)">‹</button>
+          <button v-if="mode !== 'year'" type="button" class="nav tap" :aria-label="`上一${unit}`" @click="step(-1)"><Icon name="back" /></button>
           <span class="ptext" data-testid="period">{{ periodText }}</span>
           <button
             v-if="mode !== 'year'"
@@ -65,7 +66,7 @@ function applyView(v: NonNullable<PanelTarget['view']>) {
             :aria-label="`下一${unit}`"
             :disabled="atEnd"
             @click="step(1)"
-          >›</button>
+          ><Icon name="forward" /></button>
         </div>
         <div class="seg" role="group" aria-label="檢視">
           <button
@@ -93,7 +94,7 @@ function applyView(v: NonNullable<PanelTarget['view']>) {
 .top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .period { display: flex; align-items: center; gap: 2px; }
 .ptext { font-size: var(--fs-lg); font-weight: 600; font-variant-numeric: tabular-nums; padding: 0 4px; min-width: 4em; text-align: center; }
-.nav { min-width: 36px; border: 0; background: none; font: inherit; font-size: var(--fs-2xl); color: var(--text); border-radius: var(--radius-pill); }
+.nav { min-width: 36px; border: 0; background: none; color: var(--text); border-radius: var(--radius-pill); display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .nav:disabled { color: var(--border-strong); }
 .seg { display: flex; background: var(--bg-subtle); border-radius: var(--radius-pill); padding: 2px; }
 .segbtn { border: 0; background: transparent; font: inherit; font-size: var(--fs-body-sm); color: var(--text-muted); border-radius: var(--radius-pill); padding: 0 12px; min-width: 40px; }

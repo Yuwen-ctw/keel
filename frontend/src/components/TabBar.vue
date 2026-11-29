@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from './Icon.vue'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
@@ -7,16 +8,16 @@ defineProps<{ draftCount: number }>()
 const route = useRoute()
 
 const tabs = [
-  { key: 'chat', label: '對話', to: '/chat', icon: 'M4 5h16v11H9l-5 4z' },
-  { key: 'review', label: '待審核', to: '/review', icon: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01' },
-  { key: 'overview', label: '總覽', to: '/overview', icon: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
-  { key: 'records', label: '紀錄', to: '/records', icon: 'M5 4h14v16H5zM9 9h6M9 13h6M9 17h3' },
-  { key: 'reports', label: '報表', to: '/reports', icon: 'M4 4h16v16H4zM4 10h16M10 4v16' },
+  { key: 'chat', label: '對話', to: '/chat', icon: 'chat' as const },
+  { key: 'review', label: '待審核', to: '/review', icon: 'review' as const },
+  { key: 'overview', label: '總覽', to: '/overview', icon: 'overview' as const },
+  { key: 'records', label: '紀錄', to: '/records', icon: 'records' as const },
+  { key: 'reports', label: '報表', to: '/reports', icon: 'reports' as const },
   {
     key: 'settings',
     label: '設定',
     to: '/settings',
-    icon: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2',
+    icon: 'settings' as const,
   },
 ]
 
@@ -39,9 +40,7 @@ const currentKey = computed(() => {
       :aria-current="currentKey === t.key ? 'page' : undefined"
     >
       <span class="icon">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path :d="t.icon" />
-        </svg>
+        <Icon :name="t.icon" />
         <span v-if="t.key === 'review' && draftCount > 0" class="badge" data-testid="review-badge">{{ draftCount }}</span>
       </span>
       <span class="label">{{ t.label }}</span>
@@ -83,7 +82,7 @@ const currentKey = computed(() => {
 .badge {
   position: absolute;
   top: -6px;
-  left: 14px;
+  left: calc(var(--icon-md) - 8px);
   min-width: 18px;
   height: 18px;
   padding: 0 5px;

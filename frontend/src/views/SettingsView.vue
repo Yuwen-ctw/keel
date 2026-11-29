@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from '../components/Icon.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { currentUser, signOutAll } from '../lib/auth'
@@ -79,9 +80,7 @@ watch(
   <section class="page">
     <header class="head">
       <router-link v-if="current" to="/settings" class="back" aria-label="回到設定選單">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M15 5l-7 7 7 7" />
-        </svg>
+        <Icon name="back" />
       </router-link>
       <h1 class="title">{{ current ? current.label : '設定' }}</h1>
     </header>

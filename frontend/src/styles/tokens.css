@@ -32,6 +32,11 @@
   --fs-3xl: 1.8667rem;
   --fs-display: 2.2667rem;
 
+  /* 圖示尺寸（Icon 元件）：以 rem 隨字體大小縮放；括號為基準 18px 時的大小 */
+  --icon-sm: 1.1111rem; /* 20px：列內小按鈕、通知列 */
+  --icon-md: 1.3333rem; /* 24px：分頁列、工具列 */
+  --icon-lg: 1.5556rem; /* 28px：對話頁標題列 */
+
   --radius-card: 16px;
   --radius-card-sm: 14px;
   --radius-control: 10px;

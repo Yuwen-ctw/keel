@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from './Icon.vue'
 import { computed } from 'vue'
 import { formatNutrient, NUTRIENTS, type MealEntry } from '../lib/diet'
 import { groupMeals, type MealGroupKey } from '../lib/mealGroups'
@@ -37,21 +38,7 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
           <td class="fz mdt-col">
             <button type="button" class="mdt-head" :aria-expanded="isOpen(g.key)" @click.stop="toggle(g.key)">
               <span class="mdt-label">{{ g.label }} <span class="mdt-count">{{ g.entries.length }}</span></span>
-              <svg
-                class="mdt-chev"
-                :class="{ on: isOpen(g.key) }"
-                viewBox="0 0 24 24"
-                width="22"
-                height="22"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M9 6l6 6-6 6" />
-              </svg>
+              <Icon name="forward" size="sm" class="mdt-chev" :class="{ on: isOpen(g.key) }" />
             </button>
           </td>
           <td class="num hot" data-col="energy">{{ formatNutrient(g.total.energy) }}</td>

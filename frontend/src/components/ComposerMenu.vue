@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from './Icon.vue'
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 
 defineProps<{ model: string; cameraDisabled: boolean; modelDisabled: boolean }>()
@@ -45,17 +46,11 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
   <div ref="root" class="composer-menu" @keydown="onKeydown">
     <div v-if="open" :id="cardId" ref="card" class="card">
       <button type="button" class="item" :disabled="cameraDisabled" @click="choose('camera')">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
-          <circle cx="12" cy="13" r="3.5" />
-        </svg>
+        <Icon name="camera" size="sm" />
         <span class="label">相機／圖片</span>
       </button>
       <button type="button" class="item" :disabled="modelDisabled" @click="choose('model')">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />
-          <path d="M19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7z" />
-        </svg>
+        <Icon name="sparkle" size="sm" />
         <span class="label">模型</span>
         <span class="current">{{ model }}</span>
       </button>
@@ -69,10 +64,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
       :aria-controls="open ? cardId : undefined"
       @click="toggle"
     >
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <path v-if="open" d="M6 6l12 12M18 6L6 18" />
-        <path v-else d="M12 5v14M5 12h14" />
-      </svg>
+      <Icon :name="open ? 'close' : 'plus'" />
     </button>
   </div>
 </template>

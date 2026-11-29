@@ -14,15 +14,15 @@ describe('ModelPicker', () => {
     })
   }
 
-  it('列出模型，目前模型帶 ✓ 與 aria-checked，不顯示額外說明', () => {
+  it('列出模型，目前模型帶勾選圖示與 aria-checked，不顯示額外說明', () => {
     make()
     expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('選擇模型')
     const rows = Array.from(document.querySelectorAll<HTMLElement>('[role="radio"]'))
-    expect(rows.map((r) => r.textContent?.replace('✓', '').trim())).toEqual(['a', 'b'])
+    expect(rows.map((r) => r.textContent?.trim())).toEqual(['a', 'b'])
     expect(rows[0].getAttribute('aria-checked')).toBe('false')
     expect(rows[1].getAttribute('aria-checked')).toBe('true')
-    expect(rows[1].textContent).toContain('✓')
-    expect(rows[0].textContent).not.toContain('✓')
+    expect(rows[1].querySelector('svg')).not.toBeNull()
+    expect(rows[0].querySelector('svg')).toBeNull()
     expect(document.body.textContent).not.toContain('只影響這個對話')
   })
 

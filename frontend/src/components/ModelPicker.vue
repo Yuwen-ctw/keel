@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from './Icon.vue'
 import Sheet from './Sheet.vue'
 
 defineProps<{ modelValue: boolean; models: string[]; current: string }>()
@@ -24,7 +25,7 @@ function pick(name: string) {
         @click="pick(name)"
       >
         <span class="name">{{ name }}</span>
-        <span v-if="name === current" class="check" aria-hidden="true">✓</span>
+        <Icon v-if="name === current" name="check" size="sm" class="check" />
       </button>
     </div>
   </Sheet>

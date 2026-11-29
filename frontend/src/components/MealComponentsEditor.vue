@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from './Icon.vue'
 import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
 import {
   formatNutrient,
@@ -317,12 +318,7 @@ async function submitRecipe() {
                 :disabled="disabled"
                 @click="openReplace(r)"
               >
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M17 2l4 4-4 4" />
-                  <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-                  <path d="M7 22l-4-4 4-4" />
-                  <path d="M21 13v1a4 4 0 0 1-4 4H3" />
-                </svg>
+                <Icon name="swap" size="sm" />
               </button>
               <button
                 type="button"
@@ -332,13 +328,7 @@ async function submitRecipe() {
                 :disabled="disabled || rows.length <= 1"
                 @click="remove(i)"
               >
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3 6h18" />
-                  <path d="M8 6V4h8v2" />
-                  <path d="M19 6l-1 14H6L5 6" />
-                  <path d="M10 11v6" />
-                  <path d="M14 11v6" />
-                </svg>
+                <Icon name="trash" size="sm" />
               </button>
               <TruncatedName :text="r.comp.name" />
             </div>
