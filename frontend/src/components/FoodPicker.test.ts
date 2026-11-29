@@ -114,6 +114,18 @@ describe('FoodPicker', () => {
     expect(w.text()).not.toContain('無符合的食品')
   })
 
+  it('scope=mine 時搜尋不帶 scope 參數；未指定時帶 scope=all', async () => {
+    apiMock.mockResolvedValue({ foods: [food('1')], has_more: false })
+    w = mountPicker({ scope: 'mine' })
+    await search(w, '蝦')
+    expect(apiMock.mock.calls[0][1]).not.toContain('scope=')
+    w.unmount()
+    apiMock.mockClear()
+    w = mountPicker()
+    await search(w, '蝦')
+    expect(apiMock.mock.calls[0][1]).toContain('scope=all')
+  })
+
   it('按 Esc 關閉（emit cancel）', async () => {
     w = mountPicker()
     await w.find('input[type="search"]').trigger('keydown', { key: 'Escape' })

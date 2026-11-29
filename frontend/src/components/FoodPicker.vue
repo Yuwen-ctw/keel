@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import type { Food } from '../lib/diet'
+import type { Food, FoodScope } from '../lib/diet'
 import { useFoodSearch } from '../lib/useFoodSearch'
 import Button from './Button.vue'
 
-const props = defineProps<{ pageSize: number; label?: string; labelledby?: string; exclude?: string[]; disabled?: boolean }>()
+const props = defineProps<{ pageSize: number; label?: string; labelledby?: string; exclude?: string[]; disabled?: boolean; scope?: FoodScope }>()
 const emit = defineEmits<{ pick: [food: Food]; cancel: [] }>()
 
-const search = useFoodSearch({ pageSize: props.pageSize, scope: () => 'all', emptyQuery: 'none' })
+const search = useFoodSearch({ pageSize: props.pageSize, scope: () => props.scope ?? 'all', emptyQuery: 'none' })
 const { q, hasMore, loadingMore, loadMoreError, error } = search
 const results = computed(() => search.items.value.filter((f) => !props.exclude?.includes(f.id)))
 // 已查完且沒有可選的結果（輸入中、載入中、失敗時不顯示）

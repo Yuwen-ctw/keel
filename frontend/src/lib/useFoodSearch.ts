@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
-import { searchFoods, type Food } from './diet'
+import { searchFoods, type Food, type FoodScope } from './diet'
 import { errorMessage } from './notice'
 
 export interface FoodSearch {
@@ -20,7 +20,7 @@ export interface FoodSearch {
 // emptyQuery 為 none 時空白關鍵字清空結果、不發請求；list 時照查（列出全部）。
 export function useFoodSearch(opts: {
   pageSize: number
-  scope: () => 'mine' | 'all'
+  scope: () => FoodScope
   emptyQuery: 'none' | 'list'
   initialQuery?: string
 }): FoodSearch {
