@@ -38,13 +38,13 @@ const currentKey = computed(() => {
       :class="{ active: currentKey === t.key }"
       :aria-current="currentKey === t.key ? 'page' : undefined"
     >
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path :d="t.icon" />
-      </svg>
-      <span class="label">
-        {{ t.label }}
+      <span class="icon">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path :d="t.icon" />
+        </svg>
         <span v-if="t.key === 'review' && draftCount > 0" class="badge" data-testid="review-badge">{{ draftCount }}</span>
       </span>
+      <span class="label">{{ t.label }}</span>
     </router-link>
   </nav>
 </template>
@@ -72,12 +72,18 @@ const currentKey = computed(() => {
   color: var(--accent);
   font-weight: 600;
 }
+/* 徽章疊在圖示右上角，不佔標籤寬度：字級放大後「待審核」加上兩位數徽章也不會擠到換行 */
+.icon {
+  position: relative;
+  display: flex;
+}
 .label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  white-space: nowrap;
 }
 .badge {
+  position: absolute;
+  top: -6px;
+  left: 14px;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;

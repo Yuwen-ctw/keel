@@ -163,7 +163,7 @@ button.day { cursor: pointer; }
 .day.empty { background: transparent; }
 .day.future { opacity: 0.4; }
 .num { font-size: var(--fs-xs); color: var(--text-muted); }
-.val { font-size: var(--fs-2xs); font-variant-numeric: tabular-nums; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.val { font-size: var(--fs-2xs); font-variant-numeric: tabular-nums; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lv1 { background: color-mix(in srgb, var(--accent) 20%, var(--bg)); }
 .lv2 { background: color-mix(in srgb, var(--accent) 40%, var(--bg)); }
 .lv3 { background: color-mix(in srgb, var(--accent) 65%, var(--bg)); color: var(--on-accent); }

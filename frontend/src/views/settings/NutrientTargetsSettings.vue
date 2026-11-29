@@ -92,7 +92,7 @@ async function save(key: NutrientKey) {
   min-width: 110px;
 }
 .tg-in {
-  width: 5.4em;
+  width: 6.4rem;
   min-height: var(--tap);
   padding: 0 10px;
   border: 1px solid var(--border-strong);

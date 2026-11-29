@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const SRC = fileURLToPath(new URL('..', import.meta.url))
-const FIXED = /font-size:\s*[0-9.]+(px|rem)/
+// font-size: 13px、font: 600 13px/1.4 簡寫、SVG 的 font-size="11" 屬性
+const FIXED = /font-size:\s*[0-9.]+(px|rem)|font:[^;{}]*\b[0-9.]+(px|rem)|font-size="?[0-9]/
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const p = join(dir, name)
     if (statSync(p).isDirectory()) return files(p)
-    return /\.(vue|css)$/.test(name) ? [p] : []
+    return /\.(vue|css|ts)$/.test(name) && !name.endsWith('.test.ts') ? [p] : []
   })
 }
 

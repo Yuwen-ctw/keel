@@ -219,7 +219,7 @@ function open(parent: string, sub: string | null, col: string, value: string) {
 .tbl thead th { font-size: var(--fs-sm); color: var(--text-muted); height: 32px; }
 .tbl .c1 {
   position: sticky; left: 0; z-index: 1; background: var(--bg); text-align: left;
-  width: 104px; min-width: 104px; max-width: 104px; overflow: hidden; text-overflow: ellipsis;
+  width: 6.9333rem; min-width: 6.9333rem; max-width: 6.9333rem; overflow: hidden; text-overflow: ellipsis;
   box-shadow: inset -1px 0 0 var(--border-strong);
 }
 .tbl .tot, .tbl tfoot th, .tbl tfoot td { font-weight: 600; }

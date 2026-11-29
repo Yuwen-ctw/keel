@@ -119,10 +119,39 @@ describe('LineChart', () => {
     const four = [
       { date: '2026-01-01', value: '100' },
       { date: '2026-01-02', value: '200' },
-      { date: '2026-01-20', value: '300' },
+      { date: '2026-01-17', value: '300' },
       { date: '2026-01-31', value: '400' },
     ]
     const w = mount(LineChart, { props: { points: four } })
-    expect(w.get('[data-testid="x-mid"]').text()).toBe('2026/01/20')
+    expect(w.get('[data-testid="x-mid"]').text()).toBe('2026/01/17')
+  })
+
+  it('y 軸左邊距隨字級放大，刻度不被裁切', () => {
+    const big = [{ date: '2026-01-01', value: '-12345678' }, { date: '2026-06-01', value: '12345678' }]
+    const at = (px: string) => {
+      document.documentElement.style.fontSize = px
+      const x = Number(mount(LineChart, { props: { points: big } }).get('[data-testid="y-min"]').attributes('x'))
+      document.documentElement.style.fontSize = ''
+      return x
+    }
+    const x15 = at('15px')
+    const x18 = at('18px')
+    // 刻度字級為根字級的 0.7333，數字每字約 0.6 個字級寬
+    expect(x18).toBeGreaterThanOrEqual(11 * 18 * 0.7333 * 0.6)
+    expect(x18).toBeGreaterThan(x15)
+  })
+
+  it('中間日期與起迄日期重疊時不顯示中間日期', () => {
+    const big = [
+      { date: '2025-11-30', value: '6218276' },
+      { date: '2026-05-31', value: '9819802' },
+      { date: '2026-11-29', value: '8750270' },
+    ]
+    document.documentElement.style.fontSize = '18px'
+    const w = mount(LineChart, { props: { points: big } })
+    document.documentElement.style.fontSize = ''
+    expect(w.find('[data-testid="x-mid"]').exists()).toBe(false)
+    expect(w.find('[data-testid="x-start"]').exists()).toBe(true)
+    expect(w.find('[data-testid="x-end"]').exists()).toBe(true)
   })
 })

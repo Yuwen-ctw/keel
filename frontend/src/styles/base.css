@@ -47,7 +47,8 @@ textarea {
   color: inherit;
 }
 
-/* iOS Safari 聚焦字級小於 16px 的輸入框時會放大畫面；觸控裝置上至少 16px，已大於 16px 的維持原字級。
+/* iOS Safari 聚焦字級小於 16px 的輸入框時會放大畫面。觸控裝置上輸入框取父層字級（1em），且至少 16px；
+   輸入框自己宣告的字級在觸控裝置上不生效。
    用 !important 才蓋得過元件內以 class 設定的 font（例如 font: inherit）。 */
 @media (pointer: coarse) {
   input,

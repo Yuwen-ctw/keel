@@ -42,7 +42,10 @@ const minV = computed(() => Math.min(...nums.value))
 const maxV = computed(() => Math.max(...nums.value))
 const maxText = computed(() => formatMoney(props.points[nums.value.indexOf(maxV.value)]?.value ?? '0'))
 const minText = computed(() => formatMoney(props.points[nums.value.indexOf(minV.value)]?.value ?? '0'))
-const padL = computed(() => Math.max(maxText.value.length, minText.value.length) * 6.5 + 10)
+// 刻度字級（.tick 為 --fs-xs，根字級的 0.7333）依建立元件時的根字級計算；數字每字約 0.6 個字級寬
+const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize)
+const tickPx = (rootPx > 0 ? rootPx : 15) * 0.7333
+const padL = computed(() => Math.max(maxText.value.length, minText.value.length) * tickPx * 0.6 + 10)
 
 // 以 UTC 日為單位的時間；日期格式不正確或起訖同日時退回依序號等距。
 const days = computed(() => {
@@ -94,8 +97,15 @@ const xLabels = computed(() => {
     { key: 'start', x: xy.value[0].x, anchor: 'start', text: dateText(pts[0].date) },
     { key: 'end', x: xy.value[n - 1].x, anchor: 'end', text: dateText(pts[n - 1].date) },
   ]
-  // 少於 3 點時沒有「中間」，不重複標示
-  if (n >= 3) labels.splice(1, 0, { key: 'mid', x: xy.value[mid].x, anchor: 'middle', text: dateText(pts[mid].date) })
+  // 少於 3 點時沒有「中間」，不重複標示；與起迄標籤的間距不足 4 時也不顯示
+  if (n >= 3) {
+    const text = dateText(pts[mid].date)
+    const half = (text.length * tickPx * 0.6) / 2
+    const x = xy.value[mid].x
+    const startEnd = labels[0].x + labels[0].text.length * tickPx * 0.6
+    const endStart = labels[1].x - labels[1].text.length * tickPx * 0.6
+    if (x - half - startEnd >= 4 && endStart - (x + half) >= 4) labels.splice(1, 0, { key: 'mid', x, anchor: 'middle', text })
+  }
   return labels
 })
 

@@ -37,6 +37,13 @@ describe('TabBar', () => {
     expect(c.find('a[aria-current="page"]').text()).toContain('對話')
   })
 
+  it('徽章疊在圖示角落、不佔標籤寬度，兩位數時標籤也不換行', async () => {
+    const w = await mountAt('/chat', 42)
+    const tab = w.findAll('a')[1]
+    expect(tab.get('.label').text()).toBe('待審核')
+    expect(tab.get('.icon').find('[data-testid="review-badge"]').text()).toBe('42')
+  })
+
   it('待審核顯示草稿數徽章，0 時不顯示', async () => {
     const w = await mountAt('/chat', 3)
     expect(w.find('[data-testid="review-badge"]').text()).toBe('3')

@@ -137,7 +137,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onOutside))
   flex: 1;
 }
 .current {
-  max-width: 110px;
+  max-width: 7.3333rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

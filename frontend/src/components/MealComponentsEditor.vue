@@ -497,7 +497,7 @@ async function submitRecipe() {
   gap: 4px;
 }
 .mce-qty input {
-  width: 4em;
+  width: 4.8rem;
   min-height: 36px;
   padding: 0 8px;
   text-align: right;
