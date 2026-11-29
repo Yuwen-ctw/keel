@@ -283,11 +283,16 @@ function addDecimals(values: string[]): string {
   return neg ? `-${out}` : out
 }
 
+// 各營養素加總（空陣列為全 0）
+export function sumNutrients(list: Nutrients[]): Nutrients {
+  const out = {} as Nutrients
+  for (const { key } of NUTRIENTS) out[key] = addDecimals(list.map((n) => n[key]))
+  return out
+}
+
 // 明細各營養素加總
 export function sumComponents(list: MealComponent[]): Nutrients {
-  const out = {} as Nutrients
-  for (const { key } of NUTRIENTS) out[key] = addDecimals(list.map((c) => c.nutrients[key]))
-  return out
+  return sumNutrients(list.map((c) => c.nutrients))
 }
 
 // 依基準食品與新份量重算明細：營養素 = 基準營養素 × 新份量 ÷ 基準份量
