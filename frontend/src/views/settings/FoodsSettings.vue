@@ -5,7 +5,7 @@ import { useResource } from '../../lib/useResource'
 import { useFoodSearch } from '../../lib/useFoodSearch'
 import Button from '../../components/Button.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { FOOD_KINDS, SOURCE_LABEL } from './foodLabels'
+import { FOOD_KINDS, SOURCE_LABEL } from '../../lib/foodLabels'
 
 const route = useRoute()
 const router = useRouter()

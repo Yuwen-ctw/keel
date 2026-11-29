@@ -16,7 +16,7 @@ import {
   type Nutrients,
 } from '../lib/diet'
 import { errorMessage } from '../lib/notice'
-import { SOURCE_LABEL } from '../views/settings/foodLabels'
+import { SOURCE_LABEL } from '../lib/foodLabels'
 import Button from './Button.vue'
 import FoodPicker from './FoodPicker.vue'
 import FormField from './FormField.vue'

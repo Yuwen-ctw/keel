@@ -46,6 +46,13 @@ describe('FoodPicker', () => {
     expect((w.emitted('pick')![0][0] as Food).id).toBe('1')
   })
 
+  it('disabled 時取消也停用', async () => {
+    apiMock.mockResolvedValue({ foods: [], has_more: false })
+    w = mountPicker({ disabled: true })
+    const cancel = w.findAll('button').find((b) => b.text() === '取消')!
+    expect(cancel.attributes('disabled')).toBeDefined()
+  })
+
   it('hasMore 時顯示載入更多，按下後追加；沒有更多時不顯示', async () => {
     apiMock.mockResolvedValueOnce({ foods: [food('1'), food('2')], has_more: true })
     w = mountPicker()
@@ -112,6 +119,18 @@ describe('FoodPicker', () => {
     expect(w.text()).toContain('無符合的食品')
     await w.find('input[type="search"]').setValue('蝦仁')
     expect(w.text()).not.toContain('無符合的食品')
+  })
+
+  it('scope=mine 時搜尋不帶 scope 參數；未指定時帶 scope=all', async () => {
+    apiMock.mockResolvedValue({ foods: [food('1')], has_more: false })
+    w = mountPicker({ scope: 'mine' })
+    await search(w, '蝦')
+    expect(apiMock.mock.calls[0][1]).not.toContain('scope=')
+    w.unmount()
+    apiMock.mockClear()
+    w = mountPicker()
+    await search(w, '蝦')
+    expect(apiMock.mock.calls[0][1]).toContain('scope=all')
   })
 
   it('按 Esc 關閉（emit cancel）', async () => {

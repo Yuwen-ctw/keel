@@ -3,7 +3,7 @@ export const FOOD_KINDS = [
   { key: 'recipe', label: '組合' },
 ] as const
 
-export { FOOD_KIND_TEXT } from '../../lib/diet'
+export { FOOD_KIND_TEXT } from './diet'
 
 export const SOURCE_LABEL: Record<string, string> = {
   label: '營養標示',
