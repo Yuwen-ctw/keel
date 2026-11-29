@@ -44,6 +44,10 @@ const form = reactive({
 })
 const isRecipe = computed(() => form.kind === 'recipe')
 const err = (k: string) => props.errors?.[k]
+// 營養素錯誤（鍵為 nutrients.<營養素>）：食品顯示在該欄下方；組合沒有營養素欄位，改顯示在上方
+const nutrientTopErrors = computed(() =>
+  isRecipe.value ? NUTRIENTS.map((n) => err(`nutrients.${n.key}`)).filter((m): m is string => !!m) : [],
+)
 
 const isRef = (id: string) => id.startsWith('ref:')
 const draftOf = (id: string) => (isRef(id) ? props.draftFoods?.[id] : undefined)
@@ -207,6 +211,7 @@ function submit() {
 <template>
   <form class="st-form" novalidate @submit.prevent="submit">
     <p v-if="general" class="st-err" role="alert">{{ general }}</p>
+    <p v-for="(m, i) in nutrientTopErrors" :key="i" class="st-err" role="alert">{{ m }}</p>
     <p v-if="loadError && usedFailed.length" class="st-err" role="alert">
       {{ loadError }}
       <button type="button" class="st-link" :disabled="loading" @click="retry">重試</button>
@@ -239,6 +244,7 @@ function submit() {
           <span>{{ n.label }}（{{ n.unit }}）</span>
           <input v-model="form.nutrients[n.key]" type="text" inputmode="decimal" :aria-label="n.label" />
         </label>
+        <p v-if="!isRecipe && err(`nutrients.${n.key}`)" class="st-err fe-nut-err" role="alert">{{ err(`nutrients.${n.key}`) }}</p>
       </div>
     </section>
 
@@ -341,9 +347,14 @@ function submit() {
 }
 .fe-nut {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+}
+.fe-nut-err {
+  width: 100%;
+  text-align: right;
 }
 .fe-nut-in {
   display: flex;

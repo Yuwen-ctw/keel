@@ -55,6 +55,19 @@ describe('toFoodInput', () => {
     for (const n of NUTRIENTS) expect(f.nutrients[n.key]).toBe('0')
     expect('ingredients' in f).toBe(false)
   })
+  it('空白營養素為 0，未修改時 sameFood 為 true', () => {
+    const f = toFoodInput({ kind: 'food', name: '豆漿', nutrients: { energy: '', protein: ' ', fat: '3' } })
+    expect(f.nutrients.energy).toBe('0')
+    expect(f.nutrients.protein).toBe('0')
+    expect(f.nutrients.fat).toBe('3')
+    // FoodForm 送出時空白營養素補 0
+    const submitted = { ...f, nutrients: { ...f.nutrients, energy: '0', protein: '0' } }
+    expect(sameFood(f, submitted)).toBe(true)
+  })
+  it('recipe 的營養素一律為 0（由食材加總）', () => {
+    const f = toFoodInput({ kind: 'recipe', name: '湯', nutrients: { energy: '300' }, ingredients: [] })
+    for (const n of NUTRIENTS) expect(f.nutrients[n.key]).toBe('0')
+  })
   it('recipe 才帶 ingredients', () => {
     const f = toFoodInput({ kind: 'recipe', name: '湯', ingredients: [{ food_id: 'x', quantity: '1', unit: 'g' }] })
     expect(f.kind).toBe('recipe')

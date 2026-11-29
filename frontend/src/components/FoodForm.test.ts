@@ -214,4 +214,13 @@ describe('FoodForm', () => {
     expect(w.find('[role="alert"]').text()).toBe('儲存失敗')
     expect(w.text()).toContain('名稱必填')
   })
+
+  it('營養素錯誤：食品顯示在該營養素下方；組合沒有營養素欄位時顯示在上方', async () => {
+    await mountForm({ initial: food(), errors: { 'nutrients.fat': '營養素不可為負數' } })
+    const fat = w.findAll('.fe-nut').find((r) => r.find('input[aria-label="脂肪"]').exists())!
+    expect(fat.find('[role="alert"]').text()).toBe('營養素不可為負數')
+    await w.find('select').setValue('recipe')
+    expect(w.findAll('.fe-nut [role="alert"]')).toHaveLength(0)
+    expect(w.find('[role="alert"]').text()).toBe('營養素不可為負數')
+  })
 })

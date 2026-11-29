@@ -52,7 +52,16 @@ const nameOf = (foodId: string) => loaded.data.value?.ingredients.find((i) => i.
 const exclude = computed(() => (props.id ? [props.id] : []))
 const foodName = computed(() => loaded.data.value?.name ?? '')
 
-const fe = useFormErrors(['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', 'ingredients'])
+const fe = useFormErrors([
+  'kind',
+  'name',
+  'brand',
+  'base_amount',
+  'base_unit',
+  'units',
+  'ingredients',
+  ...NUTRIENTS.map((n) => `nutrients.${n.key}`),
+])
 
 async function submit(input: FoodInput) {
   const ok = await fe.run(() => saveFood(props.id ?? null, input))

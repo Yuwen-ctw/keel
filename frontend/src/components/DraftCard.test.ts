@@ -1199,6 +1199,59 @@ describe('DraftCard 設定變更逐項修改', () => {
     expect(card('確認套用').attributes('disabled')).toBeUndefined()
   })
 
+  it('儲存中關閉面板無效，各列「修改」停用', async () => {
+    let resolve!: (v: unknown) => void
+    route({ '/v1/events/e5': (m) => (m === 'PUT' ? new Promise((r) => (resolve = r)) : settingsEv()) })
+    const w = await mountCard('e5')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setInput(sheetField('名稱').querySelector('input')!, '外食')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    ;(document.body.querySelector('button[aria-label="關閉"]') as HTMLButtonElement).click()
+    await flushPromises()
+    ;(document.body.querySelector('[data-testid="sheet-backdrop"]') as HTMLElement).click()
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    for (const b of editBtns(w)) expect(b.attributes('disabled')).toBeDefined()
+    resolve({})
+    await flushPromises()
+    expect(sheetOpen()).toBe(false)
+  })
+
+  it('只有一項時面板沒有「移除這一項」', async () => {
+    route({ '/v1/events/e5': () => settingsEv('draft', [ops()[0]]) })
+    const w = await mountCard('e5')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    expect(bodyBtn('取消')).toBeDefined()
+    expect(bodyBtn('移除這一項')).toBeUndefined()
+  })
+
+  it('修改 food_create（來源 web）後儲存：PUT 的 food.source 為 user，其他來源欄位保留', async () => {
+    const createOp = {
+      op: 'food_create', ref: 'a',
+      food: {
+        kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml',
+        nutrients: { energy: '40', protein: '3', fat: '1', saturated_fat: '0', trans_fat: '0', carbohydrate: '2', sugar: '1', sodium: '10', fiber: '0' },
+        source: 'web', source_urls: ['https://example.com'], looked_up_at: '2026-11-29T00:00:00Z', units: [],
+      },
+    }
+    route({ '/v1/events/e5': (m) => (m === 'PUT' ? {} : settingsEv('draft', [createOp])) })
+    const w = await mountCard('e5')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setInput(sheetField('名稱').querySelector('input')!, '無糖豆漿')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    expect(puts()).toHaveLength(1)
+    const sent = (puts()[0][2] as { payload: { settings: { ops: { food: Record<string, unknown> }[] } } }).payload.settings.ops[0]
+    expect(sent.food).toMatchObject({
+      name: '無糖豆漿', source: 'user', source_urls: ['https://example.com'], looked_up_at: '2026-11-29T00:00:00Z',
+    })
+  })
+
   it('確認進行中「修改」停用', async () => {
     route({
       '/v1/events/e5': () => settingsEv(),

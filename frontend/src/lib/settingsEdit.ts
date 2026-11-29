@@ -30,16 +30,18 @@ export function removeOp(ops: SettingsOp[], i: number): SettingsOp[] {
   return ops.filter((_, j) => j !== i)
 }
 
-// 草稿中的食物轉成表單用的 FoodInput；缺欄位補預設，recipe 才帶 ingredients
+// 草稿中的食物轉成表單用的 FoodInput；缺欄位補預設，recipe 才帶 ingredients。
+// 營養素與 FoodForm 送出時一致：空白或缺少為 '0'，recipe 由食材加總、一律為 '0'
 export function toFoodInput(f: SettingsFood): FoodInput {
   const kind = f.kind === 'recipe' ? 'recipe' : 'food'
+  const nutrient = (v: string | undefined) => (kind === 'recipe' ? '0' : v?.trim() || '0')
   const out: FoodInput = {
     kind,
     name: f.name ?? '',
     brand: f.brand ?? '',
     base_amount: f.base_amount ?? '',
     base_unit: f.base_unit ?? '',
-    nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, f.nutrients?.[n.key] ?? '0'])) as FoodInput['nutrients'],
+    nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, nutrient(f.nutrients?.[n.key])])) as FoodInput['nutrients'],
     source: f.source ?? 'user',
     source_urls: f.source_urls ?? [],
     looked_up_at: f.looked_up_at ?? null,

@@ -174,18 +174,19 @@ props.payload.ops.forEach((o, j) => {
   if (j < props.index && o.op === 'food_create' && o.ref && o.food)
     draftFoods[`ref:${o.ref}`] = { ...toFoodInput(o.food), name: o.food.name ?? '' }
 })
-// 料理的營養素由食材加總，FoodForm 一律送 0；比較時初始值也視為 0，避免未修改卻判為有變動
-const zeroNutrients = () => Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as FoodInput['nutrients']
-const foodBaseline = (f: FoodInput): FoodInput => (f.kind === 'recipe' ? { ...f, nutrients: zeroNutrients() } : f)
 function submitFood(input: FoodInput) {
   if (props.busy || !foodInitial) return
-  if (sameFood(foodBaseline(foodInitial), input)) emit('cancel')
+  if (sameFood(foodInitial, input)) emit('cancel')
   else emit('save', markEdited(orig, input))
 }
-// FoodForm 上的欄位；units[0].name、ingredients[1].quantity 等歸到該區塊，其餘顯示在上方
+// FoodForm 上的欄位；units[0].name、ingredients[1].quantity 等歸到該區塊，
+// nutrients.<營養素> 顯示在該營養素下方，其餘顯示在上方
 const FOOD_FIELDS = ['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', 'ingredients']
+const NUTRIENT_FIELDS = NUTRIENTS.map((n) => `nutrients.${n.key}`)
 const foodField = computed(() => {
-  const f = routed.value?.field?.split(/[.[]/)[0] ?? ''
+  const full = routed.value?.field ?? ''
+  if (NUTRIENT_FIELDS.includes(full)) return full
+  const f = full.split(/[.[]/)[0]
   return FOOD_FIELDS.includes(f) ? f : ''
 })
 const foodErrors = computed<Record<string, string>>(() =>

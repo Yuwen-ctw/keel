@@ -325,8 +325,13 @@ const opIndex = ref(0)
 const opKey = ref(0)
 const opError = ref<ApiError | null>(null)
 
+// 儲存中不可關閉面板（✕、背景、Esc），避免錯誤遺失或改開其他項
+function setOpOpen(v: boolean) {
+  if (!saving.value) opOpen.value = v
+}
+
 function openOp(i: number) {
-  if (busy.value) return
+  if (busy.value || saving.value) return
   opIndex.value = i
   opError.value = null
   opKey.value++
@@ -453,7 +458,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
                 <Icon name="down" size="sm" class="chev" :class="{ on: expandedRows[r.key] }" />
               </button>
               <span v-else class="change grow">{{ r.text }}</span>
-              <Button v-if="canEditOps" variant="secondary" :disabled="busy" @click="openOp(i)">修改</Button>
+              <Button v-if="canEditOps" variant="secondary" :disabled="busy || saving" @click="openOp(i)">修改</Button>
             </div>
             <SettingsFoodDetail
               v-if="r.expandable && expandedRows[r.key]"
@@ -510,7 +515,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
 
     <SaveTemplateSheet v-if="ev && canTemplate" v-model="savingTemplate" :event="ev" />
 
-    <Sheet v-if="isSettings" v-model="opOpen" title="修改設定變更">
+    <Sheet v-if="isSettings" :model-value="opOpen" title="修改設定變更" @update:model-value="setOpOpen">
       <SettingsOpEditor
         v-if="opOpen && settings.ops[opIndex]"
         :key="opKey"
@@ -520,7 +525,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
         :error="opError"
         @save="saveOp"
         @remove="removeCurrentOp"
-        @cancel="opOpen = false"
+        @cancel="setOpOpen(false)"
       />
     </Sheet>
 
