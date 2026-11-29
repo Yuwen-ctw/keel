@@ -511,3 +511,48 @@ func TestMigration0034_UpDown(t *testing.T) {
 	_, err = provider.Up(ctx)
 	testdb.Require(t, err == nil, "up again: %v", err)
 }
+
+// 0036：附件改為使用者資料夾，既有附件不保留：清空所有訊息的附件引用、刪除所有附件列（跨使用者），訊息內容保留，FORCE RLS 恢復。
+func TestMigration0036_ClearsAttachments(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	cfg := pool.Config().ConnConfig
+	ownerCfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://keel_owner:keel_owner@%s:%d/%s", cfg.Host, cfg.Port, cfg.Database))
+	testdb.Require(t, err == nil, "parse owner url: %v", err)
+	sqlDB := stdlib.OpenDB(*ownerCfg)
+	defer sqlDB.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	testdb.Require(t, err == nil, "provider: %v", err)
+	_, err = provider.DownTo(ctx, 35)
+	testdb.Require(t, err == nil, "down to 35: %v", err)
+
+	su := testdb.Superuser(t, pool)
+	defer su.Close(ctx)
+	for i, uid := range []uuid.UUID{testdb.NewUser(t, pool), testdb.NewUser(t, pool)} {
+		var att, conv uuid.UUID
+		err = su.QueryRow(ctx, `INSERT INTO chat.attachments (user_id, content_type, size_bytes, sha256, storage_key)
+			VALUES ($1, 'image/png', 10, 'x', $2) RETURNING id`, uid, uuid.NewString()).Scan(&att)
+		testdb.Require(t, err == nil, "attachment: %v", err)
+		err = su.QueryRow(ctx, `INSERT INTO chat.conversations (user_id, model) VALUES ($1, 'm') RETURNING id`, uid).Scan(&conv)
+		testdb.Require(t, err == nil, "conversation: %v", err)
+		_, err = su.Exec(ctx, `INSERT INTO chat.messages (user_id, conversation_id, seq, role, content, attachment_ids)
+			VALUES ($1, $2, 1, 'user', $3, $4)`, uid, conv, fmt.Sprintf("便當 %d", i), []uuid.UUID{att})
+		testdb.Require(t, err == nil, "message: %v", err)
+	}
+
+	_, err = provider.UpTo(ctx, 36)
+	testdb.Require(t, err == nil, "up to 36: %v", err)
+	var n int
+	testdb.Require(t, su.QueryRow(ctx, `SELECT count(*) FROM chat.attachments`).Scan(&n) == nil && n == 0, "attachments left: %d", n)
+	testdb.Require(t, su.QueryRow(ctx, `SELECT count(*) FROM chat.messages WHERE attachment_ids <> '{}'`).Scan(&n) == nil && n == 0, "references left: %d", n)
+	testdb.Require(t, su.QueryRow(ctx, `SELECT count(*) FROM chat.messages WHERE content LIKE '便當 %'`).Scan(&n) == nil && n == 2, "messages kept: %d", n)
+	for _, tbl := range []string{"chat.messages", "chat.attachments"} {
+		var forced bool
+		testdb.Require(t, su.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass`, tbl).Scan(&forced) == nil && forced, "%s 應恢復 FORCE RLS", tbl)
+	}
+
+	_, err = provider.DownTo(ctx, 35)
+	testdb.Require(t, err == nil, "down to 35: %v", err)
+	_, err = provider.Up(ctx)
+	testdb.Require(t, err == nil, "up again: %v", err)
+}
