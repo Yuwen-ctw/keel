@@ -6,7 +6,7 @@ import { recipeTotals, type IngredientSource } from '../lib/recipeTotals'
 import Button from './Button.vue'
 import FoodPicker from './FoodPicker.vue'
 import FormField from './FormField.vue'
-import { FOOD_KINDS } from '../views/settings/foodLabels'
+import { FOOD_KINDS } from '../lib/foodLabels'
 
 const props = defineProps<{
   initial: FoodInput
@@ -89,14 +89,29 @@ async function load(ids: string[]) {
     }),
   )
 }
+// initial 與 draftFoods 只在掛載時讀一次；呼叫端要重設表單請以 :key 重新掛載
 void load(dbIds(form.ingredients))
-const retry = () => load([...failed])
+
+// 目前仍被引用的資料庫食材（食材列與同草稿料理遞迴引用）；不是料理時沒有食材
+const usedIds = computed(() => new Set(isRecipe.value ? dbIds(form.ingredients) : []))
+const usedFailed = computed(() => [...failed].filter((id) => usedIds.value.has(id)))
+const retry = () => load(usedFailed.value)
 
 const loading = computed(() => pending.value > 0)
 const rowMissing = (id: string) => missing.has(id) && !ingFoods[id]
 const blocked = computed(
-  () => loading.value || failed.size > 0 || (isRecipe.value && form.ingredients.some((i) => rowMissing(i.food_id))),
+  () =>
+    loading.value ||
+    usedFailed.value.length > 0 ||
+    (isRecipe.value && form.ingredients.some((i) => rowMissing(i.food_id))),
 )
+
+// 由選擇面板取得食品資料：之前讀取失敗或 404 的紀錄一併清除
+function remember(f: Food) {
+  ingFoods[f.id] = f
+  failed.delete(f.id)
+  missing.delete(f.id)
+}
 
 function rowName(id: string): string {
   return draftOf(id)?.name ?? ingFoods[id]?.name ?? props.nameOf?.(id) ?? ''
@@ -141,7 +156,7 @@ function closePanel() {
 }
 
 function addIngredient(f: Food) {
-  ingFoods[f.id] = f
+  remember(f)
   form.ingredients.push({ food_id: f.id, quantity: '1', unit: f.base_unit })
   closePanel()
 }
@@ -154,7 +169,7 @@ function openReplace(idx: number) {
 function replaceIngredient(idx: number, f: Food) {
   const row = form.ingredients[idx]
   if (!row) return
-  ingFoods[f.id] = f
+  remember(f)
   const amount = replacementAmount(f, row.quantity.trim(), row.unit, { quantity: '1', unit: f.base_unit })
   form.ingredients[idx] = { food_id: f.id, quantity: amount.quantity, unit: amount.unit, review: amount.needsReview }
   panel.value = 'none'
@@ -192,7 +207,7 @@ function submit() {
 <template>
   <form class="st-form" novalidate @submit.prevent="submit">
     <p v-if="general" class="st-err" role="alert">{{ general }}</p>
-    <p v-if="loadError" class="st-err" role="alert">
+    <p v-if="loadError && usedFailed.length" class="st-err" role="alert">
       {{ loadError }}
       <button type="button" class="st-link" :disabled="loading" @click="retry">重試</button>
     </p>

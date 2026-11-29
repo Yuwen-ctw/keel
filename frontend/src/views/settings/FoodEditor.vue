@@ -8,7 +8,7 @@ import Button from '../../components/Button.vue'
 import FoodForm from '../../components/FoodForm.vue'
 import { requestReapply } from '../../lib/reapplyQueue'
 import Sheet from '../../components/Sheet.vue'
-import { SOURCE_LABEL } from './foodLabels'
+import { SOURCE_LABEL } from '../../lib/foodLabels'
 
 const props = defineProps<{ id?: string }>()
 const router = useRouter()

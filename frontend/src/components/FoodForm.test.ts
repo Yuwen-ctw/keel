@@ -122,6 +122,67 @@ describe('FoodForm', () => {
     expect(w.find('[data-testid="nutrient-fat"]').text()).toContain('10')
   })
 
+  describe('暫時錯誤只計入仍被引用的食材', () => {
+    beforeEach(() => {
+      apiMock.mockImplementation(async (m: string, path: string) => {
+        if (m === 'GET' && path === '/v1/diet/foods/oil') throw new ApiError(503, 'unavailable', '服務暫時無法使用')
+        if (m === 'GET' && path.startsWith('/v1/diet/foods?')) return { foods: [oil], has_more: false }
+        return {}
+      })
+    })
+
+    it('移除讀取失敗的食材後可儲存', async () => {
+      await mountForm({ initial: recipe([{ food_id: 'oil', quantity: '10', unit: 'g' }]) })
+      expect(saveBtn().disabled).toBe(true)
+      btn('移除', w.find('.fe-line').element).click()
+      await flushPromises()
+      expect(saveBtn().disabled).toBe(false)
+      expect(w.text()).not.toContain('服務暫時無法使用')
+    })
+
+    it('種類改為食品後可儲存', async () => {
+      await mountForm({ initial: recipe([{ food_id: 'oil', quantity: '10', unit: 'g' }]) })
+      expect(saveBtn().disabled).toBe(true)
+      await w.find('select').setValue('food')
+      expect(saveBtn().disabled).toBe(false)
+    })
+
+    it('從選擇面板加入讀取失敗的同一食品後，清除失敗紀錄並可儲存', async () => {
+      vi.useFakeTimers()
+      try {
+        await mountForm({ initial: recipe([{ food_id: 'oil', quantity: '10', unit: 'g' }]) })
+        expect(saveBtn().disabled).toBe(true)
+        await w.find('[data-testid="ing-add"]').trigger('click')
+        await w.find('input[type="search"]').setValue('油')
+        vi.advanceTimersByTime(300)
+        await flushPromises()
+        await w.find('[data-testid="food-pick"]').trigger('click')
+        await flushPromises()
+        expect(saveBtn().disabled).toBe(false)
+        expect(w.find('[data-testid="nutrient-fat"]').text()).toContain('11')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('替換讀取失敗的食材為同一食品後，清除失敗紀錄並可儲存', async () => {
+      vi.useFakeTimers()
+      try {
+        await mountForm({ initial: recipe([{ food_id: 'oil', quantity: '10', unit: 'g' }]) })
+        await w.find('[data-testid="ing-replace"]').trigger('click')
+        await w.find('input[type="search"]').setValue('油')
+        vi.advanceTimersByTime(300)
+        await flushPromises()
+        await w.find('[data-testid="food-pick"]').trigger('click')
+        await flushPromises()
+        expect(saveBtn().disabled).toBe(false)
+        expect(w.find('[data-testid="nutrient-fat"]').text()).toContain('10')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
   it('載入中：食材尚未讀到時顯示「載入中…」、儲存停用', async () => {
     let done!: (v: unknown) => void
     apiMock.mockImplementation(() => new Promise((r) => (done = r)))
