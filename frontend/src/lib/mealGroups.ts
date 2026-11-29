@@ -2,7 +2,15 @@ import { MEAL_TAG_LABEL, sumNutrients, type MealEntry, type Nutrients } from './
 
 export type MealGroupKey = 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'none'
 export const MEAL_GROUP_ORDER: MealGroupKey[] = ['breakfast', 'lunch', 'dinner', 'snack', 'none']
-export const MEAL_GROUP_LABEL: Record<MealGroupKey, string> = { ...MEAL_TAG_LABEL, none: '未指定' } as Record<MealGroupKey, string>
+export const MEAL_GROUP_LABEL: Record<MealGroupKey, string> = {
+  breakfast: MEAL_TAG_LABEL.breakfast,
+  lunch: MEAL_TAG_LABEL.lunch,
+  dinner: MEAL_TAG_LABEL.dinner,
+  snack: MEAL_TAG_LABEL.snack,
+  none: '未指定',
+}
+
+const REAL_TAGS = new Set<string>(['breakfast', 'lunch', 'dinner', 'snack'])
 
 export interface MealGroup {
   key: MealGroupKey
@@ -12,7 +20,7 @@ export interface MealGroup {
 }
 
 const keyOf = (tag: string | null): MealGroupKey =>
-  tag !== null && (MEAL_GROUP_ORDER as string[]).includes(tag) && tag !== 'none' ? (tag as MealGroupKey) : 'none'
+  tag !== null && REAL_TAGS.has(tag) ? (tag as MealGroupKey) : 'none'
 
 // 草稿尚未入帳，不計入合計
 const counted = (list: MealEntry[]) => sumNutrients(list.filter((e) => e.event_status !== 'draft').map((e) => e.nutrients))

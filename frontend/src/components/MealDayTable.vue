@@ -33,9 +33,9 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
     </thead>
     <tbody>
       <template v-for="g in grouped.groups" :key="g.key">
-        <tr class="mdt-group" data-testid="meal-group" :aria-expanded="isOpen(g.key)" @click="toggle(g.key)">
+        <tr class="mdt-group" data-testid="meal-group" @click="toggle(g.key)">
           <td class="fz mdt-col">
-            <span class="mdt-head">
+            <button type="button" class="mdt-head" :aria-expanded="isOpen(g.key)" @click.stop="toggle(g.key)">
               <span class="mdt-label">{{ g.label }} <span class="mdt-count">{{ g.entries.length }}</span></span>
               <svg
                 class="mdt-chev"
@@ -52,7 +52,7 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
               >
                 <path d="M9 6l6 6-6 6" />
               </svg>
-            </span>
+            </button>
           </td>
           <td class="num hot" data-col="energy">{{ formatNutrient(g.total.energy) }}</td>
           <td v-for="n in OTHER_NUTRIENTS" :key="n.key" class="num" :data-col="n.key">
@@ -69,10 +69,10 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
             @click="emit('select', m)"
           >
             <td class="fz mdt-col">
-              <span class="mdt-item">
+              <button type="button" class="mdt-item" @click.stop="emit('select', m)">
                 <TruncatedName class="mdt-tn" :text="m.name" />
                 <span v-if="isDraft(m)" class="badge">未入帳</span>
-              </span>
+              </button>
             </td>
             <td class="num hot" data-col="energy">{{ formatNutrient(m.nutrients.energy) }}</td>
             <td v-for="n in OTHER_NUTRIENTS" :key="n.key" class="num" :data-col="n.key">
@@ -104,6 +104,18 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
 }
 .mdt-group td {
   font-weight: 600;
+}
+.mdt-head,
+.mdt-item {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 .mdt-head {
   display: flex;
@@ -141,7 +153,9 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
   color: var(--warn-text);
   font-size: var(--fs-2xs);
 }
-tr[data-draft] td {
+/* 草稿只讓內容變淡；凍結首欄的儲存格本身維持不透明 */
+tr[data-draft] .fz > *,
+tr[data-draft] td:not(.fz) {
   opacity: 0.55;
 }
 .mdt-sum td {

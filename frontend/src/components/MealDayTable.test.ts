@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import source from './MealDayTable.vue?raw'
 import MealDayTable from './MealDayTable.vue'
 import type { MealEntry, Nutrients } from '../lib/diet'
 import type { MealGroupKey } from '../lib/mealGroups'
@@ -31,7 +32,8 @@ describe('MealDayTable', () => {
   it('點餐別列 emit update:open 加入／移除該餐別', async () => {
     const w = mountTable(['lunch'])
     const groups = w.findAll('[data-testid="meal-group"]')
-    expect(groups[1].attributes('aria-expanded')).toBe('true')
+    expect(groups[1].find('button').attributes('aria-expanded')).toBe('true')
+    expect(groups[0].find('button').attributes('aria-expanded')).toBe('false')
     await groups[0].trigger('click')
     expect(w.emitted('update:open')!.at(-1)![0]).toEqual(['lunch', 'breakfast'])
     await w.setProps({ open: ['lunch', 'breakfast'] })
@@ -80,6 +82,42 @@ describe('MealDayTable', () => {
     expect(heads[1]).toContain('kcal')
     expect(heads[8]).toContain('鈉')
     expect(heads[8]).toContain('mg')
+    w.unmount()
+  })
+  it('按鈕可切換餐別，單次點擊只觸發一次', async () => {
+    const w = mountTable()
+    await w.find('[data-testid="meal-group"] button').trigger('click')
+    expect(w.emitted('update:open')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('按鈕可選取紀錄，單次點擊只 emit 一次；截斷時點名稱仍不 emit', async () => {
+    const w = mountTable(['breakfast'])
+    await w.find('[data-testid="meal-row"] button').trigger('click')
+    expect(w.emitted('select')).toHaveLength(1)
+    const tn = w.find('[data-testid="meal-row"] .tn')
+    Object.defineProperty(tn.element, 'scrollWidth', { configurable: true, value: 200 })
+    Object.defineProperty(tn.element, 'clientWidth', { configurable: true, value: 100 })
+    await tn.trigger('click')
+    expect(w.emitted('select')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('草稿只讓內容變淡，凍結首欄儲存格本身不透明', () => {
+    const rules = [...source.matchAll(/([^{}]+){([^}]*opacity[^}]*)}/g)].map((m) => m[1])
+    const draft = rules.filter((sel) => sel.includes('data-draft'))
+    expect(draft.length).toBeGreaterThan(0)
+    for (const sel of draft) for (const part of sel.split(',')) expect(part.trim()).not.toMatch(/(^|s)tds*$|.fzs*$/)
+  })
+
+  it('只有草稿的餐別仍列出、合計為 0，展開後為未入帳', () => {
+    const w = mountTable(['dinner'], [entry('d', 'dinner', '2026-11-29T18:00:00Z', '400', 'draft')])
+    const g = w.find('[data-testid="meal-group"]')
+    expect(g.text()).toContain('晚餐')
+    expect(g.find('[data-col="energy"]').text()).toBe('0')
+    const row = w.find('[data-testid="meal-row"]')
+    expect(row.attributes('data-draft')).toBeDefined()
+    expect(row.text()).toContain('未入帳')
     w.unmount()
   })
 })
