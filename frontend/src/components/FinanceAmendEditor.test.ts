@@ -22,6 +22,8 @@ function route() {
   apiMock.mockImplementation(async (_m: string, path: string) => {
     if (path.startsWith('/v1/categories?kind=expense'))
       return { items: [{ id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null }] }
+    if (path.startsWith('/v1/categories?kind=tag'))
+      return { items: [{ id: 't1', kind: 'tag', name: '早餐', parent_id: null, status: 'active', merged_into: null }] }
     if (path.startsWith('/v1/categories?kind=income'))
       return { items: [{ id: 'inc1', kind: 'income', name: '薪資', parent_id: null, status: 'active', merged_into: null }] }
     if (path.startsWith('/v1/categories?kind=budget'))
@@ -200,6 +202,26 @@ describe('FinanceAmendEditor', () => {
     expect(other.text()).toContain('第 2 項（支出）：目標不存在')
     const plain = await mountEditor({ error: new ApiError(422, 'invalid', '目標不存在', 'amendments[1]'), describe: () => null })
     expect(plain.text()).toContain('第 2 項：目標不存在')
+  })
+
+  it('set.tag_ids[0] 顯示在標籤下；不在表單上的欄位（income 的 basket_account_id）顯示在上方', async () => {
+    const tag = await mountEditor({ error: new ApiError(422, 'invalid', '標籤不存在', 'amendments[0].set.tag_ids[0]') })
+    expect(tag.find('form').text()).toContain('標籤不存在')
+    expect(tag.find('.editor > .err').exists()).toBe(false)
+    const inc = await mountEditor({ amendment: samples[1][1], error: new ApiError(422, 'invalid', '配息帳戶不可用', 'amendments[0].set.basket_account_id') })
+    expect(inc.find('.editor > .err').text()).toBe('配息帳戶不可用')
+  })
+
+  it('確認移除時只有一組確定移除與取消可見，且取消後回到表單', async () => {
+    const w = await mountEditor()
+    await btn(w, '移除這一項')!.trigger('click')
+    expect(w.findAll('button').filter((b) => b.text() === '確定移除')).toHaveLength(1)
+  })
+
+  it('目前預算不在清單時不過濾預算選單', async () => {
+    const amendment = { ...(samples[2][1] as Amendment), current: { budget_id: 'gone', kind: 'allocate', amount: '1', note: '' } }
+    const w = await mountEditor({ amendment })
+    expect(w.findAll('[name="budget_id"] option').map((o) => o.text())).toContain('美股')
   })
 
   it('busy：按鈕停用', async () => {

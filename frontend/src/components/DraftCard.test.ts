@@ -1521,6 +1521,24 @@ describe('DraftCard 財務修改提案逐項修改', () => {
     expect(card('確認入帳').attributes('disabled')).toBeUndefined()
   })
 
+  it('conflict 但仍是草稿：錯誤顯示在面板上方，面板保持開啟', async () => {
+    route({
+      '/v1/events/e7': (m) => {
+        if (m === 'PUT') throw new ApiError(409, 'conflict', '提案目標已變動')
+        return amendEv()
+      },
+    })
+    const w = await mountCard('e7')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setAmount('400')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    expect(document.body.textContent).toContain('提案目標已變動')
+    expect(w.text()).toContain('待確認')
+  })
+
   it('確認進行中列上「修改」停用', async () => {
     route({ '/v1/events/e7': () => amendEv(), '/v1/events/e7/confirm': () => new Promise(() => {}) })
     const w = await mountCard('e7')

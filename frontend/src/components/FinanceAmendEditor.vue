@@ -44,8 +44,10 @@ const asLine = <T,>(): T => line.value as unknown as T
 
 // 預算異動只能改成與目前預算同幣別的預算
 const entryBudgets = computed(() => {
-  const cur = budgetCats.value.find((b) => b.id === current.value.budget_id)?.currency ?? 'TWD'
-  return budgetCats.value.filter((b) => (b.currency ?? 'TWD') === cur)
+  const budget = budgetCats.value.find((b) => b.id === current.value.budget_id)
+  // 目前預算不在清單中時不過濾，由後端拒絕跨幣別
+  if (!budget) return budgetCats.value
+  return budgetCats.value.filter((b) => (b.currency ?? 'TWD') === (budget.currency ?? 'TWD'))
 })
 
 const localError = ref('')
@@ -55,10 +57,21 @@ const confirming = ref(false)
 const routed = computed(() =>
   props.error ? routeItemError(props.error, 'amendments', props.index, props.removed, props.describe) : null,
 )
-// 欄位錯誤的欄位名為 set.<欄位>：交給表單；其他錯誤顯示在面板上方
+// 各表單實際顯示的欄位；錯誤欄位不在其中就顯示在面板上方
+const FORM_FIELDS: Record<AmendTarget, string[]> = {
+  expense_line: ['amount', 'currency', 'merchant', 'item', 'note', 'category_id', 'tag_ids', 'budget_override_id'],
+  income_line: ['amount', 'currency', 'category_id', 'account_id', 'note'],
+  budget_entry: ['amount', 'budget_id', 'kind', 'note'],
+  transfer: ['from_account_id', 'to_account_id', 'amount_from', 'amount_to', 'fx_rate', 'note'],
+  balance_snapshot: ['account_id', 'amount'],
+  investment_trade: ['account_id', 'symbol', 'quantity', 'price', 'fee', 'tax', 'note'],
+}
+// 欄位錯誤的欄位名為 set.<欄位>（可帶 [n] 子路徑，例如 set.tag_ids[0] 歸到 tag_ids）
 const fieldKey = computed(() => {
   const f = routed.value?.field
-  return f?.startsWith('set.') ? f.slice(4) : ''
+  if (!f?.startsWith('set.')) return ''
+  const k = f.slice(4).replace(/\[\d+\].*$/, '')
+  return FORM_FIELDS[target.value]?.includes(k) ? k : ''
 })
 const formErrors = computed<Record<string, string>>(() =>
   fieldKey.value && routed.value ? { [fieldKey.value]: routed.value.message } : {},
@@ -85,7 +98,7 @@ function submit(submitted: unknown) {
 <template>
   <div class="editor">
     <p v-if="topError" class="err" role="alert">{{ topError }}</p>
-    <RemoveItemConfirm v-if="confirming" v-model:confirming="confirming" :busy="busy" @remove="emit('remove')" />
+    <RemoveItemConfirm v-if="confirming" :confirming="true" :busy="busy" @update:confirming="confirming = $event" @remove="emit('remove')" />
     <template v-if="isVoid">
       <template v-if="!confirming">
         <del class="strike">{{ voidText }}</del>
@@ -109,7 +122,7 @@ function submit(submitted: unknown) {
         @submit="submit"
         @cancel="emit('cancel')"
       >
-        <template #extra><RemoveItemConfirm v-if="count > 1" v-model:confirming="confirming" :busy="busy" /></template>
+        <template #extra><RemoveItemConfirm v-if="count > 1 && !confirming" v-model:confirming="confirming" :busy="busy" /></template>
       </ExpenseForm>
       <IncomeForm
         v-else-if="target === 'income_line'"
@@ -122,7 +135,7 @@ function submit(submitted: unknown) {
         @submit="submit"
         @cancel="emit('cancel')"
       >
-        <template #extra><RemoveItemConfirm v-if="count > 1" v-model:confirming="confirming" :busy="busy" /></template>
+        <template #extra><RemoveItemConfirm v-if="count > 1 && !confirming" v-model:confirming="confirming" :busy="busy" /></template>
       </IncomeForm>
       <BudgetEntryForm
         v-else-if="target === 'budget_entry'"
@@ -134,7 +147,7 @@ function submit(submitted: unknown) {
         @submit="submit"
         @cancel="emit('cancel')"
       >
-        <template #extra><RemoveItemConfirm v-if="count > 1" v-model:confirming="confirming" :busy="busy" /></template>
+        <template #extra><RemoveItemConfirm v-if="count > 1 && !confirming" v-model:confirming="confirming" :busy="busy" /></template>
       </BudgetEntryForm>
       <TransferForm
         v-else-if="target === 'transfer'"
@@ -146,7 +159,7 @@ function submit(submitted: unknown) {
         @submit="submit"
         @cancel="emit('cancel')"
       >
-        <template #extra><RemoveItemConfirm v-if="count > 1" v-model:confirming="confirming" :busy="busy" /></template>
+        <template #extra><RemoveItemConfirm v-if="count > 1 && !confirming" v-model:confirming="confirming" :busy="busy" /></template>
       </TransferForm>
       <TradeForm
         v-else-if="target === 'investment_trade'"
@@ -158,7 +171,7 @@ function submit(submitted: unknown) {
         @submit="submit"
         @cancel="emit('cancel')"
       >
-        <template #extra><RemoveItemConfirm v-if="count > 1" v-model:confirming="confirming" :busy="busy" /></template>
+        <template #extra><RemoveItemConfirm v-if="count > 1 && !confirming" v-model:confirming="confirming" :busy="busy" /></template>
       </TradeForm>
       <BalanceForm
         v-else-if="target === 'balance_snapshot'"
@@ -170,7 +183,7 @@ function submit(submitted: unknown) {
         @submit="submit"
         @cancel="emit('cancel')"
       >
-        <template #extra><RemoveItemConfirm v-if="count > 1" v-model:confirming="confirming" :busy="busy" /></template>
+        <template #extra><RemoveItemConfirm v-if="count > 1 && !confirming" v-model:confirming="confirming" :busy="busy" /></template>
       </BalanceForm>
     </div>
   </div>

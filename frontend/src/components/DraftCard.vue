@@ -490,7 +490,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
               <del class="strike">{{ r.changes[0] }}</del>
             </template>
             <template v-else>
-              <span v-for="(c, i) in r.changes" :key="i" class="change">{{ c }}</span>
+              <span v-for="(c, ci) in r.changes" :key="ci" class="change">{{ c }}</span>
             </template>
           </li>
         </ul>
