@@ -473,12 +473,17 @@ describe('DraftCard', () => {
     expect(putBody.payload.finance.trades[0].symbol).toBe('VT')
   })
 
-  it('只有餘額快照的草稿不顯示修改表單', async () => {
-    route({ '/v1/events/e13': () => generic('e13', { balances: [{ account_id: 'acc-twd', amount: '100' }] }) })
+  it('只有餘額的 general 草稿顯示修改並送出 PUT', async () => {
+    let putBody: any
+    putRoute('e13', () => generic('e13', { balances: [{ account_id: 'acc-twd', amount: '100' }] }), (b) => (putBody = b))
     const w = await mountCard('e13')
     await openEditSheet(w)
-    expect(document.body.querySelector('form')).toBeNull()
-    expect(document.body.textContent).toContain('請在對話中請 AI 修改')
+    expect(document.body.textContent).not.toContain('請在對話中請 AI 修改')
+    setInput('amount', '250')
+    await submitForm()
+    expect(putBody.payload.finance.balances[0].amount).toBe('250')
+    expect(putBody.payload.finance.balances[0].account_id).toBe('acc-twd')
+    expect(w.emitted('changed')).toBeTruthy()
   })
 
   it('USD 交易草稿：手續費與稅以 US$ 顯示小數；修改提案的價格、手續費、稅依帳戶幣別', async () => {
