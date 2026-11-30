@@ -409,6 +409,9 @@ func (s *Service) confirmTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) (
 	return ev, nil
 }
 
+// eventsPKey 是 core.events 主鍵的限制名稱；只有它的衝突代表 ID 已被使用。
+const eventsPKey = "events_pkey"
+
 func errIDTaken() error { return apperr.Conflict("這個 ID 已被使用") }
 
 // CreateConfirmed 手動新增：以呼叫端指定的 id 一次建立並確認事件，不經草稿。
@@ -453,13 +456,17 @@ func (s *Service) CreateConfirmed(ctx context.Context, uid, id uuid.UUID, in Cre
 		out, created = ev, true
 		return nil
 	})
-	if pe, ok := errors.AsType[*pgconn.PgError](err); ok && pe.Code == "23505" {
+	if pe, ok := errors.AsType[*pgconn.PgError](err); ok && pe.Code == "23505" && pe.ConstraintName == eventsPKey {
 		// 並行的同 ID 請求或他人的 ID：交易外重讀，已確認就當作重送。
 		ev, gerr := s.Get(ctx, uid, id)
 		if gerr == nil && ev.Status == "confirmed" {
 			return ev, false, nil
 		}
-		return Event{}, false, errIDTaken()
+		var ae *apperr.Error
+		if gerr == nil || (errors.As(gerr, &ae) && ae.Code == "not_found") {
+			return Event{}, false, errIDTaken()
+		}
+		return Event{}, false, gerr
 	}
 	if err != nil {
 		return Event{}, false, err

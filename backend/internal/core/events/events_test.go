@@ -266,10 +266,68 @@ func TestWriteDraft_ForeignKeyViolationIsConflict(t *testing.T) {
 // scopingFake 在 fakeModule 之上實作 ManualScoper。
 type scopingFake struct {
 	*fakeModule
-	scopeErr error
+	scopeErr    error
+	gotKind     string
+	gotPayload  json.RawMessage
+	checkCalled bool
 }
 
-func (f *scopingFake) CheckManual(string, json.RawMessage) error { return f.scopeErr }
+func (f *scopingFake) CheckManual(kind string, payload json.RawMessage) error {
+	f.gotKind, f.gotPayload, f.checkCalled = kind, payload, true
+	return f.scopeErr
+}
+
+func (f *fakeModule) writeCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.writes)
+}
+
+func TestCreateConfirmed_PassesKindAndPayloadToScoper(t *testing.T) {
+	pool := testdb.New(t)
+	f := &scopingFake{fakeModule: newFake()}
+	s := &events.Service{Pool: pool, Modules: []events.Module{f}}
+	uid := testdb.NewUser(t, pool)
+	ctx := context.Background()
+	_, _, err := s.CreateConfirmed(ctx, uid, uuid.New(), input("general", `{"a":1}`))
+	testdb.Require(t, err == nil, "create: %v", err)
+	testdb.Require(t, f.checkCalled && f.gotKind == "general" && string(f.gotPayload) == `{"a":1}`, "got %q %s", f.gotKind, f.gotPayload)
+	in := input("meal", `{}`)
+	in.Payload = nil
+	_, _, err = s.CreateConfirmed(ctx, uid, uuid.New(), in)
+	testdb.Require(t, err == nil, "create meal: %v", err)
+	testdb.Require(t, f.gotKind == "meal" && f.gotPayload == nil, "got %q %s", f.gotKind, f.gotPayload)
+}
+
+func TestCreateConfirmed_ConcurrentSameID(t *testing.T) {
+	s, f, uid := setup(t)
+	ctx := context.Background()
+	id := uuid.New()
+	type res struct {
+		created bool
+		err     error
+	}
+	out := make(chan res, 2)
+	start := make(chan struct{})
+	for range 2 {
+		go func() {
+			<-start
+			_, created, err := s.CreateConfirmed(ctx, uid, id, input("general", `{"a":1}`))
+			out <- res{created, err}
+		}()
+	}
+	close(start)
+	n := 0
+	for range 2 {
+		r := <-out
+		testdb.Require(t, r.err == nil, "err: %v", r.err)
+		if r.created {
+			n++
+		}
+	}
+	testdb.Require(t, n == 1, "created count = %d", n)
+	testdb.Require(t, f.writeCount() == 1, "writes = %d", f.writeCount())
+}
 
 func TestCreateConfirmed_CreatesConfirmedManual(t *testing.T) {
 	s, _, uid := setup(t)
@@ -294,7 +352,7 @@ func TestCreateConfirmed_SameIDReturnsExisting(t *testing.T) {
 	ev, created, err := s.CreateConfirmed(ctx, uid, id, input("general", `{"a":2}`))
 	testdb.Require(t, err == nil && !created, "second: %v %v", err, created)
 	testdb.Require(t, string(ev.Payload["fake"]) == `{"a":1}`, "payload = %s", ev.Payload["fake"])
-	testdb.Require(t, len(f.writes) == 1, "writes = %d", len(f.writes))
+	testdb.Require(t, f.writeCount() == 1, "writes = %d", f.writeCount())
 }
 
 func TestCreateConfirmed_DraftOrDiscardedIDIsConflict(t *testing.T) {
