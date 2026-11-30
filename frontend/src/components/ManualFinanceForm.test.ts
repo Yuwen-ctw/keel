@@ -81,6 +81,15 @@ describe('ManualFinanceForm', () => {
     expect((w.find('input[name="occurred_on"]').element as HTMLInputElement).value).toBe(todayTaipei())
   })
 
+  it('目錄已載入時再次掛載也能正常顯示（setup 同步 reseed）', async () => {
+    const first = await mountForm()
+    first.w.unmount()
+    // 不重設目錄：第二次掛載時 ready 一開始就是 true
+    const { w } = await mountForm()
+    expect(w.find('input[name="amount"]').exists()).toBe(true)
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+  })
+
   it('支出送出 payload 只有一筆 expenses，指定預算為 null', async () => {
     const { w } = await mountForm()
     await w.find('input[name="amount"]').setValue('180')

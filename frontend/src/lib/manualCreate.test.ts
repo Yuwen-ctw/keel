@@ -111,6 +111,37 @@ describe('useManualCreate', () => {
   })
 })
 
+describe('useManualCreate onSaved', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+  })
+
+  it('created 與 stale 成功後呼叫，帶 outcome 與 snapshot', async () => {
+    apiMock.mockRejectedValueOnce(new Error('net')).mockImplementation(ok(false))
+    const onSaved = vi.fn()
+    const m = useManualCreate<string>({ onSaved })
+    await expect(m.submit(body('a'), 's1')).rejects.toThrow()
+    expect(onSaved).not.toHaveBeenCalled()
+    await m.submit(body('b'), 's2')
+    expect(onSaved).toHaveBeenLastCalledWith('stale', 's2')
+    apiMock.mockImplementation(ok(true))
+    await m.submit(body('c'), 's3')
+    expect(onSaved).toHaveBeenLastCalledWith('created', 's3')
+    expect(onSaved).toHaveBeenCalledTimes(2)
+  })
+
+  it('各種錯誤都不呼叫', async () => {
+    apiMock
+      .mockRejectedValueOnce(new ApiError(400, 'invalid', '錯'))
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '這個 ID 已被使用'))
+      .mockRejectedValueOnce(new ApiError(500, 'internal', 'x'))
+    const onSaved = vi.fn()
+    const m = useManualCreate<string>({ onSaved })
+    for (let i = 0; i < 3; i++) await expect(m.submit(body('a'), 's')).rejects.toThrow()
+    expect(onSaved).not.toHaveBeenCalled()
+  })
+})
+
 describe('isFormError', () => {
   it('invalid 與非 ID 已被使用的 conflict 是表單錯誤', () => {
     expect(isFormError(new ApiError(400, 'invalid', 'x'))).toBe(true)

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 const apiMock = vi.fn()
 vi.mock('../../lib/api', async (orig) => ({
@@ -23,6 +23,8 @@ const meals = [
   meal({ id: 'c', eaten_at: '2026-11-25T04:00:00Z', eaten_on: '2026-11-25', name: '沙拉' }, '300', '10'),
 ]
 const mealPaths = () => apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/diet/meals'))
+
+enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   clearNotice()
@@ -157,7 +159,6 @@ describe('DietRecords', () => {
     await w.find('[data-testid="meal-row"]').trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('修改飲食紀錄')
-    w.unmount()
   })
 
   it('重新查詢後保留同一天同一餐別的展開狀態', async () => {
@@ -238,7 +239,6 @@ describe('DietRecords', () => {
       expect(dlg()).toBeNull()
       expect(mealPaths()).toHaveLength(2)
       expect(notice.value).toBe('已新增')
-      w.unmount()
     })
 
     it('回應遺失後關閉再開啟恢復上次內容', async () => {
@@ -268,7 +268,45 @@ describe('DietRecords', () => {
       expect(ids).toHaveLength(2)
       expect(ids[1]).toBe(ids[0])
       expect(dlg()).toBeNull()
-      w.unmount()
+    })
+
+    it('儲存中關閉面板：請求完成後仍重新載入並提示已新增', async () => {
+      let resolve!: (v: unknown) => void
+      apiMock.mockImplementation(async (m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries: meals }
+        if (m === 'POST' && p === '/v1/events/manual') return new Promise((r) => (resolve = r))
+        throw new Error('unexpected ' + p)
+      })
+      const w = mount(DietRecords, { attachTo: document.body })
+      await flushPromises()
+      await openAdd(w)
+      await fill('白飯')
+      await save()
+      ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+      await flushPromises()
+      expect(dlg()).toBeNull()
+      expect(mealPaths()).toHaveLength(1)
+      resolve({ created: true, event: {} })
+      await flushPromises()
+      expect(mealPaths()).toHaveLength(2)
+      expect(notice.value).toBe('已新增')
+    })
+
+    it('新增的紀錄落在目前列表期間之外仍提示已新增', async () => {
+      apiMock.mockImplementation(async (m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries: meals }
+        if (m === 'POST' && p === '/v1/events/manual') return { created: true, event: {} }
+        throw new Error('unexpected ' + p)
+      })
+      const w = mount(DietRecords, { attachTo: document.body })
+      await flushPromises()
+      await w.findAll('.chip').find((b) => b.text() === '上月')!.trigger('click')
+      await flushPromises()
+      await openAdd(w)
+      await fill('白飯')
+      await save()
+      expect(dlg()).toBeNull()
+      expect(notice.value).toBe('已新增')
     })
   })
 })

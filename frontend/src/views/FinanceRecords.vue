@@ -347,23 +347,18 @@ function refreshIfMounted() {
   if (!unmounted) void load()
 }
 
-// 手動新增：表單隨面板關閉而卸載，但請求照常完成，所以成功後的切換分頁、重新載入與提示掛在 submit 上，不靠表單的 saved 事件。
+// 手動新增：表單隨面板關閉而卸載，但請求照常完成，所以成功後的切換分頁、重新載入與提示由 onSaved 處理，不靠表單的 saved 事件。
 // 已儲存的較早內容（stale）由表單顯示自己的提示，晚於這裡的「已新增」而取代它。
-const baseManual = useManualCreate<FinanceSnapshot>()
-const manual: typeof baseManual = {
-  busy: baseManual.busy,
-  restore: baseManual.restore,
-  async submit(body, snapshot) {
-    const outcome = await baseManual.submit(body, snapshot)
+const manual = useManualCreate<FinanceSnapshot>({
+  onSaved(outcome, snapshot) {
     if (outcome === 'created') showNotice('已新增')
-    if (unmounted) return outcome
+    if (unmounted) return
     const k = snapshot.kind
     // 換分頁由 watch 重新載入；同一分頁（或預算、投資）直接重新載入
     if ((k === 'expense' || k === 'income') && k !== kind.value) pickKind(k)
     else void load()
-    return outcome
   },
-}
+})
 const creating = ref(false)
 const createKey = ref(0)
 function openCreate() {
@@ -392,7 +387,7 @@ onBeforeUnmount(() => {
   <section class="page">
     <div class="head">
       <h1 class="h1">紀錄</h1>
-      <button type="button" class="add" aria-label="新增財務紀錄" @click="openCreate"><Icon name="plus" /></button>
+      <button type="button" class="add tap" aria-label="新增財務紀錄" @click="openCreate"><Icon name="plus" /></button>
     </div>
     <div class="seg" role="group" aria-label="紀錄種類">
       <button
@@ -564,12 +559,14 @@ onBeforeUnmount(() => {
   font-size: var(--fs-2xl);
   font-weight: 700;
 }
+.tap {
+  min-width: var(--tap);
+  min-height: var(--tap);
+}
 .add {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: var(--tap);
-  min-height: var(--tap);
   border: 0;
   background: none;
   color: var(--accent);

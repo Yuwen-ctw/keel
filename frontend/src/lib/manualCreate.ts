@@ -22,7 +22,8 @@ export function isFormError(e: unknown): e is ApiError {
 }
 
 // 手動新增的送出：同一份表單重試時沿用同一個 ID，讓伺服器以 ID 辨識重送。
-export function useManualCreate<S>() {
+// onSaved：送出成功（created 或 stale）後呼叫，與表單是否仍掛載無關，頁面藉此重新載入列表
+export function useManualCreate<S>(opts?: { onSaved?: (outcome: ManualOutcome, snapshot: S) => void }) {
   let id = crypto.randomUUID()
   let sent: string[] = []
   const busy = ref(false)
@@ -43,7 +44,9 @@ export function useManualCreate<S>() {
       const res = await api<{ created: boolean; event: EventDoc }>('POST', '/v1/events/manual', { id, ...body })
       const stale = !res.created && sent.some((s) => s !== content)
       reset()
-      return stale ? 'stale' : 'created'
+      const outcome: ManualOutcome = stale ? 'stale' : 'created'
+      opts?.onSaved?.(outcome, snapshot)
+      return outcome
     } catch (e) {
       if (e instanceof ApiError && e.code === 'conflict' && e.message === ID_TAKEN) {
         reset()

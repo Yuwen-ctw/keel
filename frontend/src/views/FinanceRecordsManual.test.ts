@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 const apiMock = vi.fn()
@@ -17,14 +17,19 @@ const cat = (id: string, kind: string, name: string, extra: object = {}) => ({
 })
 const empty = { items: [], next: '', totals: { count: 0, by_currency: [] } }
 let created = false
+let postGate: Promise<unknown> | null = null
+
+enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   apiMock.mockReset()
   resetCatalog()
   clearNotice()
   created = false
+  postGate = null
   apiMock.mockImplementation(async (method: string, path: string) => {
     if (method === 'POST' && path === '/v1/events/manual') {
+      if (postGate) await postGate
       created = true
       return { created: true, event: {} }
     }
@@ -76,14 +81,12 @@ describe('FinanceRecords 手動新增', () => {
     await openAdd(w)
     expect(dlg()!.getAttribute('aria-label')).toBe('新增財務紀錄')
     expect(tab('支出').getAttribute('aria-pressed')).toBe('true')
-    w.unmount()
   })
 
   it('在收入分頁按＋預設為收入', async () => {
     const w = await mountView('/records?k=income')
     await openAdd(w)
     expect(tab('收入').getAttribute('aria-pressed')).toBe('true')
-    w.unmount()
   })
 
   it('新增收入後切到收入分頁', async () => {
@@ -97,7 +100,6 @@ describe('FinanceRecords 手動新增', () => {
     expect(w.find('[data-testid="kind-income"]').attributes('aria-pressed')).toBe('true')
     expect(listPaths().at(-1)).toContain('/v1/incomes')
     expect(notice.value).toBe('已新增')
-    w.unmount()
   })
 
   it('新增預算異動後停留原分頁並提示已新增', async () => {
@@ -112,6 +114,32 @@ describe('FinanceRecords 手動新增', () => {
     expect(w.find('[data-testid="kind-expense"]').attributes('aria-pressed')).toBe('true')
     expect(listPaths().length).toBe(before + 1)
     expect(notice.value).toBe('已新增')
-    w.unmount()
+  })
+
+  it('儲存中關閉面板：請求完成後仍重新載入並提示已新增', async () => {
+    let resolve!: () => void
+    postGate = new Promise<void>((r) => (resolve = r))
+    const w = await mountView()
+    await openAdd(w)
+    await setAmount('180')
+    await save()
+    ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+    await flushPromises()
+    expect(dlg()).toBeNull()
+    const before = listPaths().length
+    resolve()
+    await flushPromises()
+    expect(created).toBe(true)
+    expect(listPaths().length).toBe(before + 1)
+    expect(notice.value).toBe('已新增')
+  })
+
+  it('新增的紀錄落在目前列表期間之外仍提示已新增', async () => {
+    const w = await mountView('/records?p=last')
+    await openAdd(w)
+    await setAmount('180')
+    await save()
+    expect(dlg()).toBeNull()
+    expect(notice.value).toBe('已新增')
   })
 })

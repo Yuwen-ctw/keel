@@ -99,19 +99,16 @@ function saved() {
   void res.reload()
 }
 
-// 手動新增：表單隨面板關閉而卸載，但請求照常完成，所以成功後的重新載入與提示掛在 submit 上，不靠表單的 saved 事件。
+// 手動新增：表單隨面板關閉而卸載，但請求照常完成，所以成功後的重新載入與提示由 onSaved 處理，不靠表單的 saved 事件。
 // 已儲存的較早內容（stale）由表單顯示自己的提示，晚於這裡的「已新增」而取代它。
-const baseManual = useManualCreate<MealSnapshot>()
-const manual: typeof baseManual = {
-  busy: baseManual.busy,
-  restore: baseManual.restore,
-  async submit(body, snapshot) {
-    const outcome = await baseManual.submit(body, snapshot)
+let unmounted = false
+onBeforeUnmount(() => { unmounted = true })
+const manual = useManualCreate<MealSnapshot>({
+  onSaved(outcome) {
     if (outcome === 'created') showNotice('已新增')
-    void res.reload()
-    return outcome
+    if (!unmounted) void res.reload()
   },
-}
+})
 const creating = ref(false)
 const createKey = ref(0)
 function openCreate() {
