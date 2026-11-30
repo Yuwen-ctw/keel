@@ -3,10 +3,13 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { todayTaipei } from '../../lib/dates'
 import { listMeals, type MealEntry } from '../../lib/diet'
 import type { MealGroupKey } from '../../lib/mealGroups'
+import { useManualCreate } from '../../lib/manualCreate'
+import { showNotice } from '../../lib/notice'
 import { useResource } from '../../lib/useResource'
 import Card from '../../components/Card.vue'
+import Icon from '../../components/Icon.vue'
 import MealDayTable from '../../components/MealDayTable.vue'
-import MealForm from '../../components/MealForm.vue'
+import MealForm, { type MealSnapshot } from '../../components/MealForm.vue'
 import Sheet from '../../components/Sheet.vue'
 
 const PERIODS = [
@@ -95,11 +98,34 @@ function saved() {
   selected.value = null
   void res.reload()
 }
+
+// 手動新增：表單隨面板關閉而卸載，但請求照常完成，所以成功後的重新載入與提示掛在 submit 上，不靠表單的 saved 事件。
+// 已儲存的較早內容（stale）由表單顯示自己的提示，晚於這裡的「已新增」而取代它。
+const baseManual = useManualCreate<MealSnapshot>()
+const manual: typeof baseManual = {
+  busy: baseManual.busy,
+  restore: baseManual.restore,
+  async submit(body, snapshot) {
+    const outcome = await baseManual.submit(body, snapshot)
+    if (outcome === 'created') showNotice('已新增')
+    void res.reload()
+    return outcome
+  },
+}
+const creating = ref(false)
+const createKey = ref(0)
+function openCreate() {
+  createKey.value++
+  creating.value = true
+}
 </script>
 
 <template>
   <section class="page">
-    <h1 class="title">飲食紀錄</h1>
+    <div class="head">
+      <h1 class="title">飲食紀錄</h1>
+      <button type="button" class="add tap" aria-label="新增飲食紀錄" @click="openCreate"><Icon name="plus" /></button>
+    </div>
     <div class="chips" role="group" aria-label="期間">
       <button
         v-for="p in PERIODS"
@@ -142,12 +168,18 @@ function saved() {
     <Sheet v-model="open" title="修改飲食紀錄">
       <MealForm v-if="selected" mode="posted" :entry="selected" @saved="saved" @cancel="open = false" />
     </Sheet>
+
+    <Sheet v-model="creating" title="新增飲食紀錄">
+      <MealForm :key="createKey" mode="new" :manual="manual" @saved="creating = false" @cancel="creating = false" />
+    </Sheet>
   </section>
 </template>
 
 <style scoped>
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .title { font-size: var(--fs-2xl); font-weight: 700; margin: 0; }
+.add { display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; color: var(--accent); cursor: pointer; }
 .chips { display: flex; gap: 6px; overflow-x: auto; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .chip { flex: none; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-tag); background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-md); cursor: pointer; }

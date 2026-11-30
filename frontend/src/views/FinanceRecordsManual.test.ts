@@ -1,0 +1,117 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import FinanceRecords from './FinanceRecords.vue'
+import { resetCatalog } from '../lib/catalog'
+import { clearNotice, notice } from '../lib/notice'
+
+const cat = (id: string, kind: string, name: string, extra: object = {}) => ({
+  id, kind, name, parent_id: null, status: 'active', merged_into: null, ...extra,
+})
+const empty = { items: [], next: '', totals: { count: 0, by_currency: [] } }
+let created = false
+
+beforeEach(() => {
+  apiMock.mockReset()
+  resetCatalog()
+  clearNotice()
+  created = false
+  apiMock.mockImplementation(async (method: string, path: string) => {
+    if (method === 'POST' && path === '/v1/events/manual') {
+      created = true
+      return { created: true, event: {} }
+    }
+    if (path.startsWith('/v1/expenses') || path.startsWith('/v1/incomes')) return empty
+    if (path.startsWith('/v1/categories?kind=expense')) return { items: [cat('e1', 'expense', '餐飲')] }
+    if (path.startsWith('/v1/categories?kind=income')) return { items: [cat('i1', 'income', '薪資')] }
+    if (path.startsWith('/v1/categories?kind=tag')) return { items: [] }
+    if (path.startsWith('/v1/categories?kind=budget')) return { items: [cat('b1', 'budget', '生活', { currency: 'TWD' })] }
+    if (path.startsWith('/v1/accounts')) return { items: [] }
+    if (path === '/v1/instruments') return { items: [] }
+    throw new Error('unexpected ' + path)
+  })
+})
+
+async function mountView(url = '/records') {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/records', component: FinanceRecords }] })
+  await router.push(url)
+  await router.isReady()
+  const w = mount(FinanceRecords, { global: { plugins: [router] }, attachTo: document.body })
+  await flushPromises()
+  return w
+}
+const dlg = () => document.body.querySelector('[role="dialog"]') as HTMLElement | null
+const listPaths = () =>
+  apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/expenses') || p.startsWith('/v1/incomes'))
+const openAdd = async (w: ReturnType<typeof mount>) => {
+  await w.find('button[aria-label="新增財務紀錄"]').trigger('click')
+  await flushPromises()
+}
+const setAmount = async (v: string) => {
+  const el = dlg()!.querySelector('input[name="amount"]') as HTMLInputElement
+  el.value = v
+  el.dispatchEvent(new Event('input'))
+  await flushPromises()
+}
+const tab = (label: string) => [...dlg()!.querySelectorAll('.tab')].find((t) => t.textContent === label) as HTMLElement
+const pickTab = async (label: string) => {
+  tab(label).click()
+  await flushPromises()
+}
+const save = async () => {
+  dlg()!.querySelector('form')!.dispatchEvent(new Event('submit'))
+  await flushPromises()
+}
+
+describe('FinanceRecords 手動新增', () => {
+  it('在支出分頁按＋預設為支出', async () => {
+    const w = await mountView()
+    await openAdd(w)
+    expect(dlg()!.getAttribute('aria-label')).toBe('新增財務紀錄')
+    expect(tab('支出').getAttribute('aria-pressed')).toBe('true')
+    w.unmount()
+  })
+
+  it('在收入分頁按＋預設為收入', async () => {
+    const w = await mountView('/records?k=income')
+    await openAdd(w)
+    expect(tab('收入').getAttribute('aria-pressed')).toBe('true')
+    w.unmount()
+  })
+
+  it('新增收入後切到收入分頁', async () => {
+    const w = await mountView()
+    await openAdd(w)
+    await pickTab('收入')
+    await setAmount('1000')
+    await save()
+    expect(created).toBe(true)
+    expect(dlg()).toBeNull()
+    expect(w.find('[data-testid="kind-income"]').attributes('aria-pressed')).toBe('true')
+    expect(listPaths().at(-1)).toContain('/v1/incomes')
+    expect(notice.value).toBe('已新增')
+    w.unmount()
+  })
+
+  it('新增預算異動後停留原分頁並提示已新增', async () => {
+    const w = await mountView()
+    const before = listPaths().length
+    await openAdd(w)
+    await pickTab('預算')
+    await setAmount('500')
+    await save()
+    expect(created).toBe(true)
+    expect(dlg()).toBeNull()
+    expect(w.find('[data-testid="kind-expense"]').attributes('aria-pressed')).toBe('true')
+    expect(listPaths().length).toBe(before + 1)
+    expect(notice.value).toBe('已新增')
+    w.unmount()
+  })
+})

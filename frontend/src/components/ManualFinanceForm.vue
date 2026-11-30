@@ -133,6 +133,16 @@ function blankLine(): unknown {
   }
 }
 
+// 須在帶 immediate 的 watch 之前宣告：目錄已載入時 reseed 會在 setup 中同步執行
+const lineErrors = ref<Record<string, string>>({})
+const generalError = ref('')
+const dateError = ref('')
+function clearErrors() {
+  lineErrors.value = {}
+  generalError.value = ''
+  dateError.value = ''
+}
+
 function reseed() {
   seed.value = blankLine()
   seedKey.value++
@@ -161,15 +171,6 @@ function pickBudgetKind(e: Event) {
   if (busy.value) return
   budgetKind.value = (e.target as HTMLSelectElement).value as BudgetKind
   reseed()
-}
-
-const lineErrors = ref<Record<string, string>>({})
-const generalError = ref('')
-const dateError = ref('')
-function clearErrors() {
-  lineErrors.value = {}
-  generalError.value = ''
-  dateError.value = ''
 }
 
 const isMove = computed(() => kind.value === 'budget' && budgetKind.value === 'move')

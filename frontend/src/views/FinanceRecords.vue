@@ -5,10 +5,12 @@ import { api } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { formatDateY, todayTaipei } from '../lib/dates'
 import { formatMoney, type Currency } from '../lib/money'
-import { showError } from '../lib/notice'
+import { useManualCreate } from '../lib/manualCreate'
+import { showError, showNotice } from '../lib/notice'
 import Button from '../components/Button.vue'
 import Card from '../components/Card.vue'
 import Icon from '../components/Icon.vue'
+import ManualFinanceForm, { type FinanceSnapshot } from '../components/ManualFinanceForm.vue'
 import Sheet from '../components/Sheet.vue'
 import PostedFinanceLine from '../components/PostedFinanceLine.vue'
 
@@ -345,6 +347,30 @@ function refreshIfMounted() {
   if (!unmounted) void load()
 }
 
+// 手動新增：表單隨面板關閉而卸載，但請求照常完成，所以成功後的切換分頁、重新載入與提示掛在 submit 上，不靠表單的 saved 事件。
+// 已儲存的較早內容（stale）由表單顯示自己的提示，晚於這裡的「已新增」而取代它。
+const baseManual = useManualCreate<FinanceSnapshot>()
+const manual: typeof baseManual = {
+  busy: baseManual.busy,
+  restore: baseManual.restore,
+  async submit(body, snapshot) {
+    const outcome = await baseManual.submit(body, snapshot)
+    if (outcome === 'created') showNotice('已新增')
+    if (unmounted) return outcome
+    const k = snapshot.kind
+    // 換分頁由 watch 重新載入；同一分頁（或預算、投資）直接重新載入
+    if ((k === 'expense' || k === 'income') && k !== kind.value) pickKind(k)
+    else void load()
+    return outcome
+  },
+}
+const creating = ref(false)
+const createKey = ref(0)
+function openCreate() {
+  createKey.value++
+  creating.value = true
+}
+
 // 捲到底自動載入更多
 const sentinel = ref<HTMLElement | null>(null)
 let observer: IntersectionObserver | undefined
@@ -364,7 +390,10 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="page">
-    <h1 class="h1">紀錄</h1>
+    <div class="head">
+      <h1 class="h1">紀錄</h1>
+      <button type="button" class="add" aria-label="新增財務紀錄" @click="openCreate"><Icon name="plus" /></button>
+    </div>
     <div class="seg" role="group" aria-label="紀錄種類">
       <button
         v-for="k in (['expense', 'income'] as const)"
@@ -505,6 +534,16 @@ onBeforeUnmount(() => {
         @cancel="selected = null"
       />
     </Sheet>
+
+    <Sheet v-model="creating" title="新增財務紀錄">
+      <ManualFinanceForm
+        :key="createKey"
+        :initial-kind="kind"
+        :manual="manual"
+        @saved="creating = false"
+        @cancel="creating = false"
+      />
+    </Sheet>
   </section>
 </template>
 
@@ -515,9 +554,26 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 12px;
 }
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .h1 {
   font-size: var(--fs-2xl);
   font-weight: 700;
+}
+.add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
 }
 .filters {
   display: flex;
