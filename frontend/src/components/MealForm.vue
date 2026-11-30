@@ -23,10 +23,21 @@ import Sheet from './Sheet.vue'
 
 // draft：修改草稿中的一筆，整份 payload 以 PUT 寫回（需 event 與 index）。
 // posted：修改已入帳的紀錄，建立 meal_amendment 後立即確認。
-const props = defineProps<{ entry?: DietEntry; mode: 'draft' | 'posted'; event?: EventDoc; index?: number }>()
-const emit = defineEmits<{ saved: []; cancel: [] }>()
+// amendment：修改提案草稿中的一項：entry 為套用提案後的內容（初始值），current 為比較基準；
+// 不呼叫任何 API，算出 set 後以 submit-set 交給上層送出。
+const props = defineProps<{
+  entry?: DietEntry
+  mode: 'draft' | 'posted' | 'amendment'
+  event?: EventDoc
+  index?: number
+  current?: DietEntry
+  busy?: boolean
+  // 已歸屬到這一項的錯誤，欄位為 set.<欄位>
+  error?: { field?: string; message: string } | null
+}>()
+const emit = defineEmits<{ saved: []; cancel: []; 'submit-set': [set: Record<string, unknown>] }>()
 
-const base: DietEntry = props.entry ?? {
+const init: DietEntry = props.entry ?? {
   eaten_at: new Date().toISOString(),
   meal_tag: null,
   name: '',
@@ -37,30 +48,42 @@ const base: DietEntry = props.entry ?? {
   source: 'user',
   note: '',
 }
+// base 為比較基準：修改提案時為目前內容，其餘與初始內容相同
+const base: DietEntry = props.mode === 'amendment' && props.current ? props.current : init
 
 const form = reactive({
-  eaten_at: toTaipeiLocal(base.eaten_at),
-  meal_tag: base.meal_tag ?? '',
-  name: base.name,
-  quantity: base.quantity ?? '',
-  unit: base.unit ?? '',
-  note: base.note ?? '',
-  nutrients: { ...base.nutrients } as Nutrients,
+  eaten_at: toTaipeiLocal(init.eaten_at),
+  meal_tag: init.meal_tag ?? '',
+  name: init.name,
+  quantity: init.quantity ?? '',
+  unit: init.unit ?? '',
+  note: init.note ?? '',
+  nutrients: { ...init.nutrients } as Nutrients,
 })
 const hasFood = !!(base.food_id || base.food_ref)
 const custom = ref(false)
 const locked = computed(() => hasFood && !custom.value)
 const saving = ref(false)
 const errors = ref<Record<string, string>>({})
+// 表單上有欄位的錯誤顯示在欄位下，其他顯示在表單底部（鍵為空字串）
+const propError = computed<Record<string, string>>(() => {
+  const e = props.error
+  if (!e) return {}
+  const m = /^set\.([a-z_]+)(?:\.([a-z_]+))?/.exec(e.field ?? '')
+  const key = m ? (m[1] === 'nutrients' ? (m[2] ?? '') : m[1]) : ''
+  const onForm = ['eaten_at', 'meal_tag', 'name', 'quantity', 'unit', 'note'].includes(key) || NUTRIENTS.some((n) => n.key === key)
+  return { [onForm ? key : '']: e.message }
+})
+const errs = computed(() => ({ ...propError.value, ...errors.value }))
 
 // 有拆解明細的紀錄：營養為明細加總，以明細編輯取代營養素欄位
-const hasComponents = !!base.components?.length
-const components = ref<MealComponent[]>(base.components ?? [])
+const hasComponents = !!init.components?.length
+const components = ref<MealComponent[]>(init.components ?? [])
 const componentsInvalid = ref(false)
 // 份量換算的基準：最後一次手動編輯後的明細與當時的份量；份量變動時明細依新舊份量等比例換算（與後端修改提案規則相同）
-let anchor = { list: components.value, quantity: base.quantity ?? '' }
+let anchor = { list: components.value, quantity: init.quantity ?? '' }
 // 目前明細所對應的份量（最後一次有效的份量）；份量欄暫時無效時，手動編輯的明細仍以它為基準
-let shownQuantity = base.quantity ?? ''
+let shownQuantity = init.quantity ?? ''
 
 function onComponents(list: MealComponent[]) {
   components.value = list
@@ -72,7 +95,7 @@ watch(
   () => form.quantity,
   (v) => {
     const q = v.trim()
-    if (!hasComponents || !isPositiveDecimal(q) || !isPositiveDecimal(anchor.quantity) || form.unit.trim() !== (base.unit ?? '')) return
+    if (!hasComponents || !isPositiveDecimal(q) || !isPositiveDecimal(anchor.quantity) || form.unit.trim() !== (init.unit ?? '')) return
     const old = anchor.quantity
     shownQuantity = q
     components.value =
@@ -93,8 +116,9 @@ function componentsChanged(): boolean {
   return JSON.stringify(inputsOf(components.value)) !== JSON.stringify(inputsOf(base.components ?? []))
 }
 
+// 營養素是否被手動改過：以初始內容為準（修改提案中，預覽因份量換算出的差異不算手動修改）
 function nutrientsChanged(): boolean {
-  return NUTRIENTS.some((n) => form.nutrients[n.key].trim() !== String(base.nutrients[n.key]))
+  return NUTRIENTS.some((n) => form.nutrients[n.key].trim() !== String(init.nutrients[n.key]))
 }
 
 function validate(): boolean {
@@ -103,7 +127,7 @@ function validate(): boolean {
   if (form.name.trim() === '') errors.value.name = '請輸入品名'
   if (form.eaten_at === '') errors.value.eaten_at = '請選擇時間'
   // 已入帳紀錄的修改不能把份量或單位清空（後端只允許清空餐別與備註）
-  if (props.mode === 'posted') {
+  if (props.mode !== 'draft') {
     if (base.quantity && form.quantity.trim() === '') errors.value.quantity = '請輸入數量'
     if (base.unit && form.unit.trim() === '') errors.value.unit = '請輸入單位'
   }
@@ -179,8 +203,8 @@ async function saveDraft() {
 // 已建立但尚未確認成功的修改提案草稿；重試時沿用，避免產生多個草稿
 const amendment = useAmendmentCommit()
 
-async function savePosted() {
-  if (!props.entry?.id) return
+// 與 base 比較，組出修改提案的 set（posted 與 amendment 共用）
+function buildSet(): Record<string, unknown> {
   const set: Record<string, unknown> = {}
   const when = fromTaipeiLocal(form.eaten_at)
   if (toTaipeiLocal(when) !== toTaipeiLocal(base.eaten_at)) set.eaten_at = when
@@ -193,6 +217,12 @@ async function savePosted() {
     // 送出已換算好的整份明細（含份量變動造成的換算），畫面與後端結果一致
     if (componentsChanged()) set.components = components.value.map(amendComponentInput)
   } else if (!locked.value && (custom.value || nutrientsChanged())) set.nutrients = trimmedNutrients()
+  return set
+}
+
+async function savePosted() {
+  if (!props.entry?.id) return
+  const set = buildSet()
   if (Object.keys(set).length === 0) {
     await amendment.abandon()
     return
@@ -220,7 +250,13 @@ async function voidEntry() {
 }
 
 async function submit() {
-  if (saving.value || !validate()) return
+  if (saving.value || props.busy || !validate()) return
+  if (props.mode === 'amendment') {
+    const set = buildSet()
+    if (Object.keys(set).length === 0) errors.value = { '': '與目前內容相同' }
+    else emit('submit-set', set)
+    return
+  }
   saving.value = true
   try {
     if (props.mode === 'draft') await saveDraft()
@@ -236,24 +272,24 @@ async function submit() {
 
 <template>
   <form class="form" novalidate @submit.prevent="submit">
-    <FormField label="時間" :error="errors.eaten_at">
-      <input v-model="form.eaten_at" type="datetime-local" name="eaten_at" :aria-invalid="!!errors.eaten_at" />
+    <FormField label="時間" :error="errs.eaten_at">
+      <input v-model="form.eaten_at" type="datetime-local" name="eaten_at" :aria-invalid="!!errs.eaten_at" />
     </FormField>
-    <FormField label="餐別">
+    <FormField label="餐別" :error="errs.meal_tag">
       <select v-model="form.meal_tag" name="meal_tag">
         <option value="">未指定</option>
         <option v-for="(label, k) in MEAL_TAG_LABEL" :key="k" :value="k">{{ label }}</option>
       </select>
     </FormField>
-    <FormField label="品名" :error="errors.name">
-      <input v-model="form.name" type="text" name="name" :aria-invalid="!!errors.name" />
+    <FormField label="品名" :error="errs.name">
+      <input v-model="form.name" type="text" name="name" :aria-invalid="!!errs.name" />
     </FormField>
     <div class="pair">
-      <FormField label="數量" :error="errors.quantity">
-        <input v-model="form.quantity" type="text" inputmode="decimal" name="quantity" :aria-invalid="!!errors.quantity" />
+      <FormField label="數量" :error="errs.quantity">
+        <input v-model="form.quantity" type="text" inputmode="decimal" name="quantity" :aria-invalid="!!errs.quantity" />
       </FormField>
-      <FormField label="單位" :error="errors.unit">
-        <input v-model="form.unit" type="text" name="unit" :aria-invalid="!!errors.unit" />
+      <FormField label="單位" :error="errs.unit">
+        <input v-model="form.unit" type="text" name="unit" :aria-invalid="!!errs.unit" />
       </FormField>
     </div>
 
@@ -273,7 +309,7 @@ async function submit() {
         <span>依食品資料庫計算</span>
         <Button variant="secondary" @click="custom = true">改成自訂營養</Button>
       </p>
-      <FormField v-for="n in NUTRIENTS" :key="n.key" :label="`${n.label}（${n.unit}）`" :error="errors[n.key]">
+      <FormField v-for="n in NUTRIENTS" :key="n.key" :label="`${n.label}（${n.unit}）`" :error="errs[n.key]">
         <input
           v-model="form.nutrients[n.key]"
           type="text"
@@ -284,14 +320,15 @@ async function submit() {
       </FormField>
     </fieldset>
 
-    <FormField label="備註">
+    <FormField label="備註" :error="errs.note">
       <input v-model="form.note" type="text" name="note" />
     </FormField>
-    <p v-if="errors['']" class="err" role="alert">{{ errors[''] }}</p>
+    <p v-if="errs['']" class="err" role="alert">{{ errs[''] }}</p>
     <div class="actions">
+      <slot name="extra" />
       <Button v-if="mode === 'posted' && entry?.id" variant="secondary" data-testid="void-open" @click="confirmVoid = true">作廢</Button>
       <Button variant="secondary" @click="emit('cancel')">取消</Button>
-      <Button type="submit" :disabled="saving">儲存</Button>
+      <Button type="submit" :disabled="saving || busy">儲存</Button>
     </div>
     <Sheet v-model="confirmVoid" title="作廢飲食紀錄">
       <p class="confirm-text">確定要作廢「{{ form.name }}」？</p>

@@ -430,4 +430,35 @@ describe('MealDraftBody 拆解明細', () => {
     const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: false } })
     expect(w.find('[data-testid="component-row"] input').attributes('disabled')).toBeDefined()
   })
+
+  describe('修改提案的逐項修改', () => {
+    const amendEvent = (): EventDoc => ({
+      id: 'e2', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
+      payload: {
+        diet: {
+          amendments: [
+            { target_id: 'a', set: { quantity: '2' }, current: { name: '牛肉麵', nutrients: nut('650') }, preview: { name: '牛肉麵', nutrients: nut('1300') } },
+            { target_id: 'b', set: { name: 'x' }, preview: { name: 'x', nutrients: nut('1') } },
+          ],
+        },
+      },
+    })
+    const editBtns = (w: ReturnType<typeof mount>) => w.findAll('button').filter((b) => b.text() === '修改')
+
+    it('草稿修改提案列有修改並發出 edit-amendment', async () => {
+      const w = mount(MealDraftBody, { props: { event: amendEvent(), editable: true, editableAmendments: true } })
+      await editBtns(w)[0].trigger('click')
+      expect(w.emitted('edit-amendment')![0]).toEqual([0])
+    })
+
+    it('沒有 current 的列沒有修改', () => {
+      const w = mount(MealDraftBody, { props: { event: amendEvent(), editable: true, editableAmendments: true } })
+      expect(editBtns(w)).toHaveLength(1)
+    })
+
+    it('editableAmendments 為 false 時沒有修改', () => {
+      const w = mount(MealDraftBody, { props: { event: amendEvent(), editable: true, editableAmendments: false } })
+      expect(editBtns(w)).toHaveLength(0)
+    })
+  })
 })

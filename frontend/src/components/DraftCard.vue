@@ -27,7 +27,8 @@ import SettingsFoodDetail from './SettingsFoodDetail.vue'
 import SettingsOpEditor from './SettingsOpEditor.vue'
 import MealDraftBody from './MealDraftBody.vue'
 import MealForm from './MealForm.vue'
-import type { DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
+import MealAmendEditor from './MealAmendEditor.vue'
+import type { DietAmendment, DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
 
 const props = defineProps<{ eventId: string }>()
 const emit = defineEmits<{ changed: [e: { id: string; status: string }] }>()
@@ -346,18 +347,21 @@ function removeCurrentOp() {
   void putSettings(removeOp(settings.value.ops, opIndex.value), true)
 }
 
-// 修改提案逐項修改：項目只送輸入欄位（current、before 是讀取時附上的顯示資料）
+// 修改提案逐項修改（財務與飲食共用一個面板）：項目只送輸入欄位（current、preview、before 是讀取時附上的顯示資料）
+const isMealAmend = computed(() => ev.value?.kind === 'meal_amendment')
 const canEditAmends = computed(() => ev.value?.status === 'draft' && isAmendment.value)
 const amendItems = computed(() => (finance.value.amendments ?? []) as Amendment[])
+const mealAmendItems = computed<DietAmendment[]>(() => ev.value?.payload?.diet?.amendments ?? [])
 const amendPanel = useItemPanel({
   eventId: () => props.eventId,
   ev,
-  items: () => finance.value.amendments ?? [],
+  items: () => (isMealAmend.value ? mealAmendItems.value : (finance.value.amendments ?? [])),
   load,
   onChanged: (status) => emit('changed', { id: props.eventId, status }),
 })
 const { open: amendOpen, index: amendIndex, key: amendKey, error: amendError, removed: amendErrorRemoved, setOpen: setAmendOpen } = amendPanel
 const amendCurrent = computed(() => amendItems.value[amendIndex.value])
+const mealAmendCurrent = computed(() => mealAmendItems.value[amendIndex.value])
 
 function openAmend(i: number) {
   if (busy.value) return
@@ -367,21 +371,34 @@ function describeAmend(j: number): string | null {
   const a = amendItems.value[j]
   return a ? (TARGET_LABEL[a.target] ?? a.target) : null
 }
-async function putAmendments(list: Amendment[], removed: boolean): Promise<void> {
+// 飲食修改提案的錯誤只加項次，不加描述
+const describeMealAmend = () => null
+// 整份 payload 寫回：財務只送 amendments；飲食沿用 diet 的其他欄位，只替換 amendments
+async function putAmendList(amendments: object[], removed: boolean): Promise<void> {
   const cur = ev.value
   if (!cur) return
-  const amendments = list.map((a) => ({ target: a.target, target_id: a.target_id, action: a.action, set: a.set }))
-  await amendPanel.put({ ...cur.payload, finance: { amendments } }, removed)
+  const payload = isMealAmend.value
+    ? { ...cur.payload, diet: { ...cur.payload?.diet, amendments } }
+    : { ...cur.payload, finance: { amendments } }
+  await amendPanel.put(payload, removed)
 }
+const financeInput = (a: Amendment) => ({ target: a.target, target_id: a.target_id, action: a.action, set: a.set })
+const mealInput = (a: DietAmendment) => ({ target_id: a.target_id, set: a.set, void: a.void })
 function saveAmend(set: Record<string, unknown>) {
-  void putAmendments(
-    amendItems.value.map((a, i) => (i === amendIndex.value ? { ...a, set } : a)),
+  const at = amendIndex.value
+  void putAmendList(
+    isMealAmend.value
+      ? mealAmendItems.value.map((a, i) => mealInput(i === at ? { ...a, set } : a))
+      : amendItems.value.map((a, i) => financeInput(i === at ? { ...a, set } : a)),
     false,
   )
 }
 function removeAmend() {
-  void putAmendments(
-    amendItems.value.filter((_, i) => i !== amendIndex.value),
+  const at = amendIndex.value
+  void putAmendList(
+    isMealAmend.value
+      ? mealAmendItems.value.filter((_, i) => i !== at).map(mealInput)
+      : amendItems.value.filter((_, i) => i !== at).map(financeInput),
     true,
   )
 }
@@ -475,7 +492,13 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       </template>
 
       <template v-else-if="isMeal">
-        <MealDraftBody :event="ev" :editable="ev.status === 'draft' && !saving" @update="putPayload" />
+        <MealDraftBody
+          :event="ev"
+          :editable="ev.status === 'draft' && !saving"
+          :editable-amendments="ev.status === 'draft' && !busy && !saving"
+          @update="putPayload"
+          @edit-amendment="openAmend"
+        />
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
       </template>
 
@@ -532,6 +555,23 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
         @save="saveOp"
         @remove="removeCurrentOp"
         @cancel="setOpOpen(false)"
+      />
+    </Sheet>
+
+    <Sheet v-if="isMealAmend" :model-value="amendOpen" title="修改提案項目" @update:model-value="setAmendOpen">
+      <MealAmendEditor
+        v-if="amendOpen && mealAmendCurrent"
+        :key="amendKey"
+        :amendment="mealAmendCurrent"
+        :count="mealAmendItems.length"
+        :index="amendIndex"
+        :busy="saving"
+        :error="amendError"
+        :removed="amendErrorRemoved"
+        :describe="describeMealAmend"
+        @save="saveAmend"
+        @remove="removeAmend"
+        @cancel="setAmendOpen(false)"
       />
     </Sheet>
 

@@ -383,4 +383,58 @@ describe('MealForm', () => {
       expect(b.nutrients).toEqual(nut('650'))
     })
   })
+
+  describe('amendment 模式', () => {
+    const cur = () => entry({ food_id: null, source: 'user' })
+    const mountAmend = (preview: Partial<DietEntry> = {}, extra: Record<string, unknown> = {}) =>
+      mount(MealForm, { props: { mode: 'amendment', current: cur(), entry: { ...cur(), ...preview }, ...extra } })
+
+    it('amendment 模式初始值為 entry（preview）', () => {
+      const w = mountAmend({ name: '雞肉麵', quantity: '2' })
+      expect((field(w, 'name').element as HTMLInputElement).value).toBe('雞肉麵')
+      expect((field(w, 'quantity').element as HTMLInputElement).value).toBe('2')
+    })
+
+    it('amendment 模式改名稱後送出觸發 submit-set，set 只含 name', async () => {
+      const w = mountAmend()
+      await field(w, 'name').setValue('雞肉麵')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.emitted('submit-set')![0]).toEqual([{ name: '雞肉麵' }])
+    })
+
+    it('set 依 current 計算：preview 已改份量、使用者未動時，set 含 quantity', async () => {
+      const w = mountAmend({ quantity: '2' })
+      await field(w, 'name').setValue('雞肉麵')
+      await w.find('form').trigger('submit')
+      expect(w.emitted('submit-set')![0]).toEqual([{ name: '雞肉麵', quantity: '2' }])
+    })
+
+    it('沒有差異時顯示「與目前內容相同」不送出', async () => {
+      const w = mountAmend()
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.text()).toContain('與目前內容相同')
+      expect(w.emitted('submit-set')).toBeUndefined()
+    })
+
+    it('amendment 模式沒有作廢按鈕', () => {
+      expect(mountAmend().find('[data-testid="void-open"]').exists()).toBe(false)
+    })
+
+    it('error.field 為 set.name 時顯示在名稱欄下', () => {
+      const w = mountAmend({}, { error: { field: 'set.name', message: '品名過長' } })
+      expect(w.text()).toContain('品名過長')
+      expect(field(w, 'name').attributes('aria-invalid')).toBe('true')
+    })
+
+    it('amendment 模式不呼叫任何 API', async () => {
+      const w = mountAmend()
+      await field(w, 'name').setValue('雞肉麵')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(apiMock).not.toHaveBeenCalled()
+      expect(w.emitted('saved')).toBeUndefined()
+    })
+  })
 })

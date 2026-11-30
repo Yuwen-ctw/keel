@@ -784,7 +784,7 @@ describe('DraftCard 設定變更', () => {
     expect(w.find('[data-testid="components-total"]').find('[data-col="energy"]').text()).toBe('122.9')
   })
 
-  it('飲食修改提案：標題「飲食修改提案」，沒有修改按鈕', async () => {
+  it('飲食修改提案：標題「飲食修改提案」，卡片底部沒有修改按鈕', async () => {
     route({
       '/v1/events/m2': () => ({
         id: 'm2', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
@@ -794,7 +794,7 @@ describe('DraftCard 設定變更', () => {
     const w = await mountCard('m2')
     expect(w.text()).toContain('飲食修改提案')
     expect(w.text()).toContain('650 → 1,300')
-    expect(w.findAll('button').some((b) => b.text() === '修改')).toBe(false)
+    expect(w.find('.actions').text()).not.toContain('修改')
   })
   it('設定變更確認後，修改的食物有紀錄使用時逐一詢問；「更新」建立修改提案並顯示草稿卡片', async () => {
     let confirmed = false
@@ -1566,5 +1566,103 @@ describe('DraftCard 財務修改提案逐項修改', () => {
     await flushPromises()
     expect(sheetOpen()).toBe(false)
     expect(w.text()).toContain('已入帳')
+  })
+})
+
+describe('DraftCard 飲食修改提案逐項修改', () => {
+  const nut = { energy: '650', protein: '10', fat: '5', saturated_fat: '1', trans_fat: '0', carbohydrate: '40', sugar: '3', sodium: '200', fiber: '2' }
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+  const snap = (name: string, energy = '650') => ({
+    eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name, quantity: '1', unit: '碗', note: '', nutrients: { ...nut, energy },
+  })
+  const items = () => [
+    { target_id: 'a', set: { name: '雞肉麵' }, void: false, current: snap('牛肉麵'), preview: snap('雞肉麵') },
+    { target_id: 'b', set: {}, void: true, current: snap('豆漿', '120'), preview: snap('豆漿', '120') },
+    { target_id: 'c', set: { note: 'n' }, void: false, current: snap('飯糰'), preview: snap('飯糰') },
+  ]
+  const mealAmendEv = (list: object[] = items()) => ({
+    id: 'm9', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '備註',
+    source: { type: 'chat', ref: 'c1' },
+    payload: { diet: { amendments: list } },
+  })
+  const puts = () => apiMock.mock.calls.filter((c) => c[0] === 'PUT')
+  const editBtns = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('button').filter((b) => b.text() === '修改')
+  const bodyBtn = (t: string) =>
+    [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t) as HTMLButtonElement | undefined
+  const sheetOpen = () => document.body.textContent?.includes('修改提案項目') ?? false
+
+  it('飲食修改提案修改後 PUT payload.diet.amendments，每項只有 target_id、set、void', async () => {
+    route({ '/v1/events/m9': (m) => (m === 'PUT' ? {} : mealAmendEv()) })
+    const w = await mountCard('m9')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    const el = document.body.querySelector('input[name="name"]') as HTMLInputElement
+    el.value = '豬肉麵'
+    el.dispatchEvent(new Event('input'))
+    await flushPromises()
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    const body = puts()[0][2] as { kind: string; note: string; payload: { diet: unknown } }
+    expect(body.kind).toBe('meal_amendment')
+    expect(body.note).toBe('備註')
+    expect(body.payload.diet).toEqual({
+      amendments: [
+        { target_id: 'a', set: { name: '豬肉麵' }, void: false },
+        { target_id: 'b', set: {}, void: true },
+        { target_id: 'c', set: { note: 'n' }, void: false },
+      ],
+    })
+    expect(sheetOpen()).toBe(false)
+  })
+
+  it('移除一項', async () => {
+    route({ '/v1/events/m9': (m) => (m === 'PUT' ? {} : mealAmendEv()) })
+    const w = await mountCard('m9')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    bodyBtn('移除這一項')!.click()
+    await flushPromises()
+    bodyBtn('確定移除')!.click()
+    await flushPromises()
+    const list = (puts()[0][2] as { payload: { diet: { amendments: { target_id: string }[] } } }).payload.diet.amendments
+    expect(list.map((a) => a.target_id)).toEqual(['b', 'c'])
+  })
+
+  it('只剩一項時沒有移除這一項', async () => {
+    route({ '/v1/events/m9': () => mealAmendEv([items()[0]]) })
+    const w = await mountCard('m9')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    expect(bodyBtn('移除這一項')).toBeUndefined()
+  })
+
+  it('作廢項目只能移除', async () => {
+    route({ '/v1/events/m9': (m) => (m === 'PUT' ? {} : mealAmendEv()) })
+    const w = await mountCard('m9')
+    await editBtns(w)[1].trigger('click')
+    await flushPromises()
+    expect(document.body.querySelector('input[name="name"]')).toBeNull()
+    expect(document.body.textContent).toContain('豆漿')
+    expect(bodyBtn('儲存')).toBeUndefined()
+    expect(bodyBtn('取消')).toBeDefined()
+    bodyBtn('移除這一項')!.click()
+    await flushPromises()
+    bodyBtn('確定移除')!.click()
+    await flushPromises()
+    const list = (puts()[0][2] as { payload: { diet: { amendments: { target_id: string }[] } } }).payload.diet.amendments
+    expect(list.map((a) => a.target_id)).toEqual(['a', 'c'])
+  })
+
+  it('卡片底部沒有修改', async () => {
+    route({ '/v1/events/m9': () => mealAmendEv() })
+    const w = await mountCard('m9')
+    expect(editBtns(w)).toHaveLength(3)
+    expect(w.find('.actions').text()).not.toContain('修改')
   })
 })
