@@ -322,14 +322,21 @@ function mulDecimals(a: string, b: string): string | null {
   return `${neg ? '-' : ''}${int}${frac ? '.' + frac : ''}`
 }
 
-// 以食品與用量（任一食品單位）產生明細：營養 = 食品營養 × (用量 × 單位量) ÷ 基準用量，與後端 ToBase 相同；
-// 食品沒有這個單位時回傳 null
-export function componentFor(c: MealComponent, food: Food, quantity: string, unit: string): MealComponent | null {
+// 食品在某用量下的營養：食品營養 × (用量 × 單位量) ÷ 基準用量；食品沒有這個單位或用量格式不符時為 null
+export function nutrientsFor(food: Food, quantity: string, unit: string): Nutrients | null {
   const per = foodUnitAmount(food, unit)
   const base = per === null ? null : mulDecimals(quantity, per)
   if (base === null) return null
   const nutrients = {} as Nutrients
   for (const { key } of NUTRIENTS) nutrients[key] = scaleDecimal(food.nutrients[key], base, food.base_amount)
+  return nutrients
+}
+
+// 以食品與用量（任一食品單位）產生明細：營養 = 食品營養 × (用量 × 單位量) ÷ 基準用量，與後端 ToBase 相同；
+// 食品沒有這個單位時回傳 null
+export function componentFor(c: MealComponent, food: Food, quantity: string, unit: string): MealComponent | null {
+  const nutrients = nutrientsFor(food, quantity, unit)
+  if (!nutrients) return null
   return {
     ...c,
     name: food.name,

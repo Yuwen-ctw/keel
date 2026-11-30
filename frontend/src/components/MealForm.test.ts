@@ -7,7 +7,10 @@ vi.mock('../lib/api', async (orig) => ({
   api: (...a: unknown[]) => apiMock(...a),
 }))
 
-import MealForm from './MealForm.vue'
+import MealForm, { type MealSnapshot } from './MealForm.vue'
+import FoodPicker from './FoodPicker.vue'
+import { STALE_MESSAGE, useManualCreate } from '../lib/manualCreate'
+import type { Food } from '../lib/diet'
 import { ApiError } from '../lib/api'
 import type { DietEntry, EventDoc } from '../lib/events'
 
@@ -487,5 +490,144 @@ describe('MealForm', () => {
       const w = mount(MealForm, { props: { mode: 'amendment', current: entry(), entry: entry(), busy: true } })
       expect(w.findAll('button').find((b) => b.text() === '改成自訂營養')!.attributes('disabled')).toBeDefined()
     })
+  })
+})
+
+describe('MealForm 新增模式', () => {
+  const food = (over: Partial<Food> = {}): Food => ({
+    id: 'food1', kind: 'food', owner: 'tfda', name: '白飯', aliases: '', category: '', description: '', brand: '',
+    base_amount: '100', base_unit: 'g', nutrients: nut('130'), source: 'tfda', source_urls: [], looked_up_at: null,
+    status: 'active', units: [{ name: '碗', amount: '200' }], ingredients: [], ...over,
+  })
+  const mountNew = (manual = useManualCreate<MealSnapshot>()) => {
+    const w = mount(MealForm, { props: { mode: 'new', manual }, global: { stubs: { FoodPicker: true } } })
+    return { w, manual }
+  }
+  const pick = async (w: ReturnType<typeof mount>, f: Food) => {
+    if (!w.findComponent(FoodPicker).exists()) await w.findAll('button').find((b) => b.text() === '更換')!.trigger('click')
+    w.findComponent(FoodPicker).vm.$emit('pick', f)
+    await flushPromises()
+  }
+  const submit = async (w: ReturnType<typeof mount>) => {
+    await w.find('form').trigger('submit')
+    await flushPromises()
+  }
+  const body = () => apiMock.mock.calls.find((c) => c[1] === '/v1/events/manual')![2]
+
+  beforeEach(() => {
+    apiMock.mockReset()
+  })
+
+  it('選食品帶入品名、基準用量與單位，營養唯讀並依份量預覽', async () => {
+    const { w } = mountNew()
+    await pick(w, food())
+    expect((field(w, 'name').element as HTMLInputElement).value).toBe('白飯')
+    expect((field(w, 'quantity').element as HTMLInputElement).value).toBe('100')
+    expect((field(w, 'unit').element as HTMLSelectElement).value).toBe('g')
+    expect(field(w, 'unit').findAll('option').map((o) => o.text())).toEqual(['g', '碗'])
+    await field(w, 'unit').setValue('碗')
+    await field(w, 'quantity').setValue('1')
+    expect((field(w, 'nutrient_energy').element as HTMLInputElement).value).toBe('260')
+    expect(field(w, 'nutrient_energy').attributes('disabled')).toBeDefined()
+  })
+
+  it('手動改過品名後更換食品不覆蓋品名', async () => {
+    const { w } = mountNew()
+    await pick(w, food())
+    await field(w, 'name').setValue('午餐白飯')
+    await pick(w, food({ id: 'food2', name: '糙米飯' }))
+    expect((field(w, 'name').element as HTMLInputElement).value).toBe('午餐白飯')
+    await field(w, 'name').setValue('糙米飯')
+    await pick(w, food({ id: 'food3', name: '燕麥' }))
+    expect((field(w, 'name').element as HTMLInputElement).value).toBe('燕麥')
+  })
+
+  it('改為自訂後營養可編輯且初始為預覽值，送出帶 nutrients 與 source user', async () => {
+    apiMock.mockResolvedValue({ created: true, event: {} })
+    const { w } = mountNew()
+    await pick(w, food())
+    await field(w, 'quantity').setValue('200')
+    await w.findAll('button').find((b) => b.text() === '改為自訂')!.trigger('click')
+    expect(field(w, 'nutrient_energy').attributes('disabled')).toBeUndefined()
+    expect((field(w, 'nutrient_energy').element as HTMLInputElement).value).toBe('260')
+    await field(w, 'nutrient_energy').setValue('300')
+    await submit(w)
+    const e = body().payload.diet.entries[0]
+    expect(e.food_id).toBeNull()
+    expect(e.source).toBe('user')
+    expect(e.nutrients.energy).toBe('300')
+    expect(e.quantity).toBe('200')
+    expect(e.unit).toBe('g')
+  })
+
+  it('有食品時送出不帶 nutrients', async () => {
+    apiMock.mockResolvedValue({ created: true, event: {} })
+    const { w } = mountNew()
+    await field(w, 'eaten_at').setValue('2026-11-30T12:30')
+    await field(w, 'meal_tag').setValue('lunch')
+    await pick(w, food())
+    await field(w, 'note').setValue('少飯')
+    await submit(w)
+    const b = body()
+    expect(b.kind).toBe('meal')
+    expect(b.occurred_on).toBe('2026-11-30')
+    expect(b.payload.diet.entries).toEqual([
+      {
+        eaten_at: '2026-11-30T12:30:00+08:00', meal_tag: 'lunch', name: '白飯', food_id: 'food1',
+        quantity: '100', unit: 'g', note: '少飯',
+      },
+    ])
+    expect(w.emitted('saved')).toBeTruthy()
+  })
+
+  it('有食品時數量、單位必填', async () => {
+    const { w } = mountNew()
+    await pick(w, food())
+    await field(w, 'quantity').setValue('')
+    await submit(w)
+    expect(w.text()).toContain('請輸入數量')
+    expect(apiMock).not.toHaveBeenCalled()
+  })
+
+  it('後端錯誤 entries[0].unit 顯示在單位欄', async () => {
+    apiMock.mockRejectedValue(new ApiError(400, 'invalid', '食品沒有這個單位', 'entries[0].unit'))
+    const { w } = mountNew()
+    await pick(w, food())
+    await submit(w)
+    expect(field(w, 'unit').element.closest('.ff')!.textContent).toContain('食品沒有這個單位')
+  })
+
+  it('回應遺失後重開恢復上次內容', async () => {
+    apiMock.mockRejectedValueOnce(new TypeError('network'))
+    const manual = useManualCreate<MealSnapshot>()
+    const { w } = mountNew(manual)
+    await pick(w, food())
+    await field(w, 'name').setValue('我的白飯')
+    await submit(w)
+    expect(w.emitted('saved')).toBeFalsy()
+    w.unmount()
+    const { w: w2 } = mountNew(manual)
+    expect((field(w2, 'name').element as HTMLInputElement).value).toBe('我的白飯')
+    expect(w2.text()).toContain('白飯（衛福部）')
+    expect(field(w2, 'nutrient_energy').attributes('disabled')).toBeDefined()
+  })
+
+  it('stale 時提示並 emit saved', async () => {
+    const manual = useManualCreate<MealSnapshot>()
+    // 先讓一筆內容的送出結果不明，再改內容重送，伺服器回報已存在
+    apiMock.mockRejectedValueOnce(new TypeError('network')).mockResolvedValueOnce({ created: false, event: {} })
+    const { w } = mountNew(manual)
+    await pick(w, food())
+    await submit(w)
+    await field(w, 'name').setValue('不同的內容')
+    await submit(w)
+    expect(w.emitted('saved')).toBeTruthy()
+    const { notice } = await import('../lib/notice')
+    expect(notice.value).toContain(STALE_MESSAGE)
+  })
+
+  it('新增模式不顯示作廢', () => {
+    const { w } = mountNew()
+    expect(w.find('[data-testid="void-open"]').exists()).toBe(false)
   })
 })
