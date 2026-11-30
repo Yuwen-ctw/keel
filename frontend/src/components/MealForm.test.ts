@@ -643,6 +643,20 @@ describe('MealForm 新增模式', () => {
     expect((field(w, 'nutrient_energy').element as HTMLInputElement).value).toBe('150')
   })
 
+  it('自訂狀態送出結果不明後重開，再挑食品仍會取代沿用的舊食品名', async () => {
+    apiMock.mockRejectedValueOnce(new TypeError('network'))
+    const manual = useManualCreate<MealSnapshot>()
+    const { w } = mountNew(manual)
+    await pick(w, food())
+    await w.findAll('button').find((b) => b.text() === '改為自訂')!.trigger('click')
+    await submit(w)
+    w.unmount()
+    const { w: w2 } = mountNew(manual)
+    expect(w2.findComponent(FoodPicker).exists()).toBe(true)
+    await pick(w2, food({ id: 'food2', name: '糙米飯' }))
+    expect((field(w2, 'name').element as HTMLInputElement).value).toBe('糙米飯')
+  })
+
   it('新增模式只有食品欄的自訂按鈕，營養區沒有「改成自訂營養」', async () => {
     const { w } = mountNew()
     await pick(w, food())

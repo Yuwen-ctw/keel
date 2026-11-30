@@ -14,6 +14,8 @@ export interface MealSnapshot {
   }
   food: Food | null
   custom: boolean
+  // 最後挑的食品名稱；「改為自訂」清掉食品後，品名規則仍以它為準
+  lastFoodName?: string
 }
 </script>
 
@@ -95,7 +97,7 @@ const custom = ref(snap?.custom ?? false)
 // 新增模式挑選的食品；沒挑時為 null
 const food = shallowRef<Food | null>(snap?.food ?? null)
 // 「改為自訂」會清掉食品；品名是否沿用上一個食品名稱以最後挑的食品為準
-let lastFoodName = snap?.food?.name
+let lastFoodName = snap?.lastFoodName ?? snap?.food?.name
 const foodLabelId = `meal-food-${useId()}`
 const picking = ref(false)
 const locked = computed(() => (props.mode === 'new' ? !!food.value && !custom.value : hasFood && !custom.value))
@@ -333,6 +335,7 @@ function manualSnapshot(): MealSnapshot {
     form: { ...form, nutrients: { ...form.nutrients } },
     food: food.value,
     custom: custom.value,
+    lastFoodName,
   }
 }
 
