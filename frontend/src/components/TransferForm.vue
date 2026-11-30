@@ -8,6 +8,7 @@ const props = defineProps<{
   line: TransferLine
   accounts: Account[]
   saving?: boolean
+  locked?: string[]
   errors?: Record<string, string>
 }>()
 const emit = defineEmits<{
@@ -48,6 +49,10 @@ watch(crossCurrency, (now, was) => {
   }
 })
 
+function lk(name: string): boolean {
+  return props.locked?.includes(name) ?? false
+}
+
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]
 }
@@ -58,7 +63,7 @@ function submit() {
   if (crossCurrency.value && form.amount_to.trim() === '') localErrors.value.amount_to = '請輸入轉入金額'
   if (Object.keys(localErrors.value).length) return
   const amountFrom = form.amount_from.trim()
-  emit('submit', {
+  const out = {
     ...props.line,
     from_account_id: form.from_account_id,
     to_account_id: form.to_account_id,
@@ -67,7 +72,10 @@ function submit() {
     amount_to: crossCurrency.value ? form.amount_to.trim() : amountFrom,
     fx_rate: crossCurrency.value && form.fx_rate.trim() !== '' ? form.fx_rate.trim() : null,
     note: form.note,
-  })
+  }
+  const rec = out as Record<string, unknown>
+  for (const k of props.locked ?? []) rec[k] = props.line[k]
+  emit('submit', out)
 }
 </script>
 
@@ -75,14 +83,14 @@ function submit() {
   <form class="form" novalidate @submit.prevent="submit">
     <label class="field">
       <span class="lbl">轉出帳戶</span>
-      <select v-model="form.from_account_id" name="from_account_id" :aria-invalid="!!err('from_account_id')">
+      <select v-model="form.from_account_id" name="from_account_id" :disabled="lk('from_account_id')" :aria-invalid="!!err('from_account_id')">
         <option v-for="a in fromOptions" :key="a.id" :value="a.id">{{ a.name }}</option>
       </select>
       <span v-if="err('from_account_id')" class="err" role="alert">{{ err('from_account_id') }}</span>
     </label>
     <label class="field">
       <span class="lbl">轉入帳戶</span>
-      <select v-model="form.to_account_id" name="to_account_id" :aria-invalid="!!err('to_account_id')">
+      <select v-model="form.to_account_id" name="to_account_id" :disabled="lk('to_account_id')" :aria-invalid="!!err('to_account_id')">
         <option v-for="a in toOptions" :key="a.id" :value="a.id">{{ a.name }}</option>
       </select>
       <span v-if="err('to_account_id')" class="err" role="alert">{{ err('to_account_id') }}</span>
@@ -93,7 +101,7 @@ function submit() {
         v-model="form.amount_from"
         type="text"
         inputmode="decimal"
-        name="amount_from"
+        name="amount_from" :disabled="lk('amount_from')"
         :aria-invalid="!!err('amount_from')"
       />
       <span v-if="err('amount_from')" class="err" role="alert">{{ err('amount_from') }}</span>
@@ -105,23 +113,25 @@ function submit() {
           v-model="form.amount_to"
           type="text"
           inputmode="decimal"
-          name="amount_to"
+          name="amount_to" :disabled="lk('amount_to')"
           :aria-invalid="!!err('amount_to')"
         />
         <span v-if="err('amount_to')" class="err" role="alert">{{ err('amount_to') }}</span>
       </label>
       <label class="field">
         <span class="lbl">匯率</span>
-        <input v-model="form.fx_rate" type="text" inputmode="decimal" name="fx_rate" :aria-invalid="!!err('fx_rate')" />
+        <input v-model="form.fx_rate" type="text" inputmode="decimal" name="fx_rate" :disabled="lk('fx_rate')" :aria-invalid="!!err('fx_rate')" />
         <span v-if="err('fx_rate')" class="err" role="alert">{{ err('fx_rate') }}</span>
       </label>
     </template>
     <label class="field">
       <span class="lbl">備註</span>
-      <input v-model="form.note" type="text" name="note" :aria-invalid="!!err('note')" />
+      <input v-model="form.note" type="text" name="note" :disabled="lk('note')" :aria-invalid="!!err('note')" />
       <span v-if="err('note')" class="err" role="alert">{{ err('note') }}</span>
     </label>
-    <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')" />
+    <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')">
+      <template #extra><slot name="extra" /></template>
+    </FormActions>
   </form>
 </template>
 

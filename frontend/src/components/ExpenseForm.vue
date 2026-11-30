@@ -25,6 +25,7 @@ const props = withDefaults(
     // 預算清單是否已載入；載入前不依清單清除已指定的預算
     budgetsLoaded?: boolean
     saving?: boolean
+    locked?: string[]
     errors?: Record<string, string>
   }>(),
   { budgets: () => [], budgetsLoaded: true },
@@ -67,6 +68,10 @@ watch(
   },
 )
 
+function lk(name: string): boolean {
+  return props.locked?.includes(name) ?? false
+}
+
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]
 }
@@ -75,7 +80,7 @@ function submit() {
   localErrors.value = {}
   if (form.amount.trim() === '') localErrors.value.amount = '請輸入金額'
   if (Object.keys(localErrors.value).length) return
-  emit('submit', {
+  const out = {
     ...props.expense,
     amount: form.amount.trim(),
     currency: form.currency,
@@ -85,7 +90,10 @@ function submit() {
     category_id: form.category_id,
     tag_ids: [...form.tag_ids],
     budget_override_id: form.budget_override_id || null,
-  })
+  }
+  const rec = out as Record<string, unknown>
+  for (const k of props.locked ?? []) rec[k] = props.expense[k]
+  emit('submit', out)
 }
 </script>
 
@@ -93,12 +101,12 @@ function submit() {
   <form class="form" novalidate @submit.prevent="submit">
     <label class="field">
       <span class="lbl">金額</span>
-      <input v-model="form.amount" type="text" inputmode="decimal" name="amount" :aria-invalid="!!err('amount')" />
+      <input v-model="form.amount" type="text" inputmode="decimal" name="amount" :disabled="lk('amount')" :aria-invalid="!!err('amount')" />
       <span v-if="err('amount')" class="err" role="alert">{{ err('amount') }}</span>
     </label>
     <label class="field">
       <span class="lbl">幣別</span>
-      <select v-model="form.currency" name="currency" :aria-invalid="!!err('currency')">
+      <select v-model="form.currency" name="currency" :disabled="lk('currency')" :aria-invalid="!!err('currency')">
         <option value="TWD">TWD</option>
         <option value="USD">USD</option>
       </select>
@@ -106,29 +114,29 @@ function submit() {
     </label>
     <label class="field">
       <span class="lbl">店家</span>
-      <input v-model="form.merchant" type="text" name="merchant" :aria-invalid="!!err('merchant')" />
+      <input v-model="form.merchant" type="text" name="merchant" :disabled="lk('merchant')" :aria-invalid="!!err('merchant')" />
       <span v-if="err('merchant')" class="err" role="alert">{{ err('merchant') }}</span>
     </label>
     <label class="field">
       <span class="lbl">品項</span>
-      <input v-model="form.item" type="text" name="item" :aria-invalid="!!err('item')" />
+      <input v-model="form.item" type="text" name="item" :disabled="lk('item')" :aria-invalid="!!err('item')" />
       <span v-if="err('item')" class="err" role="alert">{{ err('item') }}</span>
     </label>
     <label class="field">
       <span class="lbl">備註</span>
-      <input v-model="form.note" type="text" name="note" :aria-invalid="!!err('note')" />
+      <input v-model="form.note" type="text" name="note" :disabled="lk('note')" :aria-invalid="!!err('note')" />
       <span v-if="err('note')" class="err" role="alert">{{ err('note') }}</span>
     </label>
     <label class="field">
       <span class="lbl">分類</span>
-      <select v-model="form.category_id" name="category_id" :aria-invalid="!!err('category_id')">
+      <select v-model="form.category_id" name="category_id" :disabled="lk('category_id')" :aria-invalid="!!err('category_id')">
         <option v-for="c in options" :key="c.id" :value="c.id">{{ categoryLabel(categories, c.id) }}</option>
       </select>
       <span v-if="err('category_id')" class="err" role="alert">{{ err('category_id') }}</span>
     </label>
     <label class="field">
       <span class="lbl">預算</span>
-      <select v-model="form.budget_override_id" name="budget_override_id" :aria-invalid="!!err('budget_override_id')">
+      <select v-model="form.budget_override_id" name="budget_override_id" :disabled="lk('budget_override_id')" :aria-invalid="!!err('budget_override_id')">
         <option value="">依分類規則</option>
         <option v-for="b in budgetOptions" :key="b.id" :value="b.id">{{ categoryLabel(budgets, b.id) }}</option>
       </select>
@@ -137,7 +145,7 @@ function submit() {
     <fieldset v-if="tagOptions.length" class="field tags">
       <legend class="lbl">標籤</legend>
       <label v-for="t in tagOptions" :key="t.id" class="tag">
-        <input v-model="form.tag_ids" type="checkbox" :value="t.id" />
+        <input v-model="form.tag_ids" type="checkbox" :value="t.id" :disabled="lk('tag_ids')" />
         <span>{{ t.name }}</span>
       </label>
       <span v-if="err('tag_ids')" class="err" role="alert">{{ err('tag_ids') }}</span>

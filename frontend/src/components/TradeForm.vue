@@ -8,6 +8,7 @@ const props = defineProps<{
   line: TradeLine
   accounts: Account[]
   saving?: boolean
+  locked?: string[]
   errors?: Record<string, string>
 }>()
 const emit = defineEmits<{
@@ -30,6 +31,10 @@ const accountOptions = computed(() =>
   props.accounts.filter((a) => a.type === 'brokerage' && (a.status !== 'closed' || a.id === form.account_id)),
 )
 
+function lk(name: string): boolean {
+  return props.locked?.includes(name) ?? false
+}
+
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]
 }
@@ -39,7 +44,7 @@ function submit() {
   if (form.quantity.trim() === '') localErrors.value.quantity = '請輸入數量'
   if (form.price.trim() === '') localErrors.value.price = '請輸入價格'
   if (Object.keys(localErrors.value).length) return
-  emit('submit', {
+  const out = {
     ...props.line,
     account_id: form.account_id,
     symbol: form.symbol.trim(),
@@ -48,7 +53,10 @@ function submit() {
     fee: form.fee.trim() || '0',
     tax: form.tax.trim() || '0',
     note: form.note,
-  })
+  }
+  const rec = out as Record<string, unknown>
+  for (const k of props.locked ?? []) rec[k] = props.line[k]
+  emit('submit', out)
 }
 </script>
 
@@ -56,42 +64,44 @@ function submit() {
   <form class="form" novalidate @submit.prevent="submit">
     <label class="field">
       <span class="lbl">帳戶</span>
-      <select v-model="form.account_id" name="account_id" :aria-invalid="!!err('account_id')">
+      <select v-model="form.account_id" name="account_id" :disabled="lk('account_id')" :aria-invalid="!!err('account_id')">
         <option v-for="a in accountOptions" :key="a.id" :value="a.id">{{ a.name }}</option>
       </select>
       <span v-if="err('account_id')" class="err" role="alert">{{ err('account_id') }}</span>
     </label>
     <label class="field">
       <span class="lbl">代號</span>
-      <input v-model="form.symbol" type="text" name="symbol" :aria-invalid="!!err('symbol')" />
+      <input v-model="form.symbol" type="text" name="symbol" :disabled="lk('symbol')" :aria-invalid="!!err('symbol')" />
       <span v-if="err('symbol')" class="err" role="alert">{{ err('symbol') }}</span>
     </label>
     <label class="field">
       <span class="lbl">數量</span>
-      <input v-model="form.quantity" type="text" inputmode="decimal" name="quantity" :aria-invalid="!!err('quantity')" />
+      <input v-model="form.quantity" type="text" inputmode="decimal" name="quantity" :disabled="lk('quantity')" :aria-invalid="!!err('quantity')" />
       <span v-if="err('quantity')" class="err" role="alert">{{ err('quantity') }}</span>
     </label>
     <label class="field">
       <span class="lbl">價格</span>
-      <input v-model="form.price" type="text" inputmode="decimal" name="price" :aria-invalid="!!err('price')" />
+      <input v-model="form.price" type="text" inputmode="decimal" name="price" :disabled="lk('price')" :aria-invalid="!!err('price')" />
       <span v-if="err('price')" class="err" role="alert">{{ err('price') }}</span>
     </label>
     <label class="field">
       <span class="lbl">手續費</span>
-      <input v-model="form.fee" type="text" inputmode="decimal" name="fee" :aria-invalid="!!err('fee')" />
+      <input v-model="form.fee" type="text" inputmode="decimal" name="fee" :disabled="lk('fee')" :aria-invalid="!!err('fee')" />
       <span v-if="err('fee')" class="err" role="alert">{{ err('fee') }}</span>
     </label>
     <label class="field">
       <span class="lbl">稅</span>
-      <input v-model="form.tax" type="text" inputmode="decimal" name="tax" :aria-invalid="!!err('tax')" />
+      <input v-model="form.tax" type="text" inputmode="decimal" name="tax" :disabled="lk('tax')" :aria-invalid="!!err('tax')" />
       <span v-if="err('tax')" class="err" role="alert">{{ err('tax') }}</span>
     </label>
     <label class="field">
       <span class="lbl">備註</span>
-      <input v-model="form.note" type="text" name="note" :aria-invalid="!!err('note')" />
+      <input v-model="form.note" type="text" name="note" :disabled="lk('note')" :aria-invalid="!!err('note')" />
       <span v-if="err('note')" class="err" role="alert">{{ err('note') }}</span>
     </label>
-    <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')" />
+    <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')">
+      <template #extra><slot name="extra" /></template>
+    </FormActions>
   </form>
 </template>
 

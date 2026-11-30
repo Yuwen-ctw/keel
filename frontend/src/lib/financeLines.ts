@@ -15,6 +15,12 @@ export interface IncomeLine {
   [k: string]: unknown
 }
 
+export interface BalanceLine {
+  account_id: string
+  amount: string
+  [k: string]: unknown
+}
+
 export interface BudgetEntryLine {
   budget_id: string
   amount: string
@@ -53,7 +59,7 @@ export interface Finance {
   incomes?: IncomeLine[]
   budget_entries?: BudgetEntryLine[]
   transfers?: TransferLine[]
-  balances?: { account_id: string; amount: string }[]
+  balances?: BalanceLine[]
   trades?: TradeLine[]
   amendments?: unknown[]
 }
