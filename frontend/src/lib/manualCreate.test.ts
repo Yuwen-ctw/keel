@@ -10,7 +10,8 @@ import { ApiError } from './api'
 import { isFormError, STALE_MESSAGE, useManualCreate, type ManualBody } from './manualCreate'
 
 const body = (note: string): ManualBody => ({ kind: 'general', occurred_on: '2026-11-30', note, payload: { finance: {} } })
-const ok = (created: boolean) => async () => ({ created, event: { id: 'x' } })
+const evt = { id: 'x' }
+const ok = (created: boolean) => async () => ({ created, event: evt })
 const ids = () => apiMock.mock.calls.map((c) => c[2].id)
 
 describe('useManualCreate', () => {
@@ -56,7 +57,7 @@ describe('useManualCreate', () => {
     expect(ids()[2]).not.toBe(ids()[0])
   })
 
-  it('400 後沿用 ID 且清空已送內容', async () => {
+  it('400 後沿用 ID，之後只有新內容送達（沒有不確定的先前內容）判為 created', async () => {
     apiMock.mockRejectedValueOnce(new ApiError(400, 'invalid', '錯')).mockImplementation(ok(false))
     const m = useManualCreate<string>()
     await expect(m.submit(body('a'), 's')).rejects.toThrow('錯')
@@ -88,13 +89,42 @@ describe('useManualCreate', () => {
     expect(m.restore.value).toBeNull()
   })
 
-  it('其他 conflict 保留 ID 並清空已送內容', async () => {
+  it('其他 conflict 保留 ID 並移除被拒內容', async () => {
     apiMock.mockRejectedValueOnce(new ApiError(409, 'conflict', '引用的項目已被刪除，請重新整理後再試')).mockImplementation(ok(true))
     const m = useManualCreate<string>()
     await expect(m.submit(body('a'), 's')).rejects.toThrow()
     expect(m.restore.value).toBeNull()
     await m.submit(body('a'), 's')
     expect(ids()[0]).toBe(ids()[1])
+  })
+
+  it('網路錯誤 A、表單錯誤 B 後 created false 的 C：仍有不確定的 A，判為 stale', async () => {
+    apiMock
+      .mockRejectedValueOnce(new Error('net'))
+      .mockRejectedValueOnce(new ApiError(400, 'invalid', '錯'))
+      .mockImplementation(ok(false))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow('net')
+    await expect(m.submit(body('b'), 's')).rejects.toThrow('錯')
+    expect(await m.submit(body('c'), 's')).toBe('stale')
+  })
+
+  it('表單錯誤後改送另一份內容且 created false：沒有不確定的先前內容，判為 created', async () => {
+    apiMock.mockRejectedValueOnce(new ApiError(400, 'invalid', '錯')).mockImplementation(ok(false))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow('錯')
+    expect(await m.submit(body('a2'), 's')).toBe('created')
+  })
+
+  it('儲存中 restore 已是送出內容，不確定錯誤後保留、確定結果後清除', async () => {
+    let resolve!: (v: unknown) => void
+    apiMock.mockImplementationOnce(() => new Promise((r) => (resolve = r)))
+    const m = useManualCreate<string>()
+    const p = m.submit(body('a'), 'snap')
+    expect(m.restore.value).toBe('snap')
+    resolve({ created: true, event: evt })
+    await p
+    expect(m.restore.value).toBeNull()
   })
 
   it('儲存中不可重複送出', async () => {
@@ -123,10 +153,10 @@ describe('useManualCreate onSaved', () => {
     await expect(m.submit(body('a'), 's1')).rejects.toThrow()
     expect(onSaved).not.toHaveBeenCalled()
     await m.submit(body('b'), 's2')
-    expect(onSaved).toHaveBeenLastCalledWith('stale', 's2')
+    expect(onSaved).toHaveBeenLastCalledWith('stale', 's2', evt)
     apiMock.mockImplementation(ok(true))
     await m.submit(body('c'), 's3')
-    expect(onSaved).toHaveBeenLastCalledWith('created', 's3')
+    expect(onSaved).toHaveBeenLastCalledWith('created', 's3', evt)
     expect(onSaved).toHaveBeenCalledTimes(2)
   })
 

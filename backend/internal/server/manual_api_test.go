@@ -64,6 +64,38 @@ func TestManualAPI_ExpenseCreatesConfirmedWithDeduction(t *testing.T) {
 		be.Items[0].Amount == "-120" && be.Budget.Balance == "-120", "budget entries %s", rec.Body)
 }
 
+func TestManualAPI_ExpenseBudgetOverrideDeductsFromOverride(t *testing.T) {
+	a := newAPI(t)
+	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)
+	ruled := a.create("alice", "/v1/categories", `{"kind":"budget","name":"生活費"}`)
+	over := a.create("alice", "/v1/categories", `{"kind":"budget","name":"娛樂"}`)
+	a.create("alice", "/v1/budget-rules", fmt.Sprintf(`{"expense_category_id":"%s","budget_id":"%s","effective_from":"2026-01-01"}`, exp, ruled))
+	rec := a.manual("alice", "general",
+		fmt.Sprintf(`{"finance":{"expenses":[{"amount":"80","category_id":"%s","budget_override_id":"%s"}]}}`, exp, over))
+	testdb.Require(t, rec.Code == http.StatusCreated, "manual = %d %s", rec.Code, rec.Body)
+
+	entries := func(bud string) (n int, amount, balance string) {
+		rec := a.do("alice", "GET", "/v1/budgets/"+bud+"/entries", "")
+		var be struct {
+			Budget struct {
+				Balance string `json:"balance"`
+			} `json:"budget"`
+			Items []struct {
+				Amount string `json:"amount"`
+			} `json:"items"`
+		}
+		decode(t, rec.Body.Bytes(), &be)
+		if len(be.Items) > 0 {
+			amount = be.Items[0].Amount
+		}
+		return len(be.Items), amount, be.Budget.Balance
+	}
+	n, amt, bal := entries(over)
+	testdb.Require(t, n == 1 && amt == "-80" && bal == "-80", "override entries n=%d amount=%s balance=%s", n, amt, bal)
+	n, _, _ = entries(ruled)
+	testdb.Require(t, n == 0, "rule budget should have no entries, got %d", n)
+}
+
 func TestManualAPI_RetrySameIDReturns200(t *testing.T) {
 	a := newAPI(t)
 	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)

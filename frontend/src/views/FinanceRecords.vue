@@ -350,12 +350,14 @@ function refreshIfMounted() {
 // 手動新增：表單隨面板關閉而卸載，但請求照常完成，所以成功後的切換分頁、重新載入與提示由 onSaved 處理，不靠表單的 saved 事件。
 // 已儲存的較早內容（stale）由表單顯示自己的提示，晚於這裡的「已新增」而取代它。
 const manual = useManualCreate<FinanceSnapshot>({
-  onSaved(outcome, snapshot) {
+  onSaved(outcome, _snapshot, event) {
     if (outcome === 'created') showNotice('已新增')
     if (unmounted) return
-    const k = snapshot.kind
+    // 依伺服器實際儲存的紀錄決定分頁（stale 時不是剛送出的內容）
+    const fin = (event?.payload as { finance?: { expenses?: unknown; incomes?: unknown } } | undefined)?.finance
+    const k = fin?.expenses ? 'expense' : fin?.incomes ? 'income' : null
     // 換分頁由 watch 重新載入；同一分頁（或預算、投資）直接重新載入
-    if ((k === 'expense' || k === 'income') && k !== kind.value) pickKind(k)
+    if (k && k !== kind.value) pickKind(k)
     else void load()
   },
 })

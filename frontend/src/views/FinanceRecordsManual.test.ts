@@ -18,6 +18,8 @@ const cat = (id: string, kind: string, name: string, extra: object = {}) => ({
 const empty = { items: [], next: '', totals: { count: 0, by_currency: [] } }
 let created = false
 let postGate: Promise<unknown> | null = null
+// 依序取用的 POST 結果覆寫：Error 代表丟出，物件代表回應
+let postScript: Array<Error | { created: boolean; event: unknown }> = []
 
 enableAutoUnmount(afterEach)
 
@@ -27,11 +29,15 @@ beforeEach(() => {
   clearNotice()
   created = false
   postGate = null
-  apiMock.mockImplementation(async (method: string, path: string) => {
+  postScript = []
+  apiMock.mockImplementation(async (method: string, path: string, body?: { payload?: unknown }) => {
     if (method === 'POST' && path === '/v1/events/manual') {
       if (postGate) await postGate
+      const next = postScript.shift()
+      if (next instanceof Error) throw next
+      if (next) return next
       created = true
-      return { created: true, event: {} }
+      return { created: true, event: { id: 'x', payload: body?.payload } }
     }
     if (path.startsWith('/v1/expenses') || path.startsWith('/v1/incomes')) return empty
     if (path.startsWith('/v1/categories?kind=expense')) return { items: [cat('e1', 'expense', '餐飲')] }
@@ -153,5 +159,39 @@ describe('FinanceRecords 手動新增', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+  it('儲存中關閉再開啟：表單仍顯示送出中的內容', async () => {
+    let resolve!: () => void
+    postGate = new Promise<void>((r) => (resolve = r))
+    const w = await mountView()
+    await openAdd(w)
+    await setAmount('180')
+    await save()
+    ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+    await flushPromises()
+    await openAdd(w)
+    expect((dlg()!.querySelector('input[name="amount"]') as HTMLInputElement).value).toBe('180')
+    resolve()
+    await flushPromises()
+  })
+
+  it('stale：依伺服器實際儲存的紀錄（支出）切分頁，而非送出的收入內容', async () => {
+    postScript = [
+      new Error('net'),
+      { created: false, event: { id: 'x', payload: { finance: { expenses: [{ amount: '50' }] } } } },
+    ]
+    const w = await mountView('/records?k=income')
+    await openAdd(w)
+    await setAmount('1000')
+    await save()
+    expect(dlg()).not.toBeNull()
+    ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+    await flushPromises()
+    await openAdd(w)
+    await setAmount('2000')
+    await save()
+    expect(dlg()).toBeNull()
+    expect(w.find('[data-testid="kind-expense"]').attributes('aria-pressed')).toBe('true')
+    expect(listPaths().at(-1)).toContain('/v1/expenses')
   })
 })

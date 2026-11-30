@@ -22,8 +22,8 @@ export function isFormError(e: unknown): e is ApiError {
 }
 
 // 手動新增的送出：同一份表單重試時沿用同一個 ID，讓伺服器以 ID 辨識重送。
-// onSaved：送出成功（created 或 stale）後呼叫，與表單是否仍掛載無關，頁面藉此重新載入列表
-export function useManualCreate<S>(opts?: { onSaved?: (outcome: ManualOutcome, snapshot: S) => void }) {
+// onSaved：送出成功（created 或 stale）後呼叫，event 是伺服器實際儲存的紀錄（stale 時不等於送出的內容），與表單是否仍掛載無關，頁面藉此重新載入列表
+export function useManualCreate<S>(opts?: { onSaved?: (outcome: ManualOutcome, snapshot: S, event: EventDoc) => void }) {
   let id = crypto.randomUUID()
   let sent: string[] = []
   const busy = ref(false)
@@ -40,21 +40,22 @@ export function useManualCreate<S>(opts?: { onSaved?: (outcome: ManualOutcome, s
     busy.value = true
     const content = JSON.stringify(body)
     if (!sent.includes(content)) sent.push(content)
+    // 儲存中關閉再開啟表單時，還原送出中的內容
+    restore.value = snapshot
     try {
       const res = await api<{ created: boolean; event: EventDoc }>('POST', '/v1/events/manual', { id, ...body })
       const stale = !res.created && sent.some((s) => s !== content)
       reset()
       const outcome: ManualOutcome = stale ? 'stale' : 'created'
-      opts?.onSaved?.(outcome, snapshot)
+      opts?.onSaved?.(outcome, snapshot, res.event)
       return outcome
     } catch (e) {
       if (e instanceof ApiError && e.code === 'conflict' && e.message === ID_TAKEN) {
         reset()
       } else if (isFormError(e)) {
-        sent = []
+        // 只移除被拒絕的內容，先前不確定是否已儲存的內容仍保留
+        sent = sent.filter((s) => s !== content)
         restore.value = null
-      } else {
-        restore.value = snapshot
       }
       throw e
     } finally {

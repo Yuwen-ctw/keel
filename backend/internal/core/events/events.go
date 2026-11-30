@@ -473,8 +473,7 @@ func (s *Service) CreateConfirmed(ctx context.Context, uid, id uuid.UUID, in Cre
 		if gerr == nil && ev.Status == "confirmed" {
 			return ev, false, nil
 		}
-		var ae *apperr.Error
-		if gerr == nil || (errors.As(gerr, &ae) && ae.Code == "not_found") {
+		if ae, ok := errors.AsType[*apperr.Error](gerr); gerr == nil || (ok && ae.Code == "not_found") {
 			return Event{}, false, errIDTaken()
 		}
 		return Event{}, false, gerr

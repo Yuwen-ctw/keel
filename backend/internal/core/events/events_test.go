@@ -126,7 +126,8 @@ func TestReplaceDraft_ReplacesLines(t *testing.T) {
 	got, err := s.ReplaceDraft(ctx, uid, ev.ID, in)
 	testdb.Require(t, err == nil, "replace: %v", err)
 	testdb.Require(t, got.ID == ev.ID && got.Kind == "salary" && got.OccurredOn == "2026-11-05", "got %+v", got)
-	testdb.Require(t, len(f.writes) == 2 && string(f.writes[1]) == `{"v":2}`, "writes = %s", f.writes)
+	writes := f.writesSnapshot()
+	testdb.Require(t, len(writes) == 2 && string(writes[1]) == `{"v":2}`, "writes = %s", writes)
 	testdb.Require(t, string(got.Payload["fake"]) == `{"v":2}`, "payload = %s", got.Payload["fake"])
 }
 
@@ -275,6 +276,12 @@ type scopingFake struct {
 func (f *scopingFake) CheckManual(kind string, payload json.RawMessage) error {
 	f.gotKind, f.gotPayload, f.checkCalled = kind, payload, true
 	return f.scopeErr
+}
+
+func (f *fakeModule) writesSnapshot() []json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]json.RawMessage(nil), f.writes...)
 }
 
 func (f *fakeModule) writeCount() int {
