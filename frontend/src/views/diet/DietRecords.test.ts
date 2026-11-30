@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 const apiMock = vi.fn()
 vi.mock('../../lib/api', async (orig) => ({
@@ -9,6 +9,7 @@ vi.mock('../../lib/api', async (orig) => ({
 
 import DietRecords from './DietRecords.vue'
 import { ApiError } from '../../lib/api'
+import { clearNotice, notice } from '../../lib/notice'
 
 const zero = { energy: '0', protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' }
 const meal = (o: Record<string, unknown>, energy = '500', protein = '20') => ({
@@ -23,7 +24,10 @@ const meals = [
 ]
 const mealPaths = () => apiMock.mock.calls.map((c) => c[1] as string).filter((p) => p.startsWith('/v1/diet/meals'))
 
+enableAutoUnmount(afterEach)
+
 beforeEach(() => {
+  clearNotice()
   apiMock.mockReset()
   apiMock.mockImplementation(async (_m: string, p: string) => {
     if (p.startsWith('/v1/diet/meals')) return { entries: meals }
@@ -155,7 +159,6 @@ describe('DietRecords', () => {
     await w.find('[data-testid="meal-row"]').trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('修改飲食紀錄')
-    w.unmount()
   })
 
   it('重新查詢後保留同一天同一餐別的展開狀態', async () => {
@@ -200,5 +203,151 @@ describe('DietRecords', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('手動新增', () => {
+    const dlg = () => document.body.querySelector('[role="dialog"]') as HTMLElement | null
+    const nameInput = () => dlg()!.querySelector('input[name="name"]') as HTMLInputElement
+    const fill = async (name: string) => {
+      nameInput().value = name
+      nameInput().dispatchEvent(new Event('input'))
+      await flushPromises()
+    }
+    const save = async () => {
+      dlg()!.querySelector('form')!.dispatchEvent(new Event('submit'))
+      await flushPromises()
+    }
+    const openAdd = async (w: ReturnType<typeof mount>) => {
+      await w.find('button[aria-label="新增飲食紀錄"]').trigger('click')
+      await flushPromises()
+    }
+    const manualIds = () => apiMock.mock.calls.filter((c) => c[1] === '/v1/events/manual').map((c) => c[2].id)
+
+    it('按＋開啟新增表單，儲存後關閉並重新載入列表', async () => {
+      apiMock.mockImplementation(async (m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries: meals }
+        if (m === 'POST' && p === '/v1/events/manual') return { created: true, event: {} }
+        throw new Error('unexpected ' + p)
+      })
+      const w = mount(DietRecords, { attachTo: document.body })
+      await flushPromises()
+      expect(mealPaths()).toHaveLength(1)
+      await openAdd(w)
+      expect(dlg()!.getAttribute('aria-label')).toBe('新增飲食紀錄')
+      await fill('白飯')
+      await save()
+      expect(dlg()).toBeNull()
+      expect(mealPaths()).toHaveLength(2)
+      expect(notice.value).toBe('已新增')
+    })
+
+    it('回應遺失後關閉再開啟恢復上次內容', async () => {
+      let fail = true
+      apiMock.mockImplementation(async (m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries: meals }
+        if (m === 'POST' && p === '/v1/events/manual') {
+          if (fail) throw new ApiError(500, 'internal', '伺服器錯誤')
+          return { created: true, event: {} }
+        }
+        throw new Error('unexpected ' + p)
+      })
+      const w = mount(DietRecords, { attachTo: document.body })
+      await flushPromises()
+      await openAdd(w)
+      await fill('白飯')
+      await save()
+      expect(dlg()).not.toBeNull()
+      ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+      await flushPromises()
+      expect(dlg()).toBeNull()
+      await openAdd(w)
+      expect(nameInput().value).toBe('白飯')
+      fail = false
+      await save()
+      const ids = manualIds()
+      expect(ids).toHaveLength(2)
+      expect(ids[1]).toBe(ids[0])
+      expect(dlg()).toBeNull()
+    })
+
+    it('儲存中關閉面板：請求完成後仍重新載入並提示已新增', async () => {
+      let resolve!: (v: unknown) => void
+      apiMock.mockImplementation(async (m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries: meals }
+        if (m === 'POST' && p === '/v1/events/manual') return new Promise((r) => (resolve = r))
+        throw new Error('unexpected ' + p)
+      })
+      const w = mount(DietRecords, { attachTo: document.body })
+      await flushPromises()
+      await openAdd(w)
+      await fill('白飯')
+      await save()
+      ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+      await flushPromises()
+      expect(dlg()).toBeNull()
+      expect(mealPaths()).toHaveLength(1)
+      resolve({ created: true, event: {} })
+      await flushPromises()
+      expect(mealPaths()).toHaveLength(2)
+      expect(notice.value).toBe('已新增')
+    })
+
+    it('不確定錯誤後重試儲存中關閉再開啟：表單空白，成功後列表重載且表單仍空白', async () => {
+      let resolve!: (v: unknown) => void
+      let posts = 0
+      apiMock.mockImplementation(async (m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries: meals }
+        if (m === 'POST' && p === '/v1/events/manual') {
+          if (posts++ === 0) throw new ApiError(500, 'internal', '伺服器錯誤')
+          return new Promise((r) => (resolve = r))
+        }
+        throw new Error('unexpected ' + p)
+      })
+      const w = mount(DietRecords, { attachTo: document.body })
+      await flushPromises()
+      await openAdd(w)
+      await fill('白飯')
+      await save()
+      expect(dlg()).not.toBeNull()
+      await save()
+      ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+      await flushPromises()
+      await openAdd(w)
+      expect(nameInput().value).toBe('')
+      const before = mealPaths().length
+      resolve({ created: true, event: {} })
+      await flushPromises()
+      expect(mealPaths()).toHaveLength(before + 1)
+      expect(notice.value).toBe('已新增')
+      expect(nameInput().value).toBe('')
+    })
+
+    it('新增的紀錄落在目前列表期間之外仍提示已新增', async () => {
+      apiMock.mockImplementation(async (m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries: meals }
+        if (m === 'POST' && p === '/v1/events/manual') return { created: true, event: {} }
+        throw new Error('unexpected ' + p)
+      })
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-11-22T04:00:00Z'))
+      try {
+        const w = mount(DietRecords, { attachTo: document.body })
+        await flushPromises()
+        await w.findAll('.chip').find((b) => b.text() === '上月')!.trigger('click')
+        await flushPromises()
+        const before = mealPaths().length
+        await openAdd(w)
+        await fill('白飯')
+        await save()
+        expect(dlg()).toBeNull()
+        expect(notice.value).toBe('已新增')
+        expect(mealPaths()).toHaveLength(before + 1)
+        const q = new URLSearchParams(mealPaths().at(-1)!.split('?')[1])
+        expect([q.get('from'), q.get('to')]).toEqual(['2026-10-01', '2026-10-31'])
+        expect(w.text()).not.toContain('白飯')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 })

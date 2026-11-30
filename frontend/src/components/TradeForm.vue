@@ -11,6 +11,8 @@ const props = defineProps<{
   saving?: boolean
   locked?: string[]
   errors?: Record<string, string>
+  // 提供時，代號不在這個帳戶市場的已知標的內就要填名稱與類別（手動新增用）；未提供則不顯示
+  isKnown?: (accountId: string, symbol: string) => boolean
 }>()
 const emit = defineEmits<{
   submit: [line: TradeLine]
@@ -25,6 +27,8 @@ const form = reactive({
   fee: props.line.fee,
   tax: props.line.tax,
   note: props.line.note,
+  name: props.line.name ?? '',
+  asset_class: props.line.asset_class ?? '',
 })
 const localErrors = ref<Record<string, string>>({})
 
@@ -34,6 +38,10 @@ const accountOptions = computed(() =>
 
 const currency = computed(() => props.accounts.find((a) => a.id === form.account_id)?.currency ?? null)
 const cur = computed(() => (currency.value ? `（${currency.value}）` : ''))
+
+const needsNew = computed(
+  () => !!props.isKnown && form.symbol.trim() !== '' && !props.isKnown(form.account_id, form.symbol),
+)
 
 const lk = (name: string) => isLocked(props.locked, name)
 
@@ -45,8 +53,12 @@ function submit() {
   localErrors.value = {}
   if (!lk('quantity') && form.quantity.trim() === '') localErrors.value.quantity = '請輸入數量'
   if (!lk('price') && form.price.trim() === '') localErrors.value.price = '請輸入價格'
+  if (needsNew.value) {
+    if (form.name.trim() === '') localErrors.value.name = '請輸入名稱'
+    if (form.asset_class === '') localErrors.value.asset_class = '請選擇類別'
+  }
   if (Object.keys(localErrors.value).length) return
-  const out = {
+  const out: TradeLine = {
     ...props.line,
     account_id: form.account_id,
     symbol: form.symbol.trim(),
@@ -55,6 +67,15 @@ function submit() {
     fee: form.fee.trim() || '0',
     tax: form.tax.trim() || '0',
     note: form.note,
+  }
+  if (props.isKnown) {
+    if (needsNew.value) {
+      out.name = form.name.trim()
+      out.asset_class = form.asset_class
+    } else {
+      delete out.name
+      delete out.asset_class
+    }
   }
   emit('submit', applyLocked(out, props.line, props.locked))
 }
@@ -74,6 +95,22 @@ function submit() {
       <input v-model="form.symbol" type="text" name="symbol" :disabled="lk('symbol')" :aria-invalid="!!err('symbol')" />
       <span v-if="err('symbol')" class="err" role="alert">{{ err('symbol') }}</span>
     </label>
+    <template v-if="needsNew">
+      <label class="field">
+        <span class="lbl">名稱</span>
+        <input v-model="form.name" type="text" name="name" :aria-invalid="!!err('name')" />
+        <span v-if="err('name')" class="err" role="alert">{{ err('name') }}</span>
+      </label>
+      <label class="field">
+        <span class="lbl">類別</span>
+        <select v-model="form.asset_class" name="asset_class" :aria-invalid="!!err('asset_class')">
+          <option value="" disabled>請選擇</option>
+          <option value="equity">股票</option>
+          <option value="bond">債券</option>
+        </select>
+        <span v-if="err('asset_class')" class="err" role="alert">{{ err('asset_class') }}</span>
+      </label>
+    </template>
     <label class="field">
       <span class="lbl">數量</span>
       <input v-model="form.quantity" type="text" inputmode="decimal" name="quantity" :disabled="lk('quantity')" :aria-invalid="!!err('quantity')" />

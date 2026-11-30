@@ -11,6 +11,8 @@ const props = defineProps<{
   saving?: boolean
   locked?: string[]
   errors?: Record<string, string>
+  // 類型已由上層決定時不顯示類型欄
+  hideKind?: boolean
 }>()
 const emit = defineEmits<{
   submit: [line: BudgetEntryLine]
@@ -60,7 +62,7 @@ function submit() {
       </select>
       <span v-if="err('budget_id')" class="err" role="alert">{{ err('budget_id') }}</span>
     </label>
-    <label class="field">
+    <label v-if="!hideKind" class="field">
       <span class="lbl">類型</span>
       <select v-model="form.kind" name="kind" :disabled="lk('kind')" :aria-invalid="!!err('kind')">
         <option value="allocation">分配</option>

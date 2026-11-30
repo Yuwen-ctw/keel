@@ -49,6 +49,12 @@ type Module interface {
 	OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev Event) error
 }
 
+// ManualScoper 是 Module 的選用介面：手動新增（建立並確認）前檢查該模組的內容是否在允許範圍內；
+// payload 為該模組的內容，沒有時為 nil。
+type ManualScoper interface {
+	CheckManual(kind string, payload json.RawMessage) error
+}
+
 type CreateInput struct {
 	Kind       string                     `json:"kind"`
 	OccurredOn string                     `json:"occurred_on"`
@@ -243,14 +249,19 @@ func (s *Service) CreateDraft(ctx context.Context, uid uuid.UUID, in CreateInput
 
 // CreateDraftTx 在呼叫端的交易中建立草稿；tx 必須已設定 app.user_id 為 uid。
 func (s *Service) CreateDraftTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in CreateInput) (Event, error) {
+	return s.createDraftTx(ctx, tx, uid, nil, in)
+}
+
+// createDraftTx 建立草稿；id 非 nil 時以該 ID 寫入，否則由資料庫產生。
+func (s *Service) createDraftTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, id *uuid.UUID, in CreateInput) (Event, error) {
 	in, err := s.normalize(in)
 	if err != nil {
 		return Event{}, err
 	}
 	ev, err := scan(tx.QueryRow(ctx,
-		`INSERT INTO core.events (user_id, kind, status, occurred_on, source_type, source_ref, note)
-		 VALUES ($1, $2, 'draft', $3, $4, $5, $6) RETURNING `+cols,
-		uid, in.Kind, in.OccurredOn, in.Source.Type, nullable(in.Source.Ref), nullable(in.Note)))
+		`INSERT INTO core.events (id, user_id, kind, status, occurred_on, source_type, source_ref, note)
+		 VALUES (coalesce($7, gen_random_uuid()), $1, $2, 'draft', $3, $4, $5, $6) RETURNING `+cols,
+		uid, in.Kind, in.OccurredOn, in.Source.Type, nullable(in.Source.Ref), nullable(in.Note), id))
 	if err != nil {
 		return Event{}, err
 	}
@@ -354,42 +365,123 @@ func (s *Service) Discard(ctx context.Context, uid, id uuid.UUID) error {
 func (s *Service) Confirm(ctx context.Context, uid, id uuid.UUID) (Event, error) {
 	var out Event
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		ev, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM core.events WHERE id=$1 FOR UPDATE`, id))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return notFound()
+		ev, err := s.confirmTx(ctx, tx, uid, id)
+		out = ev
+		return err
+	})
+	return out, err
+}
+
+// confirmTx 是 Confirm 在呼叫端交易中的內容。
+func (s *Service) confirmTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) (Event, error) {
+	ev, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM core.events WHERE id=$1 FOR UPDATE`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Event{}, notFound()
+	}
+	if err != nil {
+		return Event{}, err
+	}
+	if ev.Status != "draft" {
+		return Event{}, apperr.Conflict("只有草稿可以確認")
+	}
+	if err := s.fill(ctx, tx, &ev); err != nil {
+		return Event{}, err
+	}
+	for _, m := range s.Modules {
+		if err := m.Validate(ctx, tx, uid, ev); err != nil {
+			return Event{}, err
 		}
+	}
+	for _, m := range s.Modules {
+		if err := m.OnConfirm(ctx, tx, uid, ev); err != nil {
+			return Event{}, err
+		}
+	}
+	if err := tx.QueryRow(ctx,
+		`UPDATE core.events SET status='confirmed', confirmed_at=now() WHERE id=$1 RETURNING status, confirmed_at`,
+		id).Scan(&ev.Status, &ev.ConfirmedAt); err != nil {
+		return Event{}, err
+	}
+	// 以確認後的狀態重新讀回明細，回應與之後的 Get 一致。
+	if err := s.fill(ctx, tx, &ev); err != nil {
+		return Event{}, err
+	}
+	return ev, nil
+}
+
+// eventsPKey 是 core.events 主鍵的限制名稱；只有它的衝突代表 ID 已被使用。
+const eventsPKey = "events_pkey"
+
+func errIDTaken() error { return apperr.Conflict("這個 ID 已被使用") }
+
+// CreateConfirmed 手動新增：以呼叫端指定的 id 一次建立並確認事件，不經草稿。
+// 只支援 general、meal；來源一律為 manual。同 ID 已是自己的已確認事件時回傳該事件（created=false，內容不更新），
+// 其他狀態或他人的 ID 回 conflict。
+func (s *Service) CreateConfirmed(ctx context.Context, uid, id uuid.UUID, in CreateInput) (Event, bool, error) {
+	// 先查 ID：已確認的事件一律原樣回傳（重送時不論新內容是否有效），避免成功後遺失回應的重試被誤判為失敗。
+	switch ev, err := s.Get(ctx, uid, id); {
+	case err == nil && ev.Status == "confirmed":
+		return ev, false, nil
+	case err == nil:
+		return Event{}, false, errIDTaken()
+	default:
+		if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != "not_found" {
+			return Event{}, false, err
+		}
+	}
+	if in.Kind != "general" && in.Kind != "meal" {
+		return Event{}, false, apperr.Invalid("kind", "手動新增只支援 general 或 meal")
+	}
+	in.Source = Source{Type: "manual"}
+	for _, m := range s.Modules {
+		if sc, ok := m.(ManualScoper); ok {
+			if err := sc.CheckManual(in.Kind, in.Payload[m.Name()]); err != nil {
+				return Event{}, false, err
+			}
+		}
+	}
+	var out Event
+	created := false
+	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		ev, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM core.events WHERE id=$1 FOR UPDATE`, id))
+		if err == nil {
+			if ev.Status != "confirmed" {
+				return errIDTaken()
+			}
+			if err := s.fill(ctx, tx, &ev); err != nil {
+				return err
+			}
+			out = ev
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if _, err := s.createDraftTx(ctx, tx, uid, &id, in); err != nil {
+			return err
+		}
+		ev, err = s.confirmTx(ctx, tx, uid, id)
 		if err != nil {
 			return err
 		}
-		if ev.Status != "draft" {
-			return apperr.Conflict("只有草稿可以確認")
-		}
-		if err := s.fill(ctx, tx, &ev); err != nil {
-			return err
-		}
-		for _, m := range s.Modules {
-			if err := m.Validate(ctx, tx, uid, ev); err != nil {
-				return err
-			}
-		}
-		for _, m := range s.Modules {
-			if err := m.OnConfirm(ctx, tx, uid, ev); err != nil {
-				return err
-			}
-		}
-		if err := tx.QueryRow(ctx,
-			`UPDATE core.events SET status='confirmed', confirmed_at=now() WHERE id=$1 RETURNING status, confirmed_at`,
-			id).Scan(&ev.Status, &ev.ConfirmedAt); err != nil {
-			return err
-		}
-		// 以確認後的狀態重新讀回明細，回應與之後的 Get 一致。
-		if err := s.fill(ctx, tx, &ev); err != nil {
-			return err
-		}
-		out = ev
+		out, created = ev, true
 		return nil
 	})
-	return out, err
+	if pe, ok := errors.AsType[*pgconn.PgError](err); ok && pe.Code == "23505" && pe.ConstraintName == eventsPKey {
+		// 並行的同 ID 請求或他人的 ID：交易外重讀，已確認就當作重送。
+		ev, gerr := s.Get(ctx, uid, id)
+		if gerr == nil && ev.Status == "confirmed" {
+			return ev, false, nil
+		}
+		if ae, ok := errors.AsType[*apperr.Error](gerr); gerr == nil || (ok && ae.Code == "not_found") {
+			return Event{}, false, errIDTaken()
+		}
+		return Event{}, false, gerr
+	}
+	if err != nil {
+		return Event{}, false, err
+	}
+	return out, created, nil
 }
 
 // Get 回傳事件並以各模組的 ReadDraft 填入 Payload。

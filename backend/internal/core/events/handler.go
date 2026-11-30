@@ -49,6 +49,38 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, ev)
 }
 
+// CreateManual 手動新增：ID 由前端產生，一次建立並確認事件；同 ID 重送回 200。
+func (h *Handler) CreateManual(w http.ResponseWriter, r *http.Request) {
+	u, err := uid(r)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	var in struct {
+		ID string `json:"id"`
+		CreateInput
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	id, err := uuid.Parse(in.ID)
+	if err != nil {
+		httpx.WriteError(w, apperr.Invalid("id", "id 必須是 UUID"))
+		return
+	}
+	ev, created, err := h.Svc.CreateConfirmed(r.Context(), u, id, in.CreateInput)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	httpx.WriteJSON(w, status, map[string]any{"created": created, "event": ev})
+}
+
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	u, err := uid(r)
 	if err != nil {
@@ -189,6 +221,7 @@ func (h *Handler) Confirm(w http.ResponseWriter, r *http.Request) {
 // Register 掛上所有事件路由。
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("POST /v1/events", http.HandlerFunc(h.Create))
+	authed("POST /v1/events/manual", http.HandlerFunc(h.CreateManual))
 	authed("GET /v1/events", http.HandlerFunc(h.List))
 	authed("GET /v1/events/summary", http.HandlerFunc(h.Summary))
 	authed("GET /v1/events/{id}", http.HandlerFunc(h.Get))

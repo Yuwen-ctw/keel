@@ -25,9 +25,56 @@ type Module struct{}
 var (
 	_ events.Module          = Module{}
 	_ events.DraftSummarizer = Module{}
+	_ events.ManualScoper    = Module{}
 )
 
 func (Module) Name() string { return ModuleName }
+
+// CheckManual 檢查手動新增的財務內容範圍：general 一次只能新增一種、一筆明細（預算移動為兩筆），
+// 不支援轉移、餘額與修改提案；meal 的內容交給 WriteDraft 的既有規則。
+func (Module) CheckManual(kind string, payload json.RawMessage) error {
+	if kind != "general" {
+		return nil
+	}
+	if len(payload) == 0 || string(payload) == "null" {
+		return apperr.Invalid("payload", "請提供財務內容")
+	}
+	l, err := DecodeLines(payload)
+	if err != nil {
+		return err
+	}
+	if len(l.Transfers) > 0 || len(l.Balances) > 0 || len(l.Amendments) > 0 {
+		return apperr.Invalid("payload", "手動新增不支援轉移、餘額或修改提案")
+	}
+	kinds := 0
+	for _, n := range []int{len(l.Expenses), len(l.Incomes), len(l.BudgetEntries), len(l.Trades)} {
+		if n > 0 {
+			kinds++
+		}
+	}
+	if kinds == 0 {
+		return apperr.Invalid("payload", "請提供財務內容")
+	}
+	if kinds != 1 {
+		return apperr.Invalid("payload", "手動新增一次只能新增一種明細")
+	}
+	one := apperr.Invalid("payload", "手動新增一次只能新增一筆")
+	if len(l.Expenses) > 1 || len(l.Incomes) > 1 || len(l.Trades) > 1 {
+		return one
+	}
+	if n := len(l.BudgetEntries); n > 0 {
+		moves := 0
+		for _, e := range l.BudgetEntries {
+			if e.Kind == "move" {
+				moves++
+			}
+		}
+		if !(n == 1 && moves == 0) && !(n == 2 && moves == 2) {
+			return one
+		}
+	}
+	return nil
+}
 
 // WriteDraft 驗證明細後整份替換該草稿的明細。amendment 事件只能有修改項目，其他事件不能有。
 func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, kind string, payload json.RawMessage) error {
