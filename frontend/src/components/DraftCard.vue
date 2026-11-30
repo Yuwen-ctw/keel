@@ -342,7 +342,7 @@ async function putSettings(ops: SettingsOp[], removed: boolean): Promise<void> {
   const cur = ev.value
   if (!cur) return
   await opPanel.put({ ...cur.payload, settings: { ops } }, removed)
-  // 移除成功後項次往前遞補，以項次為鍵的展開狀態不再對應
+  // 移除請求結束後面板已關閉（成功，或草稿內容已變動而未送出／已非草稿）：項次已對不上，清掉以項次為鍵的展開狀態
   if (removed && !opOpen.value) expandedRows.value = {}
 }
 

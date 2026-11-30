@@ -2,7 +2,7 @@
 import type { ApiError } from './api'
 import { categoryLabel, type Category } from './catalog'
 import { NUTRIENTS, type FoodInput } from './diet'
-import { routeItemError } from './itemPanel'
+import { routeItemError } from './itemErrors'
 import { describeOp, type SettingsFood, type SettingsOp, type SettingsPayload } from './settingsOps'
 
 // 可在草稿卡片修改的九種 op
