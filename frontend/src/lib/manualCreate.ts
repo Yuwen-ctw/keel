@@ -1,0 +1,57 @@
+import { readonly, ref } from 'vue'
+import { api, ApiError } from './api'
+import type { EventDoc } from './events'
+
+export interface ManualBody {
+  kind: 'general' | 'meal'
+  occurred_on: string
+  note: string
+  payload: unknown
+}
+
+// stale：較早送出的不同內容已儲存
+export type ManualOutcome = 'created' | 'stale'
+export const STALE_MESSAGE = '上一次的內容已儲存，請在紀錄上修改'
+
+const ID_TAKEN = '這個 ID 已被使用'
+
+// 手動新增的送出：同一份表單重試時沿用同一個 ID，讓伺服器以 ID 辨識重送。
+export function useManualCreate<S>() {
+  let id = crypto.randomUUID()
+  let sent: string[] = []
+  const busy = ref(false)
+  const restore = ref<S | null>(null)
+
+  function reset() {
+    id = crypto.randomUUID()
+    sent = []
+    restore.value = null
+  }
+
+  async function submit(body: ManualBody, snapshot: S): Promise<ManualOutcome> {
+    if (busy.value) throw new Error('儲存中')
+    busy.value = true
+    const content = JSON.stringify(body)
+    if (!sent.includes(content)) sent.push(content)
+    try {
+      const res = await api<{ created: boolean; event: EventDoc }>('POST', '/v1/events/manual', { id, ...body })
+      const stale = !res.created && sent.some((s) => s !== content)
+      reset()
+      return stale ? 'stale' : 'created'
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'conflict' && e.message === ID_TAKEN) {
+        reset()
+      } else if (e instanceof ApiError && (e.code === 'invalid' || e.code === 'conflict')) {
+        sent = []
+        restore.value = null
+      } else {
+        restore.value = snapshot
+      }
+      throw e
+    } finally {
+      busy.value = false
+    }
+  }
+
+  return { submit, busy: readonly(busy), restore: readonly(restore) }
+}

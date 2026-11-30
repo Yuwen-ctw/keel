@@ -1,0 +1,96 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const apiMock = vi.fn()
+vi.mock('./api', async (orig) => ({
+  ...(await orig<typeof import('./api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import { ApiError } from './api'
+import { STALE_MESSAGE, useManualCreate, type ManualBody } from './manualCreate'
+
+const body = (note: string): ManualBody => ({ kind: 'general', occurred_on: '2026-11-30', note, payload: { finance: {} } })
+const ok = (created: boolean) => async () => ({ created, event: { id: 'x' } })
+const ids = () => apiMock.mock.calls.map((c) => c[2].id)
+
+describe('useManualCreate', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+  })
+
+  it('建立成功後下一次使用新 ID', async () => {
+    apiMock.mockImplementation(ok(true))
+    const m = useManualCreate<string>()
+    expect(await m.submit(body('a'), 's')).toBe('created')
+    expect(await m.submit(body('a'), 's')).toBe('created')
+    expect(apiMock.mock.calls.map((c) => `${c[0]} ${c[1]}`)).toEqual(['POST /v1/events/manual', 'POST /v1/events/manual'])
+    expect(ids()[0]).not.toBe(ids()[1])
+    expect(apiMock.mock.calls[0][2]).toMatchObject({ kind: 'general', occurred_on: '2026-11-30', note: 'a' })
+  })
+
+  it('網路錯誤後重試沿用 ID', async () => {
+    apiMock.mockRejectedValueOnce(new Error('net')).mockImplementation(ok(true))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 'snap')).rejects.toThrow('net')
+    expect(m.restore.value).toBe('snap')
+    expect(await m.submit(body('a'), 'snap')).toBe('created')
+    expect(ids()[0]).toBe(ids()[1])
+    expect(m.restore.value).toBeNull()
+  })
+
+  it('回應遺失後內容相同：created false 視為成功', async () => {
+    apiMock.mockRejectedValueOnce(new Error('net')).mockImplementation(ok(false))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow()
+    expect(await m.submit(body('a'), 's')).toBe('created')
+  })
+
+  it('回應遺失後內容不同：回 stale', async () => {
+    apiMock.mockRejectedValueOnce(new Error('net')).mockImplementation(ok(false))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow()
+    expect(await m.submit(body('b'), 's')).toBe('stale')
+    expect(STALE_MESSAGE).toBe('上一次的內容已儲存，請在紀錄上修改')
+    await m.submit(body('b'), 's')
+    expect(ids()[2]).not.toBe(ids()[0])
+  })
+
+  it('400 後沿用 ID 且清空已送內容', async () => {
+    apiMock.mockRejectedValueOnce(new ApiError(400, 'invalid', '錯')).mockImplementation(ok(false))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow('錯')
+    expect(m.restore.value).toBeNull()
+    expect(await m.submit(body('b'), 's')).toBe('created')
+    expect(ids()[0]).toBe(ids()[1])
+  })
+
+  it('ID 已被使用時換新 ID', async () => {
+    apiMock.mockRejectedValueOnce(new ApiError(409, 'conflict', '這個 ID 已被使用')).mockImplementation(ok(true))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow('這個 ID 已被使用')
+    await m.submit(body('a'), 's')
+    expect(ids()[0]).not.toBe(ids()[1])
+  })
+
+  it('其他 conflict 保留 ID 並清空已送內容', async () => {
+    apiMock.mockRejectedValueOnce(new ApiError(409, 'conflict', '引用的項目已被刪除，請重新整理後再試')).mockImplementation(ok(true))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow()
+    expect(m.restore.value).toBeNull()
+    await m.submit(body('a'), 's')
+    expect(ids()[0]).toBe(ids()[1])
+  })
+
+  it('儲存中不可重複送出', async () => {
+    let resolve!: (v: unknown) => void
+    apiMock.mockImplementationOnce(() => new Promise((r) => (resolve = r)))
+    const m = useManualCreate<string>()
+    const p = m.submit(body('a'), 's')
+    expect(m.busy.value).toBe(true)
+    await expect(m.submit(body('a'), 's')).rejects.toThrow('儲存中')
+    expect(apiMock).toHaveBeenCalledTimes(1)
+    resolve({ created: true, event: {} })
+    await p
+    expect(m.busy.value).toBe(false)
+  })
+})
