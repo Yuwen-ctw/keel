@@ -1665,4 +1665,27 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
     expect(editBtns(w)).toHaveLength(3)
     expect(w.find('.actions').text()).not.toContain('修改')
   })
+
+  it('沒有預覽的項目：有修改，面板只有摘要、取消與移除，沒有表單', async () => {
+    const list = [{ target_id: 'a', set: { name: '雞肉麵' }, void: false, current: snap('牛肉麵') }, items()[2]]
+    route({ '/v1/events/m9': (m) => (m === 'PUT' ? {} : mealAmendEv(list)) })
+    const w = await mountCard('m9')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    expect(document.body.querySelector('input[name="name"]')).toBeNull()
+    expect(bodyBtn('儲存')).toBeUndefined()
+    expect(document.body.textContent).toContain('牛肉麵')
+    expect(bodyBtn('取消')).toBeDefined()
+    expect(bodyBtn('移除這一項')).toBeDefined()
+  })
+
+  it('確認進行中：列上「修改」停用而不是消失', async () => {
+    route({ '/v1/events/m9': () => mealAmendEv(), '/v1/events/m9/confirm': () => new Promise(() => {}) })
+    const w = await mountCard('m9')
+    await w.findAll('button').find((b) => b.text() === '確認入帳')!.trigger('click')
+    await flushPromises()
+    expect(editBtns(w)).toHaveLength(3)
+    expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
+  })
 })

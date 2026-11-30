@@ -7,7 +7,7 @@ import Button from './Button.vue'
 import MealForm from './MealForm.vue'
 import RemoveItemConfirm from './RemoveItemConfirm.vue'
 
-// 飲食修改提案的一項：修改項目顯示表單，作廢項目只能取消或移除
+// 飲食修改提案的一項：修改項目顯示表單；作廢項目與沒有預覽的項目（無法套用提案）只能取消或移除，避免以不完整的內容覆蓋原本的 set
 const props = defineProps<{
   amendment: DietAmendment
   count: number
@@ -38,9 +38,10 @@ const asEntry = (s: DietAmendment['current']) => s as unknown as DietEntry
   <div class="editor">
     <p v-if="topError" class="err" role="alert">{{ topError }}</p>
     <RemoveItemConfirm v-if="confirming" :confirming="true" :busy="busy" @update:confirming="confirming = $event" @remove="emit('remove')" />
-    <template v-if="amendment.void">
+    <template v-if="amendment.void || !amendment.preview">
       <template v-if="!confirming">
-        <del class="strike">{{ voidName }}</del>
+        <del v-if="amendment.void" class="strike">{{ voidName }}</del>
+        <span v-else class="strike">{{ voidName }}</span>
         <div class="actions">
           <Button variant="secondary" :disabled="busy" @click="emit('cancel')">取消</Button>
           <RemoveItemConfirm v-if="count > 1" v-model:confirming="confirming" :busy="busy" />
@@ -50,8 +51,9 @@ const asEntry = (s: DietAmendment['current']) => s as unknown as DietEntry
     <div v-else v-show="!confirming">
       <MealForm
         mode="amendment"
-        :entry="asEntry(amendment.preview ?? amendment.current)"
+        :entry="asEntry(amendment.preview)"
         :current="asEntry(amendment.current)"
+        :original-set="amendment.set"
         :busy="busy"
         :error="formError"
         @submit-set="emit('save', $event)"

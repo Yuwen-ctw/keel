@@ -456,9 +456,9 @@ describe('MealDraftBody 拆解明細', () => {
       expect(editBtns(w)).toHaveLength(1)
     })
 
-    it('editableAmendments 為 false 時沒有修改', () => {
+    it('editableAmendments 為 false 時修改停用', () => {
       const w = mount(MealDraftBody, { props: { event: amendEvent(), editable: true, editableAmendments: false } })
-      expect(editBtns(w)).toHaveLength(0)
+      expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
     })
   })
 })

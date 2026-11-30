@@ -495,7 +495,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
         <MealDraftBody
           :event="ev"
           :editable="ev.status === 'draft' && !saving"
-          :editable-amendments="ev.status === 'draft' && !busy && !saving"
+          :editable-amendments="!busy && !saving"
           @update="putPayload"
           @edit-amendment="openAmend"
         />

@@ -8,7 +8,7 @@ import Button from './Button.vue'
 import MealComponentsEditor from './MealComponentsEditor.vue'
 import NutrientGrid from './NutrientGrid.vue'
 
-// editableAmendments：修改提案每一列可開啟逐項修改（由上層依狀態決定）
+// editableAmendments：修改提案各列的「修改」是否可按（忙碌時停用）
 const props = defineProps<{ event: EventDoc; editable: boolean; editableAmendments?: boolean }>()
 const emit = defineEmits<{ update: [payload: Record<string, unknown>]; 'edit-amendment': [index: number] }>()
 
@@ -233,7 +233,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
             <del class="name void grow">{{ r.name }}</del>
           </template>
           <span v-else class="name grow">{{ r.name }}</span>
-          <Button v-if="editableAmendments && r.editable" variant="secondary" @click="emit('edit-amendment', r.key)">修改</Button>
+          <Button v-if="r.editable" variant="secondary" :disabled="!editableAmendments" @click="emit('edit-amendment', r.key)">修改</Button>
         </div>
         <template v-if="!r.voided">
           <span v-for="(c, j) in r.changes" :key="j" class="change">{{ c }}</span>

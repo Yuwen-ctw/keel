@@ -31,6 +31,8 @@ const props = defineProps<{
   event?: EventDoc
   index?: number
   current?: DietEntry
+  // 修改提案這一項原本的 set；其中的 nutrients、components: []、eaten_at 不能因為表單沒動就遺失
+  originalSet?: Record<string, unknown>
   busy?: boolean
   // 已歸屬到這一項的錯誤，欄位為 set.<欄位>
   error?: { field?: string; message: string } | null
@@ -60,7 +62,8 @@ const form = reactive({
   note: init.note ?? '',
   nutrients: { ...init.nutrients } as Nutrients,
 })
-const hasFood = !!(base.food_id || base.food_ref)
+// 營養素鎖定看初始內容：提案已改成自訂營養時預覽沒有食物，不鎖定
+const hasFood = !!(init.food_id || init.food_ref)
 const custom = ref(false)
 const locked = computed(() => hasFood && !custom.value)
 const saving = ref(false)
@@ -217,6 +220,16 @@ function buildSet(): Record<string, unknown> {
     // 送出已換算好的整份明細（含份量變動造成的換算），畫面與後端結果一致
     if (componentsChanged()) set.components = components.value.map(amendComponentInput)
   } else if (!locked.value && (custom.value || nutrientsChanged())) set.nutrients = trimmedNutrients()
+  // 修改提案：原本 set 已有的內容沿用，不因表單沒動而遺失
+  const orig = props.mode === 'amendment' ? props.originalSet : undefined
+  if (orig) {
+    if (!hasComponents && !locked.value) {
+      if (orig.nutrients !== undefined) set.nutrients = trimmedNutrients()
+      // 有明細的紀錄改為直接營養時，後端要求同時指定空陣列的 components
+      if (Array.isArray(orig.components) && orig.components.length === 0) set.components = []
+    }
+    if (orig.eaten_at !== undefined && toTaipeiLocal(when) === toTaipeiLocal(init.eaten_at)) set.eaten_at = orig.eaten_at
+  }
   return set
 }
 
@@ -298,7 +311,7 @@ async function submit() {
       <MealComponentsEditor
         :model-value="components"
         :entry-name="form.name.trim() || base.name"
-        :disabled="saving"
+        :disabled="saving || busy"
         @update:model-value="onComponents"
         @invalid="componentsInvalid = $event"
       />
@@ -315,7 +328,7 @@ async function submit() {
           type="text"
           inputmode="decimal"
           :name="`nutrient_${n.key}`"
-          :disabled="locked"
+          :disabled="locked || busy"
         />
       </FormField>
     </fieldset>
