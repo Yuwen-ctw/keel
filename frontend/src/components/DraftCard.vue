@@ -11,6 +11,7 @@ import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
 import { describeOp, foodUpdateIds, makeFoodNameOf, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
 import { canEditSettings, removeOp, replaceOp } from '../lib/settingsEdit'
+import { useItemPanel } from '../lib/itemPanel'
 import { requestReapply } from '../lib/reapplyQueue'
 import { canSaveAsTemplate, editableLines, type Finance } from '../lib/financeLines'
 import { useFinanceDisplay } from '../lib/financeDisplay'
@@ -278,7 +279,9 @@ const canTemplate = computed(() => !!ev.value && canSaveAsTemplate(ev.value))
 // 修改
 const editing = ref(false)
 const editIndex = ref(0)
-const saving = ref(false)
+// 卡片自己的儲存中，加上逐項面板的儲存中，一起停用確認與捨棄
+const ownSaving = ref(false)
+const saving = computed(() => ownSaving.value || opPanel.saving.value)
 const editError = ref<ApiError | null>(null)
 const canEdit = computed(
   () => !isAmendment.value && !isRevision.value && !isSettings.value && editableLines(finance.value).length > 0,
@@ -288,7 +291,7 @@ const canEditMeal = computed(() => mealEntries.value.length > 0)
 async function putPayload(payload: Record<string, unknown>) {
   const cur = ev.value
   if (!cur || saving.value) return
-  saving.value = true
+  ownSaving.value = true
   try {
     await api('PUT', `/v1/events/${props.eventId}`, {
       kind: cur.kind,
@@ -301,7 +304,7 @@ async function putPayload(payload: Record<string, unknown>) {
   } catch (e) {
     showError(e)
   } finally {
-    saving.value = false
+    ownSaving.value = false
   }
 }
 
@@ -320,83 +323,27 @@ function openEdit() {
 
 // 設定變更逐項修改：每次開啟以新的 key 重新掛載編輯器
 const canEditOps = computed(() => ev.value?.status === 'draft' && isSettings.value && canEditSettings(settings.value))
-const opOpen = ref(false)
-const opIndex = ref(0)
-const opKey = ref(0)
-const opError = ref<ApiError | null>(null)
-// opError 來自移除這一項的請求（後端的 ops[j] 指送出的、少一項的陣列）
-const opErrorRemoved = ref(false)
-// 開啟面板時的 ops；重新讀取後內容不同（例如 AI 取代了草稿）就關閉面板，不以舊的項次儲存
-let opSnapshot = ''
-const opsJson = () => JSON.stringify(settings.value.ops)
-
-// 儲存中不可關閉面板（✕、背景、Esc），避免錯誤遺失或改開其他項
-function setOpOpen(v: boolean) {
-  if (!saving.value) opOpen.value = v
-}
+const opPanel = useItemPanel({
+  eventId: () => props.eventId,
+  ev,
+  items: () => settings.value.ops,
+  load,
+  onChanged: (status) => emit('changed', { id: props.eventId, status }),
+})
+const { open: opOpen, index: opIndex, key: opKey, error: opError, removed: opErrorRemoved, setOpen: setOpOpen } = opPanel
 
 function openOp(i: number) {
-  if (busy.value || saving.value) return
-  opIndex.value = i
-  opError.value = null
-  opErrorRemoved.value = false
-  opSnapshot = opsJson()
-  opKey.value++
-  opOpen.value = true
+  if (busy.value) return
+  opPanel.openAt(i)
 }
 
-watch(
-  () => settings.value.ops,
-  () => {
-    if (opOpen.value && opsJson() !== opSnapshot) opOpen.value = false
-  },
-)
-
-// PUT 整份設定變更；settings 只送 ops（names、refs、applied 是讀取時附上的顯示資料）
+// settings 只送 ops（names、refs、applied 是讀取時附上的顯示資料）
 async function putSettings(ops: SettingsOp[], removed: boolean): Promise<void> {
   const cur = ev.value
-  if (!cur || saving.value) return
-  // 草稿內容已與開啟時不同：關閉面板，不覆蓋新內容
-  if (opsJson() !== opSnapshot) {
-    opOpen.value = false
-    return
-  }
-  saving.value = true
-  opError.value = null
-  opErrorRemoved.value = removed
-  try {
-    await api('PUT', `/v1/events/${props.eventId}`, {
-      kind: cur.kind,
-      occurred_on: cur.occurred_on,
-      note: cur.note,
-      source: cur.source,
-      payload: { ...cur.payload, settings: { ops } },
-    })
-    opOpen.value = false
-    // 移除後項次往前遞補，以項次為鍵的展開狀態不再對應
-    if (removed) expandedRows.value = {}
-    await load()
-    await refreshDraftSummary()
-    emit('changed', { id: props.eventId, status: ev.value?.status ?? 'draft' })
-  } catch (e) {
-    if (e instanceof ApiError && e.code === 'conflict') {
-      // 草稿可能已在別處確認或捨棄：重新讀取，已非草稿就關閉面板
-      await load()
-      if (ev.value && ev.value.status !== 'draft') {
-        opOpen.value = false
-        await refreshDraftSummary()
-        emit('changed', { id: props.eventId, status: ev.value.status })
-      } else {
-        opError.value = e
-      }
-    } else if (e instanceof ApiError) {
-      opError.value = e
-    } else {
-      showError(e)
-    }
-  } finally {
-    saving.value = false
-  }
+  if (!cur) return
+  await opPanel.put({ ...cur.payload, settings: { ops } }, removed)
+  // 移除成功後項次往前遞補，以項次為鍵的展開狀態不再對應
+  if (removed && !opOpen.value) expandedRows.value = {}
 }
 
 function saveOp(op: SettingsOp) {
@@ -408,7 +355,7 @@ function removeCurrentOp() {
 
 async function save(v: { finance: Finance; occurred_on: string | null }) {
   if (!ev.value || saving.value) return
-  saving.value = true
+  ownSaving.value = true
   editError.value = null
   const cur = ev.value
   try {
@@ -430,7 +377,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       showError(e)
     }
   } finally {
-    saving.value = false
+    ownSaving.value = false
   }
 }
 </script>
