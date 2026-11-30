@@ -141,7 +141,7 @@ const maxLookupItems = 8
 // LookupItem 是要查營養的一個品項。
 type LookupItem struct {
 	Query string `json:"query" jsonschema:"品名；包裝食品含品牌，例如 統一肉燥麵、牛肉麵"`
-	Kind  string `json:"kind" jsonschema:"packaged（包裝食品）或 dish（連鎖店或店家品項）"`
+	Kind  string `json:"kind" jsonschema:"packaged（包裝食品）、dish（連鎖店或店家品項）或 generic（一般食物，只在使用者明確要求上網查時使用）"`
 }
 
 // LookupFoodArgs 是 lookup_food_nutrition 的參數。
@@ -154,7 +154,7 @@ type LookupBatch struct {
 	Results []LookupResult `json:"results"`
 }
 
-// LookupFoodNutrition 上網查連鎖店、店家與包裝食品的營養（多個品項一次查）；查不到的品項 found=false。
+// LookupFoodNutrition 上網查連鎖店、店家與包裝食品（使用者明確要求時也查一般食物）的營養（多個品項一次查）；查不到的品項 found=false。
 func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs) (LookupBatch, error) {
 	if len(args.Items) == 0 || len(args.Items) > maxLookupItems {
 		return LookupBatch{}, apperr.Invalid("items", "品項需為 1～8 個")
@@ -165,8 +165,8 @@ func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs)
 		if q == "" {
 			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].query", i), "請提供品名")
 		}
-		if it.Kind != "packaged" && it.Kind != "dish" {
-			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].kind", i), "kind 只能是 packaged 或 dish")
+		if it.Kind != "packaged" && it.Kind != "dish" && it.Kind != "generic" {
+			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].kind", i), "kind 只能是 packaged、dish 或 generic")
 		}
 		items[i] = LookupItem{Query: q, Kind: it.Kind}
 	}

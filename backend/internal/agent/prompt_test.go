@@ -88,3 +88,22 @@ func TestPrompt_ReplaceForRegenerate(t *testing.T) {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 }
+
+// replySystemPrompt 送出一則訊息，回傳模型收到的系統提示。
+func replySystemPrompt(t *testing.T) string {
+	t.Helper()
+	f := setup(t)
+	f.setTitle(f.conv.ID, "記帳")
+	f.model.Steps = []agenttest.Step{{Text: "好的"}}
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	return systemText(f.model.Requests[0])
+}
+
+// 使用者明確要求上網查或不要衛福部時，一般食物用 kind=generic 查。
+func TestPrompt_GenericLookupRule(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"kind=generic", "不要衛福部", "網路上查不到可信的資料"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}

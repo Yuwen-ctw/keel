@@ -22,8 +22,8 @@ import (
 const maxLookupURLs = 5
 
 // lookupPrompt 是營養查詢的系統指示：只輸出一個 JSON 陣列，每項對應一個輸入品項，欄位同 diet.FoodInput，另有 found。
-const lookupPrompt = `你負責上網查詢食物的營養成分。使用者會列出一到多個品項，每行格式為「序號. [種類] 品名」，種類 packaged 是包裝食品、dish 是連鎖店或店家品項。
-用 Google 搜尋找出每個品項的營養成分：包裝食品優先採用品牌官網或商品包裝上的數字；店家品項採用店家公布或可信網站上常見份量的數字。
+const lookupPrompt = `你負責上網查詢食物的營養成分。使用者會列出一到多個品項，每行格式為「序號. [種類] 品名」，種類 packaged 是包裝食品、dish 是連鎖店或店家品項、generic 是一般食物（例如紫米飯、地瓜）。
+用 Google 搜尋找出每個品項的營養成分：包裝食品優先採用品牌官網或商品包裝上的數字；店家品項採用店家公布或可信網站上常見份量的數字；一般食物採用營養資料庫或可信網站上常見的數字，source 為 database。
 只輸出一個 JSON 陣列，不要輸出其他文字；每個品項輸出一項，index 為品項的序號，每項格式：
 {"index": 1, "found": true, "name": "品名", "brand": "品牌", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "0", "protein": "0", "fat": "0", "saturated_fat": "0", "trans_fat": "0", "carbohydrate": "0", "sugar": "0", "sodium": "0", "fiber": "0"}, "units": [{"name": "包", "amount": "85"}], "source": "official"}
 - 數值一律為十進位字串；energy 單位為 kcal、sodium 為 mg，其餘為 g；查不到的營養素填 "0"。
