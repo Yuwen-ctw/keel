@@ -100,7 +100,7 @@ describe('FinanceLineEditor', () => {
       expect(w.find('input[name="amount"]').exists()).toBe(true)
     })
 
-    it('支出加餘額時選擇清單有兩項，標籤為「餘額 · <帳戶名> · <金額>」', async () => {
+    it('支出加餘額時選擇清單有兩項，標籤為「餘額 <帳戶名> <金額>」', async () => {
       const w = await mountEditor({
         finance: { expenses: finance().expenses, balances: [{ account_id: 'a1', amount: '10000' }] },
       })
