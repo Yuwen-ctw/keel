@@ -40,6 +40,11 @@
   {"name": "修改衛福部食品", "text": "把衛福部白飯的熱量改成每 100 克 180 大卡", "group": "diet",
    "require": ["propose_settings_change"], "reply_contains": "新增", "args_contain": {"propose_settings_change": ["food_create"]},
    "args_not_contain": {"propose_settings_change": ["food_update"]}},
+  {"name": "更正文字草稿", "text": "午餐吃了一碗牛肉麵", "group": "diet",
+   "require": ["create_meal_draft"], "forbid": ["create_draft"],
+   "turns": [
+     {"name": "更正", "text": "麵改成半碗", "require": ["replace_draft"], "forbid": ["create_meal_draft"]}
+   ]},
   {"name": "多道料理照片", "text": "幫我記錄這餐", "group": "image", "images": ["meal_photo.jpg"],
    "require": ["create_meal_draft"], "forbid": ["create_draft"], "min_entries": 3},
   {"name": "餐點照片", "text": "幫我評估這餐的營養", "group": "image", "images": ["meal_photo.jpg"],

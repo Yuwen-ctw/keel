@@ -124,3 +124,11 @@ func TestPrompt_FoodUpdateRule(t *testing.T) {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 }
+
+// 沒有實際呼叫寫入工具並成功，不能說已建立或已更新；更正草稿用 replace_draft 實際更新。
+func TestPrompt_NoUnperformedWriteClaims(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"實際呼叫寫入工具", "才能說已建立、已更新", "照實說明尚未完成", "更正草稿內容時，用 replace_draft 實際更新"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}
