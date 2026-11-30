@@ -4,34 +4,55 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
+
+	"google.golang.org/genai"
 
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
 	"keel/internal/platform/testdb"
 )
 
-func TestModelNamesFromEnv(t *testing.T) {
+func TestModelSpecsFromEnv(t *testing.T) {
 	cases := []struct {
-		name string
-		env  string
-		want []string
+		name    string
+		env     string
+		want    []agent.ModelSpec
+		wantErr string // 錯誤訊息須包含的字串；空字串表示不應出錯
 	}{
-		{"未設定用預設", "", []string{"gemini-3.5-flash-lite"}},
-		{"去空白、略過空項目、去重複", " a , ,b,a ", []string{"a", "b"}},
-		{"解析後為空用預設", " , ", []string{"gemini-3.5-flash-lite"}},
+		{"未設定用預設", "", []agent.ModelSpec{{Name: "gemini-3.5-flash-lite", Thinking: genai.ThinkingLevelMedium}}, ""},
+		{"去空白、略過空項目、去重複", " a , ,b,a ", []agent.ModelSpec{{Name: "a"}, {Name: "b"}}, ""},
+		{"解析後為空用預設", " , ", []agent.ModelSpec{{Name: "gemini-3.5-flash-lite", Thinking: genai.ThinkingLevelMedium}}, ""},
+		{"等級不分大小寫、去空白", "a: Medium ,b", []agent.ModelSpec{{Name: "a", Thinking: genai.ThinkingLevelMedium}, {Name: "b"}}, ""},
+		{"五種等級", "a:minimal,b:low,c:high,d:xhigh", []agent.ModelSpec{
+			{Name: "a", Thinking: genai.ThinkingLevelMinimal}, {Name: "b", Thinking: genai.ThinkingLevelLow},
+			{Name: "c", Thinking: genai.ThinkingLevelHigh}, {Name: "d", Thinking: genai.ThinkingLevelXhigh}}, ""},
+		{"重複名稱保留第一個等級", "a:low,a:high", []agent.ModelSpec{{Name: "a", Thinking: genai.ThinkingLevelLow}}, ""},
+		{"等級拼錯", "gemini-3.5-flash-lite:mdium", nil, "gemini-3.5-flash-lite:mdium"},
+		{"冒號後空白", "a:", nil, "a:"},
+		{"名稱空白", ":low", nil, ":low"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := agent.ModelNamesFromEnv(func(key string) string {
+			got, err := agent.ModelSpecsFromEnv(func(key string) string {
 				if key == "KEEL_GEMINI_MODELS" {
 					return c.env
 				}
 				return ""
 			})
-			testdb.Require(t, slices.Equal(got, c.want), "got %q, want %q", got, c.want)
+			if c.wantErr != "" {
+				testdb.Require(t, err != nil && strings.Contains(err.Error(), c.wantErr), "err %v, want containing %q", err, c.wantErr)
+				return
+			}
+			testdb.Require(t, err == nil && slices.Equal(got, c.want), "got %v %v, want %v", got, err, c.want)
 		})
 	}
+}
+
+func TestSpecNames(t *testing.T) {
+	got := agent.SpecNames([]agent.ModelSpec{{Name: "a", Thinking: genai.ThinkingLevelLow}, {Name: "b"}})
+	testdb.Require(t, slices.Equal(got, []string{"a", "b"}), "got %q", got)
 }
 
 func TestModels_Resolve(t *testing.T) {
@@ -51,6 +72,6 @@ func TestModels_Resolve(t *testing.T) {
 
 func TestNewModelsFromEnv_RequiresProject(t *testing.T) {
 	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
-	_, err := agent.NewModelsFromEnv(context.Background(), []string{"a"}, agent.EnvDev)
+	_, err := agent.NewModelsFromEnv(context.Background(), []agent.ModelSpec{{Name: "a"}}, agent.EnvDev)
 	testdb.Require(t, errors.Is(err, agent.ErrModelNotConfigured), "got %v", err)
 }

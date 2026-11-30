@@ -68,7 +68,7 @@ cd frontend && pnpm vue-tsc -b   # 型別檢查
 | `KEEL_GOOGLE_CLIENT_ID` | Google 登入的網頁用戶端 ID；模擬器模式可留空 | 無 |
 | `GOOGLE_CLOUD_PROJECT` | GCP 專案 ID；未設定時 AI 對話停用 | 無 |
 | `GOOGLE_CLOUD_LOCATION` | Vertex AI 區域 | `global` |
-| `KEEL_GEMINI_MODELS` | 可選的 Gemini 模型，逗號分隔，第一個為預設（標題與摘要也用它） | `gemini-3.5-flash-lite` |
+| `KEEL_GEMINI_MODELS` | 可選的 Gemini 模型，逗號分隔，第一個為預設（標題與摘要也用它）；每項可寫成 `模型:等級` 指定回覆的思考深度（`minimal`、`low`、`medium`、`high`、`xhigh`），沒寫等級用模型的預設；格式錯誤時啟動失敗 | `gemini-3.5-flash-lite:medium` |
 | `KEEL_AI_DAILY_TOKENS` | 每位使用者每天的 AI 計費 token 上限，`0` 表示不限制 | `1000000` |
 | `KEEL_ENV` | Vertex AI 請求的 `env` 標籤（`prod`／`dev`），供 BigQuery 帳單匯出依環境拆分；真模型測試固定為 `test`；其他值啟動失敗 | `dev` |
 | `BLOB_BUCKET` | 附件的 GCS 值區名稱（不含 `gs://`）；設定時優先於 `BLOB_DIR` | 無 |

@@ -91,7 +91,7 @@ func TestProbe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	all, err := agent.NewModelsFromEnv(ctx, []string{name}, agent.EnvTest)
+	all, err := agent.NewModelsFromEnv(ctx, []agent.ModelSpec{{Name: name}}, agent.EnvTest)
 	if err != nil {
 		t.Fatal(err)
 	}

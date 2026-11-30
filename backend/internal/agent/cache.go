@@ -36,6 +36,8 @@ type CachingLLM struct {
 	TTL    time.Duration // 0 表示 10 分鐘
 	Now    func() time.Time
 	Env    string // 請求的 env 標籤；空字串視為 dev
+	// Thinking 是回覆請求的思考等級；空字串為不設定（由模型使用預設值）。
+	Thinking genai.ThinkingLevel
 
 	mu      sync.Mutex
 	entries map[string]*genai.CachedContent

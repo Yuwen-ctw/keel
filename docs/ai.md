@@ -8,6 +8,7 @@
 - 所有用量合計（`usage.tokens`、對話累計、每日上限）都用同一種計費 token：未命中快取的輸入 + 輸出 + 思考 + 工具提示 + 快取建立。命中快取的輸入以快取價計費，不計入。
 - 每個對話保存自己使用的模型（`model`），新對話用 `KEEL_GEMINI_MODELS` 的第一個；`PATCH /v1/conversations/{id}` 可更換，不在清單內的模型回 400。對話畫面輸入框的 ＋ 選單中，「模型」開啟選擇模型的彈窗；選到的模型回 404（例如已下架）時顯示「模型 … 目前無法使用，請改選其他模型」。
 - `GET /v1/models` 回 `{items, default}`，列出可選模型與預設模型。
+- 思考深度：`KEEL_GEMINI_MODELS` 的每一項可寫成 `模型:等級`（`minimal`、`low`、`medium`、`high`、`xhigh`，不分大小寫），只套用在回覆（`kind=reply`，含工具呼叫後的每一步）；標題、摘要、營養查詢、圖片描述與建立快取不帶思考設定。沒寫等級時不帶設定，由模型使用預設（`gemini-3.5-flash-lite` 為 minimal，`gemini-3.8-flash` 為 medium）。未設定時的預設清單為 `gemini-3.5-flash-lite:medium`。等級不是模型名稱的一部分：模型清單、對話的 `model`、用量紀錄與快取都只用名稱。不回傳思考內容。等級拼錯或冒號後為空時 API 啟動失敗；啟動時只檢查格式，模型不支援的等級（例如 `gemini-3.8-flash` 不支援 `minimal`）會在回覆時由 Vertex AI 回錯誤。回覆請求另帶 `thinking` 標籤（小寫等級，沒寫等級為 `default`），在 `inference_request` 日誌與 BigQuery 帳單匯出可依等級拆分。
 - 訊息列表與串流 `done` 事件的 AI 回覆帶 `usage`（`calls`、`tokens`、`model`）。前端在 AI 回覆上滑鼠移入（電腦）或點一下（手機）時顯示。
 - `GET /v1/conversations/{id}/stats` 回 `{messages, tokens, by_model: [{model, calls, tokens}]}`，為該對話的訊息數與累計用量。前端在標題旁的 ⓘ 資訊卡顯示建立時間、訊息數與 Token，使用過兩個以上模型時另列各模型用量。
 - `DELETE /v1/conversations/{id}` 刪除對話與其訊息，成功回 204。對話的訊息若連到仍是草稿的事件，回 409 `conflict`「這個對話還有 N 筆草稿，請先確認或捨棄」。事件與 `chat.llm_usage` 紀錄會保留（用量紀錄的對話欄位在刪除後設為空），每日上限的計算不受影響；附件變成未被引用，由每日清理工作移除。訊息只會隨對話一併刪除，不會被修改。前端在資訊卡與對話列表都有「刪除」，該對話回覆串流中停用。

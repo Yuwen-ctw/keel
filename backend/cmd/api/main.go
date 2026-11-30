@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"fmt"
 	"strings"
 	"syscall"
 	"time"
@@ -75,14 +76,27 @@ func main() {
 	}
 
 	// 模型清單與 GOOGLE_CLOUD_PROJECT 無關，永遠非空；模型未設定時 API 仍照常啟動，只有送出訊息的端點回錯誤。
-	modelNames := agent.ModelNamesFromEnv(os.Getenv)
-	log.Printf("模型清單：%s（預設 %s）", strings.Join(modelNames, ", "), modelNames[0])
+	// 清單格式錯誤（例如思考等級拼錯）時拒絕啟動。
+	specs, err := agent.ModelSpecsFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	modelNames := agent.SpecNames(specs)
+	listed := make([]string, len(specs))
+	for i, s := range specs {
+		level := strings.ToLower(string(s.Thinking))
+		if level == "" {
+			level = "default"
+		}
+		listed[i] = fmt.Sprintf("%s(%s)", s.Name, level)
+	}
+	log.Printf("模型清單：%s（預設 %s）", strings.Join(listed, ", "), modelNames[0])
 	env, err := agent.EnvFromEnv(os.Getenv)
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
 	log.Printf("環境標籤：%s", env)
-	models, err := agent.NewModelsFromEnv(ctx, modelNames, env)
+	models, err := agent.NewModelsFromEnv(ctx, specs, env)
 	if errors.Is(err, agent.ErrModelNotConfigured) {
 		log.Printf("GOOGLE_CLOUD_PROJECT 未設定：AI 對話端點停用，其他 API 照常")
 		models = nil
