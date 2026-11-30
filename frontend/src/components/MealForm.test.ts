@@ -461,7 +461,7 @@ describe('MealForm', () => {
       })
 
       it('C：有明細的目標、原本 set 為 components: [] 加 nutrients：改營養後 set 含 components: []', async () => {
-        const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300') }
+        const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300'), source: 'user' }
         const current = entry({ food_id: null, components: [comp] })
         const preview = entry({ food_id: null, source: 'user', components: [], nutrients: nut('999') })
         const w = mount(MealForm, {
