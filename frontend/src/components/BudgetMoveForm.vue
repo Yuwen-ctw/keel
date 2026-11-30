@@ -21,7 +21,7 @@ const usable = computed(() => props.budgets.filter((b) => b.status === 'active' 
 
 const unsigned = (s: string) => s.replace(/^-/, '')
 // 正的十進位數字（可省略整數或小數部分），不含正負號
-const POSITIVE = /^(?:\d+(?:\.\d*)?|\.\d+)$/
+const POSITIVE = /^(?:\d+(?:\.\d+)?|\.\d+)$/
 const amountError = (s: string) => (s === '' ? '請輸入金額' : POSITIVE.test(s) && /[1-9]/.test(s) ? '' : '請輸入大於 0 的數字')
 const out0 = props.entries?.[0]
 const in0 = props.entries?.[1]

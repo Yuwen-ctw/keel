@@ -176,7 +176,7 @@ describe('ManualFinanceForm', () => {
       await w.find('input[name="amount"]').setValue('+5')
       await submit(w)
       expect(finance().budget_entries.map((e) => e.amount)).toEqual(['-5', '5'])
-      for (const bad of ['-5', 'abc', '0']) {
+      for (const bad of ['-5', 'abc', '0', '5.']) {
         posted = []
         await w.find('input[name="amount"]').setValue(bad)
         await submit(w)
