@@ -32,6 +32,7 @@ const ID_FIELDS = new Set(['category_id', 'account_id', 'budget_override_id', 'b
 // 可為 null 的 ID 欄位與 fx_rate：空字串視為 null；文字欄位：沒有值視為空字串
 const norm = (k: string, v: unknown) =>
   ID_FIELDS.has(k) || k === 'fx_rate' ? (v === '' || v == null ? null : v) : (v ?? '')
+const isBlank = (v: unknown) => v == null || (typeof v === 'string' && v.trim() === '')
 const sortedKey = (ids: unknown) => JSON.stringify([...((ids as string[] | undefined) ?? [])].sort())
 
 // 只放有變更的欄位：金額以數值比較（120 與 120.00 相同），標籤以集合比較
@@ -42,12 +43,12 @@ export function changedFields(next: Record<string, unknown>, base: Record<string
     const b = base[k]
     let same: boolean
     if (k === 'tag_ids') same = sortedKey(a) === sortedKey(b)
-    else if (k === 'fx_rate') {
-      const na = norm(k, a)
-      const nb = norm(k, b)
-      same = na === null || nb === null ? na === nb : Number(na) === Number(nb)
-    } else if (NUMERIC_FIELDS.has(k)) same = Number(a) === Number(b)
-    else same = norm(k, a) === norm(k, b)
+    else if (NUMERIC_FIELDS.has(k)) {
+      // 空白（null、undefined、空字串）只與空白相同；兩邊都有值才以數值比較，無法解析（NaN）視為有變更
+      const ba = isBlank(a)
+      const bb = isBlank(b)
+      same = ba || bb ? ba && bb : Number(a) === Number(b)
+    } else same = norm(k, a) === norm(k, b)
     if (!same) set[k] = k === 'tag_ids' ? a : norm(k, a)
   }
   return set

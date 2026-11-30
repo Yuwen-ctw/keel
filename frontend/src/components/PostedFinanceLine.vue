@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { ApiError } from '../lib/api'
 import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
-import { changedFields } from '../lib/amendmentEdit'
+import { amendSet } from '../lib/amendmentEdit'
 import { useCatalog } from '../lib/catalog'
 import type { IncomeLine } from '../lib/financeLines'
 import { formatMoney, type Currency } from '../lib/money'
@@ -109,8 +109,8 @@ async function submit(next: ExpenseLine | IncomeLine) {
   if (saving.value) return
   const set =
     props.kind === 'income'
-      ? changedFields(next, incomeLine, ['amount', 'currency', 'category_id', 'account_id', 'note'])
-      : changedFields(next, expenseLine, ['amount', 'currency', 'merchant', 'item', 'note', 'category_id', 'tag_ids', 'budget_override_id'])
+      ? amendSet('income_line', next, incomeLine)
+      : amendSet('expense_line', next, expenseLine)
   if (Object.keys(set).length === 0) {
     // 沒有變更：只關閉，不重新載入列表（卸載時會捨棄保留的草稿）
     emit('cancel')

@@ -57,4 +57,19 @@ describe('amendmentEdit', () => {
     expect(AMEND_LOCKED.investment_trade).toEqual(['account_id', 'symbol'])
     expect(AMEND_LOCKED.expense_line).toEqual([])
   })
+  it('空字串與 0 視為差異，空字串與 undefined 視為相同', () => {
+    expect(changedFields({ amount: '' }, { amount: '0' }, ['amount'])).toEqual({ amount: '' })
+    expect(changedFields({ amount: '' }, {}, ['amount'])).toEqual({})
+    expect(changedFields({ amount: ' ' }, { amount: null }, ['amount'])).toEqual({})
+  })
+
+  it('無法解析的數字視為有變更', () => {
+    expect(changedFields({ amount: 'abc' }, { amount: 'abc' }, ['amount'])).toEqual({ amount: 'abc' })
+  })
+
+  it('fx_rate 比較', () => {
+    expect(changedFields({ fx_rate: '31.50' }, { fx_rate: '31.5' }, ['fx_rate'])).toEqual({})
+    expect(changedFields({ fx_rate: '31.5' }, { fx_rate: null }, ['fx_rate'])).toEqual({ fx_rate: '31.5' })
+    expect(changedFields({ fx_rate: '' }, { fx_rate: '31.5' }, ['fx_rate'])).toEqual({ fx_rate: null })
+  })
 })
