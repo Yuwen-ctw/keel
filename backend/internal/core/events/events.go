@@ -418,6 +418,17 @@ func errIDTaken() error { return apperr.Conflict("這個 ID 已被使用") }
 // 只支援 general、meal；來源一律為 manual。同 ID 已是自己的已確認事件時回傳該事件（created=false，內容不更新），
 // 其他狀態或他人的 ID 回 conflict。
 func (s *Service) CreateConfirmed(ctx context.Context, uid, id uuid.UUID, in CreateInput) (Event, bool, error) {
+	// 先查 ID：已確認的事件一律原樣回傳（重送時不論新內容是否有效），避免成功後遺失回應的重試被誤判為失敗。
+	switch ev, err := s.Get(ctx, uid, id); {
+	case err == nil && ev.Status == "confirmed":
+		return ev, false, nil
+	case err == nil:
+		return Event{}, false, errIDTaken()
+	default:
+		if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != "not_found" {
+			return Event{}, false, err
+		}
+	}
 	if in.Kind != "general" && in.Kind != "meal" {
 		return Event{}, false, apperr.Invalid("kind", "手動新增只支援 general 或 meal")
 	}

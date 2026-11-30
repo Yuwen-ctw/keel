@@ -299,6 +299,25 @@ func TestCreateConfirmed_PassesKindAndPayloadToScoper(t *testing.T) {
 	testdb.Require(t, f.gotKind == "meal" && f.gotPayload == nil, "got %q %s", f.gotKind, f.gotPayload)
 }
 
+func TestCreateConfirmed_ExistingIDSkipsValidation(t *testing.T) {
+	pool := testdb.New(t)
+	f := &scopingFake{fakeModule: newFake()}
+	s := &events.Service{Pool: pool, Modules: []events.Module{f}}
+	uid := testdb.NewUser(t, pool)
+	ctx := context.Background()
+	id := uuid.New()
+	_, created, err := s.CreateConfirmed(ctx, uid, id, input("general", `{"a":1}`))
+	testdb.Require(t, err == nil && created, "first: %v %v", err, created)
+
+	ev, created, err := s.CreateConfirmed(ctx, uid, id, input("salary", `{"a":2}`))
+	testdb.Require(t, err == nil && !created && ev.Kind == "general", "salary retry: %v %v %+v", err, created, ev)
+
+	f.scopeErr = apperr.Invalid("payload", "x")
+	ev, created, err = s.CreateConfirmed(ctx, uid, id, input("general", `{"a":3}`))
+	testdb.Require(t, err == nil && !created && string(ev.Payload["fake"]) == `{"a":1}`, "scope retry: %v %v %+v", err, created, ev)
+	testdb.Require(t, f.writeCount() == 1, "writes = %d", f.writeCount())
+}
+
 func TestCreateConfirmed_ConcurrentSameID(t *testing.T) {
 	s, f, uid := setup(t)
 	ctx := context.Background()
