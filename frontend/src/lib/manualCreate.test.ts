@@ -116,6 +116,19 @@ describe('useManualCreate', () => {
     expect(await m.submit(body('a2'), 's')).toBe('created')
   })
 
+  it('不確定錯誤後重試期間 restore 為 null，再次不確定錯誤則為新的 snapshot', async () => {
+    let reject!: (e: unknown) => void
+    apiMock.mockRejectedValueOnce(new Error('net')).mockImplementationOnce(() => new Promise((_, r) => (reject = r)))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 'snapA')).rejects.toThrow('net')
+    expect(m.restore.value).toBe('snapA')
+    const p = m.submit(body('a'), 'snapA2')
+    expect(m.restore.value).toBeNull()
+    reject(new Error('net2'))
+    await expect(p).rejects.toThrow('net2')
+    expect(m.restore.value).toBe('snapA2')
+  })
+
   it('儲存中不可重複送出', async () => {
     let resolve!: (v: unknown) => void
     apiMock.mockImplementationOnce(() => new Promise((r) => (resolve = r)))

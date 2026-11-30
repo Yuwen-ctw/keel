@@ -40,6 +40,8 @@ export function useManualCreate<S>(opts?: { onSaved?: (outcome: ManualOutcome, s
     busy.value = true
     const content = JSON.stringify(body)
     if (!sent.includes(content)) sent.push(content)
+    // 儲存中重新開啟表單要是空白：結果確定後 ID 會重設，不能再帶著已送出的內容
+    restore.value = null
     try {
       const res = await api<{ created: boolean; event: EventDoc }>('POST', '/v1/events/manual', { id, ...body })
       const stale = !res.created && sent.some((s) => s !== content)

@@ -292,6 +292,36 @@ describe('DietRecords', () => {
       expect(notice.value).toBe('已新增')
     })
 
+    it('不確定錯誤後重試儲存中關閉再開啟：表單空白，成功後列表重載且表單仍空白', async () => {
+      let resolve!: (v: unknown) => void
+      let posts = 0
+      apiMock.mockImplementation(async (m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries: meals }
+        if (m === 'POST' && p === '/v1/events/manual') {
+          if (posts++ === 0) throw new ApiError(500, 'internal', '伺服器錯誤')
+          return new Promise((r) => (resolve = r))
+        }
+        throw new Error('unexpected ' + p)
+      })
+      const w = mount(DietRecords, { attachTo: document.body })
+      await flushPromises()
+      await openAdd(w)
+      await fill('白飯')
+      await save()
+      expect(dlg()).not.toBeNull()
+      await save()
+      ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+      await flushPromises()
+      await openAdd(w)
+      expect(nameInput().value).toBe('')
+      const before = mealPaths().length
+      resolve({ created: true, event: {} })
+      await flushPromises()
+      expect(mealPaths()).toHaveLength(before + 1)
+      expect(notice.value).toBe('已新增')
+      expect(nameInput().value).toBe('')
+    })
+
     it('新增的紀錄落在目前列表期間之外仍提示已新增', async () => {
       apiMock.mockImplementation(async (m: string, p: string) => {
         if (p.startsWith('/v1/diet/meals')) return { entries: meals }

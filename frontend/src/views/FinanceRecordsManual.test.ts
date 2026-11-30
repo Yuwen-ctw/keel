@@ -19,7 +19,7 @@ const empty = { items: [], next: '', totals: { count: 0, by_currency: [] } }
 let created = false
 let postGate: Promise<unknown> | null = null
 // 依序取用的 POST 結果覆寫：Error 代表丟出，物件代表回應
-let postScript: Array<Error | { created: boolean; event: unknown }> = []
+let postScript: Array<Error | Promise<unknown> | { created: boolean; event: unknown }> = []
 
 // 伺服器回傳的財務明細一律帶齊所有陣列，沒有的是空陣列
 const serverFinance = (f: object = {}) => ({
@@ -40,7 +40,7 @@ beforeEach(() => {
       if (postGate) await postGate
       const next = postScript.shift()
       if (next instanceof Error) throw next
-      if (next) return next
+      if (next) return await next
       created = true
       return { created: true, event: { id: 'x', payload: { finance: serverFinance((body?.payload as { finance?: object })?.finance) } } }
     }
@@ -202,6 +202,28 @@ describe('FinanceRecords 手動新增', () => {
     resolve()
     await flushPromises()
     expect(created).toBe(true)
+    expect(listPaths().length).toBe(before + 1)
+    expect(notice.value).toBe('已新增')
+    expect(amount()).toBe('')
+  })
+
+  it('不確定錯誤後重試儲存中關閉再開啟：表單空白，成功後列表重載且表單仍空白', async () => {
+    let resolve!: (v: unknown) => void
+    postScript = [new Error('net'), new Promise((r) => (resolve = r))]
+    const w = await mountView()
+    await openAdd(w)
+    await setAmount('180')
+    await save()
+    expect(dlg()).not.toBeNull()
+    await save()
+    ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
+    await flushPromises()
+    await openAdd(w)
+    const amount = () => (dlg()!.querySelector('input[name="amount"]') as HTMLInputElement).value
+    expect(amount()).toBe('')
+    const before = listPaths().length
+    resolve({ created: true, event: { id: 'x', payload: { finance: serverFinance({ expenses: [{ amount: '180' }] }) } } })
+    await flushPromises()
     expect(listPaths().length).toBe(before + 1)
     expect(notice.value).toBe('已新增')
     expect(amount()).toBe('')
