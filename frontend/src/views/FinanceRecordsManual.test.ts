@@ -135,11 +135,23 @@ describe('FinanceRecords 手動新增', () => {
   })
 
   it('新增的紀錄落在目前列表期間之外仍提示已新增', async () => {
-    const w = await mountView('/records?p=last')
-    await openAdd(w)
-    await setAmount('180')
-    await save()
-    expect(dlg()).toBeNull()
-    expect(notice.value).toBe('已新增')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-22T04:00:00Z'))
+    try {
+      const w = await mountView('/records?p=last')
+      const before = listPaths().length
+      await openAdd(w)
+      await setAmount('180')
+      await save()
+      expect(dlg()).toBeNull()
+      expect(notice.value).toBe('已新增')
+      expect(listPaths()).toHaveLength(before + 1)
+      const q = new URLSearchParams(listPaths().at(-1)!.split('?')[1])
+      expect([q.get('from'), q.get('to')]).toEqual(['2026-10-01', '2026-10-31'])
+      expect(w.find('[data-testid="empty-state"]').exists()).toBe(true)
+      expect(w.findAll('[data-testid="record"]')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
