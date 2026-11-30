@@ -62,7 +62,7 @@ const submit = async (w: ReturnType<typeof mount>) => {
 }
 const finance = () => (posted[0].payload as { finance: Record<string, Record<string, unknown>[]> }).finance
 const tab = (w: ReturnType<typeof mount>, label: string) =>
-  w.findAll('[role="tab"]').find((t) => t.text() === label)!
+  w.findAll('.tab').find((t) => t.text() === label)!
 
 describe('ManualFinanceForm', () => {
   beforeEach(() => {
@@ -75,7 +75,7 @@ describe('ManualFinanceForm', () => {
 
   it('預設種類為 initial-kind，日期為今天', async () => {
     const { w } = await mountForm({ initialKind: 'income' })
-    expect(tab(w, '收入').attributes('aria-selected')).toBe('true')
+    expect(tab(w, '收入').attributes('aria-pressed')).toBe('true')
     expect(w.find('select[name="category_id"]').exists()).toBe(true)
     expect(w.find('input[name="merchant"]').exists()).toBe(false)
     expect((w.find('input[name="occurred_on"]').element as HTMLInputElement).value).toBe(todayTaipei())
@@ -171,6 +171,22 @@ describe('ManualFinanceForm', () => {
       ])
     })
 
+    it('金額格式在本機檢查：+5 去掉加號，-5、abc 顯示在金額欄不送出', async () => {
+      const { w } = await openMove()
+      await w.find('input[name="amount"]').setValue('+5')
+      await submit(w)
+      expect(finance().budget_entries.map((e) => e.amount)).toEqual(['-5', '5'])
+      for (const bad of ['-5', 'abc', '0']) {
+        posted = []
+        await w.find('input[name="amount"]').setValue(bad)
+        await submit(w)
+        expect(posted).toHaveLength(0)
+        const input = w.find('input[name="amount"]')
+        expect(input.attributes('aria-invalid')).toBe('true')
+        expect(input.element.parentElement!.textContent).toContain('請輸入大於 0 的數字')
+      }
+    })
+
     it('從、到相同顯示錯誤不送出；空金額不送出', async () => {
       const { w } = await openMove()
       await submit(w)
@@ -192,6 +208,20 @@ describe('ManualFinanceForm', () => {
       expect(w.find('select[name="to"]').element.parentElement!.textContent).toContain('預算不存在')
       expect(w.find('select[name="from"]').attributes('aria-invalid')).toBe('false')
     })
+  })
+
+  it('標的清單只在投資種類第一次選取時才載入', async () => {
+    const { w } = await mountForm()
+    const calls = () => apiMock.mock.calls.filter((c) => c[1] === '/v1/instruments').length
+    expect(calls()).toBe(0)
+    await tab(w, '收入').trigger('click')
+    expect(calls()).toBe(0)
+    await tab(w, '投資').trigger('click')
+    await flushPromises()
+    expect(calls()).toBe(1)
+    await tab(w, '支出').trigger('click')
+    await tab(w, '投資').trigger('click')
+    expect(calls()).toBe(1)
   })
 
   it('代號不在列表才顯示名稱與類別', async () => {
@@ -277,7 +307,9 @@ describe('ManualFinanceForm', () => {
       await tab(w, '投資').trigger('click')
       expect(w.text()).toContain('沒有證券帳戶')
       expect(w.find('form').exists()).toBe(false)
-      expect(w.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+      const save = w.findAll('button').find((b) => b.text() === '儲存')!
+      expect(save.attributes('disabled')).toBeDefined()
+      expect(save.attributes('type')).toBe('button')
     })
 
     it('沒有預算時預算區塊顯示沒有預算；少於兩個時移轉停用', async () => {
@@ -285,7 +317,7 @@ describe('ManualFinanceForm', () => {
       let r = await mountForm()
       await tab(r.w, '預算').trigger('click')
       expect(r.w.text()).toContain('沒有預算')
-      expect(r.w.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+      expect(r.w.findAll('button').find((b) => b.text() === '儲存')!.attributes('disabled')).toBeDefined()
 
       resetCatalog()
       route({ budgets: [budgetTwd1] })
@@ -307,11 +339,15 @@ describe('ManualFinanceForm', () => {
       const w = mount(ManualFinanceForm, { props: { initialKind: 'expense', manual } })
       expect(w.text()).toContain('載入中…')
       expect(w.find('form').exists()).toBe(false)
+      await w.findAll('button').find((b) => b.text() === '取消')!.trigger('click')
+      expect(w.emitted('cancel')).toHaveLength(1)
       await flushPromises()
       expect(w.text()).toContain('載入失敗')
+      await w.findAll('button').find((b) => b.text() === '取消')!.trigger('click')
+      expect(w.emitted('cancel')).toHaveLength(2)
       expect(w.find('form').exists()).toBe(false)
       fail = false
-      await w.find('button').trigger('click')
+      await w.findAll('button').find((b) => b.text() === '重試')!.trigger('click')
       await flushPromises()
       expect(w.find('form').exists()).toBe(true)
     })
@@ -370,7 +406,7 @@ describe('ManualFinanceForm', () => {
 
       const w = mount(ManualFinanceForm, { props: { initialKind: 'expense', manual: first.manual } })
       await flushPromises()
-      expect(tab(w, '預算').attributes('aria-selected')).toBe('true')
+      expect(tab(w, '預算').attributes('aria-pressed')).toBe('true')
       expect((w.find('input[name="occurred_on"]').element as HTMLInputElement).value).toBe('2026-01-05')
       expect((w.find('select[name="budget_kind"]').element as HTMLSelectElement).value).toBe('move')
       expect((w.find('input[name="amount"]').element as HTMLInputElement).value).toBe('300')

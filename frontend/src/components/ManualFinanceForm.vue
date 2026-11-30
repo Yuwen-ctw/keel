@@ -60,9 +60,16 @@ function retry() {
   for (const r of resources) if (r.error.value) void r.reload()
 }
 
-const instruments = useResource(
-  async () => (await api<{ items: { symbol: string; market: string }[] }>('GET', '/v1/instruments')).items,
-)
+// 標的清單只在投資種類第一次用到時才載入
+const instruments = shallowRef<ReturnType<typeof useResource<{ symbol: string; market: string }[]>> | null>(null)
+function ensureInstruments() {
+  if (!instruments.value)
+    instruments.value = useResource(
+      async () => (await api<{ items: { symbol: string; market: string }[] }>('GET', '/v1/instruments')).items,
+    )
+}
+const instData = computed(() => instruments.value?.data.value ?? null)
+const instError = computed(() => instruments.value?.error.value ?? null)
 
 const expenseCats = computed(() => catalog.expense.data.value ?? [])
 const incomeCats = computed(() => catalog.income.data.value ?? [])
@@ -77,6 +84,7 @@ const kind = ref<FinanceKind>(snap?.kind ?? props.initialKind)
 const budgetKind = ref<BudgetKind>(snap?.budgetKind ?? 'allocation')
 const date = ref(snap?.date ?? todayTaipei())
 const busy = computed(() => props.manual.busy.value)
+if (kind.value === 'trade') ensureInstruments()
 
 // 目前這個種類表單的初始內容；換種類時重新產生，表單以 seedKey 重建
 const seed = shallowRef<unknown>(null)
@@ -146,6 +154,7 @@ watch(
 function pickKind(k: FinanceKind) {
   if (busy.value || k === kind.value) return
   kind.value = k
+  if (k === 'trade') ensureInstruments()
   reseed()
 }
 function pickBudgetKind(e: Event) {
@@ -217,30 +226,40 @@ const onBudget = (line: BudgetEntryLine) => send({ budget_entries: [line] }, lin
 const onMove = (entries: BudgetEntryLine[]) => send({ budget_entries: entries }, entries)
 
 // 代號在這個帳戶市場（台幣帳戶 TW、美元帳戶 US）是否已有標的
+const emptyText = computed(() => {
+  if (kind.value === 'trade' && !brokerages.value.length) return '沒有證券帳戶'
+  if (kind.value === 'budget' && !usableBudgets.value.length) return '沒有預算'
+  return ''
+})
+
 function isKnown(accountId: string, symbol: string): boolean {
   const cur = accounts.value.find((a) => a.id === accountId)?.currency
   const market = cur === 'USD' ? 'US' : 'TW'
   const s = symbol.trim().toUpperCase()
-  return (instruments.data.value ?? []).some((i) => i.market === market && i.symbol.toUpperCase() === s)
+  return (instData.value ?? []).some((i) => i.market === market && i.symbol.toUpperCase() === s)
 }
 </script>
 
 <template>
-  <p v-if="!ready && !loadError" class="status">載入中…</p>
-  <div v-else-if="!ready" class="status">
+  <div v-if="!ready && !loadError" class="empty">
+    <p class="status">載入中…</p>
+    <div class="actions"><Button variant="secondary" @click="emit('cancel')">取消</Button></div>
+  </div>
+  <div v-else-if="!ready" class="empty">
     <p class="err" role="alert">{{ loadError?.message }}</p>
-    <Button variant="secondary" @click="retry">重試</Button>
+    <div class="actions">
+      <Button variant="secondary" @click="emit('cancel')">取消</Button>
+      <Button variant="secondary" @click="retry">重試</Button>
+    </div>
   </div>
   <div v-else class="manual">
-    <div class="tabs" role="tablist" aria-label="種類">
+    <div class="tabs" aria-label="種類">
       <button
         v-for="k in KINDS"
         :key="k.value"
         type="button"
-        role="tab"
         class="tab"
-        :class="{ on: kind === k.value }"
-        :aria-selected="kind === k.value"
+        :aria-pressed="kind === k.value"
         :disabled="busy"
         @click="pickKind(k.value)"
       >
@@ -262,7 +281,14 @@ function isKnown(accountId: string, symbol: string): boolean {
     </label>
     <p v-if="generalError" class="err" role="alert">{{ generalError }}</p>
 
-    <template v-if="kind === 'expense'">
+    <div v-if="emptyText" class="empty">
+      <p class="status">{{ emptyText }}</p>
+      <div class="actions">
+        <Button type="button" variant="secondary" @click="emit('cancel')">取消</Button>
+        <Button type="button" disabled>儲存</Button>
+      </div>
+    </div>
+    <template v-else-if="kind === 'expense'">
       <ExpenseForm
         :key="seedKey"
         :expense="seed as ExpenseLine"
@@ -288,17 +314,13 @@ function isKnown(accountId: string, symbol: string): boolean {
       />
     </template>
     <template v-else-if="kind === 'trade'">
-      <div v-if="!brokerages.length" class="empty">
-        <p class="status">沒有證券帳戶</p>
+      <div v-if="instData === null" class="empty">
+        <p v-if="!instError" class="status">載入中…</p>
+        <p v-else class="err" role="alert">{{ instError.message }}</p>
         <div class="actions">
           <Button variant="secondary" @click="emit('cancel')">取消</Button>
-          <Button type="submit" disabled>儲存</Button>
+          <Button v-if="instError" variant="secondary" @click="instruments?.reload()">重試</Button>
         </div>
-      </div>
-      <p v-else-if="instruments.data.value === null && !instruments.error.value" class="status">載入中…</p>
-      <div v-else-if="instruments.data.value === null" class="status">
-        <p class="err" role="alert">{{ instruments.error.value?.message }}</p>
-        <Button variant="secondary" @click="instruments.reload()">重試</Button>
       </div>
       <TradeForm
         v-else
@@ -313,15 +335,8 @@ function isKnown(accountId: string, symbol: string): boolean {
       />
     </template>
     <template v-else>
-      <div v-if="!usableBudgets.length" class="empty">
-        <p class="status">沒有預算</p>
-        <div class="actions">
-          <Button variant="secondary" @click="emit('cancel')">取消</Button>
-          <Button type="submit" disabled>儲存</Button>
-        </div>
-      </div>
       <BudgetMoveForm
-        v-else-if="budgetKind === 'move'"
+        v-if="budgetKind === 'move'"
         :key="seedKey"
         :budgets="budgetCats"
         :entries="seed as BudgetEntryLine[] | undefined"
@@ -366,7 +381,7 @@ function isKnown(accountId: string, symbol: string): boolean {
   font: inherit;
   font-weight: 500;
 }
-.tab.on {
+.tab[aria-pressed='true'] {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);

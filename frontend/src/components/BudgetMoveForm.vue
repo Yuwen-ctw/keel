@@ -20,6 +20,9 @@ const emit = defineEmits<{
 const usable = computed(() => props.budgets.filter((b) => b.status === 'active' && !b.merged_into))
 
 const unsigned = (s: string) => s.replace(/^-/, '')
+// 正的十進位數字（可省略整數或小數部分），不含正負號
+const POSITIVE = /^(?:\d+(?:\.\d*)?|\.\d+)$/
+const amountError = (s: string) => (s === '' ? '請輸入金額' : POSITIVE.test(s) && /[1-9]/.test(s) ? '' : '請輸入大於 0 的數字')
 const out0 = props.entries?.[0]
 const in0 = props.entries?.[1]
 const form = reactive({
@@ -48,15 +51,12 @@ const amountErr = computed(() => err('amount') ?? err('amount_from') ?? err('amo
 function submit() {
   localErrors.value = {}
   if (form.from === form.to) localErrors.value.to = '請選擇不同的預算'
-  const amountFrom = form.amount_from.trim()
-  const amountTo = sameCurrency.value ? amountFrom : form.amount_to.trim()
+  const strip = (s: string) => s.trim().replace(/^\+/, '')
+  const amountFrom = strip(form.amount_from)
+  const amountTo = sameCurrency.value ? amountFrom : strip(form.amount_to)
   const fromKey = sameCurrency.value ? 'amount' : 'amount_from'
-  if (amountFrom === '') localErrors.value[fromKey] = '請輸入金額'
-  else if (amountFrom.startsWith('-')) localErrors.value[fromKey] = '請輸入正數'
-  if (!sameCurrency.value) {
-    if (amountTo === '') localErrors.value.amount_to = '請輸入金額'
-    else if (amountTo.startsWith('-')) localErrors.value.amount_to = '請輸入正數'
-  }
+  if (amountError(amountFrom)) localErrors.value[fromKey] = amountError(amountFrom)
+  if (!sameCurrency.value && amountError(amountTo)) localErrors.value.amount_to = amountError(amountTo)
   if (Object.keys(localErrors.value).length) return
   emit('submit', [
     { budget_id: form.from, kind: 'move', amount: '-' + amountFrom, note: form.note },
