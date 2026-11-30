@@ -234,6 +234,8 @@ const onMove = (entries: BudgetEntryLine[]) => send({ budget_entries: entries },
 
 // 代號在這個帳戶市場（台幣帳戶 TW、美元帳戶 US）是否已有標的
 const emptyText = computed(() => {
+  if (kind.value === 'expense' && !expenseCats.value.some((c) => c.status !== 'archived')) return '沒有支出分類'
+  if (kind.value === 'income' && !incomeCats.value.some((c) => c.status !== 'archived')) return '沒有收入分類'
   if (kind.value === 'trade' && !brokerages.value.length) return '沒有證券帳戶'
   if (kind.value === 'budget' && !usableBudgets.value.length) return '沒有預算'
   return ''

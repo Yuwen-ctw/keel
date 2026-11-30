@@ -15,6 +15,8 @@ import { useManualCreate } from '../lib/manualCreate'
 import { clearNotice, notice } from '../lib/notice'
 
 interface Setup {
+  expenseCats?: unknown[]
+  incomeCats?: unknown[]
   accounts?: unknown[]
   budgets?: unknown[]
   instruments?: unknown[]
@@ -39,8 +41,8 @@ function route(s: Setup = {}) {
       posted.push(body!)
       return s.post ? s.post(body!) : { created: true, event: {} }
     }
-    if (path.startsWith('/v1/categories?kind=expense')) return { items: [cat('e1', 'expense', '餐飲')] }
-    if (path.startsWith('/v1/categories?kind=income')) return { items: [cat('i1', 'income', '薪資')] }
+    if (path.startsWith('/v1/categories?kind=expense')) return { items: s.expenseCats ?? [cat('e1', 'expense', '餐飲')] }
+    if (path.startsWith('/v1/categories?kind=income')) return { items: s.incomeCats ?? [cat('i1', 'income', '薪資')] }
     if (path.startsWith('/v1/categories?kind=tag')) return { items: [] }
     if (path.startsWith('/v1/categories?kind=budget')) return { items: s.budgets ?? [budgetTwd1, budgetTwd2, budgetUsd] }
     if (path.startsWith('/v1/accounts')) return { items: s.accounts ?? [bank, twBroker, usBroker] }
@@ -334,6 +336,26 @@ describe('ManualFinanceForm', () => {
       expect(save.attributes('type')).toBe('button')
     })
 
+    it('沒有可用的支出分類時支出無法儲存（封存的不算）', async () => {
+      route({ expenseCats: [cat('e9', 'expense', '舊分類', { status: 'archived' })] })
+      const { w } = await mountForm()
+      expect(w.text()).toContain('沒有支出分類')
+      expect(w.find('form').exists()).toBe(false)
+      expect(w.findAll('button').find((b) => b.text() === '儲存')!.attributes('disabled')).toBeDefined()
+      expect(posted).toHaveLength(0)
+    })
+
+    it('沒有可用的收入分類時收入無法儲存（封存的不算）', async () => {
+      route({ incomeCats: [cat('i9', 'income', '舊收入', { status: 'archived' })] })
+      const { w } = await mountForm({ initialKind: 'income' })
+      expect(w.text()).toContain('沒有收入分類')
+      expect(w.find('form').exists()).toBe(false)
+      expect(w.findAll('button').find((b) => b.text() === '儲存')!.attributes('disabled')).toBeDefined()
+      // 其他種類不受影響
+      await tab(w, '支出').trigger('click')
+      expect(w.find('form').exists()).toBe(true)
+    })
+
     it('沒有預算時預算區塊顯示沒有預算；少於兩個時移轉停用', async () => {
       route({ budgets: [] })
       let r = await mountForm()
@@ -353,6 +375,7 @@ describe('ManualFinanceForm', () => {
       let fail = true
       apiMock.mockImplementation(async (_m: string, path: string) => {
         if (path.startsWith('/v1/accounts') && fail) throw new ApiError(500, 'internal', '載入失敗')
+        if (path.startsWith('/v1/categories?kind=expense')) return { items: [cat('e1', 'expense', '餐飲')] }
         if (path.startsWith('/v1/categories')) return { items: [] }
         if (path.startsWith('/v1/accounts')) return { items: [bank] }
         return { items: [] }
