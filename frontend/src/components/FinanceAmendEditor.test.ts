@@ -52,19 +52,19 @@ const expenseAmend = (): Amendment => ({
   target_id: 'x',
   action: 'update',
   set: { amount: '120' },
-  current: { amount: '100', currency: 'TWD', merchant: '麥當勞', item: '午餐', note: '', category_id: 'cat1', tag_ids: [], budget_override_id: null },
+  current: { amount: '100', currency: 'TWD', merchant: '麥當勞', item: '午餐', note: '', category_id: 'cat1', tag_ids: [], budget_override_id: null, voided_at: null },
 })
 
 const samples: [string, Amendment, unknown][] = [
   ['expense_line', expenseAmend(), ExpenseForm],
   [
     'income_line',
-    { target: 'income_line', target_id: 'x', action: 'update', set: { amount: '2' }, current: { amount: '1', currency: 'TWD', category_id: 'inc1', account_id: 'a1', note: '' } },
+    { target: 'income_line', target_id: 'x', action: 'update', set: { amount: '2' }, current: { amount: '1', currency: 'TWD', category_id: 'inc1', account_id: 'a1', note: '', basket_account_id: null, voided_at: null } },
     IncomeForm,
   ],
   [
     'budget_entry',
-    { target: 'budget_entry', target_id: 'x', action: 'update', set: { amount: '2' }, current: { budget_id: 'b1', kind: 'allocate', amount: '1', note: '' } },
+    { target: 'budget_entry', target_id: 'x', action: 'update', set: { amount: '2' }, current: { budget_id: 'b1', kind: 'allocation', amount: '1', note: '', voided_at: null } },
     BudgetEntryForm,
   ],
   [
@@ -74,7 +74,7 @@ const samples: [string, Amendment, unknown][] = [
       target_id: 'x',
       action: 'update',
       set: { amount_from: '2' },
-      current: { from_account_id: 'a1', to_account_id: 'a2', amount_from: '1', amount_to: '1', fx_rate: null, note: '' },
+      current: { from_account_id: 'a1', to_account_id: 'a2', amount_from: '1', amount_to: '1', fx_rate: null, note: '', voided_at: null },
     },
     TransferForm,
   ],
@@ -85,13 +85,13 @@ const samples: [string, Amendment, unknown][] = [
       target_id: 'x',
       action: 'update',
       set: { quantity: '2' },
-      current: { account_id: 'a3', symbol: 'VT', quantity: '1', price: '100', fee: '0', tax: '0', note: '' },
+      current: { account_id: 'a3', symbol: 'VT', quantity: '1', price: '100', fee: '0', tax: '0', note: '', voided_at: null },
     },
     TradeForm,
   ],
   [
     'balance_snapshot',
-    { target: 'balance_snapshot', target_id: 'x', action: 'update', set: { amount: '2' }, current: { account_id: 'a1', amount: '1' } },
+    { target: 'balance_snapshot', target_id: 'x', action: 'update', set: { amount: '2' }, current: { account_id: 'a1', amount: '1', voided_at: null } },
     BalanceForm,
   ],
 ]
@@ -138,6 +138,24 @@ describe('FinanceAmendEditor', () => {
     await dis(3, ['from_account_id', 'to_account_id'])
     await dis(4, ['account_id', 'symbol'])
     await dis(5, ['account_id'])
+  })
+
+  it('餘額與交易顯示帳戶與帳戶幣別', async () => {
+    const bal = await mountEditor({ amendment: samples[5][1] })
+    expect((bal.find('[name="account_id"]').element as HTMLSelectElement).selectedOptions[0].textContent).toBe('玉山')
+    expect(bal.text()).toContain('金額（TWD）')
+    const tr = await mountEditor({ amendment: samples[4][1] })
+    expect((tr.find('[name="account_id"]').element as HTMLSelectElement).selectedOptions[0].textContent).toBe('美股帳戶')
+    expect((tr.find('[name="symbol"]').element as HTMLInputElement).value).toBe('VT')
+    for (const l of ['價格（USD）', '手續費（USD）', '稅（USD）']) expect(tr.text()).toContain(l)
+  })
+
+  it('作廢項目的欄位錯誤（set.<欄位>）顯示在面板上方', async () => {
+    const w = await mountEditor({
+      amendment: { target: 'expense_line', target_id: 'y', action: 'void', set: {}, current: { amount: '60', merchant: '便利商店' } },
+      error: new ApiError(422, 'invalid', '金額不正確', 'amendments[0].set.amount'),
+    })
+    expect(w.find('.editor > .err').text()).toBe('金額不正確')
   })
 
   it('初始值為 current 套上 set', async () => {

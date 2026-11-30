@@ -507,7 +507,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
           <li v-for="(r, i) in amendRows" :key="r.key" class="row">
             <div class="row-head">
               <span class="tag-label grow">{{ r.label }}{{ r.voided ? ' · 作廢' : '' }}</span>
-              <Button v-if="canEditAmends && amendItems[i]?.current" variant="secondary" :disabled="busy || saving" @click="openAmend(i)">修改</Button>
+              <Button v-if="canEditAmends && amendItems[i]?.current && (amendItems.length > 1 || amendItems[i].action !== 'void')" variant="secondary" :disabled="busy || saving" @click="openAmend(i)">修改</Button>
             </div>
             <template v-if="r.voided">
               <del class="strike">{{ r.changes[0] }}</del>

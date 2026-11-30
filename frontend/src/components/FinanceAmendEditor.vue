@@ -69,7 +69,8 @@ const FORM_FIELDS: Record<AmendTarget, string[]> = {
 // 欄位錯誤的欄位名為 set.<欄位>（可帶 [n] 子路徑，例如 set.tag_ids[0] 歸到 tag_ids）
 const fieldKey = computed(() => {
   const f = routed.value?.field
-  if (!f?.startsWith('set.')) return ''
+  // 作廢項目沒有表單，欄位錯誤改顯示在面板上方
+  if (isVoid.value || !f?.startsWith('set.')) return ''
   const k = f.slice(4).replace(/\[\d+\].*$/, '')
   return FORM_FIELDS[target.value]?.includes(k) ? k : ''
 })

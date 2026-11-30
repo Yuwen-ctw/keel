@@ -785,6 +785,21 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 			list[i].Current["from_account_id"] = t.FromAccountID
 			list[i].Current["to_account_id"] = t.ToAccountID
 		}
+		// 以下同為僅供顯示的欄位（帳戶決定幣別、代號與類型用來辨識項目），輸入時忽略，也不進修改紀錄。
+		switch list[i].Target {
+		case "balance_snapshot":
+			list[i].Current["account_id"] = row.lines.Balances[0].AccountID
+		case "investment_trade":
+			t := row.lines.Trades[0]
+			list[i].Current["account_id"] = t.AccountID
+			var symbol string
+			if err := tx.QueryRow(ctx, `SELECT symbol FROM finance.instruments WHERE id=$1`, t.InstrumentID).Scan(&symbol); err != nil {
+				return nil, err
+			}
+			list[i].Current["symbol"] = symbol
+		case "budget_entry":
+			list[i].Current["kind"] = row.kind
+		}
 	}
 	return list, nil
 }

@@ -32,6 +32,9 @@ const accountOptions = computed(() =>
   props.accounts.filter((a) => a.type === 'brokerage' && (a.status !== 'closed' || a.id === form.account_id)),
 )
 
+const currency = computed(() => props.accounts.find((a) => a.id === form.account_id)?.currency ?? null)
+const cur = computed(() => (currency.value ? `（${currency.value}）` : ''))
+
 const lk = (name: string) => isLocked(props.locked, name)
 
 function err(name: string): string | undefined {
@@ -77,17 +80,17 @@ function submit() {
       <span v-if="err('quantity')" class="err" role="alert">{{ err('quantity') }}</span>
     </label>
     <label class="field">
-      <span class="lbl">價格</span>
+      <span class="lbl">價格{{ cur }}</span>
       <input v-model="form.price" type="text" inputmode="decimal" name="price" :disabled="lk('price')" :aria-invalid="!!err('price')" />
       <span v-if="err('price')" class="err" role="alert">{{ err('price') }}</span>
     </label>
     <label class="field">
-      <span class="lbl">手續費</span>
+      <span class="lbl">手續費{{ cur }}</span>
       <input v-model="form.fee" type="text" inputmode="decimal" name="fee" :disabled="lk('fee')" :aria-invalid="!!err('fee')" />
       <span v-if="err('fee')" class="err" role="alert">{{ err('fee') }}</span>
     </label>
     <label class="field">
-      <span class="lbl">稅</span>
+      <span class="lbl">稅{{ cur }}</span>
       <input v-model="form.tax" type="text" inputmode="decimal" name="tax" :disabled="lk('tax')" :aria-invalid="!!err('tax')" />
       <span v-if="err('tax')" class="err" role="alert">{{ err('tax') }}</span>
     </label>

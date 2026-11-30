@@ -102,7 +102,7 @@ interface AmendRow {
   name: string
   voided: boolean
   changes: string[]
-  // 草稿且有目前內容時才能逐項修改
+  // 草稿且有目前內容時才能逐項修改；只剩一項且不能編輯（作廢或沒有預覽）時面板只能取消，不顯示
   editable: boolean
 }
 
@@ -161,9 +161,9 @@ function diff(a: DietAmendment): string[] {
 }
 
 const amendRows = computed<AmendRow[]>(() =>
-  (diet.value.amendments ?? []).map((a, i) => {
+  (diet.value.amendments ?? []).map((a, i, all) => {
     const snap = (isDraft.value ? a.current : a.before) ?? a.preview ?? {}
-    return { key: i, name: snap.name ?? '飲食紀錄', voided: !!a.void, changes: a.void ? [] : diff(a), editable: isDraft.value && !!a.current }
+    return { key: i, name: snap.name ?? '飲食紀錄', voided: !!a.void, changes: a.void ? [] : diff(a), editable: isDraft.value && !!a.current && (all.length > 1 || (!a.void && !!a.preview)) }
   }),
 )
 

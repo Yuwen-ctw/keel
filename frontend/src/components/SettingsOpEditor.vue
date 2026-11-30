@@ -141,7 +141,7 @@ function pickFood(f: Food) {
 
 // 錯誤；移除請求的錯誤（removed）項次依送出的陣列，換回原本編號且一律視為其他項
 const routed = computed(() =>
-  props.error ? routeError(props.error, props.index, props.payload, props.removed ? props.index : undefined) : null,
+  props.error ? routeError(props.error, props.index, props.payload, props.removed) : null,
 )
 const visibleFields = computed(() => {
   if (orig.op !== 'category_create') return FIELDS[orig.op] ?? []

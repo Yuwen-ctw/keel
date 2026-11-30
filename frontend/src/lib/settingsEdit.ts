@@ -90,10 +90,10 @@ export interface RoutedError {
 }
 
 // 依錯誤欄位判斷屬於哪一項：本項取出欄位名，其他項加上項次與描述。
-// removed 為移除請求中被移除的項次：錯誤的 ops[j] 指送出的陣列（少一項），
-// j >= removed 換回原本的 j + 1，且一律是其他項的錯誤（被移除的項目已不在送出內容）
-export function routeError(e: ApiError, index: number, s: SettingsPayload, removed?: number): RoutedError {
-  const r = routeItemError(e, 'ops', index, removed !== undefined, (j) => {
+// removed 為真表示錯誤來自移除請求：錯誤的 ops[j] 指送出的陣列（少一項），
+// j >= 被移除的項次（index）換回原本的 j + 1，且一律是其他項的錯誤（被移除的項目已不在送出內容）
+export function routeError(e: ApiError, index: number, s: SettingsPayload, removed?: boolean): RoutedError {
+  const r = routeItemError(e, 'ops', index, !!removed, (j) => {
     const op = s.ops[j]
     return op ? describeOp(op, s) : null
   })

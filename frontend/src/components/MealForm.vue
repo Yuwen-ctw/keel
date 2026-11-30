@@ -340,7 +340,7 @@ async function submit() {
     <div class="actions">
       <slot name="extra" />
       <Button v-if="mode === 'posted' && entry?.id" variant="secondary" data-testid="void-open" @click="confirmVoid = true">作廢</Button>
-      <Button variant="secondary" @click="emit('cancel')">取消</Button>
+      <Button variant="secondary" :disabled="saving || busy" @click="emit('cancel')">取消</Button>
       <Button type="submit" :disabled="saving || busy">儲存</Button>
     </div>
     <Sheet v-model="confirmVoid" title="作廢飲食紀錄">

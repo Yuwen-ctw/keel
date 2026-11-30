@@ -296,15 +296,14 @@ describe('locked 還原與必填', () => {
     expect('symbol' in last(w)).toBe(false)
   })
 
-  it('IncomeForm locked account_id 為 null 時送出仍為 null，locked 幣別維持原值', async () => {
-    const line = { amount: '1', currency: 'USD', category_id: 'i1', account_id: null, note: '' }
+  it('IncomeForm 只鎖定幣別：選了台幣帳戶，送出的幣別仍維持原值 USD（鎖定覆蓋帳戶幣別）', async () => {
+    const line = { amount: '1', currency: 'USD', category_id: 'i1', account_id: 'a1', note: '' }
     const w = mount(IncomeForm, {
-      props: { line: line as never, categories: [cat('i1', '薪資')], accounts, locked: ['account_id', 'currency'] },
+      props: { line: line as never, categories: [cat('i1', '薪資')], accounts, locked: ['currency'] },
     })
-    expect(w.find('select[name="account_id"]').attributes('disabled')).toBeDefined()
     await w.find('input[name="note"]').setValue('n')
     await submit(w)
-    expect(last(w).account_id).toBeNull()
+    expect(last(w).account_id).toBe('a1')
     expect(last(w).currency).toBe('USD')
     expect(last(w).note).toBe('n')
   })

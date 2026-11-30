@@ -170,6 +170,17 @@ describe('DraftCard', () => {
     expect(w.find('del').exists()).toBe(true)
   })
 
+  it('只剩一項作廢項目時不顯示「修改」，有其他項時才顯示', async () => {
+    const one = amendEvent()
+    one.payload.finance.amendments = [one.payload.finance.amendments[1]]
+    route({ '/v1/events/e2': () => one })
+    const w = await mountCard('e2')
+    expect(w.findAll('button').filter((b) => b.text() === '修改')).toHaveLength(0)
+    route({ '/v1/events/e2': () => amendEvent() })
+    const w2 = await mountCard('e2')
+    expect(w2.findAll('button').filter((b) => b.text() === '修改')).toHaveLength(2)
+  })
+
   const generic = (id: string, finance: Record<string, unknown>, kind = 'general') => ({
     id,
     kind,
@@ -637,7 +648,7 @@ describe('DraftCard 幣別', () => {
   })
 
   it('預算異動依 currency 顯示', async () => {
-    const ev = withFinance({ budget_entries: [{ amount: '50', currency: 'USD', kind: 'allocate' }] })
+    const ev = withFinance({ budget_entries: [{ amount: '50', currency: 'USD', kind: 'allocation' }] })
     route({ '/v1/events/e1': () => ev })
     const w = await mountCard()
     expect(w.text()).toContain('預算異動 US$50')
