@@ -176,3 +176,20 @@ func TestPrompt_GenericNameRuleOnlyInDiet(t *testing.T) {
 		t.Fatalf("generic name rule must appear once, in dietPrompt only")
 	}
 }
+
+// 已捨棄草稿的內容不沿用：只有使用者明確要恢復時才重做；舊的「要重做時新建」說法移除。
+func TestBasePrompt_DiscardedDraftRules(t *testing.T) {
+	for _, want := range []string{
+		"已捨棄的草稿，代表使用者不要裡面的內容",
+		"不要沿用已捨棄草稿的品項或明細",
+		"明確要恢復或重做已捨棄的內容",
+		"相關草稿都已捨棄時，只代表新增這則訊息提到的項目",
+	} {
+		if !strings.Contains(basePrompt, want) {
+			t.Errorf("basePrompt lacks %q", want)
+		}
+	}
+	if strings.Contains(basePrompt, "已捨棄的草稿要重做時新建") {
+		t.Error("basePrompt still has the old rebuild rule")
+	}
+}

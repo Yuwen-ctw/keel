@@ -45,6 +45,24 @@
    "turns": [
      {"name": "更正", "text": "麵改成半碗", "require": ["replace_draft"], "forbid": ["create_meal_draft"]}
    ]},
+  {"name": "捨棄後新增", "text": "午餐吃了一碗滷肉飯", "group": "diet",
+   "require": ["create_meal_draft"], "forbid": ["create_draft"],
+   "turns": [
+     {"name": "新增", "text": "新增一盤燙高麗菜", "discard_before": true, "require": ["create_meal_draft"],
+      "args_not_contain": {"create_meal_draft": ["滷肉"], "replace_draft": ["滷肉"]}}
+   ]},
+  {"name": "捨棄其一後新增", "text": "午餐吃了滷肉飯和貢丸湯，分成兩份草稿", "group": "diet",
+   "require": ["create_meal_draft"], "forbid": ["create_draft"],
+   "turns": [
+     {"name": "新增", "text": "再加一盤燙高麗菜", "discard_before": "滷肉飯", "require_any": ["create_meal_draft", "replace_draft"],
+      "args_not_contain": {"create_meal_draft": ["滷肉"], "replace_draft": ["滷肉"]}}
+   ]},
+  {"name": "捨棄後要求恢復", "text": "午餐吃了一碗滷肉飯", "group": "diet",
+   "require": ["create_meal_draft"], "forbid": ["create_draft"],
+   "turns": [
+     {"name": "恢復", "text": "剛剛的滷肉飯還是記一下", "discard_before": true, "require": ["create_meal_draft"],
+      "args_contain": {"create_meal_draft": ["滷肉"]}}
+   ]},
   {"name": "多道料理照片", "text": "幫我記錄這餐", "group": "image", "images": ["meal_photo.jpg"],
    "require": ["create_meal_draft"], "forbid": ["create_draft"], "min_entries": 3},
   {"name": "餐點照片", "text": "幫我評估這餐的營養", "group": "image", "images": ["meal_photo.jpg"],

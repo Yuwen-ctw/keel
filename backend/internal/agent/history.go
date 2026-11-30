@@ -12,8 +12,8 @@ import (
 	"keel/internal/chat"
 )
 
-// draftBrief 是歷史訊息引用的事件目前的種類與狀態。
-type draftBrief struct{ Kind, Status string }
+// draftBrief 是歷史訊息引用的事件目前的種類、狀態與內容摘要（只有記帳與飲食草稿有摘要）。
+type draftBrief struct{ Kind, Status, Summary string }
 
 // historyContext 是組裝歷史文字所需的資料，與訊息在同一個交易內讀取。
 type historyContext struct {
@@ -62,6 +62,7 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 		return hc, err
 	}
 	defer rows.Close()
+	var summarized []uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
 		var b draftBrief
@@ -69,8 +70,128 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 			return hc, err
 		}
 		hc.drafts[id] = b
+		switch b.Kind {
+		case "general", "salary", "meal":
+			summarized = append(summarized, id)
+		}
 	}
-	return hc, rows.Err()
+	if err := rows.Err(); err != nil {
+		return hc, err
+	}
+	rows.Close()
+	items, err := draftItems(ctx, tx, summarized)
+	if err != nil {
+		return hc, err
+	}
+	for id, list := range items {
+		b := hc.drafts[id]
+		b.Summary = draftSummary(list)
+		hc.drafts[id] = b
+	}
+	return hc, nil
+}
+
+// draftItemsSQL 依顯示順序列出記帳明細（類型、名稱、原幣金額、幣別）與飲食紀錄的品名，只取未作廢的明細。
+// 名稱依序取商家、分類名稱、標的代號；轉移與餘額沒有名稱。投資交易的金額為數量乘價格。
+const draftItemsSQL = `
+SELECT event_id, typ, name, amount::text, currency FROM (
+	SELECT e.event_id, 1 AS ord, e.position, e.id, '支出' AS typ, coalesce(nullif(e.merchant, ''), c.name, '') AS name, e.amount, e.currency
+	  FROM finance.expense_lines e LEFT JOIN finance.categories c ON c.id = e.category_id
+	 WHERE e.event_id = ANY($1) AND e.voided_at IS NULL
+	UNION ALL
+	SELECT i.event_id, 2, i.position, i.id, '收入', coalesce(c.name, ''), i.amount, i.currency
+	  FROM finance.income_lines i LEFT JOIN finance.categories c ON c.id = i.category_id
+	 WHERE i.event_id = ANY($1) AND i.voided_at IS NULL
+	UNION ALL
+	SELECT b.event_id, 3, b.position, b.id, '預算', coalesce(c.name, ''), b.amount, coalesce(c.currency, '')
+	  FROM finance.budget_entries b LEFT JOIN finance.categories c ON c.id = b.budget_id
+	 WHERE b.event_id = ANY($1) AND b.voided_at IS NULL AND b.kind <> 'auto_deduction'
+	UNION ALL
+	SELECT t.event_id, 4, t.position, t.id, '轉移', '', t.amount_from, coalesce(a.currency, '')
+	  FROM finance.transfers t LEFT JOIN finance.accounts a ON a.id = t.from_account_id
+	 WHERE t.event_id = ANY($1) AND t.voided_at IS NULL
+	UNION ALL
+	SELECT s.event_id, 5, s.position, s.id, '餘額', '', s.amount, coalesce(a.currency, '')
+	  FROM finance.balance_snapshots s LEFT JOIN finance.accounts a ON a.id = s.account_id
+	 WHERE s.event_id = ANY($1) AND s.voided_at IS NULL
+	UNION ALL
+	SELECT t.event_id, 6, t.position, t.id, '投資', i.symbol, t.quantity * t.price, coalesce(a.currency, '')
+	  FROM finance.investment_trades t JOIN finance.instruments i ON i.id = t.instrument_id
+	  LEFT JOIN finance.accounts a ON a.id = t.account_id
+	 WHERE t.event_id = ANY($1) AND t.voided_at IS NULL
+	UNION ALL
+	SELECT m.event_id, 0, m.position, m.id, '', m.name, NULL, ''
+	  FROM diet.meal_entries m
+	 WHERE m.event_id = ANY($1) AND m.voided_at IS NULL
+) x ORDER BY event_id, ord, position, id`
+
+// draftItems 讀出每份草稿的明細文字，供 draftSummary 組成摘要。
+func draftItems(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID][]string, error) {
+	out := map[uuid.UUID][]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, draftItemsSQL, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var typ, name, currency string
+		var amount *string
+		if err := rows.Scan(&id, &typ, &name, &amount, &currency); err != nil {
+			return nil, err
+		}
+		if amount == nil { // 飲食紀錄只列品名
+			out[id] = append(out[id], name)
+			continue
+		}
+		parts := []string{typ}
+		if n := itemText(name); n != "" {
+			parts = append(parts, n)
+		}
+		parts = append(parts, trimDecimal(*amount), currency)
+		out[id] = append(out[id], strings.Join(parts, " "))
+	}
+	return out, rows.Err()
+}
+
+// trimDecimal 去掉小數點後多餘的 0（"120.00" → "120"，"3.50" → "3.5"）。
+func trimDecimal(s string) string {
+	if !strings.Contains(s, ".") {
+		return s
+	}
+	s = strings.TrimRight(s, "0")
+	return strings.TrimSuffix(s, ".")
+}
+
+const (
+	summaryMaxItems = 5
+	summaryMaxRunes = 80
+)
+
+// itemText 把一項明細整理成單行（見 promptText）並去掉清單的欄位分隔「｜」。
+func itemText(s string) string {
+	return promptText(strings.ReplaceAll(s, "｜", " "))
+}
+
+// draftSummary 把明細組成一行摘要：最多列 summaryMaxItems 項，其餘寫「…等 N 項」；超過 summaryMaxRunes 字時截斷並加「…」。
+func draftSummary(items []string) string {
+	var kept []string
+	for _, it := range items {
+		if t := itemText(it); t != "" {
+			kept = append(kept, t)
+		}
+	}
+	s := strings.Join(kept[:min(len(kept), summaryMaxItems)], "、")
+	if n := len(kept) - summaryMaxItems; n > 0 {
+		s += fmt.Sprintf("…等 %d 項", n)
+	}
+	if r := []rune(s); len(r) > summaryMaxRunes {
+		s = string(r[:summaryMaxRunes]) + "…"
+	}
+	return s
 }
 
 // historyText 是訊息帶進模型的文字；助理訊息最後附上它是最後引用者的草稿目前狀態。
@@ -102,7 +223,11 @@ func historyText(m chat.Message, hc historyContext) string {
 		if !ok {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("- %s｜%s｜%s", id, kindLabel(b.Kind), statusLabel(b)))
+		line := fmt.Sprintf("- %s｜%s｜%s", id, kindLabel(b.Kind), statusLabel(b))
+		if b.Summary != "" {
+			line += "｜" + b.Summary
+		}
+		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
 		return text
