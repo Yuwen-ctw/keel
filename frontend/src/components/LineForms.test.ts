@@ -287,3 +287,58 @@ describe('locked 與 extra slot', () => {
     for (const w of ws) expect(w.find('.extra button').text()).toBe('x')
   })
 })
+
+describe('locked 還原與必填', () => {
+  it('TradeForm locked symbol 缺值時送出仍為原值（不變成空字串）', async () => {
+    const line = { account_id: 'a4', quantity: '1', price: '1', fee: '0', tax: '0', note: '' }
+    const w = mount(TradeForm, { props: { line: line as never, accounts, locked: ['symbol'] } })
+    await submit(w)
+    expect('symbol' in last(w)).toBe(false)
+  })
+
+  it('IncomeForm locked account_id 為 null 時送出仍為 null，locked 幣別維持原值', async () => {
+    const line = { amount: '1', currency: 'USD', category_id: 'i1', account_id: null, note: '' }
+    const w = mount(IncomeForm, {
+      props: { line: line as never, categories: [cat('i1', '薪資')], accounts, locked: ['account_id', 'currency'] },
+    })
+    expect(w.find('select[name="account_id"]').attributes('disabled')).toBeDefined()
+    await w.find('input[name="note"]').setValue('n')
+    await submit(w)
+    expect(last(w).account_id).toBeNull()
+    expect(last(w).currency).toBe('USD')
+    expect(last(w).note).toBe('n')
+  })
+
+  it('TransferForm locked amount_to 在同幣別時維持原值', async () => {
+    const line = { from_account_id: 'a1', to_account_id: 'a3', amount_from: '100', amount_to: '90', fx_rate: null, note: '' }
+    const w = mount(TransferForm, { props: { line, accounts, locked: ['amount_to'] } })
+    await submit(w)
+    expect(last(w).amount_to).toBe('90')
+  })
+
+  it('ExpenseForm locked 欄位停用且送出維持原值', async () => {
+    const exp = { amount: '1', merchant: 'm', item: 'i', note: '', category_id: 'c1', tag_ids: ['t1'], budget_override_id: null }
+    const w = mount(ExpenseForm, {
+      props: {
+        expense: exp,
+        categories: [{ ...cat('c1', '餐飲'), kind: 'expense' }],
+        tags: [{ ...cat('t1', '標籤'), kind: 'tag' }],
+        locked: ['category_id', 'tag_ids', 'budget_override_id', 'currency'],
+      },
+    })
+    for (const n of ['category_id', 'budget_override_id', 'currency'])
+      expect(w.find(`select[name="${n}"]`).attributes('disabled')).toBeDefined()
+    expect(w.find('input[type="checkbox"]').attributes('disabled')).toBeDefined()
+    await submit(w)
+    expect(last(w).budget_override_id).toBeNull()
+    expect(last(w).tag_ids).toEqual(['t1'])
+    expect('currency' in last(w)).toBe(false)
+  })
+
+  it('鎖定的必填欄位原本為空時不顯示錯誤並可送出', async () => {
+    const w = mount(BalanceForm, { props: { line: { account_id: 'a1', amount: '' }, accounts, locked: ['amount'] } })
+    await submit(w)
+    expect(w.emitted('submit')).toBeDefined()
+    expect(w.text()).not.toContain('請輸入金額')
+  })
+})

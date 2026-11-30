@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import FormActions from './FormActions.vue'
+import { applyLocked, isLocked } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { TransferLine } from '../lib/financeLines'
 
@@ -49,9 +50,7 @@ watch(crossCurrency, (now, was) => {
   }
 })
 
-function lk(name: string): boolean {
-  return props.locked?.includes(name) ?? false
-}
+const lk = (name: string) => isLocked(props.locked, name)
 
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]
@@ -59,8 +58,8 @@ function err(name: string): string | undefined {
 
 function submit() {
   localErrors.value = {}
-  if (form.amount_from.trim() === '') localErrors.value.amount_from = '請輸入金額'
-  if (crossCurrency.value && form.amount_to.trim() === '') localErrors.value.amount_to = '請輸入轉入金額'
+  if (!lk('amount_from') && form.amount_from.trim() === '') localErrors.value.amount_from = '請輸入金額'
+  if (crossCurrency.value && !lk('amount_to') && form.amount_to.trim() === '') localErrors.value.amount_to = '請輸入轉入金額'
   if (Object.keys(localErrors.value).length) return
   const amountFrom = form.amount_from.trim()
   const out = {
@@ -73,9 +72,7 @@ function submit() {
     fx_rate: crossCurrency.value && form.fx_rate.trim() !== '' ? form.fx_rate.trim() : null,
     note: form.note,
   }
-  const rec = out as Record<string, unknown>
-  for (const k of props.locked ?? []) rec[k] = props.line[k]
-  emit('submit', out)
+  emit('submit', applyLocked(out, props.line, props.locked))
 }
 </script>
 
@@ -101,7 +98,8 @@ function submit() {
         v-model="form.amount_from"
         type="text"
         inputmode="decimal"
-        name="amount_from" :disabled="lk('amount_from')"
+        name="amount_from"
+        :disabled="lk('amount_from')"
         :aria-invalid="!!err('amount_from')"
       />
       <span v-if="err('amount_from')" class="err" role="alert">{{ err('amount_from') }}</span>
@@ -113,7 +111,8 @@ function submit() {
           v-model="form.amount_to"
           type="text"
           inputmode="decimal"
-          name="amount_to" :disabled="lk('amount_to')"
+          name="amount_to"
+          :disabled="lk('amount_to')"
           :aria-invalid="!!err('amount_to')"
         />
         <span v-if="err('amount_to')" class="err" role="alert">{{ err('amount_to') }}</span>

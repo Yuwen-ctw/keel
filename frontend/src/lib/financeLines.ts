@@ -127,3 +127,18 @@ export function defaultTemplateName(
   }
   return Array.from(name).slice(0, NAME_MAX).join('')
 }
+
+export function isLocked(locked: string[] | undefined, name: string): boolean {
+  return locked?.includes(name) ?? false
+}
+
+// 鎖定欄位送出時維持原明細的值，不受表單整理後的結果影響
+export function applyLocked<T extends object>(out: T, line: object, locked?: string[]): T {
+  const result = { ...out } as Record<string, unknown>
+  const src = line as Record<string, unknown>
+  for (const k of locked ?? []) {
+    if (k in src) result[k] = src[k]
+    else delete result[k]
+  }
+  return result as T
+}

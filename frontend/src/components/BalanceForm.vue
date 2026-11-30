@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import FormActions from './FormActions.vue'
+import { applyLocked, isLocked } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { BalanceLine } from '../lib/financeLines'
 
@@ -27,9 +28,7 @@ const accountOptions = computed(() =>
 )
 const currency = computed(() => props.accounts.find((a) => a.id === form.account_id)?.currency ?? null)
 
-function lk(name: string): boolean {
-  return props.locked?.includes(name) ?? false
-}
+const lk = (name: string) => isLocked(props.locked, name)
 
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]
@@ -37,15 +36,14 @@ function err(name: string): string | undefined {
 
 function submit() {
   localErrors.value = {}
-  if (form.amount.trim() === '') localErrors.value.amount = '請輸入金額'
+  if (!lk('amount') && form.amount.trim() === '') localErrors.value.amount = '請輸入金額'
   if (Object.keys(localErrors.value).length) return
   const out: BalanceLine = {
     ...props.line,
     account_id: form.account_id,
     amount: form.amount.trim(),
   }
-  for (const k of props.locked ?? []) out[k] = props.line[k]
-  emit('submit', out)
+  emit('submit', applyLocked(out, props.line, props.locked))
 }
 </script>
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import FormActions from './FormActions.vue'
+import { applyLocked, isLocked } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { TradeLine } from '../lib/financeLines'
 
@@ -31,9 +32,7 @@ const accountOptions = computed(() =>
   props.accounts.filter((a) => a.type === 'brokerage' && (a.status !== 'closed' || a.id === form.account_id)),
 )
 
-function lk(name: string): boolean {
-  return props.locked?.includes(name) ?? false
-}
+const lk = (name: string) => isLocked(props.locked, name)
 
 function err(name: string): string | undefined {
   return localErrors.value[name] ?? props.errors?.[name]
@@ -41,8 +40,8 @@ function err(name: string): string | undefined {
 
 function submit() {
   localErrors.value = {}
-  if (form.quantity.trim() === '') localErrors.value.quantity = '請輸入數量'
-  if (form.price.trim() === '') localErrors.value.price = '請輸入價格'
+  if (!lk('quantity') && form.quantity.trim() === '') localErrors.value.quantity = '請輸入數量'
+  if (!lk('price') && form.price.trim() === '') localErrors.value.price = '請輸入價格'
   if (Object.keys(localErrors.value).length) return
   const out = {
     ...props.line,
@@ -54,9 +53,7 @@ function submit() {
     tax: form.tax.trim() || '0',
     note: form.note,
   }
-  const rec = out as Record<string, unknown>
-  for (const k of props.locked ?? []) rec[k] = props.line[k]
-  emit('submit', out)
+  emit('submit', applyLocked(out, props.line, props.locked))
 }
 </script>
 
