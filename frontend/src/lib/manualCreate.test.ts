@@ -51,7 +51,8 @@ describe('useManualCreate', () => {
     await expect(m.submit(body('a'), 's')).rejects.toThrow()
     expect(await m.submit(body('b'), 's')).toBe('stale')
     expect(STALE_MESSAGE).toBe('上一次的內容已儲存，請在紀錄上修改')
-    await m.submit(body('b'), 's')
+    // stale 後已重設：下一次送出使用新 ID，且 created 為 false 也不再判為 stale
+    expect(await m.submit(body('b'), 's')).toBe('created')
     expect(ids()[2]).not.toBe(ids()[0])
   })
 
@@ -64,12 +65,27 @@ describe('useManualCreate', () => {
     expect(ids()[0]).toBe(ids()[1])
   })
 
-  it('ID 已被使用時換新 ID', async () => {
-    apiMock.mockRejectedValueOnce(new ApiError(409, 'conflict', '這個 ID 已被使用')).mockImplementation(ok(true))
+  it('ID 已被使用時換新 ID，並清空已送內容與恢復內容', async () => {
+    apiMock
+      .mockRejectedValueOnce(new Error('net'))
+      .mockRejectedValueOnce(new ApiError(409, 'conflict', '這個 ID 已被使用'))
+      .mockImplementation(ok(false))
     const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow('net')
+    expect(m.restore.value).toBe('s')
     await expect(m.submit(body('a'), 's')).rejects.toThrow('這個 ID 已被使用')
-    await m.submit(body('a'), 's')
-    expect(ids()[0]).not.toBe(ids()[1])
+    expect(m.restore.value).toBeNull()
+    expect(await m.submit(body('b'), 's')).toBe('created')
+    expect(ids()[2]).not.toBe(ids()[0])
+  })
+
+  it('網路錯誤設定 restore，之後 400 清為 null', async () => {
+    apiMock.mockRejectedValueOnce(new Error('net')).mockRejectedValueOnce(new ApiError(400, 'invalid', '錯'))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 's')).rejects.toThrow('net')
+    expect(m.restore.value).toBe('s')
+    await expect(m.submit(body('a'), 's')).rejects.toThrow('錯')
+    expect(m.restore.value).toBeNull()
   })
 
   it('其他 conflict 保留 ID 並清空已送內容', async () => {

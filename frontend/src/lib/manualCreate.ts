@@ -1,4 +1,4 @@
-import { readonly, ref } from 'vue'
+import { readonly, ref, shallowRef, type Ref } from 'vue'
 import { api, ApiError } from './api'
 import type { EventDoc } from './events'
 
@@ -20,7 +20,7 @@ export function useManualCreate<S>() {
   let id = crypto.randomUUID()
   let sent: string[] = []
   const busy = ref(false)
-  const restore = ref<S | null>(null)
+  const restore = shallowRef<S | null>(null)
 
   function reset() {
     id = crypto.randomUUID()
@@ -53,5 +53,5 @@ export function useManualCreate<S>() {
     }
   }
 
-  return { submit, busy: readonly(busy), restore: readonly(restore) }
+  return { submit, busy: readonly(busy), restore: restore as Readonly<Ref<S | null>> }
 }
