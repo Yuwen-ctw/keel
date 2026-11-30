@@ -130,4 +130,48 @@ describe('PhotoViewer', () => {
     w.unmount()
     expect(releaseAttachment).toHaveBeenCalledWith('a')
   })
+  it('焦點掉到頁面上（例如點掉了 ‹ 按鈕）時，方向鍵與 Esc 仍有效', async () => {
+    const w = open(['a', 'b', 'c'], 1)
+    byLabel('上一張')!.click()
+    await w.setProps({ index: 0 })
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(w.emitted('update:index')).toEqual([[0], [1], [null]])
+  })
+
+  it('關閉後不再處理鍵盤', async () => {
+    const w = open(['a', 'b'], 0)
+    await w.setProps({ index: null })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(w.emitted('update:index')).toBeUndefined()
+  })
+
+  it('放大中不算滑動，並交給瀏覽器平移', async () => {
+    const vv = Object.assign(new EventTarget(), { scale: 2 })
+    vi.stubGlobal('visualViewport', vv)
+    try {
+      const w = open(['a', 'b'], 0)
+      vv.dispatchEvent(new Event('resize'))
+      await nextTick()
+      const v = q('.viewer')!
+      expect(v.classList.contains('zoomed')).toBe(true)
+      v.dispatchEvent(new PointerEvent('pointerdown', { clientX: 200, clientY: 100, bubbles: true }))
+      v.dispatchEvent(new PointerEvent('pointerup', { clientX: 100, clientY: 100, bubbles: true }))
+      expect(w.emitted('update:index')).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('Tab 只在大圖的按鈕之間循環', () => {
+    open(['a', 'b', 'c'], 1)
+    const close = byLabel('關閉')!
+    const next = byLabel('下一張')!
+    next.focus()
+    next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(close)
+    close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    expect(document.activeElement).toBe(next)
+  })
 })

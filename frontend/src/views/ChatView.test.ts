@@ -911,5 +911,94 @@ describe('ChatView', () => {
       expect(back).toHaveBeenCalledTimes(1)
       w.unmount()
     })
+
+    async function addPreview(w: Awaited<ReturnType<typeof mountView>>) {
+      const input = w.find('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })] })
+      await input.trigger('change')
+      await flushPromises()
+    }
+
+    it('開著預覽大圖時送出：退掉瀏覽紀錄，關閉後捲到底', async () => {
+      const back = vi.spyOn(history, 'back').mockImplementation(() => {})
+      vi.mocked(upload).mockResolvedValue({ id: 'n1' })
+      let emit!: (e: ChatEvent) => void
+      sendMock.mockImplementation(
+        (_id: string, _b: unknown, on: (e: ChatEvent) => void) =>
+          new Promise<void>(() => {
+            emit = on
+          }),
+      )
+      const w = await mountView()
+      await addPreview(w)
+      await w.find('textarea').setValue('午餐')
+      await w.find('form').trigger('submit')
+      const el = w.find('.messages').element as HTMLElement
+      Object.defineProperty(el, 'scrollHeight', { value: 5000, configurable: true })
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+      await w.find('.preview .pic-btn').trigger('click')
+      emit({ type: 'user', message: withPics('u1', ['n1']) })
+      await flushPromises()
+      expect(viewer(w).props('index')).toBeNull()
+      expect(back).toHaveBeenCalledTimes(1)
+      emit({ type: 'delta', text: '好' })
+      await flushPromises()
+      expect(el.scrollTop).toBe(5000)
+      w.unmount()
+    })
+
+    it('關閉大圖後，串流恢復捲到底', async () => {
+      vi.spyOn(history, 'back').mockImplementation(() => {})
+      let emit!: (e: ChatEvent) => void
+      sendMock.mockImplementation(
+        (_id: string, _b: unknown, on: (e: ChatEvent) => void) =>
+          new Promise<void>(() => {
+            emit = on
+          }),
+      )
+      const w = await mountView()
+      await send(w, 'hi')
+      const el = w.find('.messages').element as HTMLElement
+      Object.defineProperty(el, 'scrollHeight', { value: 5000, configurable: true })
+      await picButtons(w)[0].trigger('click')
+      viewer(w).vm.$emit('update:index', null)
+      await flushPromises()
+      el.scrollTop = 0
+      emit({ type: 'delta', text: '好' })
+      await flushPromises()
+      expect(el.scrollTop).toBe(5000)
+      w.unmount()
+    })
+
+    it('送出時預覽換成訊息縮圖，不重新下載也不釋放', async () => {
+      vi.mocked(upload).mockResolvedValue({ id: 'n9' })
+      sendMock.mockImplementation(async (_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+        on({ type: 'user', message: withPics('u9', ['n9']) })
+      })
+      const w = await mountView()
+      await addPreview(w)
+      vi.mocked(apiBlob).mockClear()
+      vi.mocked(URL.revokeObjectURL).mockClear()
+      await w.find('textarea').setValue('午餐')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.findAll('.pics .pic-btn')).toHaveLength(4)
+      expect(apiBlob).not.toHaveBeenCalled()
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+      w.unmount()
+    })
+
+    it('關閉後焦點回到點開的縮圖', async () => {
+      vi.spyOn(history, 'back').mockImplementation(() => {})
+      const w = await mountView()
+      const btn = picButtons(w)[1]
+      await btn.trigger('click')
+      await flushPromises()
+      viewer(w).vm.$emit('update:index', null)
+      await flushPromises()
+      expect(document.activeElement).toBe(btn.element)
+      w.unmount()
+    })
   })
 })

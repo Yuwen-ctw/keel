@@ -143,19 +143,22 @@ onBeforeUnmount(() => {
 
 // 照片大圖：group 為訊息 id，等待送出的預覽為 PENDING。
 // 開啟時推一筆瀏覽紀錄（沿用 vue-router 的 state、網址不變），按返回只關閉大圖；
-// 由大圖本身關閉（✕、Esc、點背景）時退掉這筆紀錄，避免之後按返回多停一次。
+// 關閉時若目前仍停在這筆紀錄（網址沒變）就退掉它，避免之後按返回多停一次；換對話後目前紀錄已是新頁面，不退。
 const PENDING = 'pending'
 const viewer = ref<{ group: string; ids: string[]; index: number } | null>(null)
 
-function openViewer(group: string, ids: string[], index: number) {
+function openViewer(group: string, ids: string[], index: number, e?: Event) {
   if (index < 0 || attachmentFailed(ids[index])) return
+  // Safari 點按鈕不會給焦點：先聚焦縮圖，關閉大圖後焦點才回得來
+  ;(e?.currentTarget as HTMLElement | null)?.focus?.()
   viewer.value = { group, ids: [...ids], index }
   history.pushState({ ...history.state, photoViewer: true }, '')
 }
 
-// 程式關閉（換對話、送出、移除預覽、卸載）只清狀態；不退瀏覽紀錄，以免把頁面退到別處
 function closeViewer() {
+  if (!viewer.value) return
   viewer.value = null
+  if (history.state?.photoViewer) history.back()
 }
 
 function onViewerIndex(i: number | null) {
@@ -165,11 +168,11 @@ function onViewerIndex(i: number | null) {
     return
   }
   closeViewer()
-  if (history.state?.photoViewer) history.back()
 }
 
+// 按返回：紀錄已經退回，只清狀態
 function onPopState() {
-  if (viewer.value) closeViewer()
+  viewer.value = null
 }
 window.addEventListener('popstate', onPopState)
 onBeforeUnmount(() => {
@@ -187,8 +190,8 @@ function nearBottom(el: HTMLElement): boolean {
 }
 
 function scrollToBottom(force = false) {
-  if (viewer.value) return // 大圖開著時不捲動背景，關閉後停在原本的位置
   if (force) pinned = true
+  if (viewer.value) return // 大圖開著時不捲動背景；pinned 仍記下，關閉後的下一次更新會捲到底
   if (!pinned) return
   void nextTick(() => {
     if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
@@ -576,7 +579,7 @@ onBeforeUnmount(() => {
                     type="button"
                     class="pic-btn"
                     aria-label="查看照片"
-                    @click="openViewer(m.id, m.attachment_ids, k)"
+                    @click="openViewer(m.id, m.attachment_ids, k, $event)"
                   >
                     <AttachmentImg :id="a" :size="96" @loaded="scrollToBottom()" />
                   </button>
@@ -626,7 +629,7 @@ onBeforeUnmount(() => {
             type="button"
             class="pic-btn"
             aria-label="查看照片"
-            @click="openViewer(PENDING, attachments.map((x) => x.id), attachments.indexOf(a))"
+            @click="openViewer(PENDING, attachments.map((x) => x.id), attachments.indexOf(a), $event)"
           >
             <AttachmentImg :id="a.id" :size="56" />
           </button>

@@ -11,6 +11,8 @@ const emit = defineEmits<{ 'update:index': [value: number | null] }>()
 const SWIPE_MIN = 50 // 水平位移超過這個像素才算滑動
 
 const closeBtn = ref<HTMLButtonElement | null>(null)
+const root = ref<HTMLElement | null>(null)
+const zoomed = ref(false) // 頁面被兩指放大中：不判斷滑動，交給瀏覽器平移
 const entries = shallowRef<Record<string, AttachmentEntry>>({}) // shallow：保留各項的 ref，不被自動拆開
 let held: string[] = []
 let opener: HTMLElement | null = null
@@ -42,12 +44,14 @@ watch(
     if (open) {
       hold(props.ids)
       if (!wasOpen) {
+        listen(true)
         opener = document.activeElement as HTMLElement | null
         await nextTick()
         closeBtn.value?.focus()
       }
     } else if (wasOpen) {
       release()
+      listen(false)
       opener?.focus?.()
       opener = null
     }
@@ -57,6 +61,7 @@ watch(
 
 onBeforeUnmount(() => {
   release()
+  listen(false)
   opener?.focus?.()
 })
 
@@ -70,12 +75,41 @@ function next() {
   if (hasNext.value) emit('update:index', props.index! + 1)
 }
 
+function updateZoom() {
+  zoomed.value = (window.visualViewport?.scale ?? 1) > 1
+}
+
+// 鍵盤與縮放的監聽只在開啟期間註冊。鍵盤掛在 document：點圖片或點掉 ‹ › 後焦點會落到頁面上，仍要能用 Esc 與方向鍵。
+function listen(on: boolean) {
+  const vv = window.visualViewport
+  if (on) {
+    document.addEventListener('keydown', onKeydown)
+    vv?.addEventListener('resize', updateZoom)
+    updateZoom()
+  } else {
+    document.removeEventListener('keydown', onKeydown)
+    vv?.removeEventListener('resize', updateZoom)
+  }
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     e.stopPropagation()
     close()
   } else if (e.key === 'ArrowLeft') prev()
   else if (e.key === 'ArrowRight') next()
+  else if (e.key === 'Tab') trapTab(e)
+}
+
+// 焦點只在大圖的按鈕之間循環（aria-modal）
+function trapTab(e: KeyboardEvent) {
+  const items = root.value ? Array.from(root.value.querySelectorAll<HTMLElement>('button')) : []
+  if (items.length === 0) return
+  e.preventDefault()
+  const i = items.indexOf(document.activeElement as HTMLElement)
+  const n = items.length
+  const to = i < 0 ? (e.shiftKey ? n - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + n) % n
+  items[to].focus()
 }
 
 // 滑動：只追蹤單指；兩指以上（原生放大）不算滑動。滑動後緊接的 click 不當成點背景。
@@ -91,6 +125,11 @@ function onPointerDown(e: PointerEvent) {
 function onPointerUp(e: PointerEvent) {
   pointers.delete(e.pointerId)
   if (!start) return
+  updateZoom()
+  if (zoomed.value) {
+    start = null
+    return
+  }
   const dx = e.clientX - start.x
   const dy = e.clientY - start.y
   start = null
@@ -116,12 +155,13 @@ function onBackdropClick(e: MouseEvent) {
   <Teleport to="body">
     <div
       v-if="isOpen"
+      ref="root"
       class="viewer"
+      :class="{ zoomed }"
       role="dialog"
       aria-modal="true"
       aria-label="照片"
       @click="onBackdropClick"
-      @keydown="onKeydown"
       @pointerdown="onPointerDown"
       @pointerup="onPointerUp"
       @pointercancel="onPointerCancel"
@@ -155,6 +195,9 @@ function onBackdropClick(e: MouseEvent) {
   touch-action: pan-y pinch-zoom;
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
     env(safe-area-inset-left, 0px);
+}
+.viewer.zoomed {
+  touch-action: auto;
 }
 .photo {
   max-width: 100%;
