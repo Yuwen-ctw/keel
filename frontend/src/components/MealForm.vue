@@ -14,12 +14,11 @@ export interface MealSnapshot {
   }
   food: Food | null
   custom: boolean
-  nameTouched: boolean
 }
 </script>
 
 <script setup lang="ts">
-import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
 import { fromTaipeiLocal, toTaipeiLocal } from '../lib/dates'
@@ -36,7 +35,7 @@ import {
   type Nutrients,
 } from '../lib/diet'
 import type { DietEntry, EventDoc } from '../lib/events'
-import { STALE_MESSAGE, type useManualCreate } from '../lib/manualCreate'
+import { isFormError, STALE_MESSAGE, type useManualCreate } from '../lib/manualCreate'
 import { showError, showNotice } from '../lib/notice'
 import Button from './Button.vue'
 import FoodPicker from './FoodPicker.vue'
@@ -95,7 +94,9 @@ const hasFood = !!(init.food_id || init.food_ref)
 const custom = ref(snap?.custom ?? false)
 // 新增模式挑選的食品；沒挑時為 null
 const food = shallowRef<Food | null>(snap?.food ?? null)
-const nameTouched = ref(snap?.nameTouched ?? false)
+// 「改為自訂」會清掉食品；品名是否沿用上一個食品名稱以最後挑的食品為準
+let lastFoodName = snap?.food?.name
+const foodLabelId = `meal-food-${useId()}`
 const picking = ref(false)
 const locked = computed(() => (props.mode === 'new' ? !!food.value && !custom.value : hasFood && !custom.value))
 const isBusy = computed(() => !!props.busy || !!props.manual?.busy.value)
@@ -107,9 +108,16 @@ watch(preview, (p) => {
 })
 const unitOptions = computed(() => (food.value ? [food.value.base_unit, ...(food.value.units ?? []).map((u) => u.name)] : []))
 
+// 改為自訂：取消引用食品，品名、數量、單位與營養保留
+function toCustom() {
+  food.value = null
+  picking.value = false
+  custom.value = true
+}
+
 function pickFood(f: Food) {
-  const prev = food.value?.name
-  if (form.name.trim() === '' || form.name === prev) form.name = f.name
+  if (form.name.trim() === '' || form.name === lastFoodName) form.name = f.name
+  lastFoodName = f.name
   food.value = f
   custom.value = false
   picking.value = false
@@ -325,7 +333,6 @@ function manualSnapshot(): MealSnapshot {
     form: { ...form, nutrients: { ...form.nutrients } },
     food: food.value,
     custom: custom.value,
-    nameTouched: nameTouched.value,
   }
 }
 
@@ -357,7 +364,7 @@ async function submitNew() {
     if (outcome === 'stale') showNotice(STALE_MESSAGE)
     emit('saved')
   } catch (e) {
-    if (e instanceof ApiError) {
+    if (isFormError(e)) {
       const m = /^entries\[0\]\.(.+)$/.exec(e.field ?? '')
       const last = m ? m[1].split('.').pop()! : ''
       const key = last === 'food_id' ? 'food' : ENTRY_FIELDS.includes(last) ? last : ''
@@ -403,12 +410,13 @@ async function submit() {
       </select>
     </FormField>
     <div v-if="mode === 'new'" class="ff-food">
-      <span class="lbl">食品</span>
+      <span :id="foodLabelId" class="lbl">食品</span>
       <FoodPicker
         v-if="!food || picking"
         :page-size="8"
-        label="食品"
+        :labelledby="foodLabelId"
         scope="all"
+        :hide-cancel="!food"
         :disabled="isBusy"
         @pick="pickFood"
         @cancel="picking = false"
@@ -416,14 +424,14 @@ async function submit() {
       <p v-else class="lock">
         <span>{{ food.name }}（{{ food.owner === 'tfda' ? '衛福部' : '我的食品' }}）</span>
         <span class="food-actions">
-          <Button v-if="!custom" variant="secondary" :disabled="isBusy" @click="custom = true">改為自訂</Button>
+          <Button variant="secondary" :disabled="isBusy" @click="toCustom">改為自訂</Button>
           <Button variant="secondary" :disabled="isBusy" @click="picking = true">更換</Button>
         </span>
       </p>
       <p v-if="errs.food" class="err" role="alert">{{ errs.food }}</p>
     </div>
     <FormField label="品名" :error="errs.name">
-      <input v-model="form.name" type="text" name="name" :aria-invalid="!!errs.name" @input="nameTouched = true" />
+      <input v-model="form.name" type="text" name="name" :aria-invalid="!!errs.name" />
     </FormField>
     <div class="pair">
       <FormField label="數量" :error="errs.quantity">
@@ -451,7 +459,7 @@ async function submit() {
       <legend>營養素</legend>
       <p v-if="locked" class="lock">
         <span>依食品資料庫計算</span>
-        <Button variant="secondary" :disabled="saving || isBusy" @click="custom = true">改成自訂營養</Button>
+        <Button v-if="mode !== 'new'" variant="secondary" :disabled="saving || isBusy" @click="custom = true">改成自訂營養</Button>
       </p>
       <FormField v-for="n in NUTRIENTS" :key="n.key" :label="`${n.label}（${n.unit}）`" :error="errs[n.key]">
         <input

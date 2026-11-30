@@ -626,6 +626,105 @@ describe('MealForm 新增模式', () => {
     expect(notice.value).toContain(STALE_MESSAGE)
   })
 
+  it('改為自訂後食品欄回到挑選，單位為文字欄；再挑食品恢復引用與唯讀營養', async () => {
+    const { w } = mountNew()
+    await pick(w, food())
+    await field(w, 'unit').setValue('碗')
+    await w.findAll('button').find((b) => b.text() === '改為自訂')!.trigger('click')
+    expect(w.findComponent(FoodPicker).exists()).toBe(true)
+    expect(w.findComponent(FoodPicker).props('hideCancel')).toBe(true)
+    expect(field(w, 'unit').element.tagName).toBe('INPUT')
+    expect((field(w, 'unit').element as HTMLInputElement).value).toBe('碗')
+    expect((field(w, 'name').element as HTMLInputElement).value).toBe('白飯')
+    await pick(w, food({ id: 'food2', name: '糙米飯', nutrients: nut('150') }))
+    expect((field(w, 'name').element as HTMLInputElement).value).toBe('糙米飯')
+    expect(field(w, 'unit').element.tagName).toBe('SELECT')
+    expect(field(w, 'nutrient_energy').attributes('disabled')).toBeDefined()
+    expect((field(w, 'nutrient_energy').element as HTMLInputElement).value).toBe('150')
+  })
+
+  it('新增模式只有食品欄的自訂按鈕，營養區沒有「改成自訂營養」', async () => {
+    const { w } = mountNew()
+    await pick(w, food())
+    expect(w.findAll('button').filter((b) => /自訂/.test(b.text())).map((b) => b.text())).toEqual(['改為自訂'])
+  })
+
+  it('更換時才顯示挑選器的取消', async () => {
+    const { w } = mountNew()
+    expect(w.findComponent(FoodPicker).props('hideCancel')).toBe(true)
+    await pick(w, food())
+    await w.findAll('button').find((b) => b.text() === '更換')!.trigger('click')
+    expect(w.findComponent(FoodPicker).props('hideCancel')).toBe(false)
+    w.findComponent(FoodPicker).vm.$emit('cancel')
+    await flushPromises()
+    expect(w.findComponent(FoodPicker).exists()).toBe(false)
+  })
+
+  it('後端錯誤 entries[0].food_id 顯示在食品欄', async () => {
+    apiMock.mockRejectedValue(new ApiError(400, 'invalid', '找不到這個食品', 'entries[0].food_id'))
+    const { w } = mountNew()
+    await pick(w, food())
+    await submit(w)
+    expect(w.find('.ff-food').text()).toContain('找不到這個食品')
+  })
+
+  it('沒選食品送出：數量、單位為 null，營養預設 0，source user', async () => {
+    apiMock.mockResolvedValue({ created: true, event: {} })
+    const { w } = mountNew()
+    await field(w, 'name').setValue('朋友的蛋糕')
+    await submit(w)
+    const e = body().payload.diet.entries[0]
+    expect(e).toMatchObject({ name: '朋友的蛋糕', food_id: null, quantity: null, unit: null, source: 'user', meal_tag: null })
+    expect(Object.values(e.nutrients)).toEqual(Array(9).fill('0'))
+  })
+
+  it('時間預設現在（台北時間）', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T04:30:00Z'))
+    try {
+      const { w } = mountNew()
+      expect((field(w, 'eaten_at').element as HTMLInputElement).value).toBe('2026-11-30T12:30')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('儲存中儲存與取消停用', async () => {
+    let done: (v: unknown) => void = () => {}
+    apiMock.mockReturnValue(new Promise((r) => (done = r)))
+    const { w } = mountNew()
+    await field(w, 'name').setValue('蛋糕')
+    await w.find('form').trigger('submit')
+    const btn = (t: string) => w.findAll('button').find((b) => b.text() === t)!
+    expect(btn('儲存').attributes('disabled')).toBeDefined()
+    expect(btn('取消').attributes('disabled')).toBeDefined()
+    done({ created: true, event: {} })
+    await flushPromises()
+  })
+
+  it('非表單錯誤（500、ID 已被使用）走 showError，不顯示在表單', async () => {
+    const { notice } = await import('../lib/notice')
+    for (const err of [new ApiError(500, 'internal', '伺服器錯誤'), new ApiError(409, 'conflict', '這個 ID 已被使用')]) {
+      notice.value = null
+      apiMock.mockReset()
+      apiMock.mockRejectedValueOnce(err)
+      const { w } = mountNew()
+      await field(w, 'name').setValue('蛋糕')
+      await submit(w)
+      expect(notice.value).toBeTruthy()
+      expect(w.find('[role=alert]').exists()).toBe(false)
+      expect(w.emitted('saved')).toBeFalsy()
+    }
+  })
+
+  it('conflict（非 ID 已被使用）顯示在表單底部', async () => {
+    apiMock.mockRejectedValueOnce(new ApiError(409, 'conflict', '資料已變更'))
+    const { w } = mountNew()
+    await field(w, 'name').setValue('蛋糕')
+    await submit(w)
+    expect(w.find('.err').text()).toContain('資料已變更')
+  })
+
   it('新增模式不顯示作廢', () => {
     const { w } = mountNew()
     expect(w.find('[data-testid="void-open"]').exists()).toBe(false)

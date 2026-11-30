@@ -4,7 +4,7 @@ import type { Food, FoodScope } from '../lib/diet'
 import { useFoodSearch } from '../lib/useFoodSearch'
 import Button from './Button.vue'
 
-const props = defineProps<{ pageSize: number; label?: string; labelledby?: string; exclude?: string[]; disabled?: boolean; scope?: FoodScope }>()
+const props = defineProps<{ pageSize: number; label?: string; labelledby?: string; exclude?: string[]; disabled?: boolean; scope?: FoodScope; hideCancel?: boolean }>()
 const emit = defineEmits<{ pick: [food: Food]; cancel: [] }>()
 
 const search = useFoodSearch({ pageSize: props.pageSize, scope: () => props.scope ?? 'all', emptyQuery: 'none' })
@@ -66,7 +66,7 @@ function pick(f: Food) {
       {{ loadingMore ? '載入中…' : '載入更多' }}
     </button>
     <div class="fp-actions">
-      <Button variant="secondary" :disabled="disabled" @click="emit('cancel')">取消</Button>
+      <Button v-if="!hideCancel" variant="secondary" :disabled="disabled" @click="emit('cancel')">取消</Button>
       <slot name="actions" />
     </div>
   </section>

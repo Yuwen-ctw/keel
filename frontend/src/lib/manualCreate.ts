@@ -15,6 +15,12 @@ export const STALE_MESSAGE = '上一次的內容已儲存，請在紀錄上修�
 
 const ID_TAKEN = '這個 ID 已被使用'
 
+// 表單錯誤：內容被拒絕（invalid），或 conflict 但不是 ID 已被使用；其餘（網路、5xx、429、ID 已被使用）不是
+export function isFormError(e: unknown): e is ApiError {
+  if (!(e instanceof ApiError)) return false
+  return e.code === 'invalid' || (e.code === 'conflict' && e.message !== ID_TAKEN)
+}
+
 // 手動新增的送出：同一份表單重試時沿用同一個 ID，讓伺服器以 ID 辨識重送。
 export function useManualCreate<S>() {
   let id = crypto.randomUUID()
@@ -41,7 +47,7 @@ export function useManualCreate<S>() {
     } catch (e) {
       if (e instanceof ApiError && e.code === 'conflict' && e.message === ID_TAKEN) {
         reset()
-      } else if (e instanceof ApiError && (e.code === 'invalid' || e.code === 'conflict')) {
+      } else if (isFormError(e)) {
         sent = []
         restore.value = null
       } else {

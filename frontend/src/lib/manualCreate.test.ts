@@ -7,7 +7,7 @@ vi.mock('./api', async (orig) => ({
 }))
 
 import { ApiError } from './api'
-import { STALE_MESSAGE, useManualCreate, type ManualBody } from './manualCreate'
+import { isFormError, STALE_MESSAGE, useManualCreate, type ManualBody } from './manualCreate'
 
 const body = (note: string): ManualBody => ({ kind: 'general', occurred_on: '2026-11-30', note, payload: { finance: {} } })
 const ok = (created: boolean) => async () => ({ created, event: { id: 'x' } })
@@ -108,5 +108,18 @@ describe('useManualCreate', () => {
     resolve({ created: true, event: {} })
     await p
     expect(m.busy.value).toBe(false)
+  })
+})
+
+describe('isFormError', () => {
+  it('invalid 與非 ID 已被使用的 conflict 是表單錯誤', () => {
+    expect(isFormError(new ApiError(400, 'invalid', 'x'))).toBe(true)
+    expect(isFormError(new ApiError(409, 'conflict', '資料已變更'))).toBe(true)
+  })
+  it('ID 已被使用、5xx、429 與非 ApiError 不是', () => {
+    expect(isFormError(new ApiError(409, 'conflict', '這個 ID 已被使用'))).toBe(false)
+    expect(isFormError(new ApiError(500, 'internal', 'x'))).toBe(false)
+    expect(isFormError(new ApiError(429, 'rate_limited', 'x'))).toBe(false)
+    expect(isFormError(new TypeError('network'))).toBe(false)
   })
 })
