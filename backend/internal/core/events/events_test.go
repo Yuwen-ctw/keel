@@ -23,6 +23,8 @@ type fakeModule struct {
 	drafts   map[uuid.UUID]json.RawMessage
 	writes   []json.RawMessage
 	writeErr error
+	// validateErr 非 nil 時，Validate 回傳此錯誤。
+	validateErr error
 }
 
 func newFake() *fakeModule { return &fakeModule{drafts: map[uuid.UUID]json.RawMessage{}} }
@@ -46,7 +48,11 @@ func (f *fakeModule) ReadDraft(_ context.Context, _ pgx.Tx, eventID uuid.UUID) (
 	return f.drafts[eventID], nil
 }
 
-func (f *fakeModule) Validate(context.Context, pgx.Tx, uuid.UUID, events.Event) error  { return nil }
+func (f *fakeModule) Validate(context.Context, pgx.Tx, uuid.UUID, events.Event) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.validateErr
+}
 func (f *fakeModule) OnConfirm(context.Context, pgx.Tx, uuid.UUID, events.Event) error { return nil }
 
 func setup(t *testing.T) (*events.Service, *fakeModule, uuid.UUID) {
@@ -255,4 +261,98 @@ func TestWriteDraft_ForeignKeyViolationIsConflict(t *testing.T) {
 	_, err := s.CreateDraft(context.Background(), uid, input("general", `{}`))
 	var ae *apperr.Error
 	testdb.Require(t, errors.As(err, &ae) && ae.Code == "conflict" && ae.Message == "引用的項目已被刪除，請重新整理後再試", "got %v", err)
+}
+
+// scopingFake 在 fakeModule 之上實作 ManualScoper。
+type scopingFake struct {
+	*fakeModule
+	scopeErr error
+}
+
+func (f *scopingFake) CheckManual(string, json.RawMessage) error { return f.scopeErr }
+
+func TestCreateConfirmed_CreatesConfirmedManual(t *testing.T) {
+	s, _, uid := setup(t)
+	ctx := context.Background()
+	id := uuid.New()
+	in := input("general", `{"a":1}`)
+	in.Source = events.Source{Type: "chat", Ref: "x"}
+	ev, created, err := s.CreateConfirmed(ctx, uid, id, in)
+	testdb.Require(t, err == nil, "create: %v", err)
+	testdb.Require(t, created && ev.ID == id && ev.Status == "confirmed" && ev.Source.Type == "manual" && ev.ConfirmedAt != nil, "got %+v created=%v", ev, created)
+	testdb.Require(t, string(ev.Payload["fake"]) == `{"a":1}`, "payload = %s", ev.Payload["fake"])
+	drafts, err := s.List(ctx, uid, events.ListFilter{Status: "draft"})
+	testdb.Require(t, err == nil && len(drafts) == 0, "drafts = %v %+v", err, drafts)
+}
+
+func TestCreateConfirmed_SameIDReturnsExisting(t *testing.T) {
+	s, f, uid := setup(t)
+	ctx := context.Background()
+	id := uuid.New()
+	_, created, err := s.CreateConfirmed(ctx, uid, id, input("general", `{"a":1}`))
+	testdb.Require(t, err == nil && created, "first: %v %v", err, created)
+	ev, created, err := s.CreateConfirmed(ctx, uid, id, input("general", `{"a":2}`))
+	testdb.Require(t, err == nil && !created, "second: %v %v", err, created)
+	testdb.Require(t, string(ev.Payload["fake"]) == `{"a":1}`, "payload = %s", ev.Payload["fake"])
+	testdb.Require(t, len(f.writes) == 1, "writes = %d", len(f.writes))
+}
+
+func TestCreateConfirmed_DraftOrDiscardedIDIsConflict(t *testing.T) {
+	s, _, uid := setup(t)
+	ctx := context.Background()
+	d, err := s.CreateDraft(ctx, uid, input("general", `{}`))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, _, err = s.CreateConfirmed(ctx, uid, d.ID, input("general", `{}`))
+	wantApp(t, err, "conflict", "")
+	testdb.Require(t, s.Discard(ctx, uid, d.ID) == nil, "discard")
+	_, _, err = s.CreateConfirmed(ctx, uid, d.ID, input("general", `{}`))
+	wantApp(t, err, "conflict", "")
+}
+
+func TestCreateConfirmed_RejectsOtherKinds(t *testing.T) {
+	s, _, uid := setup(t)
+	for _, k := range []string{"salary", "amendment"} {
+		_, _, err := s.CreateConfirmed(context.Background(), uid, uuid.New(), input(k, `{}`))
+		wantApp(t, err, "invalid", "kind")
+	}
+}
+
+func TestCreateConfirmed_ScopeErrorWritesNothing(t *testing.T) {
+	pool := testdb.New(t)
+	f := &scopingFake{fakeModule: newFake(), scopeErr: apperr.Invalid("payload", "x")}
+	s := &events.Service{Pool: pool, Modules: []events.Module{f}}
+	uid := testdb.NewUser(t, pool)
+	id := uuid.New()
+	_, _, err := s.CreateConfirmed(context.Background(), uid, id, input("general", `{}`))
+	wantApp(t, err, "invalid", "payload")
+	_, err = s.Get(context.Background(), uid, id)
+	wantApp(t, err, "not_found", "")
+}
+
+func TestCreateConfirmed_ConfirmFailureRollsBack(t *testing.T) {
+	s, f, uid := setup(t)
+	ctx := context.Background()
+	f.validateErr = apperr.Invalid("payload", "bad")
+	id := uuid.New()
+	_, _, err := s.CreateConfirmed(ctx, uid, id, input("general", `{}`))
+	wantApp(t, err, "invalid", "payload")
+	_, err = s.Get(ctx, uid, id)
+	wantApp(t, err, "not_found", "")
+	all, err := s.List(ctx, uid, events.ListFilter{})
+	testdb.Require(t, err == nil && len(all) == 0, "list = %v %+v", err, all)
+}
+
+func TestCreateConfirmed_OtherUsersIDIsConflict(t *testing.T) {
+	pool := testdb.New(t)
+	f := newFake()
+	s := &events.Service{Pool: pool, Modules: []events.Module{f}}
+	a, b := testdb.NewUser(t, pool), testdb.NewUser(t, pool)
+	ctx := context.Background()
+	id := uuid.New()
+	_, _, err := s.CreateConfirmed(ctx, a, id, input("general", `{"a":1}`))
+	testdb.Require(t, err == nil, "a: %v", err)
+	_, _, err = s.CreateConfirmed(ctx, b, id, input("general", `{"a":2}`))
+	wantApp(t, err, "conflict", "")
+	ev, err := s.Get(ctx, a, id)
+	testdb.Require(t, err == nil && ev.Status == "confirmed" && string(ev.Payload["fake"]) == `{"a":1}`, "a's event = %v %+v", err, ev)
 }
