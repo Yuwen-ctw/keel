@@ -482,5 +482,10 @@ describe('MealForm', () => {
         expect(w.emitted('submit-set')![0][0]).toEqual({ name: '雞肉麵', eaten_at: '2026-11-26T12:30:20+08:00' })
       })
     })
+
+    it('busy 時「改成自訂營養」停用', () => {
+      const w = mount(MealForm, { props: { mode: 'amendment', current: entry(), entry: entry(), busy: true } })
+      expect(w.findAll('button').find((b) => b.text() === '改成自訂營養')!.attributes('disabled')).toBeDefined()
+    })
   })
 })

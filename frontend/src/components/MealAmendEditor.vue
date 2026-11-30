@@ -40,8 +40,8 @@ const asEntry = (s: DietAmendment['current']) => s as unknown as DietEntry
     <RemoveItemConfirm v-if="confirming" :confirming="true" :busy="busy" @update:confirming="confirming = $event" @remove="emit('remove')" />
     <template v-if="amendment.void || !amendment.preview">
       <template v-if="!confirming">
-        <del v-if="amendment.void" class="strike">{{ voidName }}</del>
-        <span v-else class="strike">{{ voidName }}</span>
+        <del v-if="amendment.void" class="summary">{{ voidName }}</del>
+        <span v-else class="summary">{{ voidName }}</span>
         <div class="actions">
           <Button variant="secondary" :disabled="busy" @click="emit('cancel')">取消</Button>
           <RemoveItemConfirm v-if="count > 1" v-model:confirming="confirming" :busy="busy" />
@@ -76,7 +76,7 @@ const asEntry = (s: DietAmendment['current']) => s as unknown as DietEntry
   font-size: var(--fs-md);
   margin: 0;
 }
-.strike {
+.summary {
   color: var(--text-muted);
 }
 .actions {
