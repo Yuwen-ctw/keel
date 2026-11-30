@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { ChatEvent } from '../lib/sse'
@@ -24,8 +24,9 @@ const sendMock = vi.fn()
 vi.mock('../lib/sse', () => ({ sendMessage: (...a: unknown[]) => sendMock(...a) }))
 
 import ChatView from './ChatView.vue'
+import PhotoViewer from '../components/PhotoViewer.vue'
 import { refreshDraftSummary } from '../lib/draftSummary'
-import { ApiError, upload } from '../lib/api'
+import { ApiError, apiBlob, upload } from '../lib/api'
 import { notice } from '../lib/notice'
 import { isTyping } from '../lib/appUpdate'
 
@@ -778,5 +779,137 @@ describe('ChatView', () => {
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     expect(isTyping()).toBe(false)
     w.unmount()
+  })
+  describe('照片大圖', () => {
+    const withPics = (id: string, ids: string[]) => ({ ...m(id, 'user', '午餐'), attachment_ids: ids })
+
+    beforeEach(() => {
+      let n = 0
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:u${++n}`)
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation(async (method: string, path: string, ...rest: unknown[]) => {
+        if (path.startsWith('/v1/conversations/c1/messages'))
+          return { items: [withPics('mp', ['p1', 'p2', 'p3'])], next: '' }
+        return base(method, path, ...rest)
+      })
+      history.replaceState({ base: true }, '')
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      document.body.innerHTML = ''
+    })
+
+    const viewer = (w: Awaited<ReturnType<typeof mountView>>) => w.findComponent(PhotoViewer)
+    const picButtons = (w: Awaited<ReturnType<typeof mountView>>) => w.findAll('.pics .pic-btn')
+
+    it('點訊息的第 2 張照片開大圖', async () => {
+      const w = await mountView()
+      await picButtons(w)[1].trigger('click')
+      expect(viewer(w).props()).toMatchObject({ ids: ['p1', 'p2', 'p3'], index: 1 })
+      w.unmount()
+    })
+
+    it('點預覽開大圖', async () => {
+      vi.mocked(upload).mockResolvedValue({ id: 'n1' })
+      const w = await mountView()
+      const input = w.find('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })] })
+      await input.trigger('change')
+      await flushPromises()
+      await w.find('.preview .pic-btn').trigger('click')
+      expect(viewer(w).props()).toMatchObject({ ids: ['n1'], index: 0 })
+      w.unmount()
+    })
+
+    it('移除預覽不開大圖', async () => {
+      vi.mocked(upload).mockResolvedValue({ id: 'n1' })
+      const w = await mountView()
+      const input = w.find('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })] })
+      await input.trigger('change')
+      await flushPromises()
+      await w.find('.preview .remove').trigger('click')
+      expect(viewer(w).props('index')).toBeNull()
+      w.unmount()
+    })
+
+    it('載入失敗的照片不開大圖', async () => {
+      vi.mocked(apiBlob).mockRejectedValueOnce(new Error('boom'))
+      const w = await mountView()
+      await flushPromises()
+      await picButtons(w)[0].trigger('click')
+      expect(viewer(w).props('index')).toBeNull()
+      w.unmount()
+    })
+
+    it('開著預覽組時送出訊息，大圖關閉', async () => {
+      vi.mocked(upload).mockResolvedValue({ id: 'n1' })
+      sendMock.mockImplementation(async (_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
+        on({ type: 'user', message: withPics('u1', ['n1']) })
+      })
+      const w = await mountView()
+      const input = w.find('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })] })
+      await input.trigger('change')
+      await flushPromises()
+      await w.find('.preview .pic-btn').trigger('click')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(viewer(w).props('index')).toBeNull()
+      w.unmount()
+    })
+
+    it('切換對話時關閉', async () => {
+      const w = await mountView()
+      await picButtons(w)[0].trigger('click')
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      expect(viewer(w).props('index')).toBeNull()
+      w.unmount()
+    })
+
+    it('開著時串流不自動捲到底', async () => {
+      let emit!: (e: ChatEvent) => void
+      sendMock.mockImplementation(
+        (_id: string, _b: unknown, on: (e: ChatEvent) => void) =>
+          new Promise<void>(() => {
+            emit = on
+          }),
+      )
+      const w = await mountView()
+      await send(w, 'hi')
+      const el = w.find('.messages').element as HTMLElement
+      Object.defineProperty(el, 'scrollHeight', { value: 5000, configurable: true })
+      el.scrollTop = 0
+      await picButtons(w)[0].trigger('click')
+      emit({ type: 'delta', text: '好' })
+      await flushPromises()
+      expect(el.scrollTop).toBe(0)
+      w.unmount()
+    })
+
+    it('按返回只關閉大圖', async () => {
+      const w = await mountView()
+      await picButtons(w)[0].trigger('click')
+      expect(history.state?.photoViewer).toBe(true)
+      expect(history.state?.base).toBe(true)
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { base: true } }))
+      await flushPromises()
+      expect(viewer(w).props('index')).toBeNull()
+      expect(testRouter.currentRoute.value.path).toBe('/chat/c1')
+      w.unmount()
+    })
+
+    it('用關閉按鈕關閉會退掉瀏覽紀錄', async () => {
+      const back = vi.spyOn(history, 'back').mockImplementation(() => {})
+      const w = await mountView()
+      await picButtons(w)[0].trigger('click')
+      viewer(w).vm.$emit('update:index', null)
+      await flushPromises()
+      expect(viewer(w).props('index')).toBeNull()
+      expect(back).toHaveBeenCalledTimes(1)
+      w.unmount()
+    })
   })
 })

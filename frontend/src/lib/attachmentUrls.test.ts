@@ -66,6 +66,16 @@ describe('attachmentUrls', () => {
     expect(attachmentFailed(id)).toBe(true)
   })
 
+  it('建立網址失敗時視為載入失敗', async () => {
+    const id = nextId()
+    vi.mocked(URL.createObjectURL).mockImplementation(() => {
+      throw new Error('unsupported')
+    })
+    const e = acquireAttachment(id)
+    await flushPromises()
+    expect(e.failed.value).toBe(true)
+  })
+
   it('沒有登記的 id 不算失敗', () => {
     expect(attachmentFailed(nextId())).toBe(false)
   })

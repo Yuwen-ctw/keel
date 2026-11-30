@@ -19,17 +19,17 @@ export function acquireAttachment(id: string): AttachmentEntry {
   }
   const slot: Slot = { url: ref(null), failed: ref(false), refs: 1 }
   slots.set(id, slot)
-  apiBlob(`/v1/attachments/${id}`).then(
-    (blob) => {
+  apiBlob(`/v1/attachments/${id}`)
+    .then((blob) => {
       const u = URL.createObjectURL(blob)
       // 下載期間已全部釋放（或已換成新的一份）：立刻釋放，不保留
       if (slots.get(id) !== slot) URL.revokeObjectURL(u)
       else slot.url.value = u
-    },
-    () => {
+    })
+    .catch(() => {
+      // 下載或建立網址失敗
       slot.failed.value = true
-    },
-  )
+    })
   return slot
 }
 
