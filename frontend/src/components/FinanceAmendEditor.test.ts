@@ -216,6 +216,11 @@ describe('FinanceAmendEditor', () => {
     const w = await mountEditor()
     await btn(w, '移除這一項')!.trigger('click')
     expect(w.findAll('button').filter((b) => b.text() === '確定移除')).toHaveLength(1)
+    expect((w.find('form').element.parentElement as HTMLElement).style.display).toBe('none')
+    await w.find('.confirm-row').findAll('button').find((b) => b.text() === '取消')!.trigger('click')
+    expect(w.find('.confirm-row').exists()).toBe(false)
+    expect((w.find('form').element.parentElement as HTMLElement).style.display).not.toBe('none')
+    expect(btn(w, '移除這一項')).toBeTruthy()
   })
 
   it('目前預算不在清單時不過濾預算選單', async () => {
