@@ -14,7 +14,7 @@
 // 環境變數：
 //   - KEEL_EVAL_GROUPS：要跑的組別，逗號分隔（finance、diet、mixed、image），預設 finance。
 //   - KEEL_EVAL_RUNS：每題重複次數，預設 2。
-//   - KEEL_EVAL_MODEL：指定模型，未設時用預設模型。
+//   - KEEL_EVAL_MODEL：指定模型，可寫成「模型:等級」（例如 gemini-3.5-flash-lite:medium）；未設定時用 KEEL_GEMINI_MODELS 的第一項。
 package agent_test
 
 import (
@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,6 +81,9 @@ type liveCase struct {
 	DescriptionNone  []string   `json:"description_none,omitempty"`      // 附件描述不得出現的字
 	ComponentRefFood string     `json:"component_ref_food,omitempty"`    // 飲食草稿至少一筆 component 以此名稱引用食品
 	NoComponentRef   string     `json:"no_component_ref_food,omitempty"` // 任何明細或 component 都不得引用此名稱
+
+	ArgsContain    map[string][]string `json:"args_contain,omitempty"`     // 工具 → 至少一次呼叫的參數（JSON）包含每個字串
+	ArgsNotContain map[string][]string `json:"args_not_contain,omitempty"` // 工具 → 任何一次呼叫的參數都不得包含這些字串
 }
 
 // liveTurn 是同一個對話中，第一則之後的一輪訊息。
@@ -125,6 +129,8 @@ type toolRecorder struct {
 	// failures 記錄工具回傳錯誤的詳細內容（錯誤訊息與模型送出的參數），供診斷。
 	failures []string
 	lastArgs map[string]string
+	// args 記錄這次回覆每次函式呼叫的參數（JSON），依工具名稱分組。
+	args map[string][]string
 }
 
 // noteFailures 檢查送回模型的工具結果，若是錯誤就記下訊息；create_meal_draft 另附模型送出的參數（截斷）。
@@ -187,6 +193,10 @@ func (r *toolRecorder) GenerateContent(ctx context.Context, req *model.LLMReques
 						}
 						b, _ := json.Marshal(p.FunctionCall.Args)
 						r.lastArgs[p.FunctionCall.Name] = string(b)
+						if r.args == nil {
+							r.args = map[string][]string{}
+						}
+						r.args[p.FunctionCall.Name] = append(r.args[p.FunctionCall.Name], string(b))
 						r.mu.Unlock()
 					}
 				}
@@ -203,6 +213,15 @@ func (r *toolRecorder) take() []string {
 	defer r.mu.Unlock()
 	out := r.calls
 	r.calls = nil
+	return out
+}
+
+// takeArgs 取出並清空各工具呼叫的參數。
+func (r *toolRecorder) takeArgs() map[string][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.args
+	r.args = nil
 	return out
 }
 
@@ -304,16 +323,28 @@ func TestLiveEval(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	specs, err := agent.ModelSpecsFromEnv(os.Getenv)
-	testdb.Require(t, err == nil, "KEEL_GEMINI_MODELS: %v", err)
-	all, err := agent.NewModelsFromEnv(ctx, specs, agent.EnvTest)
-	testdb.Require(t, err == nil, "model: %v", err)
-	modelName := os.Getenv("KEEL_EVAL_MODEL")
-	if modelName == "" {
-		modelName = all.Default()
+	// KEEL_EVAL_MODEL 與 KEEL_GEMINI_MODELS 的單項格式相同（模型或模型:等級）；未設定時用預設清單的第一項。
+	var spec agent.ModelSpec
+	if v := os.Getenv("KEEL_EVAL_MODEL"); v != "" {
+		s, err := agent.ParseModelSpec(v)
+		if err != nil {
+			t.Fatalf("KEEL_EVAL_MODEL：%v", err)
+		}
+		spec = s
+	} else {
+		specs, err := agent.ModelSpecsFromEnv(os.Getenv)
+		testdb.Require(t, err == nil, "KEEL_GEMINI_MODELS: %v", err)
+		spec = specs[0]
 	}
-	inner, ok := all.Get(modelName)
-	testdb.Require(t, ok, "找不到模型 %s", modelName)
+	level := strings.ToLower(string(spec.Thinking))
+	if level == "" {
+		level = "default"
+	}
+	t.Logf("模型：%s，思考等級：%s", spec.Name, level)
+	all, err := agent.NewModelsFromEnv(ctx, []agent.ModelSpec{spec}, agent.EnvTest)
+	testdb.Require(t, err == nil, "model: %v", err)
+	inner, ok := all.Get(spec.Name)
+	testdb.Require(t, ok, "找不到模型 %s", spec.Name)
 	rec := &toolRecorder{inner: inner}
 	models := agent.NewModels(rec)
 
@@ -361,8 +392,10 @@ func TestLiveEval(t *testing.T) {
 			rec.take()
 			rec.takeSteps()
 			rec.takeFailures()
+			rec.takeArgs()
 			res, err := svc.Reply(ctx, uid, conv.ID, c.Text, attIDs, func(agent.Delta) {})
 			steps := rec.takeSteps()
+			args := rec.takeArgs()
 			r := evalRun{tools: rec.take(), err: err}
 			for _, f := range rec.takeFailures() {
 				t.Logf("[%s #%d] %s", c.Name, i+1, f)
@@ -377,7 +410,7 @@ func TestLiveEval(t *testing.T) {
 			r.ok = err == nil && passes(c, r.tools)
 			// 有後續輪次時，案例層級的斷言改檢查最後一輪。
 			if err == nil && len(c.Turns) == 0 {
-				for _, why := range checkCase(ctx, t, ev, uid, c, r.tools, res) {
+				for _, why := range append(checkCase(ctx, t, ev, uid, c, r.tools, res), checkArgs(c, args)...) {
 					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
 					r.ok = false
 				}
@@ -446,7 +479,7 @@ func TestLiveEval(t *testing.T) {
 			svc.WaitIdle()
 		}
 	}
-	reportEval(t, modelName, runs, order, results)
+	reportEval(t, spec.Name+":"+level, runs, order, results)
 	reportUsage(ctx, t, pool, uids)
 }
 
@@ -650,6 +683,26 @@ func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.U
 	}
 }
 
+// checkArgs 檢查 args_contain 與 args_not_contain，回傳未通過的原因（依工具名稱排序）。
+func checkArgs(c liveCase, args map[string][]string) []string {
+	var why []string
+	for _, name := range slices.Sorted(maps.Keys(c.ArgsContain)) {
+		for _, want := range c.ArgsContain[name] {
+			if !slices.ContainsFunc(args[name], func(a string) bool { return strings.Contains(a, want) }) {
+				why = append(why, fmt.Sprintf("%s 參數缺少 %q", name, want))
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.ArgsNotContain)) {
+		for _, bad := range c.ArgsNotContain[name] {
+			if slices.ContainsFunc(args[name], func(a string) bool { return strings.Contains(a, bad) }) {
+				why = append(why, fmt.Sprintf("%s 參數不得包含 %q", name, bad))
+			}
+		}
+	}
+	return why
+}
+
 // checkCase 檢查 require／forbid 以外的條件，回傳未通過的原因。
 func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.UUID, c liveCase, called []string, res agent.ReplyResult) []string {
 	t.Helper()
@@ -750,4 +803,20 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 		why = append(why, "new_foods 不該 save")
 	}
 	return why
+}
+
+// checkArgs：args_contain 要有至少一次呼叫的參數含每個字串；args_not_contain 任何一次都不得包含。
+func TestCheckArgs(t *testing.T) {
+	c := liveCase{
+		ArgsContain:    map[string][]string{"propose_settings_change": {"food_update"}},
+		ArgsNotContain: map[string][]string{"propose_settings_change": {"food_archive"}},
+	}
+	ok := map[string][]string{"propose_settings_change": {`{"ops":[{"op":"food_update"}]}`}}
+	testdb.Require(t, len(checkArgs(c, ok)) == 0, "ok: %v", checkArgs(c, ok))
+	missing := map[string][]string{"propose_settings_change": {`{"ops":[{"op":"food_create"}]}`}}
+	testdb.Require(t, slices.Equal(checkArgs(c, missing), []string{`propose_settings_change 參數缺少 "food_update"`}), "missing: %v", checkArgs(c, missing))
+	notCalled := map[string][]string{}
+	testdb.Require(t, slices.Equal(checkArgs(c, notCalled), []string{`propose_settings_change 參數缺少 "food_update"`}), "not called: %v", checkArgs(c, notCalled))
+	both := map[string][]string{"propose_settings_change": {`{"op":"food_archive"}`, `{"op":"food_update"}`}}
+	testdb.Require(t, slices.Equal(checkArgs(c, both), []string{`propose_settings_change 參數不得包含 "food_archive"`}), "both: %v", checkArgs(c, both))
 }

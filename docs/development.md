@@ -202,7 +202,7 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
 
 - `KEEL_EVAL_GROUPS`：要跑的組別，逗號分隔（`finance`、`diet`、`mixed`、`image`），預設 `finance`。`image` 組會上傳 `testdata` 內的照片，並以 `blob.Local` 儲存，讓 `view_images` 能附上圖片。
 - `KEEL_EVAL_RUNS`：每題重複次數，預設 2。
-- `KEEL_EVAL_MODEL`：指定模型，未設時用預設模型。
+- `KEEL_EVAL_MODEL`：指定模型，可寫成 `模型:等級`（例如 `gemini-3.5-flash-lite:medium`，格式同 `KEEL_GEMINI_MODELS` 的單項）；未設定時用 `KEEL_GEMINI_MODELS` 的第一項。報表開頭印出模型與思考等級，token 明細含思考 token，用來比較不同等級的通過率與成本。
 
 案例檔（`live_cases.json`）除了 `require`、`forbid`，另有下列欄位：
 
@@ -212,6 +212,7 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
 - `first_step`：第一則回覆的第一步必須呼叫的工具。
 - `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
 - `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
+- `args_contain`、`args_not_contain`：工具名稱對應字串清單。這則回覆中該工具至少一次呼叫的參數（JSON）要包含每個字串；任何一次呼叫的參數都不得包含另一組字串。例如 `{"propose_settings_change": ["food_update"]}`。
 
 有圖片案例時，報表多印兩行：`note_images 第一步呼叫 x/y`，以及 `補漏 x/y`（附件有描述，但該輪模型沒呼叫 `note_images`，由背景補上）。
 
