@@ -75,3 +75,9 @@ func TestNewModelsFromEnv_RequiresProject(t *testing.T) {
 	_, err := agent.NewModelsFromEnv(context.Background(), []agent.ModelSpec{{Name: "a"}}, agent.EnvDev)
 	testdb.Require(t, errors.Is(err, agent.ErrModelNotConfigured), "got %v", err)
 }
+
+// LevelLabel 是日誌、標籤與報表共用的等級文字：小寫，未設定為 default。
+func TestModelSpec_LevelLabel(t *testing.T) {
+	testdb.Require(t, agent.ModelSpec{Name: "a", Thinking: genai.ThinkingLevelMedium}.LevelLabel() == "medium", "medium")
+	testdb.Require(t, agent.ModelSpec{Name: "a"}.LevelLabel() == "default", "default")
+}

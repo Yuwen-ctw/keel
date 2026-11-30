@@ -3,12 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"fmt"
 	"strings"
 	"syscall"
 	"time"
@@ -84,11 +84,7 @@ func main() {
 	modelNames := agent.SpecNames(specs)
 	listed := make([]string, len(specs))
 	for i, s := range specs {
-		level := strings.ToLower(string(s.Thinking))
-		if level == "" {
-			level = "default"
-		}
-		listed[i] = fmt.Sprintf("%s(%s)", s.Name, level)
+		listed[i] = fmt.Sprintf("%s(%s)", s.Name, s.LevelLabel())
 	}
 	log.Printf("模型清單：%s（預設 %s）", strings.Join(listed, ", "), modelNames[0])
 	env, err := agent.EnvFromEnv(os.Getenv)

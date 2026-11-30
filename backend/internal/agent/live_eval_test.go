@@ -336,10 +336,7 @@ func TestLiveEval(t *testing.T) {
 		testdb.Require(t, err == nil, "KEEL_GEMINI_MODELS: %v", err)
 		spec = specs[0]
 	}
-	level := strings.ToLower(string(spec.Thinking))
-	if level == "" {
-		level = "default"
-	}
+	level := spec.LevelLabel()
 	t.Logf("模型：%s，思考等級：%s", spec.Name, level)
 	all, err := agent.NewModelsFromEnv(ctx, []agent.ModelSpec{spec}, agent.EnvTest)
 	testdb.Require(t, err == nil, "model: %v", err)

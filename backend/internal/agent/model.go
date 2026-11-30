@@ -29,6 +29,16 @@ type ModelSpec struct {
 	Thinking genai.ThinkingLevel
 }
 
+// LevelLabel 回傳等級的文字（小寫，未設定為 default）；日誌、thinking 標籤與評估報表共用。
+func (s ModelSpec) LevelLabel() string { return thinkingLabel(s.Thinking) }
+
+func thinkingLabel(level genai.ThinkingLevel) string {
+	if level == "" {
+		return "default"
+	}
+	return strings.ToLower(string(level))
+}
+
 // thinkingLevels 是可設定的思考等級（小寫）對應的 genai 值。
 var thinkingLevels = map[string]genai.ThinkingLevel{
 	"minimal": genai.ThinkingLevelMinimal,
