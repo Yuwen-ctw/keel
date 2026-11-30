@@ -7,6 +7,16 @@ export type AmendTarget =
   | 'balance_snapshot'
   | 'investment_trade'
 
+export interface Amendment {
+  target: string
+  target_id: string
+  action: 'update' | 'void' | string
+  set?: Record<string, unknown>
+  current?: Record<string, unknown>
+  // 已確認時才有：修改紀錄中的修改前內容
+  before?: Record<string, unknown>
+}
+
 export const AMEND_FIELDS: Record<AmendTarget, string[]> = {
   expense_line: ['amount', 'currency', 'merchant', 'item', 'note', 'category_id', 'tag_ids', 'budget_override_id'],
   income_line: ['amount', 'currency', 'category_id', 'account_id', 'note', 'basket_account_id'],

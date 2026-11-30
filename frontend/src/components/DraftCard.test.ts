@@ -1432,3 +1432,121 @@ describe('DraftCard 設定變更逐項修改', () => {
     expect(sheetOpen()).toBe(true)
   })
 })
+
+describe('DraftCard 財務修改提案逐項修改', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+  const expCur = { amount: '350', currency: 'TWD', merchant: '麥當勞', item: '午餐', note: '', category_id: 'cat1', tag_ids: [], budget_override_id: null }
+  const items = () => [
+    { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '380' }, current: expCur, before: { amount: '1' } },
+    { target: 'expense_line', target_id: 'y', action: 'void', set: {}, current: { amount: '60', merchant: '便利商店' } },
+    { target: 'expense_line', target_id: 'z', action: 'update', set: { amount: '9' } },
+  ]
+  const amendEv = (status = 'draft', list: object[] = items()) => ({
+    id: 'e7', kind: 'amendment', status, occurred_on: '2026-11-19', note: '備註',
+    source: { type: 'chat', ref: 'c1' },
+    payload: { finance: { amendments: list } },
+  })
+  const puts = () => apiMock.mock.calls.filter((c) => c[0] === 'PUT')
+  const editBtns = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('button').filter((b) => b.text() === '修改')
+  const bodyBtn = (t: string) =>
+    [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t) as HTMLButtonElement | undefined
+  const sheetOpen = () => document.body.textContent?.includes('修改提案項目') ?? false
+  const setAmount = async (v: string) => {
+    const el = document.body.querySelector('input[name="amount"]') as HTMLInputElement
+    el.value = v
+    el.dispatchEvent(new Event('input'))
+    await flushPromises()
+  }
+
+  it('每一列有「修改」，卡片底部沒有；沒有 current 的列沒有', async () => {
+    route({ '/v1/events/e7': () => amendEv() })
+    const w = await mountCard('e7')
+    expect(editBtns(w)).toHaveLength(2)
+    expect(w.find('.actions').text()).not.toContain('修改')
+  })
+
+  it('修改第 1 項：PUT 每項只有 target、target_id、action、set，只有第 1 項的 set 改變', async () => {
+    route({ '/v1/events/e7': (m) => (m === 'PUT' ? {} : amendEv()) })
+    const w = await mountCard('e7')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    expect(sheetOpen()).toBe(true)
+    await setAmount('400')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    const body = puts()[0][2] as { kind: string; note: string; payload: { finance: unknown } }
+    expect(body.kind).toBe('amendment')
+    expect(body.note).toBe('備註')
+    expect(body.payload.finance).toEqual({
+      amendments: [
+        { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '400' } },
+        { target: 'expense_line', target_id: 'y', action: 'void', set: {} },
+        { target: 'expense_line', target_id: 'z', action: 'update', set: { amount: '9' } },
+      ],
+    })
+    expect(sheetOpen()).toBe(false)
+  })
+
+  it('移除一項：PUT 的陣列少一項', async () => {
+    route({ '/v1/events/e7': (m) => (m === 'PUT' ? {} : amendEv()) })
+    const w = await mountCard('e7')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    bodyBtn('移除這一項')!.click()
+    await flushPromises()
+    bodyBtn('確定移除')!.click()
+    await flushPromises()
+    const list = (puts()[0][2] as { payload: { finance: { amendments: { target_id: string }[] } } }).payload.finance.amendments
+    expect(list.map((a) => a.target_id)).toEqual(['y', 'z'])
+  })
+
+  it('面板開啟或儲存中：確認入帳、捨棄停用；卡片確認中：列上「修改」停用', async () => {
+    let resolve!: (v: unknown) => void
+    route({ '/v1/events/e7': (m) => (m === 'PUT' ? new Promise((r) => (resolve = r)) : amendEv()) })
+    const w = await mountCard('e7')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setAmount('400')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    const card = (t: string) => w.findAll('button').find((b) => b.text() === t)!
+    expect(card('確認入帳').attributes('disabled')).toBeDefined()
+    expect(card('捨棄').attributes('disabled')).toBeDefined()
+    resolve({})
+    await flushPromises()
+    expect(card('確認入帳').attributes('disabled')).toBeUndefined()
+  })
+
+  it('確認進行中列上「修改」停用', async () => {
+    route({ '/v1/events/e7': () => amendEv(), '/v1/events/e7/confirm': () => new Promise(() => {}) })
+    const w = await mountCard('e7')
+    await w.findAll('button').find((b) => b.text() === '確認入帳')!.trigger('click')
+    await flushPromises()
+    expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
+  })
+
+  it('conflict 且事件已確認：面板關閉、顯示已入帳', async () => {
+    let confirmed = false
+    route({
+      '/v1/events/e7': (m) => {
+        if (m === 'PUT') {
+          confirmed = true
+          throw new ApiError(409, 'conflict', '草稿已確認')
+        }
+        return amendEv(confirmed ? 'confirmed' : 'draft')
+      },
+    })
+    const w = await mountCard('e7')
+    await editBtns(w)[0].trigger('click')
+    await flushPromises()
+    await setAmount('400')
+    bodyBtn('儲存')!.click()
+    await flushPromises()
+    expect(sheetOpen()).toBe(false)
+    expect(w.text()).toContain('已入帳')
+  })
+})
