@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { ApiError } from '../lib/api'
 import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
+import { changedFields } from '../lib/amendmentEdit'
 import { useCatalog } from '../lib/catalog'
 import type { IncomeLine } from '../lib/financeLines'
 import { formatMoney, type Currency } from '../lib/money'
@@ -74,24 +75,6 @@ const incomeLine: IncomeLine = {
   note: props.line.note,
 }
 
-const ID_FIELDS = new Set(['category_id', 'account_id', 'budget_override_id'])
-// 可為 null 的 ID 欄位：空字串視為 null；文字欄位：沒有值視為空字串
-const norm = (k: string, v: unknown) => (ID_FIELDS.has(k) ? (v === '' || v == null ? null : v) : (v ?? ''))
-const sortedKey = (ids: unknown) => JSON.stringify([...((ids as string[] | undefined) ?? [])].sort())
-
-// 只放有變更的欄位：金額以數值比較（120 與 120.00 相同），標籤以集合比較
-function changes(next: Record<string, unknown>, base: Record<string, unknown>, keys: string[]): Record<string, unknown> {
-  const set: Record<string, unknown> = {}
-  for (const k of keys) {
-    const a = next[k]
-    const b = base[k]
-    const same =
-      k === 'amount' ? Number(a) === Number(b) : k === 'tag_ids' ? sortedKey(a) === sortedKey(b) : norm(k, a) === norm(k, b)
-    if (!same) set[k] = k === 'tag_ids' ? a : norm(k, a)
-  }
-  return set
-}
-
 const FIELD = /^amendments\[0\]\.set\.(\w+)/
 function fail(e: unknown) {
   if (e instanceof ApiError) {
@@ -126,8 +109,8 @@ async function submit(next: ExpenseLine | IncomeLine) {
   if (saving.value) return
   const set =
     props.kind === 'income'
-      ? changes(next, incomeLine, ['amount', 'currency', 'category_id', 'account_id', 'note'])
-      : changes(next, expenseLine, ['amount', 'currency', 'merchant', 'item', 'note', 'category_id', 'tag_ids', 'budget_override_id'])
+      ? changedFields(next, incomeLine, ['amount', 'currency', 'category_id', 'account_id', 'note'])
+      : changedFields(next, expenseLine, ['amount', 'currency', 'merchant', 'item', 'note', 'category_id', 'tag_ids', 'budget_override_id'])
   if (Object.keys(set).length === 0) {
     // 沒有變更：只關閉，不重新載入列表（卸載時會捨棄保留的草稿）
     emit('cancel')
