@@ -55,7 +55,8 @@ export function useManualCreate<S>(opts?: { onSaved?: (outcome: ManualOutcome, s
       } else if (isFormError(e)) {
         // 只移除被拒絕的內容，先前不確定是否已儲存的內容仍保留
         sent = sent.filter((s) => s !== content)
-        restore.value = null
+        // 先前仍有不確定的內容時，這個 ID 的結果還沒確定，保留還原內容
+        restore.value = sent.length > 0 ? snapshot : null
       } else {
         restore.value = snapshot
       }

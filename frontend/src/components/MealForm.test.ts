@@ -731,6 +731,20 @@ describe('MealForm 新增模式', () => {
     }
   })
 
+  it('儲存中面板關閉（表單卸載）後被拒絕：以通知顯示錯誤', async () => {
+    const { notice } = await import('../lib/notice')
+    notice.value = null
+    let reject!: (e: unknown) => void
+    apiMock.mockReturnValue(new Promise((_, r) => (reject = r)))
+    const { w } = mountNew()
+    await field(w, 'name').setValue('蛋糕')
+    await submit(w)
+    w.unmount()
+    reject(new ApiError(400, 'invalid', '品名不正確', 'entries[0].name'))
+    await flushPromises()
+    expect(notice.value).toContain('品名不正確')
+  })
+
   it('conflict（非 ID 已被使用）顯示在表單底部', async () => {
     apiMock.mockRejectedValueOnce(new ApiError(409, 'conflict', '資料已變更'))
     const { w } = mountNew()

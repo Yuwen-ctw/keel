@@ -12,7 +12,7 @@ export interface FinanceSnapshot {
 </script>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api, type ApiError } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { todayTaipei } from '../lib/dates'
@@ -199,6 +199,11 @@ function mapError(e: ApiError) {
   generalError.value = e.message
 }
 
+let unmounted = false
+onBeforeUnmount(() => {
+  unmounted = true
+})
+
 async function send(finance: Finance, line: unknown) {
   if (busy.value) return
   clearErrors()
@@ -215,7 +220,8 @@ async function send(finance: Finance, line: unknown) {
     if (outcome === 'stale') showNotice(STALE_MESSAGE)
     emit('saved', savedKind)
   } catch (e) {
-    if (isFormError(e)) mapError(e)
+    // 儲存中關閉面板後表單已卸載，錯誤無處顯示，改用通知
+    if (isFormError(e) && !unmounted) mapError(e)
     else showError(e)
   }
 }

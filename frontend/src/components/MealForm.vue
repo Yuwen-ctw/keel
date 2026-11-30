@@ -20,7 +20,7 @@ export interface MealSnapshot {
 </script>
 
 <script setup lang="ts">
-import { computed, reactive, ref, shallowRef, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
 import { AmendmentAlreadyApplied, useAmendmentCommit } from '../lib/amendments'
 import { fromTaipeiLocal, toTaipeiLocal } from '../lib/dates'
@@ -221,6 +221,12 @@ function fail(e: unknown) {
   } else showError(e)
 }
 
+// 儲存中關閉面板後表單已卸載，錯誤無處顯示，改用通知
+let unmounted = false
+onBeforeUnmount(() => {
+  unmounted = true
+})
+
 async function saveDraft() {
   const ev = props.event
   const diet = ev?.payload?.diet
@@ -367,7 +373,7 @@ async function submitNew() {
     if (outcome === 'stale') showNotice(STALE_MESSAGE)
     emit('saved')
   } catch (e) {
-    if (isFormError(e)) {
+    if (isFormError(e) && !unmounted) {
       const m = /^entries\[0\]\.(.+)$/.exec(e.field ?? '')
       const last = m ? m[1].split('.').pop()! : ''
       const key = last === 'food_id' ? 'food' : ENTRY_FIELDS.includes(last) ? last : ''

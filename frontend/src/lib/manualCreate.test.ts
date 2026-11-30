@@ -129,6 +129,20 @@ describe('useManualCreate', () => {
     expect(m.restore.value).toBe('snapA2')
   })
 
+  it('表單錯誤時：先前有不確定內容則保留 restore，否則清為 null', async () => {
+    apiMock
+      .mockRejectedValueOnce(new Error('net'))
+      .mockRejectedValueOnce(new ApiError(400, 'invalid', '錯'))
+      .mockRejectedValueOnce(new ApiError(400, 'invalid', '錯'))
+    const m = useManualCreate<string>()
+    await expect(m.submit(body('a'), 'snapA')).rejects.toThrow('net')
+    await expect(m.submit(body('b'), 'snapB')).rejects.toThrow('錯')
+    expect(m.restore.value).toBe('snapB')
+    const m2 = useManualCreate<string>()
+    await expect(m2.submit(body('a'), 'snapA')).rejects.toThrow('錯')
+    expect(m2.restore.value).toBeNull()
+  })
+
   it('儲存中不可重複送出', async () => {
     let resolve!: (v: unknown) => void
     apiMock.mockImplementationOnce(() => new Promise((r) => (resolve = r)))

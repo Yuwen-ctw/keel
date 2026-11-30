@@ -298,6 +298,19 @@ describe('ManualFinanceForm', () => {
       expect(date.element.parentElement!.textContent).toContain('日期不正確')
     })
 
+    it('儲存中面板關閉（表單卸載）後被拒絕：以通知顯示錯誤', async () => {
+      let reject!: (e: unknown) => void
+      route({ post: () => new Promise((_, r) => (reject = r)) })
+      const { w } = await mountForm()
+      await w.find('input[name="amount"]').setValue('5')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      w.unmount()
+      reject(new ApiError(400, 'invalid', '金額不正確', 'amount'))
+      await flushPromises()
+      expect(notice.value).toBe('金額不正確')
+    })
+
     it('非表單錯誤以通知顯示並保留內容', async () => {
       route({ post: () => { throw new ApiError(500, 'internal', '伺服器忙碌') } })
       const { w } = await mountForm()
