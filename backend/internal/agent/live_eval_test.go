@@ -13,6 +13,7 @@
 //
 // 環境變數：
 //   - KEEL_EVAL_GROUPS：要跑的組別，逗號分隔（finance、diet、mixed、image），預設 finance。
+//   - KEEL_EVAL_CASES：只跑這些案例（名稱，逗號分隔），仍須屬於 KEEL_EVAL_GROUPS 的組別；未設定時跑組內全部。
 //   - KEEL_EVAL_RUNS：每題重複次數，預設 2。
 //   - KEEL_EVAL_MODEL：指定模型，可寫成「模型:等級」（例如 gemini-3.5-flash-lite:medium）；未設定時用 KEEL_GEMINI_MODELS 的第一項。
 package agent_test
@@ -22,6 +23,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -88,10 +90,69 @@ type liveCase struct {
 
 // liveTurn 是同一個對話中，第一則之後的一輪訊息。
 type liveTurn struct {
-	Name    string   `json:"name"`
-	Text    string   `json:"text"`
-	Require []string `json:"require"`
-	Forbid  []string `json:"forbid"`
+	Name       string   `json:"name"`
+	Text       string   `json:"text"`
+	Require    []string `json:"require"`
+	RequireAny []string `json:"require_any,omitempty"` // 至少呼叫其中一個工具
+	Forbid     []string `json:"forbid"`
+
+	DiscardBefore  discardSpec         `json:"discard_before,omitempty"`   // 送出前以使用者身分捨棄上一輪建立的草稿
+	ArgsContain    map[string][]string `json:"args_contain,omitempty"`     // 同案例層級，只檢查這一輪
+	ArgsNotContain map[string][]string `json:"args_not_contain,omitempty"` // 同案例層級，只檢查這一輪
+}
+
+// discardSpec 是 discard_before 的設定：true 捨棄上一輪建立的全部草稿；字串只捨棄內容含這個字的草稿。
+type discardSpec struct {
+	All   bool
+	Match string
+}
+
+func (d *discardSpec) UnmarshalJSON(b []byte) error {
+	var all bool
+	if json.Unmarshal(b, &all) == nil {
+		*d = discardSpec{All: all}
+		return nil
+	}
+	var match string
+	if err := json.Unmarshal(b, &match); err != nil {
+		return fmt.Errorf("discard_before 必須是布林或字串：%s", b)
+	}
+	if match == "" {
+		return errors.New("discard_before 字串不能是空的")
+	}
+	*d = discardSpec{Match: match}
+	return nil
+}
+
+func (d discardSpec) active() bool { return d.All || d.Match != "" }
+
+// discardDrafts 以使用者身分（等同在卡片上按捨棄）捨棄 ids 中仍是草稿、且符合 spec 的事件，回傳捨棄的 ID。
+// 字串比對的是草稿的內容（payload JSON）。
+func discardDrafts(ctx context.Context, ev *events.Service, uid uuid.UUID, ids []uuid.UUID, spec discardSpec) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	for _, id := range ids {
+		e, err := ev.Get(ctx, uid, id)
+		if err != nil {
+			return out, err
+		}
+		if e.Status != "draft" {
+			continue
+		}
+		if !spec.All {
+			b, err := json.Marshal(e.Payload)
+			if err != nil {
+				return out, err
+			}
+			if !strings.Contains(string(b), spec.Match) {
+				continue
+			}
+		}
+		if err := ev.Discard(ctx, uid, id); err != nil {
+			return out, err
+		}
+		out = append(out, id)
+	}
+	return out, nil
 }
 
 // seedFood 是回覆前建立的食品；JSON 可寫成名稱字串（1 碗、500 kcal、單位 包／份）或完整物件（熱量 350）。
@@ -312,6 +373,20 @@ func TestLiveEval(t *testing.T) {
 	for _, g := range strings.Split(groups, ",") {
 		want[strings.TrimSpace(g)] = true
 	}
+	onlyCases := map[string]bool{}
+	if s := os.Getenv("KEEL_EVAL_CASES"); s != "" {
+		known := map[string]bool{}
+		for _, c := range cases {
+			known[c.Name] = true
+		}
+		for _, n := range strings.Split(s, ",") {
+			n = strings.TrimSpace(n)
+			if !known[n] {
+				t.Fatalf("KEEL_EVAL_CASES：找不到案例 %q", n)
+			}
+			onlyCases[n] = true
+		}
+	}
 	runs := 2
 	if s := os.Getenv("KEEL_EVAL_RUNS"); s != "" {
 		n, err := strconv.Atoi(s)
@@ -365,7 +440,7 @@ func TestLiveEval(t *testing.T) {
 	var order []liveCase
 	var uids []uuid.UUID
 	for _, c := range cases {
-		if !want[c.Group] {
+		if !want[c.Group] || (len(onlyCases) > 0 && !onlyCases[c.Name]) {
 			continue
 		}
 		order = append(order, c)
@@ -438,17 +513,29 @@ func TestLiveEval(t *testing.T) {
 			}
 			prev := r.tokens
 			results[c.Name] = append(results[c.Name], r)
+			lastIDs := res.AssistantMessage.EventIDs
 			for ti, tn := range c.Turns {
 				if err != nil { // 第一則失敗，對話已不可靠，後續輪次直接記為失敗
 					results[c.Name+"/"+tn.Name] = append(results[c.Name+"/"+tn.Name], evalRun{err: err})
 					continue
 				}
-				tc := liveCase{Name: c.Name + "/" + tn.Name, Group: c.Group, Require: tn.Require, Forbid: tn.Forbid}
+				tc := liveCase{Name: c.Name + "/" + tn.Name, Group: c.Group, Require: tn.Require, Forbid: tn.Forbid,
+					ArgsContain: tn.ArgsContain, ArgsNotContain: tn.ArgsNotContain}
+				if tn.DiscardBefore.active() {
+					gone, derr := discardDrafts(ctx, ev, uid, lastIDs, tn.DiscardBefore)
+					testdb.Require(t, derr == nil, "[%s #%d] 捨棄草稿：%v", tc.Name, i+1, derr)
+					t.Logf("[%s #%d] 送出前捨棄 %d 份草稿", tc.Name, i+1, len(gone))
+				}
 				rec.take()
 				rec.takeSteps()
 				rec.takeFailures()
+				rec.takeArgs()
 				tres, err := svc.Reply(ctx, uid, conv.ID, tn.Text, nil, func(agent.Delta) {})
 				tr := evalRun{tools: rec.take(), err: err}
+				targs := rec.takeArgs()
+				if err == nil {
+					lastIDs = tres.AssistantMessage.EventIDs
+				}
 				rec.takeSteps()
 				for _, f := range rec.takeFailures() {
 					t.Logf("[%s #%d] %s", tc.Name, i+1, f)
@@ -461,9 +548,15 @@ func TestLiveEval(t *testing.T) {
 				} else {
 					t.Logf("[%s #%d] 回覆失敗：%v 工具=%v", tc.Name, i+1, err, tr.tools)
 				}
-				tr.ok = err == nil && passes(tc, tr.tools)
+				tr.ok = err == nil && passes(tc, tr.tools) && passesAny(tn.RequireAny, tr.tools)
 				if !tr.ok && err == nil {
-					t.Logf("[%s #%d] 未通過：工具=%v require=%v forbid=%v", tc.Name, i+1, tr.tools, tn.Require, tn.Forbid)
+					t.Logf("[%s #%d] 未通過：工具=%v require=%v require_any=%v forbid=%v", tc.Name, i+1, tr.tools, tn.Require, tn.RequireAny, tn.Forbid)
+				}
+				if err == nil {
+					for _, why := range checkArgs(tc, targs) {
+						t.Logf("[%s #%d] 未通過：%s", tc.Name, i+1, why)
+						tr.ok = false
+					}
 				}
 				if err == nil && ti == len(c.Turns)-1 {
 					for _, why := range checkCase(ctx, t, ev, uid, c, tr.tools, tres) {
@@ -588,6 +681,11 @@ func passes(c liveCase, called []string) bool {
 		}
 	}
 	return true
+}
+
+// passesAny 判斷 names 為空，或至少呼叫了其中一個。
+func passesAny(names, called []string) bool {
+	return len(names) == 0 || slices.ContainsFunc(names, func(n string) bool { return slices.Contains(called, n) })
 }
 
 // sumTokens 加總對話的計費 token（與產品顯示的用量同算法，見 chat.BillableTokens）。
@@ -816,4 +914,58 @@ func TestCheckArgs(t *testing.T) {
 	testdb.Require(t, slices.Equal(checkArgs(c, notCalled), []string{`propose_settings_change 參數缺少 "food_update"`}), "not called: %v", checkArgs(c, notCalled))
 	both := map[string][]string{"propose_settings_change": {`{"op":"food_archive"}`, `{"op":"food_update"}`}}
 	testdb.Require(t, slices.Equal(checkArgs(c, both), []string{`propose_settings_change 參數不得包含 "food_archive"`}), "both: %v", checkArgs(c, both))
+}
+
+// 案例檔能解析；discard_before 為 true 時是全部，字串時是比對字，其他型別或空字串報錯。
+func TestLiveCasesParse(t *testing.T) {
+	var cases []liveCase
+	testdb.Require(t, json.Unmarshal(liveCasesJSON, &cases) == nil, "解析 live_cases.json")
+	var all, match int
+	for _, c := range cases {
+		for _, tn := range c.Turns {
+			if tn.DiscardBefore.All {
+				all++
+			}
+			if tn.DiscardBefore.Match != "" {
+				match++
+			}
+		}
+	}
+	testdb.Require(t, all == 2 && match == 1, "discard_before all=%d match=%d", all, match)
+	var d discardSpec
+	testdb.Require(t, json.Unmarshal([]byte(`1`), &d) != nil, "number should fail")
+	testdb.Require(t, json.Unmarshal([]byte(`""`), &d) != nil, "empty string should fail")
+}
+
+// discardDrafts：true 捨棄全部草稿（已確認的略過），字串只捨棄內容含該字的草稿。
+func TestDiscardDrafts(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	ev := &events.Service{Pool: pool, Modules: server.EventModules(pool)}
+	uid := testdb.NewUser(t, pool)
+	meal := func(name string) uuid.UUID {
+		p := fmt.Sprintf(`{"entries":[{"eaten_at":"2026-11-19T12:30:00+08:00","meal_tag":"lunch","source":"estimate","name":%q,"nutrients":{"energy":"300"}}]}`, name)
+		d, err := ev.CreateDraft(ctx, uid, events.CreateInput{Kind: "meal", OccurredOn: "2026-11-19",
+			Payload: map[string]json.RawMessage{"diet": json.RawMessage(p)}})
+		testdb.Require(t, err == nil, "draft: %v", err)
+		return d.ID
+	}
+	a, b, c := meal("滷肉飯"), meal("貢丸湯"), meal("滷肉飯")
+	_, err := ev.Confirm(ctx, uid, c)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+
+	gone, err := discardDrafts(ctx, ev, uid, []uuid.UUID{a, b, c}, discardSpec{Match: "滷肉飯"})
+	testdb.Require(t, err == nil && slices.Equal(gone, []uuid.UUID{a}), "match: %v %v", gone, err)
+	gone, err = discardDrafts(ctx, ev, uid, []uuid.UUID{a, b, c}, discardSpec{All: true})
+	testdb.Require(t, err == nil && slices.Equal(gone, []uuid.UUID{b}), "all: %v %v", gone, err)
+	for id, want := range map[uuid.UUID]string{a: "discarded", b: "discarded", c: "confirmed"} {
+		e, err := ev.Get(ctx, uid, id)
+		testdb.Require(t, err == nil && e.Status == want, "%s status %s want %s", id, e.Status, want)
+	}
+}
+
+func TestPassesAny(t *testing.T) {
+	testdb.Require(t, passesAny(nil, nil), "empty")
+	testdb.Require(t, passesAny([]string{"a", "b"}, []string{"x", "b"}), "one hit")
+	testdb.Require(t, !passesAny([]string{"a", "b"}, []string{"x"}), "no hit")
 }

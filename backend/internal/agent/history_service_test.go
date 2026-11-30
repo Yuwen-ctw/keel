@@ -1,0 +1,115 @@
+package agent_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"keel/internal/agent"
+	"keel/internal/agent/agenttest"
+	"keel/internal/chat"
+	"keel/internal/core/events"
+	"keel/internal/diet"
+	"keel/internal/finance"
+	"keel/internal/finance/categories"
+	"keel/internal/platform/db"
+	"keel/internal/platform/testdb"
+)
+
+// mealDraft 建立一份飲食草稿，紀錄依序為 names。
+func (f *fixture) mealDraft(ev *events.Service, names ...string) uuid.UUID {
+	f.t.Helper()
+	d, err := ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "meal", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"diet": mealPayload(names...)}})
+	testdb.Require(f.t, err == nil, "meal draft: %v", err)
+	return d.ID
+}
+
+func mealPayload(names ...string) json.RawMessage {
+	var entries []string
+	for _, n := range names {
+		entries = append(entries, fmt.Sprintf(`{"eaten_at":"2026-11-19T12:30:00+08:00","meal_tag":"lunch","source":"estimate","name":%q,"nutrients":{"energy":"300"}}`, n))
+	}
+	return json.RawMessage(`{"entries":[` + strings.Join(entries, ",") + `]}`)
+}
+
+// assistantWith 直接寫入一則引用 ids 的助理訊息（模擬先前回覆建立的草稿）。
+func (f *fixture) assistantWith(ids ...uuid.UUID) {
+	f.t.Helper()
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", "記一下", nil, nil); err != nil {
+			return err
+		}
+		_, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "assistant", "已建立草稿，請確認", nil, ids)
+		return err
+	})
+	testdb.Require(f.t, err == nil, "append: %v", err)
+}
+
+// historyLines 回傳最後一次請求中助理歷史訊息的草稿清單行。
+func (f *fixture) historyLines() []string {
+	f.t.Helper()
+	req := f.model.Requests[len(f.model.Requests)-1]
+	var out []string
+	for _, c := range req.Contents {
+		if c.Role != "model" {
+			continue
+		}
+		for _, l := range strings.Split(textOf(c), "\n") {
+			if strings.HasPrefix(l, "- ") {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// 同一則訊息兩份飲食草稿，一份已捨棄、一份待確認：各自帶狀態與品名。
+func TestReply_HistoryDraftSummaryMeals(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好"})
+	f.setTitle(f.conv.ID, "午餐")
+	ev := &events.Service{Pool: f.pool, Modules: []events.Module{finance.Module{}, diet.Module{}}}
+	a := f.mealDraft(ev, "滷肉飯")
+	b := f.mealDraft(ev, "燙青菜", "貢丸湯")
+	f.assistantWith(a, b)
+	testdb.Require(t, ev.Discard(f.ctx, f.uid, a) == nil, "discard")
+
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "新增高麗菜", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	got := f.historyLines()
+	want := []string{"- " + a.String() + "｜飲食｜已捨棄｜滷肉飯", "- " + b.String() + "｜飲食｜待確認｜燙青菜、貢丸湯"}
+	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
+}
+
+// 記帳草稿：支出（有商家、無商家改用分類）與收入，幣別不同時各自寫原幣金額；替換後列新內容。
+func TestReply_HistoryDraftSummaryFinance(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好"})
+	f.setTitle(f.conv.ID, "記帳")
+	food := f.category("伙食")
+	salary, err := (&categories.Service{Pool: f.pool}).Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindIncome, Name: "薪資"})
+	testdb.Require(t, err == nil, "income category: %v", err)
+	lines := fmt.Sprintf(`{"expenses":[{"amount":"120","merchant":"便當店","category_id":"%s"},{"amount":"3.5","currency":"USD","category_id":"%s"}],"incomes":[{"amount":"60000","category_id":"%s"}]}`, food, food, salary.ID)
+	d, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)}})
+	testdb.Require(t, err == nil, "draft: %v", err)
+	replaced, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"50","merchant":"舊的","category_id":"%s"}]}`, food))}})
+	testdb.Require(t, err == nil, "draft 2: %v", err)
+	_, err = f.ev.ReplaceDraft(f.ctx, f.uid, replaced.ID, events.CreateInput{Kind: "general", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"80","merchant":"新的","category_id":"%s"}]}`, food))}})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	f.assistantWith(d.ID, replaced.ID)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "好", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	got := f.historyLines()
+	want := []string{
+		"- " + d.ID.String() + "｜記帳｜待確認｜支出 便當店 120 TWD、支出 伙食 3.5 USD、收入 薪資 60000 TWD",
+		"- " + replaced.ID.String() + "｜記帳｜待確認｜支出 新的 80 TWD",
+	}
+	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
+}
