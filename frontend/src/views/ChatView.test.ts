@@ -892,7 +892,7 @@ describe('ChatView', () => {
     it('按返回只關閉大圖', async () => {
       const w = await mountView()
       await picButtons(w)[0].trigger('click')
-      expect(history.state?.photoViewer).toBe(true)
+      expect(typeof history.state?.photoViewer).toBe('string')
       expect(history.state?.base).toBe(true)
       window.dispatchEvent(new PopStateEvent('popstate', { state: { base: true } }))
       await flushPromises()
@@ -998,6 +998,28 @@ describe('ChatView', () => {
       viewer(w).vm.$emit('update:index', null)
       await flushPromises()
       expect(document.activeElement).toBe(btn.element)
+      w.unmount()
+    })
+
+    it('大圖開著時換頁（router.replace 帶走了 state）：卸載不退瀏覽紀錄', async () => {
+      const back = vi.spyOn(history, 'back').mockImplementation(() => {})
+      const w = await mountView()
+      await picButtons(w)[0].trigger('click')
+      // 模擬 vue-router 的 replace：網址換了，但合併了目前的 state（含 photoViewer）
+      history.replaceState({ ...history.state }, '', '/login?reason=expired')
+      w.unmount()
+      expect(back).not.toHaveBeenCalled()
+      history.replaceState({ base: true }, '', '/')
+    })
+
+    it('大圖開著時切換對話：不退瀏覽紀錄', async () => {
+      const back = vi.spyOn(history, 'back').mockImplementation(() => {})
+      const w = await mountView()
+      await picButtons(w)[0].trigger('click')
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      expect(viewer(w).props('index')).toBeNull()
+      expect(back).not.toHaveBeenCalled()
       w.unmount()
     })
   })

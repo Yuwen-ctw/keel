@@ -9,6 +9,7 @@ const props = defineProps<{ ids: string[]; index: number | null }>()
 const emit = defineEmits<{ 'update:index': [value: number | null] }>()
 
 const SWIPE_MIN = 50 // 水平位移超過這個像素才算滑動
+const ZOOM_MIN = 1.01 // 縮放比例超過這個值才算放大（部分瀏覽器未放大時回報略大於 1）
 
 const closeBtn = ref<HTMLButtonElement | null>(null)
 const root = ref<HTMLElement | null>(null)
@@ -76,7 +77,7 @@ function next() {
 }
 
 function updateZoom() {
-  zoomed.value = (window.visualViewport?.scale ?? 1) > 1
+  zoomed.value = (window.visualViewport?.scale ?? 1) > ZOOM_MIN
 }
 
 // 鍵盤與縮放的監聽只在開啟期間註冊。鍵盤掛在 document：點圖片或點掉 ‹ › 後焦點會落到頁面上，仍要能用 Esc 與方向鍵。
@@ -93,6 +94,7 @@ function listen(on: boolean) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (e.altKey || e.ctrlKey || e.metaKey) return // 交給瀏覽器的快捷鍵（例如 Alt+← 上一頁）
   if (e.key === 'Escape') {
     e.stopPropagation()
     close()

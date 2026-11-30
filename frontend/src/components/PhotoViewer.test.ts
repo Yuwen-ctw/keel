@@ -174,4 +174,23 @@ describe('PhotoViewer', () => {
     close.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
     expect(document.activeElement).toBe(next)
   })
+  it('按住修飾鍵時方向鍵不切換（交給瀏覽器的快捷鍵）', () => {
+    const w = open(['a', 'b'], 1)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', metaKey: true, bubbles: true }))
+    expect(w.emitted('update:index')).toBeUndefined()
+  })
+
+  it('縮放比例只比 1 多一點點時不算放大', async () => {
+    vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { scale: 1.004 }))
+    try {
+      const w = open(['a', 'b'], 0)
+      const v = q('.viewer')!
+      v.dispatchEvent(new PointerEvent('pointerdown', { clientX: 200, clientY: 100, bubbles: true }))
+      v.dispatchEvent(new PointerEvent('pointerup', { clientX: 100, clientY: 100, bubbles: true }))
+      expect(w.emitted('update:index')).toEqual([[1]])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

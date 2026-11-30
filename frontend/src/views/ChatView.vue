@@ -143,22 +143,29 @@ onBeforeUnmount(() => {
 
 // 照片大圖：group 為訊息 id，等待送出的預覽為 PENDING。
 // 開啟時推一筆瀏覽紀錄（沿用 vue-router 的 state、網址不變），按返回只關閉大圖；
-// 關閉時若目前仍停在這筆紀錄（網址沒變）就退掉它，避免之後按返回多停一次；換對話後目前紀錄已是新頁面，不退。
+// 在頁面內關閉（大圖本身、送出、移除預覽）時，若仍停在開啟時推的那筆紀錄（識別碼與網址都相同）就退掉它，
+// 避免之後按返回多停一次。換對話與卸載只清狀態：vue-router 的 replace 會把目前的 state 合併進新紀錄，
+// 單看 photoViewer 旗標可能把已換到別頁的紀錄退掉。
 const PENDING = 'pending'
 const viewer = ref<{ group: string; ids: string[]; index: number } | null>(null)
+let viewerEntry: { token: string; href: string } | null = null
 
 function openViewer(group: string, ids: string[], index: number, e?: Event) {
   if (index < 0 || attachmentFailed(ids[index])) return
   // Safari 點按鈕不會給焦點：先聚焦縮圖，關閉大圖後焦點才回得來
   ;(e?.currentTarget as HTMLElement | null)?.focus?.()
   viewer.value = { group, ids: [...ids], index }
-  history.pushState({ ...history.state, photoViewer: true }, '')
+  const token = `${Date.now()}-${Math.random()}`
+  history.pushState({ ...history.state, photoViewer: token }, '')
+  viewerEntry = { token, href: location.href }
 }
 
-function closeViewer() {
+function closeViewer(retreat = true) {
   if (!viewer.value) return
   viewer.value = null
-  if (history.state?.photoViewer) history.back()
+  const entry = viewerEntry
+  viewerEntry = null
+  if (retreat && entry && history.state?.photoViewer === entry.token && location.href === entry.href) history.back()
 }
 
 function onViewerIndex(i: number | null) {
@@ -173,11 +180,12 @@ function onViewerIndex(i: number | null) {
 // 按返回：紀錄已經退回，只清狀態
 function onPopState() {
   viewer.value = null
+  viewerEntry = null
 }
 window.addEventListener('popstate', onPopState)
 onBeforeUnmount(() => {
   window.removeEventListener('popstate', onPopState)
-  closeViewer()
+  closeViewer(false)
 })
 
 // 預覽有任何變動（移除、送出後清空）時，關閉開著的預覽組
@@ -341,7 +349,7 @@ async function loadConversation(id: string) {
   conversation.value = null
   stats.value = null
   infoOpen.value = false
-  closeViewer()
+  closeViewer(false)
   // 切換對話時關掉確認框：避免確認後刪到新開的對話
   confirmOpen.value = false
   deleting.value = false
