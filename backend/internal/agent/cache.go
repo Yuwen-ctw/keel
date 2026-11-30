@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"iter"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -161,6 +162,8 @@ func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentCon
 }
 
 // labeled 回傳加上 env、user、kind 標籤的請求複本（帳單匯出依標籤拆分費用）；不修改呼叫端的請求與設定。
+// 回覆請求（kind=reply）另加 thinking 標籤（小寫等級，未設定為 default），有設定等級時帶 ThinkingConfig（不回傳思考內容）；
+// 帶快取的請求由這份複本再複製，所以同樣保留思考設定。
 func (c *CachingLLM) labeled(ctx context.Context, req *model.LLMRequest) *model.LLMRequest {
 	r := model.LLMRequest{}
 	if req != nil {
@@ -171,6 +174,15 @@ func (c *CachingLLM) labeled(ctx context.Context, req *model.LLMRequest) *model.
 		cfg = *r.Config
 	}
 	cfg.Labels = requestLabels(ctx, c.Env, cfg.Labels)
+	if callKind(ctx) == "reply" {
+		level := strings.ToLower(string(c.Thinking))
+		if level == "" {
+			level = "default"
+		} else {
+			cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: c.Thinking}
+		}
+		cfg.Labels["thinking"] = level
+	}
 	r.Config = &cfg
 	return &r
 }

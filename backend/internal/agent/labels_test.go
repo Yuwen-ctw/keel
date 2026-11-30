@@ -32,7 +32,7 @@ func labelsOf(r *model.LLMRequest) map[string]string {
 	return r.Config.Labels
 }
 
-// 走快取與不走快取的請求都帶 env、user、kind。
+// 走快取與不走快取的請求都帶 env、user、kind；回覆請求另帶 thinking（未設定等級為 default）。
 func TestCachingLLM_Labels(t *testing.T) {
 	f := newCacheFixture()
 	f.llm.Env = agent.EnvProd
@@ -42,7 +42,7 @@ func TestCachingLLM_Labels(t *testing.T) {
 	plain := toolReq("標題")
 	plain.Config.Tools, plain.Config.ToolConfig = nil, nil
 	f.callCtx(t, ctx, plain)
-	want := map[string]string{"env": "prod", "user": uid.String(), "kind": "reply"}
+	want := map[string]string{"env": "prod", "user": uid.String(), "kind": "reply", "thinking": "default"}
 	testdb.Require(t, len(f.inner.reqs) == 2, "reqs %d", len(f.inner.reqs))
 	testdb.Require(t, f.inner.reqs[0].Config.CachedContent != "", "first request should use cache")
 	for i, r := range f.inner.reqs {
