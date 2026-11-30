@@ -107,3 +107,20 @@ func TestPrompt_GenericLookupRule(t *testing.T) {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 }
+
+// 依照片估量時依參照物、容器與體積推算，回覆每個品項附一句依據。
+func TestPrompt_PhotoEstimateSteps(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"參照物", "容器", "體積", "每個品項附一句依據"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+	testdb.Require(t, !strings.Contains(sys, "不描述如何從外觀辨識食物"), "old rule still present")
+}
+
+// 修改自己的食品用 food_update；衛福部的食品不能修改。
+func TestPrompt_FoodUpdateRule(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"food_update", "不要用 food_archive 加 food_create", "衛福部的食品不能修改"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}
