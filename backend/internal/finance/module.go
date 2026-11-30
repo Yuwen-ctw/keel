@@ -52,6 +52,9 @@ func (Module) CheckManual(kind string, payload json.RawMessage) error {
 			kinds++
 		}
 	}
+	if kinds == 0 {
+		return apperr.Invalid("payload", "請提供財務內容")
+	}
 	if kinds != 1 {
 		return apperr.Invalid("payload", "手動新增一次只能新增一種明細")
 	}

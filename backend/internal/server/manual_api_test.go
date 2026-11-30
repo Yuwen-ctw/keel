@@ -103,6 +103,7 @@ func TestManualAPI_ScopeRejected(t *testing.T) {
 		{"餘額", "general", fmt.Sprintf(`{"finance":{"balances":[{"account_id":"%s","amount":"10"}]}}`, cash)},
 		{"一筆預算移動", "general", fmt.Sprintf(`{"finance":{"budget_entries":[{"budget_id":"%s","amount":"-5","kind":"move"}]}}`, bud)},
 		{"沒有財務內容", "general", `{}`},
+		{"空的財務內容", "general", `{"finance":{}}`},
 		{"飲食兩筆", "meal", `{"diet":{"entries":[` + meal + `,` + meal + `]}}`},
 		{"飲食新食物", "meal", `{"diet":{"entries":[{"eaten_at":"2026-11-10T08:00:00+08:00","name":"x","food_ref":"ref:a","quantity":"1","unit":"g","source":"user"}],"new_foods":[{"ref":"a","save":false,"food":{"kind":"packaged","name":"x","base_amount":"100","base_unit":"g","nutrients":{"energy":"1"},"source":"user"}}]}}`},
 		{"飲食拆解", "meal", `{"diet":{"entries":[{"eaten_at":"2026-11-10T08:00:00+08:00","name":"x","source":"user","components":[{"name":"a","nutrients":{"energy":"1"}}]}]}}`},
@@ -179,4 +180,26 @@ func TestManualAPI_FieldHasNoModulePrefix(t *testing.T) {
 	exp := a.create("alice", "/v1/categories", `{"kind":"expense","name":"餐飲"}`)
 	rec := a.manual("alice", "general", fmt.Sprintf(`{"finance":{"expenses":[{"amount":"0","category_id":"%s"}]}}`, exp))
 	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "expenses[0].amount", "field = %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_EmptyFinanceMessage(t *testing.T) {
+	a := newAPI(t)
+	rec := a.manual("alice", "general", `{"finance":{}}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "payload" &&
+		strings.Contains(rec.Body.String(), "請提供財務內容"), "empty = %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_SingleBudgetEntry(t *testing.T) {
+	a := newAPI(t)
+	bud := a.create("alice", "/v1/categories", `{"kind":"budget","name":"生活費"}`)
+	for _, c := range []struct{ kind, amount string }{{"allocation", "100"}, {"withdrawal", "-100"}} {
+		rec := a.manual("alice", "general", fmt.Sprintf(`{"finance":{"budget_entries":[{"budget_id":"%s","amount":"%s","kind":"%s"}]}}`, bud, c.amount, c.kind))
+		testdb.Require(t, rec.Code == http.StatusCreated, "%s = %d %s", c.kind, rec.Code, rec.Body)
+	}
+}
+
+func TestManualAPI_KindRejected(t *testing.T) {
+	a := newAPI(t)
+	rec := a.manual("alice", "salary", `{}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "kind", "kind = %d %s", rec.Code, rec.Body)
 }
