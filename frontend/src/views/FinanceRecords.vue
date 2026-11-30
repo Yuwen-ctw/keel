@@ -354,8 +354,8 @@ const manual = useManualCreate<FinanceSnapshot>({
     if (outcome === 'created') showNotice('已新增')
     if (unmounted) return
     // 依伺服器實際儲存的紀錄決定分頁（stale 時不是剛送出的內容）
-    const fin = (event?.payload as { finance?: { expenses?: unknown; incomes?: unknown } } | undefined)?.finance
-    const k = fin?.expenses ? 'expense' : fin?.incomes ? 'income' : null
+    const fin = (event?.payload as { finance?: { expenses?: unknown[]; incomes?: unknown[] } } | undefined)?.finance
+    const k = fin?.expenses?.length ? 'expense' : fin?.incomes?.length ? 'income' : null
     // 換分頁由 watch 重新載入；同一分頁（或預算、投資）直接重新載入
     if (k && k !== kind.value) pickKind(k)
     else void load()

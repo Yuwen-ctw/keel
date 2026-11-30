@@ -21,6 +21,11 @@ let postGate: Promise<unknown> | null = null
 // 依序取用的 POST 結果覆寫：Error 代表丟出，物件代表回應
 let postScript: Array<Error | { created: boolean; event: unknown }> = []
 
+// 伺服器回傳的財務明細一律帶齊所有陣列，沒有的是空陣列
+const serverFinance = (f: object = {}) => ({
+  expenses: [], incomes: [], budget_entries: [], transfers: [], balances: [], trades: [], ...f,
+})
+
 enableAutoUnmount(afterEach)
 
 beforeEach(() => {
@@ -37,7 +42,7 @@ beforeEach(() => {
       if (next instanceof Error) throw next
       if (next) return next
       created = true
-      return { created: true, event: { id: 'x', payload: body?.payload } }
+      return { created: true, event: { id: 'x', payload: { finance: serverFinance((body?.payload as { finance?: object })?.finance) } } }
     }
     if (path.startsWith('/v1/expenses') || path.startsWith('/v1/incomes')) return empty
     if (path.startsWith('/v1/categories?kind=expense')) return { items: [cat('e1', 'expense', '餐飲')] }
@@ -160,7 +165,28 @@ describe('FinanceRecords 手動新增', () => {
       vi.useRealTimers()
     }
   })
-  it('儲存中關閉再開啟：表單仍顯示送出中的內容', async () => {
+  it('在收入分頁新增收入後停留收入分頁', async () => {
+    const w = await mountView('/records?k=income')
+    await openAdd(w)
+    await setAmount('1000')
+    await save()
+    expect(created).toBe(true)
+    expect(w.find('[data-testid="kind-income"]').attributes('aria-pressed')).toBe('true')
+    expect(listPaths().at(-1)).toContain('/v1/incomes')
+  })
+
+  it('在收入分頁新增預算異動不切換分頁', async () => {
+    const w = await mountView('/records?k=income')
+    await openAdd(w)
+    await pickTab('預算')
+    await setAmount('500')
+    await save()
+    expect(created).toBe(true)
+    expect(w.find('[data-testid="kind-income"]').attributes('aria-pressed')).toBe('true')
+    expect(listPaths().at(-1)).toContain('/v1/incomes')
+  })
+
+  it('儲存中關閉再開啟：表單為空白，成功後列表重新載入且表單仍為空白', async () => {
     let resolve!: () => void
     postGate = new Promise<void>((r) => (resolve = r))
     const w = await mountView()
@@ -170,15 +196,21 @@ describe('FinanceRecords 手動新增', () => {
     ;(dlg()!.querySelector('button[aria-label="關閉"]') as HTMLElement).click()
     await flushPromises()
     await openAdd(w)
-    expect((dlg()!.querySelector('input[name="amount"]') as HTMLInputElement).value).toBe('180')
+    const amount = () => (dlg()!.querySelector('input[name="amount"]') as HTMLInputElement).value
+    expect(amount()).toBe('')
+    const before = listPaths().length
     resolve()
     await flushPromises()
+    expect(created).toBe(true)
+    expect(listPaths().length).toBe(before + 1)
+    expect(notice.value).toBe('已新增')
+    expect(amount()).toBe('')
   })
 
   it('stale：依伺服器實際儲存的紀錄（支出）切分頁，而非送出的收入內容', async () => {
     postScript = [
       new Error('net'),
-      { created: false, event: { id: 'x', payload: { finance: { expenses: [{ amount: '50' }] } } } },
+      { created: false, event: { id: 'x', payload: { finance: serverFinance({ expenses: [{ amount: '50' }] }) } } },
     ]
     const w = await mountView('/records?k=income')
     await openAdd(w)

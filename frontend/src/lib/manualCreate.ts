@@ -40,8 +40,6 @@ export function useManualCreate<S>(opts?: { onSaved?: (outcome: ManualOutcome, s
     busy.value = true
     const content = JSON.stringify(body)
     if (!sent.includes(content)) sent.push(content)
-    // 儲存中關閉再開啟表單時，還原送出中的內容
-    restore.value = snapshot
     try {
       const res = await api<{ created: boolean; event: EventDoc }>('POST', '/v1/events/manual', { id, ...body })
       const stale = !res.created && sent.some((s) => s !== content)
@@ -56,6 +54,8 @@ export function useManualCreate<S>(opts?: { onSaved?: (outcome: ManualOutcome, s
         // 只移除被拒絕的內容，先前不確定是否已儲存的內容仍保留
         sent = sent.filter((s) => s !== content)
         restore.value = null
+      } else {
+        restore.value = snapshot
       }
       throw e
     } finally {

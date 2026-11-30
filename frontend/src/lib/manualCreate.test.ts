@@ -116,17 +116,6 @@ describe('useManualCreate', () => {
     expect(await m.submit(body('a2'), 's')).toBe('created')
   })
 
-  it('儲存中 restore 已是送出內容，不確定錯誤後保留、確定結果後清除', async () => {
-    let resolve!: (v: unknown) => void
-    apiMock.mockImplementationOnce(() => new Promise((r) => (resolve = r)))
-    const m = useManualCreate<string>()
-    const p = m.submit(body('a'), 'snap')
-    expect(m.restore.value).toBe('snap')
-    resolve({ created: true, event: evt })
-    await p
-    expect(m.restore.value).toBeNull()
-  })
-
   it('儲存中不可重複送出', async () => {
     let resolve!: (v: unknown) => void
     apiMock.mockImplementationOnce(() => new Promise((r) => (resolve = r)))
