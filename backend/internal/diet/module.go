@@ -47,9 +47,30 @@ var entrySources = map[string]bool{"label": true, "official": true, "database": 
 // Module 把飲食紀錄掛進事件生命週期。
 type Module struct{}
 
-var _ events.Module = Module{}
+var (
+	_ events.Module       = Module{}
+	_ events.ManualScoper = Module{}
+)
 
 func (Module) Name() string { return ModuleName }
+
+// CheckManual 檢查手動新增的飲食內容範圍：meal 恰一筆紀錄，不支援新食物與拆解明細；general 交給既有規則。
+func (Module) CheckManual(kind string, payload json.RawMessage) error {
+	if kind != KindMeal {
+		return nil
+	}
+	p, err := decodePayload(payload)
+	if err != nil {
+		return err
+	}
+	if len(p.Entries) != 1 {
+		return apperr.Invalid("payload", "手動新增一次只能新增一筆")
+	}
+	if len(p.NewFoods) > 0 || len(p.Entries[0].Components) > 0 {
+		return apperr.Invalid("payload", "手動新增不支援新食物或拆解明細")
+	}
+	return nil
+}
 
 // payloadInput 是 payload.diet 的輸入格式。
 type payloadInput struct {
