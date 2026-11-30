@@ -88,3 +88,47 @@ func TestPrompt_ReplaceForRegenerate(t *testing.T) {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 }
+
+// replySystemPrompt 送出一則訊息，回傳模型收到的系統提示。
+func replySystemPrompt(t *testing.T) string {
+	t.Helper()
+	f := setup(t)
+	f.setTitle(f.conv.ID, "記帳")
+	f.model.Steps = []agenttest.Step{{Text: "好的"}}
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	return systemText(f.model.Requests[0])
+}
+
+// 使用者明確要求上網查或不要衛福部時，一般食物用 kind=generic 查。
+func TestPrompt_GenericLookupRule(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"kind=generic", "不要衛福部", "網路上查不到可信的資料"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}
+
+// 依照片估量時依參照物、容器與體積推算，回覆每個品項附一句依據。
+func TestPrompt_PhotoEstimateSteps(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"參照物", "容器", "體積", "每個品項附一句依據"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+	testdb.Require(t, !strings.Contains(sys, "不描述如何從外觀辨識食物"), "old rule still present")
+}
+
+// 修改自己的食品用 food_update；衛福部的食品不能修改。
+func TestPrompt_FoodUpdateRule(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"food_update", "不要用 food_archive 加 food_create", "衛福部的食品不能修改"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}
+
+// 沒有實際呼叫寫入工具並成功，不能說已建立或已更新；更正草稿用 replace_draft 實際更新。
+func TestPrompt_NoUnperformedWriteClaims(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"實際呼叫寫入工具", "才能說已建立、已更新", "照實說明尚未完成", "使用者更正本對話中待確認的記帳或飲食草稿時，用 replace_draft 實際更新"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}

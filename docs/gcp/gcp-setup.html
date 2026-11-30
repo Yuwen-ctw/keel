@@ -168,7 +168,7 @@ body[data-mode="console"] .only-cli{display:none}
 <tr><td>觸發排程</td><td>Cloud Scheduler</td><td><code>keel-scheduler</code> SA</td><td>排程工作的 Run Invoker</td></tr>
 <tr><td>資料庫</td><td>Cloud SQL PostgreSQL 18（Enterprise）<code>keel-db</code></td><td colspan="2"><code>keel_owner</code>（資料表擁有者）只由 <code>keel-migrate</code> 用來執行 migration；<code>keel_app</code> 是 API 與排程工作的執行期連線（NOBYPASSRLS），兩者啟動時都會拒絕以擁有者、superuser 或 BYPASSRLS 角色連線</td></tr>
 <tr><td>登入</td><td>Identity Platform，Google 提供者</td><td colspan="2">App 自己導向 Google 登入，再以 Google ID 權杖向 Identity Platform 換取權杖；後端只允許名單 <code>KEEL_ALLOWED_EMAILS</code> 內的帳號，並以 Admin SDK 檢查帳號是否被停用</td></tr>
-<tr><td>AI</td><td>Vertex AI，模型由 <code>KEEL_GEMINI_MODELS</code> 列舉（逗號分隔，第一個為預設，預設 <code>gemini-3.5-flash-lite</code>），位置 <code>global</code>；系統提示與工具定義走顯式快取（<code>cachedContents</code>）</td><td colspan="2">ADC，無 API key；Vertex AI User 已含建立與使用快取的權限</td></tr>
+<tr><td>AI</td><td>Vertex AI，模型由 <code>KEEL_GEMINI_MODELS</code> 列舉（逗號分隔，第一個為預設，預設 <code>gemini-3.5-flash-lite:medium</code>；每項可寫成 <code>模型:等級</code> 指定回覆的思考深度，<code>minimal</code>、<code>low</code>、<code>medium</code>、<code>high</code>、<code>xhigh</code>，沒寫等級用模型的預設；<code>gemini-3.8-flash</code> 不支援 <code>minimal</code>），位置 <code>global</code>；系統提示與工具定義走顯式快取（<code>cachedContents</code>）</td><td colspan="2">ADC，無 API key；Vertex AI User 已含建立與使用快取的權限</td></tr>
 </table>
 <div class="box note only-console">Console 介面會依語言設定顯示中文或英文，以下路徑寫成「中文（English）」。找不到選單時，直接用頂端的搜尋列搜尋服務名稱最快。</div>
 </section>
@@ -454,7 +454,7 @@ gcloud run deploy keel-api \
   --min-instances=<span data-v="RUN_MIN"></span> --max-instances=1 \
   --timeout=300 \
   --set-cloudsql-instances=<span data-v="CONN"></span> \
-  --set-env-vars="^;^FIREBASE_PROJECT_ID=<span data-v="PROJECT_ID"></span>;KEEL_FIREBASE_API_KEY=$KEEL_FIREBASE_API_KEY;KEEL_GOOGLE_CLIENT_ID=$KEEL_GOOGLE_CLIENT_ID;KEEL_ALLOWED_EMAILS=<span data-v="ALLOWED_EMAILS"></span>;GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>;GOOGLE_CLOUD_LOCATION=global;KEEL_GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash;BLOB_BUCKET=<span data-v="BUCKET"></span>;KEEL_AI_DAILY_TOKENS=1000000;KEEL_ENV=prod" \
+  --set-env-vars="^;^FIREBASE_PROJECT_ID=<span data-v="PROJECT_ID"></span>;KEEL_FIREBASE_API_KEY=$KEEL_FIREBASE_API_KEY;KEEL_GOOGLE_CLIENT_ID=$KEEL_GOOGLE_CLIENT_ID;KEEL_ALLOWED_EMAILS=<span data-v="ALLOWED_EMAILS"></span>;GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span>;GOOGLE_CLOUD_LOCATION=global;KEEL_GEMINI_MODELS=gemini-3.5-flash-lite:medium,gemini-3.8-flash;BLOB_BUCKET=<span data-v="BUCKET"></span>;KEEL_AI_DAILY_TOKENS=1000000;KEEL_ENV=prod" \
   --set-secrets=DATABASE_URL=keel-database-url:1</code></pre>
 <div class="only-console">
 <p><strong>Cloud Run → 部署容器（Deploy container）→ 服務（Service）</strong>：</p>
@@ -466,7 +466,7 @@ gcloud run deploy keel-api \
 <tr><td>計費</td><td>以要求計費（Request-based）</td></tr>
 <tr><td>服務調度</td><td>執行個體數下限 <code><span data-v="RUN_MIN"></span></code>、上限 1</td></tr>
 <tr><td>容器 → 設定</td><td>連接埠 8080、記憶體 <code><span data-v="RUN_MEMORY"></span></code>、CPU <code><span data-v="RUN_CPU"></span></code>、要求逾時 300 秒</td></tr>
-<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>FIREBASE_PROJECT_ID=<span data-v="PROJECT_ID"></span></code>、<code>KEEL_FIREBASE_API_KEY</code>（第 4 步的 apiKey）、<code>KEEL_GOOGLE_CLIENT_ID</code>（第 4 步的網頁用戶端 ID）、<code>KEEL_ALLOWED_EMAILS=<span data-v="ALLOWED_EMAILS"></span></code>、<code>GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span></code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>KEEL_GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash</code>、<code>BLOB_BUCKET=<span data-v="BUCKET"></span></code>、<code>KEEL_AI_DAILY_TOKENS=1000000</code>、<code>KEEL_ENV=prod</code></td></tr>
+<tr><td>容器 → 變數與密鑰 → 環境變數</td><td><code>FIREBASE_PROJECT_ID=<span data-v="PROJECT_ID"></span></code>、<code>KEEL_FIREBASE_API_KEY</code>（第 4 步的 apiKey）、<code>KEEL_GOOGLE_CLIENT_ID</code>（第 4 步的網頁用戶端 ID）、<code>KEEL_ALLOWED_EMAILS=<span data-v="ALLOWED_EMAILS"></span></code>、<code>GOOGLE_CLOUD_PROJECT=<span data-v="PROJECT_ID"></span></code>、<code>GOOGLE_CLOUD_LOCATION=global</code>、<code>KEEL_GEMINI_MODELS=gemini-3.5-flash-lite:medium,gemini-3.8-flash</code>、<code>BLOB_BUCKET=<span data-v="BUCKET"></span></code>、<code>KEEL_AI_DAILY_TOKENS=1000000</code>、<code>KEEL_ENV=prod</code></td></tr>
 <tr><td>容器 → 變數與密鑰 → 以環境變數形式公開的密鑰</td><td><code>DATABASE_URL</code> ← <code>keel-database-url</code> 版本 1</td></tr>
 <tr><td>Cloud SQL 連線</td><td><code>keel-db</code></td></tr>
 <tr><td>安全性 → 服務帳戶</td><td><code>keel-api</code></td></tr>
@@ -474,7 +474,7 @@ gcloud run deploy keel-api \
 </table>
 </div>
 <ul>
-<li>已部署的服務要套用 <code>KEEL_GEMINI_MODELS</code>：<code>gcloud run services update keel-api --region=<span data-v="REGION"></span> --update-env-vars="^;^KEEL_GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.8-flash"</code>（Console 則到「編輯並部署新修訂版本」的環境變數新增）。清單第一個為新對話預設模型，對話畫面可切換清單內的其他模型。</li>
+<li>已部署的服務要套用 <code>KEEL_GEMINI_MODELS</code>：<code>gcloud run services update keel-api --region=<span data-v="REGION"></span> --update-env-vars="^;^KEEL_GEMINI_MODELS=gemini-3.5-flash-lite:medium,gemini-3.8-flash"</code>（Console 則到「編輯並部署新修訂版本」的環境變數新增）。清單第一個為新對話預設模型，對話畫面可切換清單內的其他模型。</li>
 <li>已部署的服務要套用 <code>KEEL_ENV</code>：<code>gcloud run services update keel-api --region=<span data-v="REGION"></span> --update-env-vars=KEEL_ENV=prod</code>。Vertex AI 請求會帶 <code>env=prod</code> 標籤，BigQuery 帳單匯出才能區分正式與本機；沒設定時為 <code>dev</code>。<code>scripts/push-image.sh</code> 印出的部署指令也會帶上。</li>
 <li><code>KEEL_AI_DAILY_TOKENS</code>：每位使用者每天（台北時間換日）的 AI 計費 token 上限，未設定時為 1,000,000，<code>0</code> 表示不限制；設定值不是不小於 0 的整數時，對話端點回錯誤。</li>
 <li>執行個體上限 1：限流是記憶體內、單一執行個體的設計，多個執行個體會讓限制失準。</li>

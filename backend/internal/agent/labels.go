@@ -41,6 +41,14 @@ func WithCallLabels(ctx context.Context, uid uuid.UUID, kind string) context.Con
 	return context.WithValue(ctx, callLabelsKey{}, callLabels{user: user, kind: kind})
 }
 
+// callKind 回傳 context 中這次模型呼叫的用途；沒有呼叫標籤時為 unknown。
+func callKind(ctx context.Context) string {
+	if l, ok := ctx.Value(callLabelsKey{}).(callLabels); ok {
+		return l.kind
+	}
+	return "unknown"
+}
+
 // requestLabels 合併既有標籤與 env、user、kind，回傳新的 map，不修改 base。
 func requestLabels(ctx context.Context, env string, base map[string]string) map[string]string {
 	if env == "" {

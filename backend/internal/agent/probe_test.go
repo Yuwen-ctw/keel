@@ -91,11 +91,16 @@ func TestProbe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	all, err := agent.NewModelsFromEnv(ctx, []string{name}, agent.EnvTest)
+	// PROBE_MODEL 與 KEEL_GEMINI_MODELS 的單項格式相同，可帶思考等級（例如 gemini-3.5-flash-lite:medium）。
+	spec, err := agent.ParseModelSpec(name)
+	if err != nil {
+		t.Fatalf("PROBE_MODEL: %v", err)
+	}
+	all, err := agent.NewModelsFromEnv(ctx, []agent.ModelSpec{spec}, agent.EnvTest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	llm, _ := all.Get(name)
+	llm, _ := all.Get(spec.Name)
 	m := agent.NewModels(&loggingLLM{inner: llm, t: t})
 	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {

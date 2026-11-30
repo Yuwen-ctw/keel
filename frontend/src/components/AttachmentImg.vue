@@ -1,28 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { apiBlob } from '../lib/api'
+import { onBeforeUnmount } from 'vue'
+import { acquireAttachment, releaseAttachment } from '../lib/attachmentUrls'
 
-// 以 Bearer token 取回圖片再轉成 blob: URL 顯示；卸載時釋放
+// 以 Bearer token 取回圖片並顯示；網址由共用快取管理（大圖沿用同一份），卸載時釋放引用
 const props = defineProps<{ id: string; size?: number }>()
-const url = ref<string | null>(null)
 const emit = defineEmits<{ loaded: [] }>()
-const failed = ref(false)
-let disposed = false
+const { url, failed } = acquireAttachment(props.id)
 
-onMounted(async () => {
-  try {
-    const blob = await apiBlob(`/v1/attachments/${props.id}`)
-    const u = URL.createObjectURL(blob)
-    if (disposed) URL.revokeObjectURL(u)
-    else url.value = u
-  } catch {
-    failed.value = true
-  }
-})
-onBeforeUnmount(() => {
-  disposed = true
-  if (url.value) URL.revokeObjectURL(url.value)
-})
+onBeforeUnmount(() => releaseAttachment(props.id))
 </script>
 
 <template>

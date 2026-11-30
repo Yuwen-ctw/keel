@@ -10,9 +10,11 @@ import ConfirmDeleteSheet from '../components/ConfirmDeleteSheet.vue'
 import ComposerMenu from '../components/ComposerMenu.vue'
 import ModelPicker from '../components/ModelPicker.vue'
 import UsagePopover from '../components/UsagePopover.vue'
+import PhotoViewer from '../components/PhotoViewer.vue'
 import { ApiError, api, upload } from '../lib/api'
 import { setComposerDirty } from '../lib/appUpdate'
 import { discardAttachment } from '../lib/attachments'
+import { attachmentFailed } from '../lib/attachmentUrls'
 import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
 import { compressImage } from '../lib/compressImage'
 import { todayTaipei } from '../lib/dates'
@@ -139,12 +141,65 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onInfoPointerDown)
 })
 
+// 照片大圖：group 為訊息 id，等待送出的預覽為 PENDING。
+// 開啟時推一筆瀏覽紀錄（沿用 vue-router 的 state、網址不變），按返回只關閉大圖；
+// 在頁面內關閉（大圖本身、送出、移除預覽）時，若仍停在開啟時推的那筆紀錄（識別碼與網址都相同）就退掉它，
+// 避免之後按返回多停一次。換對話與卸載只清狀態：vue-router 的 replace 會把目前的 state 合併進新紀錄，
+// 單看 photoViewer 旗標可能把已換到別頁的紀錄退掉。
+const PENDING = 'pending'
+const viewer = ref<{ group: string; ids: string[]; index: number } | null>(null)
+let viewerEntry: { token: string; href: string } | null = null
+
+function openViewer(group: string, ids: string[], index: number, e?: Event) {
+  if (index < 0 || attachmentFailed(ids[index])) return
+  // Safari 點按鈕不會給焦點：先聚焦縮圖，關閉大圖後焦點才回得來
+  ;(e?.currentTarget as HTMLElement | null)?.focus?.()
+  viewer.value = { group, ids: [...ids], index }
+  const token = `${Date.now()}-${Math.random()}`
+  history.pushState({ ...history.state, photoViewer: token }, '')
+  viewerEntry = { token, href: location.href }
+}
+
+function closeViewer(retreat = true) {
+  if (!viewer.value) return
+  viewer.value = null
+  const entry = viewerEntry
+  viewerEntry = null
+  if (retreat && entry && history.state?.photoViewer === entry.token && location.href === entry.href) history.back()
+}
+
+function onViewerIndex(i: number | null) {
+  if (!viewer.value) return
+  if (i !== null) {
+    viewer.value = { ...viewer.value, index: i }
+    return
+  }
+  closeViewer()
+}
+
+// 按返回：紀錄已經退回，只清狀態
+function onPopState() {
+  viewer.value = null
+  viewerEntry = null
+}
+window.addEventListener('popstate', onPopState)
+onBeforeUnmount(() => {
+  window.removeEventListener('popstate', onPopState)
+  closeViewer(false)
+})
+
+// 預覽有任何變動（移除、送出後清空）時，關閉開著的預覽組
+watch(attachments, () => {
+  if (viewer.value?.group === PENDING) closeViewer()
+})
+
 function nearBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 80
 }
 
 function scrollToBottom(force = false) {
   if (force) pinned = true
+  if (viewer.value) return // 大圖開著時不捲動背景；pinned 仍記下，關閉後的下一次更新會捲到底
   if (!pinned) return
   void nextTick(() => {
     if (scroller.value) scroller.value.scrollTop = scroller.value.scrollHeight
@@ -294,6 +349,7 @@ async function loadConversation(id: string) {
   conversation.value = null
   stats.value = null
   infoOpen.value = false
+  closeViewer(false)
   // 切換對話時關掉確認框：避免確認後刪到新開的對話
   confirmOpen.value = false
   deleting.value = false
@@ -525,7 +581,16 @@ onBeforeUnmount(() => {
               <time class="msg-time" :datetime="m.created_at">{{ timeLabel(m.created_at) }}</time>
               <div class="bubble user">
                 <div v-if="m.attachment_ids?.length" class="pics">
-                  <AttachmentImg v-for="a in m.attachment_ids" :id="a" :key="a" :size="96" @loaded="scrollToBottom()" />
+                  <button
+                    v-for="(a, k) in m.attachment_ids"
+                    :key="a"
+                    type="button"
+                    class="pic-btn"
+                    aria-label="查看照片"
+                    @click="openViewer(m.id, m.attachment_ids, k, $event)"
+                  >
+                    <AttachmentImg :id="a" :size="96" @loaded="scrollToBottom()" />
+                  </button>
                 </div>
                 <span class="plain">{{ m.content }}</span>
               </div>
@@ -568,7 +633,14 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="attachments.length || uploading" class="previews">
         <div v-for="a in attachments" :key="a.id" class="preview">
-          <AttachmentImg :id="a.id" :size="56" />
+          <button
+            type="button"
+            class="pic-btn"
+            aria-label="查看照片"
+            @click="openViewer(PENDING, attachments.map((x) => x.id), attachments.indexOf(a), $event)"
+          >
+            <AttachmentImg :id="a.id" :size="56" />
+          </button>
           <button type="button" class="remove" aria-label="移除圖片" @click="removeAttachment(a.id)"><Icon name="close" size="sm" /></button>
         </div>
         <span v-if="uploading" class="muted">上傳中…</span>
@@ -612,6 +684,7 @@ onBeforeUnmount(() => {
     <ModelPicker v-model="modelOpen" :models="models.items" :current="selectedModel" @select="changeModel" />
 
     <ConfirmDeleteSheet v-model="confirmOpen" :title="title" :deleting="deleting" @confirm="confirmDelete" />
+    <PhotoViewer :ids="viewer?.ids ?? []" :index="viewer?.index ?? null" @update:index="onViewerIndex" />
   </div>
 </template>
 
@@ -773,6 +846,18 @@ onBeforeUnmount(() => {
 .plain {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.pic-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  display: inline-flex;
+  border-radius: var(--radius-control);
+  cursor: zoom-in;
+}
+.pic-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .pics {
   display: flex;

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 
@@ -246,4 +247,44 @@ func passedThrough(got, req *model.LLMRequest) bool {
 	return len(got.Contents) == len(req.Contents) && got.Contents[0] == req.Contents[0] &&
 		g.CachedContent == "" && g.SystemInstruction == r.SystemInstruction &&
 		len(g.Tools) == len(r.Tools) && g.ToolConfig == r.ToolConfig && len(g.Labels) == 3
+}
+
+// 回覆請求帶模型設定的思考等級與 thinking 標籤；快取照常命中，不修改呼叫端的設定，建立快取不帶思考設定。
+func TestCachingLLM_ThinkingOnReply(t *testing.T) {
+	f := newCacheFixture()
+	f.llm.Thinking = genai.ThinkingLevelMedium
+	req := toolReq("系統提示")
+	f.callCtx(t, agent.WithCallLabels(context.Background(), uuid.New(), "reply"), req)
+	got := f.inner.reqs[0].Config
+	testdb.Require(t, got.ThinkingConfig != nil && got.ThinkingConfig.ThinkingLevel == genai.ThinkingLevelMedium &&
+		!got.ThinkingConfig.IncludeThoughts, "thinking %+v", got.ThinkingConfig)
+	testdb.Require(t, got.CachedContent != "", "cache not used")
+	testdb.Require(t, got.Labels["thinking"] == "medium", "labels %v", got.Labels)
+	testdb.Require(t, req.Config.ThinkingConfig == nil && req.Config.Labels == nil, "caller config modified: %+v", req.Config)
+	testdb.Require(t, len(f.caches.calls) == 1, "creates %d", len(f.caches.calls))
+}
+
+// 沒有設定等級時回覆請求不帶思考設定，thinking 標籤為 default。
+func TestCachingLLM_ThinkingDefaultLabel(t *testing.T) {
+	f := newCacheFixture()
+	f.callCtx(t, agent.WithCallLabels(context.Background(), uuid.New(), "reply"), toolReq("系統提示"))
+	got := f.inner.reqs[0].Config
+	testdb.Require(t, got.ThinkingConfig == nil, "thinking %+v", got.ThinkingConfig)
+	testdb.Require(t, got.Labels["thinking"] == "default", "labels %v", got.Labels)
+}
+
+// 回覆以外的請求（標題、摘要、營養查詢、圖片描述）不帶思考設定，也沒有 thinking 標籤。
+func TestCachingLLM_NoThinkingForOtherKinds(t *testing.T) {
+	for _, kind := range []string{"title", "summary", "food_lookup", "image_note"} {
+		f := newCacheFixture()
+		f.llm.Thinking = genai.ThinkingLevelHigh
+		req := &model.LLMRequest{
+			Contents: []*genai.Content{genai.NewContentFromText("你好", genai.RoleUser)},
+			Config:   &genai.GenerateContentConfig{SystemInstruction: genai.NewContentFromText("標題", genai.RoleUser)},
+		}
+		f.callCtx(t, agent.WithCallLabels(context.Background(), uuid.New(), kind), req)
+		got := f.inner.reqs[0].Config
+		_, has := got.Labels["thinking"]
+		testdb.Require(t, got.ThinkingConfig == nil && !has, "%s: thinking %+v labels %v", kind, got.ThinkingConfig, got.Labels)
+	}
 }

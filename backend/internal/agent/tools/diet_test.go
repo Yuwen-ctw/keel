@@ -331,7 +331,7 @@ func TestLookupFoodNutrition_ParallelCollectsCalls(t *testing.T) {
 	testdb.Require(t, len(calls) == 2 && calls[0].Kind == "food_lookup", "calls %+v", calls)
 }
 
-// items 為空或超過 8 個、query 空白、kind 不是 packaged／dish：invalid，不呼叫 Lookup。
+// items 為空或超過 8 個、query 空白、kind 不是 packaged／dish／generic：invalid，不呼叫 Lookup。
 func TestLookupFoodNutrition_ValidatesItems(t *testing.T) {
 	f := setup(t)
 	l := &fakeLookup{}
@@ -353,6 +353,9 @@ func TestLookupFoodNutrition_ValidatesItems(t *testing.T) {
 		_, err := f.tb.LookupFoodNutrition(f.ctx, c.args)
 		var ae *apperr.Error
 		testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Field == c.field, "case %d: %v", i, err)
+		if c.field == "items[0].kind" {
+			testdb.Require(t, strings.Contains(ae.Message, "generic"), "kind message %q", ae.Message)
+		}
 	}
 	testdb.Require(t, l.items == nil, "lookup called: %+v", l.items)
 }
@@ -623,4 +626,14 @@ func TestTools_ReplaceMealDraftToleratesEmptyFields(t *testing.T) {
 		wantCode(t, err, "invalid")
 		testdb.Require(t, strings.Contains(err.Error(), field), "%s msg: %v", field, err)
 	}
+}
+
+// kind=generic（一般食物）可以查詢，原樣傳給 Lookup。
+func TestLookupFoodNutrition_AcceptsGeneric(t *testing.T) {
+	f := setup(t)
+	l := &fakeLookup{}
+	f.tb.Lookup = l
+	_, err := f.tb.LookupFoodNutrition(f.ctx, lookupArgs(tools.LookupItem{Query: "紫米飯", Kind: "generic"}))
+	testdb.Require(t, err == nil, "lookup: %v", err)
+	testdb.Require(t, len(l.items) == 1 && l.items[0].Kind == "generic", "items %+v", l.items)
 }

@@ -36,6 +36,8 @@ type CachingLLM struct {
 	TTL    time.Duration // 0 表示 10 分鐘
 	Now    func() time.Time
 	Env    string // 請求的 env 標籤；空字串視為 dev
+	// Thinking 是回覆請求的思考等級；空字串為不設定（由模型使用預設值）。
+	Thinking genai.ThinkingLevel
 
 	mu      sync.Mutex
 	entries map[string]*genai.CachedContent
@@ -159,6 +161,8 @@ func (c *CachingLLM) cacheFor(ctx context.Context, cfg *genai.GenerateContentCon
 }
 
 // labeled 回傳加上 env、user、kind 標籤的請求複本（帳單匯出依標籤拆分費用）；不修改呼叫端的請求與設定。
+// 回覆請求（kind=reply）另加 thinking 標籤（小寫等級，未設定為 default），有設定等級時帶 ThinkingConfig（不回傳思考內容）；
+// 帶快取的請求由這份複本再複製，所以同樣保留思考設定。
 func (c *CachingLLM) labeled(ctx context.Context, req *model.LLMRequest) *model.LLMRequest {
 	r := model.LLMRequest{}
 	if req != nil {
@@ -169,6 +173,12 @@ func (c *CachingLLM) labeled(ctx context.Context, req *model.LLMRequest) *model.
 		cfg = *r.Config
 	}
 	cfg.Labels = requestLabels(ctx, c.Env, cfg.Labels)
+	if callKind(ctx) == "reply" {
+		if c.Thinking != "" {
+			cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: c.Thinking}
+		}
+		cfg.Labels["thinking"] = thinkingLabel(c.Thinking)
+	}
 	r.Config = &cfg
 	return &r
 }
