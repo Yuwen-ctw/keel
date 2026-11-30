@@ -11,6 +11,8 @@ import { refreshDraftSummary } from '../lib/draftSummary'
 import { eventRevision } from '../lib/eventRevision'
 import { describeOp, foodUpdateIds, makeFoodNameOf, type SettingsOp, type SettingsPayload } from '../lib/settingsOps'
 import { canEditSettings, removeOp, replaceOp } from '../lib/settingsEdit'
+import { useItemPanel } from '../lib/itemPanel'
+import type { Amendment } from '../lib/amendmentEdit'
 import { requestReapply } from '../lib/reapplyQueue'
 import { canSaveAsTemplate, editableLines, type Finance } from '../lib/financeLines'
 import { useFinanceDisplay } from '../lib/financeDisplay'
@@ -20,24 +22,17 @@ import Sheet from './Sheet.vue'
 import SaveTemplateSheet from './SaveTemplateSheet.vue'
 import FinanceLinesBody from './FinanceLinesBody.vue'
 import FinanceLineEditor from './FinanceLineEditor.vue'
+import FinanceAmendEditor from './FinanceAmendEditor.vue'
 import SettingsFoodDetail from './SettingsFoodDetail.vue'
 import SettingsOpEditor from './SettingsOpEditor.vue'
 import MealDraftBody from './MealDraftBody.vue'
 import MealForm from './MealForm.vue'
-import type { DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
+import MealAmendEditor from './MealAmendEditor.vue'
+import type { DietAmendment, DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
 
 const props = defineProps<{ eventId: string }>()
 const emit = defineEmits<{ changed: [e: { id: string; status: string }] }>()
 
-interface Amendment {
-  target: string
-  target_id: string
-  action: 'update' | 'void' | string
-  set?: Record<string, unknown>
-  current?: Record<string, unknown>
-  // 已確認時才有：修改紀錄中的修改前內容
-  before?: Record<string, unknown>
-}
 interface RevisionItemDiff {
   label: string
   account_id: string | null
@@ -169,6 +164,7 @@ function fmtValue(target: string, key: string, v: unknown, accountId = '', curre
     return formatPrice(String(v), { currency: accountCurrency(accountId) })
   if (key === 'amount' && (target === 'expense_line' || target === 'income_line' || target === 'budget_entry'))
     return formatMoney(String(v), { currency })
+  if (key === 'amount' && target === 'balance_snapshot') return formatMoney(String(v), { currency: accountCurrency(accountId) })
   if (key === 'amount_from' || key === 'amount_to') return formatMoney(String(v), { currency: accountCurrency(accountId) })
   if (MONEY_KEYS.has(key)) return formatMoney(String(v))
   if (key === 'category_id')
@@ -201,7 +197,7 @@ const amendRows = computed<AmendRow[]>(() =>
     const before = priorOf(a)
     if (a.action === 'void') {
       const parts = [before.merchant, before.item].filter(Boolean).map(String)
-      const amt = before.amount !== undefined ? fmtValue(a.target, 'amount', before.amount, '', amendCurrency(a, before)) : ''
+      const amt = before.amount !== undefined ? fmtValue(a.target, 'amount', before.amount, String(before.account_id ?? ''), amendCurrency(a, before)) : ''
       return { key: `${i}`, label, voided: true, changes: [[...parts, amt].filter(Boolean).join(' ')] }
     }
     const set = a.set ?? {}
@@ -278,7 +274,9 @@ const canTemplate = computed(() => !!ev.value && canSaveAsTemplate(ev.value))
 // 修改
 const editing = ref(false)
 const editIndex = ref(0)
-const saving = ref(false)
+// 卡片自己的儲存中，加上逐項面板的儲存中，一起停用確認與捨棄
+const ownSaving = ref(false)
+const saving = computed(() => ownSaving.value || opPanel.saving.value || amendPanel.saving.value)
 const editError = ref<ApiError | null>(null)
 const canEdit = computed(
   () => !isAmendment.value && !isRevision.value && !isSettings.value && editableLines(finance.value).length > 0,
@@ -288,7 +286,7 @@ const canEditMeal = computed(() => mealEntries.value.length > 0)
 async function putPayload(payload: Record<string, unknown>) {
   const cur = ev.value
   if (!cur || saving.value) return
-  saving.value = true
+  ownSaving.value = true
   try {
     await api('PUT', `/v1/events/${props.eventId}`, {
       kind: cur.kind,
@@ -301,7 +299,7 @@ async function putPayload(payload: Record<string, unknown>) {
   } catch (e) {
     showError(e)
   } finally {
-    saving.value = false
+    ownSaving.value = false
   }
 }
 
@@ -320,83 +318,27 @@ function openEdit() {
 
 // 設定變更逐項修改：每次開啟以新的 key 重新掛載編輯器
 const canEditOps = computed(() => ev.value?.status === 'draft' && isSettings.value && canEditSettings(settings.value))
-const opOpen = ref(false)
-const opIndex = ref(0)
-const opKey = ref(0)
-const opError = ref<ApiError | null>(null)
-// opError 來自移除這一項的請求（後端的 ops[j] 指送出的、少一項的陣列）
-const opErrorRemoved = ref(false)
-// 開啟面板時的 ops；重新讀取後內容不同（例如 AI 取代了草稿）就關閉面板，不以舊的項次儲存
-let opSnapshot = ''
-const opsJson = () => JSON.stringify(settings.value.ops)
-
-// 儲存中不可關閉面板（✕、背景、Esc），避免錯誤遺失或改開其他項
-function setOpOpen(v: boolean) {
-  if (!saving.value) opOpen.value = v
-}
+const opPanel = useItemPanel({
+  eventId: () => props.eventId,
+  ev,
+  items: () => settings.value.ops,
+  load,
+  onChanged: (status) => emit('changed', { id: props.eventId, status }),
+})
+const { open: opOpen, index: opIndex, key: opKey, error: opError, removed: opErrorRemoved, setOpen: setOpOpen } = opPanel
 
 function openOp(i: number) {
-  if (busy.value || saving.value) return
-  opIndex.value = i
-  opError.value = null
-  opErrorRemoved.value = false
-  opSnapshot = opsJson()
-  opKey.value++
-  opOpen.value = true
+  if (busy.value) return
+  opPanel.openAt(i)
 }
 
-watch(
-  () => settings.value.ops,
-  () => {
-    if (opOpen.value && opsJson() !== opSnapshot) opOpen.value = false
-  },
-)
-
-// PUT 整份設定變更；settings 只送 ops（names、refs、applied 是讀取時附上的顯示資料）
+// settings 只送 ops（names、refs、applied 是讀取時附上的顯示資料）
 async function putSettings(ops: SettingsOp[], removed: boolean): Promise<void> {
   const cur = ev.value
-  if (!cur || saving.value) return
-  // 草稿內容已與開啟時不同：關閉面板，不覆蓋新內容
-  if (opsJson() !== opSnapshot) {
-    opOpen.value = false
-    return
-  }
-  saving.value = true
-  opError.value = null
-  opErrorRemoved.value = removed
-  try {
-    await api('PUT', `/v1/events/${props.eventId}`, {
-      kind: cur.kind,
-      occurred_on: cur.occurred_on,
-      note: cur.note,
-      source: cur.source,
-      payload: { ...cur.payload, settings: { ops } },
-    })
-    opOpen.value = false
-    // 移除後項次往前遞補，以項次為鍵的展開狀態不再對應
-    if (removed) expandedRows.value = {}
-    await load()
-    await refreshDraftSummary()
-    emit('changed', { id: props.eventId, status: ev.value?.status ?? 'draft' })
-  } catch (e) {
-    if (e instanceof ApiError && e.code === 'conflict') {
-      // 草稿可能已在別處確認或捨棄：重新讀取，已非草稿就關閉面板
-      await load()
-      if (ev.value && ev.value.status !== 'draft') {
-        opOpen.value = false
-        await refreshDraftSummary()
-        emit('changed', { id: props.eventId, status: ev.value.status })
-      } else {
-        opError.value = e
-      }
-    } else if (e instanceof ApiError) {
-      opError.value = e
-    } else {
-      showError(e)
-    }
-  } finally {
-    saving.value = false
-  }
+  if (!cur) return
+  await opPanel.put({ ...cur.payload, settings: { ops } }, removed)
+  // 移除請求結束後面板已關閉（成功，或草稿內容已變動而未送出／已非草稿）：項次已對不上，清掉以項次為鍵的展開狀態
+  if (removed && !opOpen.value) expandedRows.value = {}
 }
 
 function saveOp(op: SettingsOp) {
@@ -406,9 +348,65 @@ function removeCurrentOp() {
   void putSettings(removeOp(settings.value.ops, opIndex.value), true)
 }
 
+// 修改提案逐項修改（財務與飲食共用一個面板）：項目只送輸入欄位（current、preview、before 是讀取時附上的顯示資料）
+const isMealAmend = computed(() => ev.value?.kind === 'meal_amendment')
+const canEditAmends = computed(() => ev.value?.status === 'draft' && isAmendment.value)
+const amendItems = computed(() => (finance.value.amendments ?? []) as Amendment[])
+const mealAmendItems = computed<DietAmendment[]>(() => ev.value?.payload?.diet?.amendments ?? [])
+const amendPanel = useItemPanel({
+  eventId: () => props.eventId,
+  ev,
+  items: () => (isMealAmend.value ? mealAmendItems.value : (finance.value.amendments ?? [])),
+  load,
+  onChanged: (status) => emit('changed', { id: props.eventId, status }),
+})
+const { open: amendOpen, index: amendIndex, key: amendKey, error: amendError, removed: amendErrorRemoved, setOpen: setAmendOpen } = amendPanel
+const amendCurrent = computed(() => amendItems.value[amendIndex.value])
+const mealAmendCurrent = computed(() => mealAmendItems.value[amendIndex.value])
+
+function openAmend(i: number) {
+  if (busy.value) return
+  amendPanel.openAt(i)
+}
+function describeAmend(j: number): string | null {
+  const a = amendItems.value[j]
+  return a ? (TARGET_LABEL[a.target] ?? a.target) : null
+}
+// 飲食修改提案的錯誤只加項次，不加描述
+const describeMealAmend = () => null
+// 整份 payload 寫回：財務只送 amendments；飲食沿用 diet 的其他欄位，只替換 amendments
+async function putAmendList(amendments: object[], removed: boolean): Promise<void> {
+  const cur = ev.value
+  if (!cur) return
+  const payload = isMealAmend.value
+    ? { ...cur.payload, diet: { ...cur.payload?.diet, amendments } }
+    : { ...cur.payload, finance: { amendments } }
+  await amendPanel.put(payload, removed)
+}
+const financeInput = (a: Amendment) => ({ target: a.target, target_id: a.target_id, action: a.action, set: a.set })
+const mealInput = (a: DietAmendment) => ({ target_id: a.target_id, set: a.set, void: a.void })
+function saveAmend(set: Record<string, unknown>) {
+  const at = amendIndex.value
+  void putAmendList(
+    isMealAmend.value
+      ? mealAmendItems.value.map((a, i) => mealInput(i === at ? { ...a, set } : a))
+      : amendItems.value.map((a, i) => financeInput(i === at ? { ...a, set } : a)),
+    false,
+  )
+}
+function removeAmend() {
+  const at = amendIndex.value
+  void putAmendList(
+    isMealAmend.value
+      ? mealAmendItems.value.filter((_, i) => i !== at).map(mealInput)
+      : amendItems.value.filter((_, i) => i !== at).map(financeInput),
+    true,
+  )
+}
+
 async function save(v: { finance: Finance; occurred_on: string | null }) {
   if (!ev.value || saving.value) return
-  saving.value = true
+  ownSaving.value = true
   editError.value = null
   const cur = ev.value
   try {
@@ -430,7 +428,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       showError(e)
     }
   } finally {
-    saving.value = false
+    ownSaving.value = false
   }
 }
 </script>
@@ -495,19 +493,28 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       </template>
 
       <template v-else-if="isMeal">
-        <MealDraftBody :event="ev" :editable="ev.status === 'draft' && !saving" @update="putPayload" />
+        <MealDraftBody
+          :event="ev"
+          :editable="ev.status === 'draft' && !saving"
+          :editable-amendments="!busy && !saving"
+          @update="putPayload"
+          @edit-amendment="openAmend"
+        />
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
       </template>
 
       <template v-else-if="isAmendment">
         <ul class="rows">
-          <li v-for="r in amendRows" :key="r.key" class="row">
-            <span class="tag-label">{{ r.label }}{{ r.voided ? ' · 作廢' : '' }}</span>
+          <li v-for="(r, i) in amendRows" :key="r.key" class="row">
+            <div class="row-head">
+              <span class="tag-label grow">{{ r.label }}{{ r.voided ? ' · 作廢' : '' }}</span>
+              <Button v-if="canEditAmends && amendItems[i]?.current && (amendItems.length > 1 || amendItems[i].action !== 'void')" variant="secondary" :disabled="busy || saving" @click="openAmend(i)">修改</Button>
+            </div>
             <template v-if="r.voided">
               <del class="strike">{{ r.changes[0] }}</del>
             </template>
             <template v-else>
-              <span v-for="(c, i) in r.changes" :key="i" class="change">{{ c }}</span>
+              <span v-for="(c, ci) in r.changes" :key="ci" class="change">{{ c }}</span>
             </template>
           </li>
         </ul>
@@ -521,7 +528,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       <p v-if="actionError" class="err" role="alert">{{ actionError }}</p>
       <div v-if="ev.status === 'draft'" class="actions">
         <Button :disabled="busy || saving" @click="act('confirm')">{{ isRevision ? '確認更新' : isSettings ? '確認套用' : '確認入帳' }}</Button>
-        <Button v-if="!isRevision && !isSettings && ev.kind !== 'meal_amendment'" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
+        <Button v-if="canEdit || (ev.kind === 'meal' && canEditMeal)" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
         <Button v-if="canTemplate" variant="secondary" :disabled="busy" @click="savingTemplate = true">存成範本</Button>
         <Button variant="danger" :disabled="busy || saving" @click="confirmDiscard = true">捨棄</Button>
       </div>
@@ -549,6 +556,41 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
         @save="saveOp"
         @remove="removeCurrentOp"
         @cancel="setOpOpen(false)"
+      />
+    </Sheet>
+
+    <Sheet v-if="isMealAmend" :model-value="amendOpen" title="修改提案項目" @update:model-value="setAmendOpen">
+      <MealAmendEditor
+        v-if="amendOpen && mealAmendCurrent"
+        :key="amendKey"
+        :amendment="mealAmendCurrent"
+        :count="mealAmendItems.length"
+        :index="amendIndex"
+        :busy="saving"
+        :error="amendError"
+        :removed="amendErrorRemoved"
+        :describe="describeMealAmend"
+        @save="saveAmend"
+        @remove="removeAmend"
+        @cancel="setAmendOpen(false)"
+      />
+    </Sheet>
+
+    <Sheet v-if="isAmendment" :model-value="amendOpen" title="修改提案項目" @update:model-value="setAmendOpen">
+      <FinanceAmendEditor
+        v-if="amendOpen && amendCurrent"
+        :key="amendKey"
+        :amendment="amendCurrent"
+        :count="amendItems.length"
+        :index="amendIndex"
+        :busy="saving"
+        :error="amendError"
+        :removed="amendErrorRemoved"
+        :describe="describeAmend"
+        :summary="amendRows[amendIndex]?.voided ? amendRows[amendIndex].changes[0] : undefined"
+        @save="saveAmend"
+        @remove="removeAmend"
+        @cancel="setAmendOpen(false)"
       />
     </Sheet>
 
@@ -580,7 +622,6 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
           @cancel="editing = false"
         />
       </template>
-      <p v-else class="muted">請在對話中請 AI 修改</p>
     </Sheet>
   </Card>
 </template>

@@ -1,10 +1,10 @@
 import type { ExpenseLine } from '../components/ExpenseForm.vue'
 import type { Currency } from './money'
 
-export type LineKind = 'expenses' | 'incomes' | 'budget_entries' | 'transfers' | 'trades'
+export type LineKind = 'expenses' | 'incomes' | 'budget_entries' | 'transfers' | 'balances' | 'trades'
 
 // 可編輯明細的固定順序
-export const LINE_KINDS: LineKind[] = ['expenses', 'incomes', 'budget_entries', 'transfers', 'trades']
+export const LINE_KINDS: LineKind[] = ['expenses', 'incomes', 'budget_entries', 'transfers', 'balances', 'trades']
 
 export interface IncomeLine {
   amount: string
@@ -12,6 +12,12 @@ export interface IncomeLine {
   category_id: string
   account_id: string | null
   note: string
+  [k: string]: unknown
+}
+
+export interface BalanceLine {
+  account_id: string
+  amount: string
   [k: string]: unknown
 }
 
@@ -53,7 +59,7 @@ export interface Finance {
   incomes?: IncomeLine[]
   budget_entries?: BudgetEntryLine[]
   transfers?: TransferLine[]
-  balances?: { account_id: string; amount: string }[]
+  balances?: BalanceLine[]
   trades?: TradeLine[]
   amendments?: unknown[]
 }
@@ -120,4 +126,19 @@ export function defaultTemplateName(
     name = first ? labels(first).trim() : ''
   }
   return Array.from(name).slice(0, NAME_MAX).join('')
+}
+
+export function isLocked(locked: string[] | undefined, name: string): boolean {
+  return locked?.includes(name) ?? false
+}
+
+// 鎖定欄位送出時維持原明細的值，不受表單整理後的結果影響
+export function applyLocked<T extends object>(out: T, line: object, locked?: string[]): T {
+  const result = { ...out } as Record<string, unknown>
+  const src = line as Record<string, unknown>
+  for (const k of locked ?? []) {
+    if (k in src) result[k] = src[k]
+    else delete result[k]
+  }
+  return result as T
 }

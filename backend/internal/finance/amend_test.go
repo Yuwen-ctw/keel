@@ -745,6 +745,46 @@ func TestAmend_TransferCurrentIncludesAccounts(t *testing.T) {
 	testdb.Require(t, len(cs) == 1 && !has, "changes %+v", cs)
 }
 
+// 草稿期修改提案的餘額、交易、預算異動 current 附上顯示用欄位（帳戶、代號、類型）；修改紀錄不含這些欄位。
+func TestAmend_CurrentIncludesDisplayFields(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	usd := f.account("美元帳戶", "USD", accounts.TypeCash)
+	broker := f.account("永豐", "TWD", accounts.TypeBrokerage)
+	budget := f.category(categories.KindBudget, "台幣預算")
+	f.instrument("2330", "TW", "equity", "台積電")
+	ev := f.confirmed("2026-09-01", fmt.Sprintf(`{"budget_entries":[{"budget_id":"%s","amount":"500","kind":"allocation"}],"balances":[{"account_id":"%s","amount":"1000"}]}`, budget, usd))
+	tr := f.confirmed("2026-09-02", trades(trade(broker, "2330", "10")))
+	am := f.mustAmendDraft("2026-11-15", fmt.Sprintf(`[
+		{"target":"balance_snapshot","target_id":"%s","action":"update","set":{"amount":"900"}},
+		{"target":"investment_trade","target_id":"%s","action":"update","set":{"price":"110"}},
+		{"target":"budget_entry","target_id":"%s","action":"update","set":{"amount":"600"}}]`,
+		f.lineID("balance_snapshots", ev.ID, ""), f.lineID("investment_trades", tr.ID, ""), f.lineID("budget_entries", ev.ID, "")))
+
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	as := readLines(t, got).Amendments
+	testdb.Require(t, as[0].Current["account_id"] == usd.String(), "balance current %+v", as[0].Current)
+	testdb.Require(t, as[1].Current["account_id"] == broker.String() && as[1].Current["symbol"] == "2330", "trade current %+v", as[1].Current)
+	testdb.Require(t, as[2].Current["kind"] == "allocation", "budget current %+v", as[2].Current)
+
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	// 確認後讀回的 before 也附上同樣的顯示欄位。
+	got, err = f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get confirmed: %v", err)
+	bs := readLines(t, got).Amendments
+	testdb.Require(t, bs[0].Before["account_id"] == usd.String(), "balance before %+v", bs[0].Before)
+	testdb.Require(t, bs[1].Before["account_id"] == broker.String() && bs[1].Before["symbol"] == "2330", "trade before %+v", bs[1].Before)
+	testdb.Require(t, bs[2].Before["kind"] == "allocation", "budget before %+v", bs[2].Before)
+	for _, c := range f.changes(am.ID) {
+		for _, k := range []string{"account_id", "symbol", "kind"} {
+			_, has := c.before[k]
+			testdb.Require(t, !has, "before should not include %s: %+v", k, c.before)
+		}
+	}
+}
+
 // 已確認的修改提案讀回時附 before（修改紀錄中的修改前內容），讓卡片顯示修改前的值與幣別。
 func TestAmend_ConfirmedReadsBefore(t *testing.T) {
 	f := setup(t)

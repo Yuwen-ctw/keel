@@ -11,11 +11,13 @@ import {
 const exp = { amount: '1', merchant: '', item: '', note: '', category_id: 'c', tag_ids: [] }
 
 describe('editableLines', () => {
-  it('依固定順序列出可編輯明細並排除 balances', () => {
-    const f = { expenses: [exp, exp], trades: [{}], balances: [{}] } as unknown as Finance
+  it('editableLines 包含餘額且順序在轉移與投資交易之間', () => {
+    const f = { expenses: [exp, exp], transfers: [{}], trades: [{}], balances: [{}] } as unknown as Finance
     expect(editableLines(f)).toEqual([
       { kind: 'expenses', index: 0 },
       { kind: 'expenses', index: 1 },
+      { kind: 'transfers', index: 0 },
+      { kind: 'balances', index: 0 },
       { kind: 'trades', index: 0 },
     ])
   })

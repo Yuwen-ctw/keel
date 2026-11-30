@@ -53,9 +53,10 @@ describe('FinanceLineEditor', () => {
     const w = await mountEditor()
     const pick = w.find('select[aria-label="要修改的明細"]')
     const opts = pick.findAll('option')
-    expect(opts).toHaveLength(2)
+    expect(opts).toHaveLength(3)
     expect(opts[0].text()).toContain('支出')
     expect(opts[1].text()).toContain('轉移')
+    expect(opts[2].text()).toContain('餘額')
     await pick.setValue('1')
     await w.find('input[name="amount_from"]').setValue('6000')
     await w.find('form').trigger('submit')
@@ -89,5 +90,45 @@ describe('FinanceLineEditor', () => {
     expect(w.text()).toContain('日期不正確')
     await w.setProps({ error: new ApiError(400, 'invalid', '草稿已變更') })
     expect(w.find('[role="alert"]').text()).toBe('草稿已變更')
+  })
+
+  describe('餘額', () => {
+    it('只有餘額時顯示 BalanceForm', async () => {
+      const w = await mountEditor({ finance: { balances: [{ account_id: 'a1', amount: '10000' }] } })
+      expect(w.find('select[aria-label="要修改的明細"]').exists()).toBe(false)
+      expect(w.find('select[name="account_id"]').exists()).toBe(true)
+      expect(w.find('input[name="amount"]').exists()).toBe(true)
+    })
+
+    it('支出加餘額時選擇清單有兩項，標籤為「餘額 <帳戶名> <金額>」', async () => {
+      const w = await mountEditor({
+        finance: { expenses: finance().expenses, balances: [{ account_id: 'a1', amount: '10000' }] },
+      })
+      const opts = w.find('select[aria-label="要修改的明細"]').findAll('option')
+      expect(opts).toHaveLength(2)
+      expect(opts[1].text()).toBe('餘額 玉山 10,000')
+    })
+
+    it('balances[0].amount 錯誤顯示在金額欄位下', async () => {
+      const w = await mountEditor({ finance: { balances: [{ account_id: 'a1', amount: '10000' }] } })
+      await w.setProps({ error: new ApiError(400, 'invalid', '金額不正確', 'balances[0].amount') })
+      const input = w.find('input[name="amount"]')
+      expect(input.attributes('aria-invalid')).toBe('true')
+      expect(input.element.parentElement!.textContent).toContain('金額不正確')
+    })
+
+    it('送出後 finance.balances[0] 被取代、其他明細不變', async () => {
+      const w = await mountEditor({
+        finance: { expenses: finance().expenses, balances: [{ account_id: 'a1', amount: '10000' }] },
+      })
+      await w.find('select[aria-label="要修改的明細"]').setValue('1')
+      await w.find('input[name="amount"]').setValue('12000')
+      await w.find('form').trigger('submit')
+      const out = w.emitted('submit')![0][0] as { finance: Finance }
+      expect(out.finance.balances).toHaveLength(1)
+      expect(out.finance.balances![0].amount).toBe('12000')
+      expect(out.finance.balances![0].account_id).toBe('a1')
+      expect(out.finance.expenses).toEqual(finance().expenses)
+    })
   })
 })

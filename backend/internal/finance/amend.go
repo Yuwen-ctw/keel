@@ -737,8 +737,41 @@ func attachBefore(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, list []Amen
 				list[i].Before["to_account_id"] = to.String()
 			}
 		}
+		if err := attachDisplayBefore(ctx, tx, list[i]); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// attachDisplayBefore 為已確認的餘額、交易、預算異動補上僅供顯示的欄位（帳戶、代號、類型），
+// 與草稿的 current 一致；這些欄位不屬於修改紀錄，找不到資料時不附。
+func attachDisplayBefore(ctx context.Context, tx pgx.Tx, a AmendmentInput) error {
+	var err error
+	switch a.Target {
+	case "balance_snapshot":
+		var acct uuid.UUID
+		if err = tx.QueryRow(ctx, `SELECT account_id FROM finance.balance_snapshots WHERE id=$1`, a.TargetID).Scan(&acct); err == nil {
+			a.Before["account_id"] = acct.String()
+		}
+	case "investment_trade":
+		var acct uuid.UUID
+		var symbol string
+		if err = tx.QueryRow(ctx, `SELECT t.account_id, i.symbol FROM finance.investment_trades t
+			JOIN finance.instruments i ON i.id = t.instrument_id WHERE t.id=$1`, a.TargetID).Scan(&acct, &symbol); err == nil {
+			a.Before["account_id"] = acct.String()
+			a.Before["symbol"] = symbol
+		}
+	case "budget_entry":
+		var kind string
+		if err = tx.QueryRow(ctx, `SELECT kind FROM finance.budget_entries WHERE id=$1`, a.TargetID).Scan(&kind); err == nil {
+			a.Before["kind"] = kind
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
 }
 
 // readAmendments 讀回事件的修改項目（依輸入順序）。草稿時為每一項附上目標目前的白名單欄位值（current），
@@ -784,6 +817,24 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 			t := row.lines.Transfers[0]
 			list[i].Current["from_account_id"] = t.FromAccountID
 			list[i].Current["to_account_id"] = t.ToAccountID
+		}
+		// 以下同為僅供顯示的欄位（帳戶決定幣別、代號與類型用來辨識項目），輸入時忽略，也不進修改紀錄。
+		switch list[i].Target {
+		case "balance_snapshot":
+			list[i].Current["account_id"] = row.lines.Balances[0].AccountID
+		case "investment_trade":
+			t := row.lines.Trades[0]
+			list[i].Current["account_id"] = t.AccountID
+			var symbol string
+			err := tx.QueryRow(ctx, `SELECT symbol FROM finance.instruments WHERE id=$1`, t.InstrumentID).Scan(&symbol)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+			if err == nil {
+				list[i].Current["symbol"] = symbol
+			}
+		case "budget_entry":
+			list[i].Current["kind"] = row.kind
 		}
 	}
 	return list, nil

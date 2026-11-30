@@ -8,6 +8,7 @@ export const LINE_KIND_LABEL: Record<LineKind, string> = {
   incomes: '收入',
   budget_entries: '預算異動',
   transfers: '轉移',
+  balances: '餘額',
   trades: '投資交易',
 }
 
@@ -53,6 +54,7 @@ export function useFinanceDisplay() {
       const x = f.transfers![ref.index]
       return `${accountName(x.from_account_id)} → ${accountName(x.to_account_id)}`
     }
+    if (ref.kind === 'balances') return accountName(f.balances![ref.index].account_id)
     return f.trades![ref.index].symbol ?? ''
   }
 
@@ -73,6 +75,9 @@ export function useFinanceDisplay() {
     } else if (ref.kind === 'transfers') {
       const x = f.transfers![ref.index]
       amount = acctMoney(x.amount_from, x.from_account_id)
+    } else if (ref.kind === 'balances') {
+      const x = f.balances![ref.index]
+      amount = acctMoney(x.amount, x.account_id)
     } else {
       const x = f.trades![ref.index]
       amount = `${x.quantity} × ${acctPrice(x.price, x.account_id)}`

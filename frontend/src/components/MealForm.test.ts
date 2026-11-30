@@ -383,4 +383,109 @@ describe('MealForm', () => {
       expect(b.nutrients).toEqual(nut('650'))
     })
   })
+
+  describe('amendment 模式', () => {
+    const cur = () => entry({ food_id: null, source: 'user' })
+    const mountAmend = (preview: Partial<DietEntry> = {}, extra: Record<string, unknown> = {}) =>
+      mount(MealForm, { props: { mode: 'amendment', current: cur(), entry: { ...cur(), ...preview }, ...extra } })
+
+    it('amendment 模式初始值為 entry（preview）', () => {
+      const w = mountAmend({ name: '雞肉麵', quantity: '2' })
+      expect((field(w, 'name').element as HTMLInputElement).value).toBe('雞肉麵')
+      expect((field(w, 'quantity').element as HTMLInputElement).value).toBe('2')
+    })
+
+    it('amendment 模式改名稱後送出觸發 submit-set，set 只含 name', async () => {
+      const w = mountAmend()
+      await field(w, 'name').setValue('雞肉麵')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.emitted('submit-set')![0]).toEqual([{ name: '雞肉麵' }])
+    })
+
+    it('set 依 current 計算：preview 已改份量、使用者未動時，set 含 quantity', async () => {
+      const w = mountAmend({ quantity: '2' })
+      await field(w, 'name').setValue('雞肉麵')
+      await w.find('form').trigger('submit')
+      expect(w.emitted('submit-set')![0]).toEqual([{ name: '雞肉麵', quantity: '2' }])
+    })
+
+    it('沒有差異時顯示「與目前內容相同」不送出', async () => {
+      const w = mountAmend()
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.text()).toContain('與目前內容相同')
+      expect(w.emitted('submit-set')).toBeUndefined()
+    })
+
+    it('amendment 模式沒有作廢按鈕', () => {
+      expect(mountAmend().find('[data-testid="void-open"]').exists()).toBe(false)
+    })
+
+    it('error.field 為 set.name 時顯示在名稱欄下', () => {
+      const w = mountAmend({}, { error: { field: 'set.name', message: '品名過長' } })
+      expect(w.text()).toContain('品名過長')
+      expect(field(w, 'name').attributes('aria-invalid')).toBe('true')
+    })
+
+    it('amendment 模式不呼叫任何 API', async () => {
+      const w = mountAmend()
+      await field(w, 'name').setValue('雞肉麵')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(apiMock).not.toHaveBeenCalled()
+      expect(w.emitted('saved')).toBeUndefined()
+    })
+
+    describe('沿用提案原本的 set', () => {
+      const submit = async (w: ReturnType<typeof mount>) => {
+        await w.find('form').trigger('submit')
+        await flushPromises()
+      }
+      it('A：沒有食物、原本 set 有 nutrients，只改名稱時 nutrients 仍在 set', async () => {
+        const w = mountAmend({ nutrients: nut('999') }, { originalSet: { nutrients: nut('999') } })
+        await field(w, 'name').setValue('雞肉麵')
+        await submit(w)
+        expect(w.emitted('submit-set')![0]).toEqual([{ name: '雞肉麵', nutrients: nut('999') }])
+      })
+
+      it('B：目前引用食物、提案已改成自訂營養：不鎖定營養欄，set 仍含 nutrients', async () => {
+        const current = entry({ food_id: 'f1' })
+        const preview = entry({ food_id: null, source: 'user', nutrients: nut('999') })
+        const w = mount(MealForm, { props: { mode: 'amendment', current, entry: preview, originalSet: { nutrients: nut('999') } } })
+        expect(w.text()).not.toContain('依食品資料庫計算')
+        expect(field(w, 'nutrient_energy').attributes('disabled')).toBeUndefined()
+        await field(w, 'name').setValue('雞肉麵')
+        await submit(w)
+        expect(w.emitted('submit-set')![0][0]).toMatchObject({ name: '雞肉麵', nutrients: nut('999') })
+      })
+
+      it('C：有明細的目標、原本 set 為 components: [] 加 nutrients：改營養後 set 含 components: []', async () => {
+        const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300'), source: 'user' }
+        const current = entry({ food_id: null, components: [comp] })
+        const preview = entry({ food_id: null, source: 'user', components: [], nutrients: nut('999') })
+        const w = mount(MealForm, {
+          props: { mode: 'amendment', current, entry: preview, originalSet: { components: [], nutrients: nut('999') } },
+        })
+        await field(w, 'nutrient_energy').setValue('888')
+        await submit(w)
+        expect(w.emitted('submit-set')![0][0]).toMatchObject({ components: [], nutrients: { ...nut('999'), energy: '888' } })
+      })
+
+      it('eaten_at 只差在秒：表單沒動時沿用原本 set 的 eaten_at', async () => {
+        const w = mountAmend(
+          { eaten_at: '2026-11-26T12:30:20+08:00' },
+          { originalSet: { eaten_at: '2026-11-26T12:30:20+08:00' } },
+        )
+        await field(w, 'name').setValue('雞肉麵')
+        await submit(w)
+        expect(w.emitted('submit-set')![0][0]).toEqual({ name: '雞肉麵', eaten_at: '2026-11-26T12:30:20+08:00' })
+      })
+    })
+
+    it('busy 時「改成自訂營養」停用', () => {
+      const w = mount(MealForm, { props: { mode: 'amendment', current: entry(), entry: entry(), busy: true } })
+      expect(w.findAll('button').find((b) => b.text() === '改成自訂營養')!.attributes('disabled')).toBeDefined()
+    })
+  })
 })

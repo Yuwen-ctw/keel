@@ -138,23 +138,23 @@ describe('routeError', () => {
   describe('移除一項後的錯誤（項次依送出的陣列）', () => {
     it('移除項之後的項次換回原本編號，描述取原本的項目', () => {
       // 移除第 1 項（index 0）後，送出的 ops[2] 是原本的 ops[3]
-      const r = routeError(new ApiError(422, 'invalid', '預算不存在', 'ops[2].budget_id'), 0, s, 0)
+      const r = routeError(new ApiError(422, 'invalid', '預算不存在', 'ops[2].budget_id'), 0, s, true)
       expect(r.field).toBeUndefined()
       expect(r.message).toBe('第 4 項（自 2026-12-01 起「餐飲」從「生活」預算扣款）：預算不存在')
     })
     it('與移除項同一個項次時仍是其他項的錯誤', () => {
-      const r = routeError(new ApiError(422, 'invalid', '錯', 'ops[2].food.base_amount'), 2, s, 2)
+      const r = routeError(new ApiError(422, 'invalid', '錯', 'ops[2].food.base_amount'), 2, s, true)
       expect(r.field).toBeUndefined()
       expect(r.message).toMatch(/^第 4 項（.+）：錯$/)
     })
     it('移除項之前的項次不變', () => {
-      const r = routeError(new ApiError(422, 'invalid', '錯', 'ops[0].id'), 2, s, 2)
+      const r = routeError(new ApiError(422, 'invalid', '錯', 'ops[0].id'), 2, s, true)
       expect(r.field).toBeUndefined()
       expect(r.message).toMatch(/^第 1 項（.+）：錯$/)
     })
     it('ops[j] 沒有欄位也標明項次；非 ops 欄位只有 message', () => {
-      expect(routeError(new ApiError(422, 'invalid', '錯', 'ops[1]'), 1, s, 1).message).toMatch(/^第 3 項（.+）：錯$/)
-      expect(routeError(new ApiError(422, 'invalid', '錯'), 1, s, 1)).toEqual({ message: '錯' })
+      expect(routeError(new ApiError(422, 'invalid', '錯', 'ops[1]'), 1, s, true).message).toMatch(/^第 3 項（.+）：錯$/)
+      expect(routeError(new ApiError(422, 'invalid', '錯'), 1, s, true)).toEqual({ message: '錯' })
     })
   })
 })

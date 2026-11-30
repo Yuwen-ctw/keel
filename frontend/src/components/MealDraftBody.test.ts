@@ -89,6 +89,21 @@ describe('MealDraftBody', () => {
     expect(w.text()).toContain('作廢')
   })
 
+  it('修改提案只剩一項且不能編輯（作廢或沒有預覽）時不顯示「修改」，有多項時才顯示', () => {
+    const am = (a: object[]): EventDoc => ({
+      id: 'e3', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '', payload: { diet: { amendments: a as never } },
+    })
+    const voided = { target_id: 'b', void: true, set: {}, current: { name: '豆漿', nutrients: nut('120') } }
+    const noPreview = { target_id: 'a', set: {}, current: { name: '牛肉麵', nutrients: nut('650') } }
+    const edit = { target_id: 'a', set: { quantity: '2' }, current: { name: '牛肉麵', nutrients: nut('650') }, preview: { name: '牛肉麵', nutrients: nut('1300') } }
+    const count = (a: object[]) =>
+      mount(MealDraftBody, { props: { event: am(a), editable: true, editableAmendments: true } }).findAll('button').filter((b) => b.text() === '修改').length
+    expect(count([voided])).toBe(0)
+    expect(count([noPreview])).toBe(0)
+    expect(count([edit])).toBe(1)
+    expect(count([voided, edit])).toBe(2)
+  })
+
   it('修改提案改了明細：逐項列出用量變動、新增與移除', () => {
     const c = (name: string, food_id: string | null, quantity: string, unit = 'g') => ({
       id: `${name}-${quantity}`, name, food_id, quantity, unit, nutrients: nut('10'), source: food_id ? 'tfda' : 'estimate',
@@ -429,5 +444,36 @@ describe('MealDraftBody 拆解明細', () => {
   it('不可編輯時明細用量停用', () => {
     const w = mount(MealDraftBody, { props: { event: dishEvent(), editable: false } })
     expect(w.find('[data-testid="component-row"] input').attributes('disabled')).toBeDefined()
+  })
+
+  describe('修改提案的逐項修改', () => {
+    const amendEvent = (): EventDoc => ({
+      id: 'e2', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
+      payload: {
+        diet: {
+          amendments: [
+            { target_id: 'a', set: { quantity: '2' }, current: { name: '牛肉麵', nutrients: nut('650') }, preview: { name: '牛肉麵', nutrients: nut('1300') } },
+            { target_id: 'b', set: { name: 'x' }, preview: { name: 'x', nutrients: nut('1') } },
+          ],
+        },
+      },
+    })
+    const editBtns = (w: ReturnType<typeof mount>) => w.findAll('button').filter((b) => b.text() === '修改')
+
+    it('草稿修改提案列有修改並發出 edit-amendment', async () => {
+      const w = mount(MealDraftBody, { props: { event: amendEvent(), editable: true, editableAmendments: true } })
+      await editBtns(w)[0].trigger('click')
+      expect(w.emitted('edit-amendment')![0]).toEqual([0])
+    })
+
+    it('沒有 current 的列沒有修改', () => {
+      const w = mount(MealDraftBody, { props: { event: amendEvent(), editable: true, editableAmendments: true } })
+      expect(editBtns(w)).toHaveLength(1)
+    })
+
+    it('editableAmendments 為 false 時修改停用', () => {
+      const w = mount(MealDraftBody, { props: { event: amendEvent(), editable: true, editableAmendments: false } })
+      expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
+    })
   })
 })

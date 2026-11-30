@@ -9,6 +9,7 @@ import IncomeForm from './IncomeForm.vue'
 import BudgetEntryForm from './BudgetEntryForm.vue'
 import TransferForm from './TransferForm.vue'
 import TradeForm from './TradeForm.vue'
+import BalanceForm from './BalanceForm.vue'
 
 const props = defineProps<{
   finance: Finance
@@ -36,7 +37,7 @@ const current = computed(() => refs.value[pick.value] ?? refs.value[0])
 const date = ref(props.occurredOn ?? '')
 const dateLocalError = ref('')
 
-const LINE_ERROR = /(expenses|incomes|budget_entries|transfers|trades)\[(\d+)\]\.(\w+)$/
+const LINE_ERROR = /(expenses|incomes|budget_entries|transfers|balances|trades)\[(\d+)\]\.(\w+)$/
 // 後端錯誤：屬於目前這筆的欄位交給表單，日期顯示在日期欄，其他顯示在表單上方
 const formErrors = computed<Record<string, string>>(() => {
   const e = props.error
@@ -131,8 +132,18 @@ function submit(line: unknown) {
       @submit="submit"
       @cancel="emit('cancel')"
     />
+    <BalanceForm
+      v-else-if="current.kind === 'balances'"
+      :key="`${current.kind}:${current.index}`"
+      :line="lineAt(current.kind, current.index)"
+      :accounts="accounts"
+      :saving="saving"
+      :errors="formErrors"
+      @submit="submit"
+      @cancel="emit('cancel')"
+    />
     <TradeForm
-      v-else
+      v-else-if="current.kind === 'trades'"
       :key="`${current.kind}:${current.index}`"
       :line="lineAt(current.kind, current.index)"
       :accounts="accounts"

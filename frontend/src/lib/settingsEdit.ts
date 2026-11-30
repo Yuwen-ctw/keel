@@ -2,6 +2,7 @@
 import type { ApiError } from './api'
 import { categoryLabel, type Category } from './catalog'
 import { NUTRIENTS, type FoodInput } from './diet'
+import { routeItemError } from './itemErrors'
 import { describeOp, type SettingsFood, type SettingsOp, type SettingsPayload } from './settingsOps'
 
 // 可在草稿卡片修改的九種 op
@@ -89,20 +90,14 @@ export interface RoutedError {
 }
 
 // 依錯誤欄位判斷屬於哪一項：本項取出欄位名，其他項加上項次與描述。
-// removed 為移除請求中被移除的項次：錯誤的 ops[j] 指送出的陣列（少一項），
-// j >= removed 換回原本的 j + 1，且一律是其他項的錯誤（被移除的項目已不在送出內容）
-export function routeError(e: ApiError, index: number, s: SettingsPayload, removed?: number): RoutedError {
-  const m = /^ops\[(\d+)\](?:\.(.+))?$/.exec(e.field ?? '')
-  if (!m) return { message: e.message }
-  let j = Number(m[1])
-  if (removed !== undefined && j >= removed) j++
-  if (removed !== undefined || j !== index) {
+// removed 為真表示錯誤來自移除請求：錯誤的 ops[j] 指送出的陣列（少一項），
+// j >= 被移除的項次（index）換回原本的 j + 1，且一律是其他項的錯誤（被移除的項目已不在送出內容）
+export function routeError(e: ApiError, index: number, s: SettingsPayload, removed?: boolean): RoutedError {
+  const r = routeItemError(e, 'ops', index, !!removed, (j) => {
     const op = s.ops[j]
-    return { message: op ? `第 ${j + 1} 項（${describeOp(op, s)}）：${e.message}` : `第 ${j + 1} 項：${e.message}` }
-  }
-  if (!m[2]) return { message: e.message }
-  const field = m[2].startsWith('food.') ? m[2].slice(5) : m[2]
-  return { field, message: e.message }
+    return op ? describeOp(op, s) : null
+  })
+  return r.field?.startsWith('food.') ? { ...r, field: r.field.slice(5) } : r
 }
 
 export interface Choice {

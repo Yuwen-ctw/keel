@@ -4,11 +4,13 @@ import { computed, reactive, ref, watch } from 'vue'
 import { MEAL_TAG_LABEL, NUTRIENTS, draftEntryInput, formatNutrient, type MealComponent } from '../lib/diet'
 import { timeTaipei } from '../lib/dates'
 import type { DietAmendment, DietEntry, DietSnapshot, EventDoc } from '../lib/events'
+import Button from './Button.vue'
 import MealComponentsEditor from './MealComponentsEditor.vue'
 import NutrientGrid from './NutrientGrid.vue'
 
-const props = defineProps<{ event: EventDoc; editable: boolean }>()
-const emit = defineEmits<{ update: [payload: Record<string, unknown>] }>()
+// editableAmendments：修改提案各列的「修改」是否可按（忙碌時停用）
+const props = defineProps<{ event: EventDoc; editable: boolean; editableAmendments?: boolean }>()
+const emit = defineEmits<{ update: [payload: Record<string, unknown>]; 'edit-amendment': [index: number] }>()
 
 const diet = computed(() => props.event.payload?.diet ?? {})
 const entries = computed(() => diet.value.entries ?? [])
@@ -100,6 +102,8 @@ interface AmendRow {
   name: string
   voided: boolean
   changes: string[]
+  // 草稿且有目前內容時才能逐項修改；只剩一項且不能編輯（作廢或沒有預覽）時面板只能取消，不顯示
+  editable: boolean
 }
 
 const FIELD_TEXT: { key: 'name' | 'meal_tag' | 'note'; label: string }[] = [
@@ -157,9 +161,9 @@ function diff(a: DietAmendment): string[] {
 }
 
 const amendRows = computed<AmendRow[]>(() =>
-  (diet.value.amendments ?? []).map((a, i) => {
+  (diet.value.amendments ?? []).map((a, i, all) => {
     const snap = (isDraft.value ? a.current : a.before) ?? a.preview ?? {}
-    return { key: i, name: snap.name ?? '飲食紀錄', voided: !!a.void, changes: a.void ? [] : diff(a) }
+    return { key: i, name: snap.name ?? '飲食紀錄', voided: !!a.void, changes: a.void ? [] : diff(a), editable: isDraft.value && !!a.current && (all.length > 1 || (!a.void && !!a.preview)) }
   }),
 )
 
@@ -223,12 +227,15 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
 
     <ul v-if="amendRows.length" class="rows">
       <li v-for="r in amendRows" :key="r.key" class="entry">
-        <template v-if="r.voided">
-          <span class="chip">作廢</span>
-          <del class="name void">{{ r.name }}</del>
-        </template>
-        <template v-else>
-          <span class="name">{{ r.name }}</span>
+        <div class="amend-head">
+          <template v-if="r.voided">
+            <span class="chip">作廢</span>
+            <del class="name void grow">{{ r.name }}</del>
+          </template>
+          <span v-else class="name grow">{{ r.name }}</span>
+          <Button v-if="r.editable" variant="secondary" :disabled="!editableAmendments" @click="emit('edit-amendment', r.key)">修改</Button>
+        </div>
+        <template v-if="!r.voided">
           <span v-for="(c, j) in r.changes" :key="j" class="change">{{ c }}</span>
         </template>
       </li>
@@ -272,6 +279,15 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
 .name {
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+.amend-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
 }
 .void {
   color: var(--text-muted);
