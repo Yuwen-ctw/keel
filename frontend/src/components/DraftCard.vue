@@ -164,6 +164,7 @@ function fmtValue(target: string, key: string, v: unknown, accountId = '', curre
     return formatPrice(String(v), { currency: accountCurrency(accountId) })
   if (key === 'amount' && (target === 'expense_line' || target === 'income_line' || target === 'budget_entry'))
     return formatMoney(String(v), { currency })
+  if (key === 'amount' && target === 'balance_snapshot') return formatMoney(String(v), { currency: accountCurrency(accountId) })
   if (key === 'amount_from' || key === 'amount_to') return formatMoney(String(v), { currency: accountCurrency(accountId) })
   if (MONEY_KEYS.has(key)) return formatMoney(String(v))
   if (key === 'category_id')
@@ -196,7 +197,7 @@ const amendRows = computed<AmendRow[]>(() =>
     const before = priorOf(a)
     if (a.action === 'void') {
       const parts = [before.merchant, before.item].filter(Boolean).map(String)
-      const amt = before.amount !== undefined ? fmtValue(a.target, 'amount', before.amount, '', amendCurrency(a, before)) : ''
+      const amt = before.amount !== undefined ? fmtValue(a.target, 'amount', before.amount, String(before.account_id ?? ''), amendCurrency(a, before)) : ''
       return { key: `${i}`, label, voided: true, changes: [[...parts, amt].filter(Boolean).join(' ')] }
     }
     const set = a.set ?? {}

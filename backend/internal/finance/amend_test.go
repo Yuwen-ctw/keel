@@ -770,6 +770,13 @@ func TestAmend_CurrentIncludesDisplayFields(t *testing.T) {
 
 	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
 	testdb.Require(t, err == nil, "confirm: %v", err)
+	// 確認後讀回的 before 也附上同樣的顯示欄位。
+	got, err = f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get confirmed: %v", err)
+	bs := readLines(t, got).Amendments
+	testdb.Require(t, bs[0].Before["account_id"] == usd.String(), "balance before %+v", bs[0].Before)
+	testdb.Require(t, bs[1].Before["account_id"] == broker.String() && bs[1].Before["symbol"] == "2330", "trade before %+v", bs[1].Before)
+	testdb.Require(t, bs[2].Before["kind"] == "allocation", "budget before %+v", bs[2].Before)
 	for _, c := range f.changes(am.ID) {
 		for _, k := range []string{"account_id", "symbol", "kind"} {
 			_, has := c.before[k]

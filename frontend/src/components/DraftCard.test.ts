@@ -497,6 +497,26 @@ describe('DraftCard', () => {
     expect(w.emitted('changed')).toBeTruthy()
   })
 
+  it('修改提案的餘額金額依帳戶幣別顯示（更新與作廢）', async () => {
+    route({
+      '/v1/events/e20': () =>
+        generic(
+          'e20',
+          {
+            amendments: [
+              { target: 'balance_snapshot', target_id: 'b1', action: 'update', set: { amount: '1600.5' }, current: { account_id: 'acc-usd', amount: '1500.25', voided_at: null } },
+              { target: 'balance_snapshot', target_id: 'b2', action: 'void', set: {}, current: { account_id: 'acc-usd', amount: '900', voided_at: null } },
+            ],
+          },
+          'amendment',
+        ),
+    })
+    const w = await mountCard('e20')
+    expect(w.text()).toContain('金額：US$1,500.25 → US$1,600.5')
+    expect(w.text()).toContain('US$900')
+    expect(w.text()).not.toContain('NT$900')
+  })
+
   it('USD 交易草稿：手續費與稅以 US$ 顯示小數；修改提案的價格、手續費、稅依帳戶幣別', async () => {
     route({
       '/v1/events/e9': () =>
