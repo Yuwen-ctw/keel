@@ -199,7 +199,7 @@ describe('MealComponentsEditor', () => {
     const head = w.find('thead').text()
     expect(head).toContain('膳食纖維')
     expect(head).toContain('mg')
-    const order = ['品項', '熱量', '份量', '蛋白質', '脂肪', '飽和脂肪', '反式脂肪', '碳水化合物', '糖', '鈉', '膳食纖維', '來源']
+    const order = ['品項', '份量', '熱量', '蛋白質', '脂肪', '飽和脂肪', '反式脂肪', '碳水化合物', '糖', '鈉', '膳食纖維', '來源']
     let pos = -1
     for (const t of order) {
       const at = head.indexOf(t, pos + 1)
@@ -223,7 +223,7 @@ describe('MealComponentsEditor', () => {
     w = mountEditor()
     const cells = total(w).findAll('td')
     expect(cells[0].text()).toBe('合計')
-    expect(cells[2].text()).toBe('')
+    expect(cells[1].text()).toBe('')
     expect(cells[cells.length - 1].text()).toBe('')
   })
 

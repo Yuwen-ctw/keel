@@ -802,8 +802,11 @@ onBeforeUnmount(() => {
   align-self: flex-end;
   align-items: flex-end;
 }
+/* 回覆滿版：文字泡泡依內容寬度，草稿卡片佔滿整列，明細表才有空間 */
 .msg.theirs {
-  align-self: flex-start;
+  align-self: stretch;
+  align-items: flex-start;
+  max-width: none;
 }
 .line {
   display: flex;

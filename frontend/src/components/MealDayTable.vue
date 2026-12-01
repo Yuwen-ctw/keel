@@ -83,10 +83,12 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
 </template>
 
 <style scoped>
+/* 首欄：可見寬度扣掉熱量、蛋白質兩欄，預設看到蛋白質；至少 5 個字與截斷的「…」（含左右內距），寬螢幕最多 16em */
 .mdt-col {
-  width: 6.6em;
-  min-width: 6.6em;
-  max-width: 6.6em;
+  --mdt-col-w: clamp(calc(6em + 20px), calc(100cqi - 2 * var(--ft-num-w)), 16em);
+  width: var(--mdt-col-w);
+  min-width: var(--mdt-col-w);
+  max-width: var(--mdt-col-w);
 }
 .mdt-group,
 .mdt-row {
