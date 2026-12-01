@@ -1,6 +1,7 @@
 import { api } from './api'
 import { group, MINUS } from './money'
 import type { DietEntry, EventDoc } from './events'
+import { rangeParams, type RangePlan } from './recordRange'
 
 export type NutrientKey =
   | 'energy'
@@ -133,8 +134,10 @@ export interface SummaryResult {
 }
 
 export interface MealQuery {
-  from: string
-  to: string
+  from?: string
+  to?: string
+  // 有值時取代 from、to（含預排參數）
+  plan?: RangePlan
   q?: string
   includeDrafts?: boolean
 }
@@ -195,9 +198,12 @@ function qs(params: Record<string, string | undefined>): string {
   return s ? `?${s}` : ''
 }
 
-export async function listMeals(q: MealQuery): Promise<MealEntry[]> {
-  const query = qs({ from: q.from, to: q.to, q: q.q, include_drafts: q.includeDrafts ? 'true' : undefined })
-  return (await api<{ entries: MealEntry[] }>('GET', `/v1/diet/meals${query}`)).entries
+// upcoming 為今天以後的已確認與草稿，只在帶預排參數時才有，缺時為 []
+export async function listMeals(q: MealQuery): Promise<{ entries: MealEntry[]; upcoming: MealEntry[] }> {
+  const range = q.plan ? rangeParams(q.plan) : { from: q.from, to: q.to }
+  const query = qs({ ...range, q: q.q, include_drafts: q.includeDrafts ? 'true' : undefined })
+  const r = await api<{ entries: MealEntry[]; upcoming?: MealEntry[] }>('GET', `/v1/diet/meals${query}`)
+  return { entries: r.entries, upcoming: r.upcoming ?? [] }
 }
 
 export function dietDraftSummary(): Promise<{ count: number; energy: string }> {

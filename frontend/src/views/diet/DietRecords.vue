@@ -2,11 +2,13 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { todayTaipei } from '../../lib/dates'
 import { listMeals, type MealEntry } from '../../lib/diet'
+import { planRange } from '../../lib/recordRange'
 import type { MealGroupKey } from '../../lib/mealGroups'
 import { useManualCreate } from '../../lib/manualCreate'
 import { showNotice } from '../../lib/notice'
 import { useResource } from '../../lib/useResource'
 import Card from '../../components/Card.vue'
+import DraftCard from '../../components/DraftCard.vue'
 import Icon from '../../components/Icon.vue'
 import MealDayTable from '../../components/MealDayTable.vue'
 import MealForm, { type MealSnapshot } from '../../components/MealForm.vue'
@@ -65,11 +67,14 @@ function range(): { from: string; to: string } {
   }
 }
 
+// 預排不設上限的期間
+const OPEN_ENDED = new Set(['this', '3m', 'year'])
+
 const res = useResource(async () => {
-  // 自訂期間需兩端皆有效且未超過上限才查詢，避免無範圍查詢
-  if (filters.period === 'custom' && (customError.value || !filters.from || !filters.to)) return [] as MealEntry[]
-  const r = range()
-  return listMeals({ from: r.from, to: r.to, q: filters.q })
+  // 自訂期間需有起日且未超過上限才查詢，避免無範圍查詢；未填結束日由 planRange 處理
+  if (filters.period === 'custom' && (customError.value || !filters.from)) return { entries: [] as MealEntry[], upcoming: [] as MealEntry[] }
+  const plan = planRange(range(), todayTaipei(), OPEN_ENDED.has(filters.period))
+  return listMeals({ plan, q: filters.q })
 })
 watch(() => [filters.period, filters.from, filters.to, filters.q], () => { void res.reload() })
 
@@ -77,7 +82,8 @@ interface Day { date: string; label: string; meals: MealEntry[] }
 const weekday = (d: string) => WEEKDAYS[new Date(`${d}T00:00:00Z`).getUTCDay()]
 const days = computed<Day[]>(() => {
   const by = new Map<string, MealEntry[]>()
-  for (const m of res.data.value ?? []) {
+  // 預排列（今天以後的已確認與草稿）與範圍內的紀錄合併後依日分組
+  for (const m of [...(res.data.value?.upcoming ?? []), ...(res.data.value?.entries ?? [])]) {
     if (!by.has(m.eaten_on)) by.set(m.eaten_on, [])
     by.get(m.eaten_on)!.push(m)
   }
@@ -92,10 +98,21 @@ const days = computed<Day[]>(() => {
 // 各日展開的餐別；重新查詢不清空，已不存在的餐別自然不顯示
 const openByDay = ref<Record<string, MealGroupKey[]>>({})
 
+// 草稿開草稿卡，其餘開修改表單
 const selected = ref<MealEntry | null>(null)
+const selectedDraft = ref<string | null>(null)
 const open = computed({ get: () => selected.value !== null, set: (v) => { if (!v) selected.value = null } })
+const draftOpen = computed({ get: () => selectedDraft.value !== null, set: (v) => { if (!v) selectedDraft.value = null } })
+function select(m: MealEntry) {
+  if (m.event_status === 'draft') selectedDraft.value = m.event_id
+  else selected.value = m
+}
 function saved() {
   selected.value = null
+  void res.reload()
+}
+function draftChanged() {
+  selectedDraft.value = null
   void res.reload()
 }
 
@@ -157,10 +174,14 @@ function openCreate() {
           :entries="d.meals"
           :open="openByDay[d.date] ?? []"
           @update:open="openByDay[d.date] = $event"
-          @select="selected = $event"
+          @select="select"
         />
       </Card>
     </template>
+
+    <Sheet v-model="draftOpen" title="草稿">
+      <DraftCard v-if="selectedDraft" :event-id="selectedDraft" @changed="draftChanged" />
+    </Sheet>
 
     <Sheet v-model="open" title="修改飲食紀錄">
       <MealForm v-if="selected" mode="posted" :entry="selected" @saved="saved" @cancel="open = false" />

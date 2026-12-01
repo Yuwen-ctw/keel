@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import source from './MealDayTable.vue?raw'
 import MealDayTable from './MealDayTable.vue'
@@ -68,14 +68,15 @@ describe('MealDayTable', () => {
     w.unmount()
   })
 
-  it('草稿列帶 data-draft、沒有可見標籤、螢幕閱讀器唸出未入帳，點擊仍 emit select', async () => {
+  it('草稿列帶 data-draft 與「待確認」標記，點擊仍 emit select', async () => {
     const w = mountTable(['lunch'])
     const rows = w.findAll('[data-testid="meal-row"]')
     expect(rows[0].attributes('data-draft')).toBeUndefined()
     expect(rows[1].attributes('data-draft')).toBeDefined()
-    expect(rows[1].find('.badge').exists()).toBe(false)
-    expect(rows[1].get('.sr-only').text()).toBe('（未入帳）')
-    expect(rows[0].find('.sr-only').exists()).toBe(false)
+    expect(rows[1].find('[data-testid="badge-draft"]').exists()).toBe(true)
+    expect(rows[1].find('[data-testid="badge-upcoming"]').exists()).toBe(false)
+    expect(rows[1].find('.sr-only').exists()).toBe(false)
+    expect(rows[0].find('[data-testid="badge-draft"]').exists()).toBe(false)
     await rows[1].trigger('click')
     expect((w.emitted('select')![0][0] as MealEntry).id).toBe('c')
     w.unmount()
@@ -118,14 +119,29 @@ describe('MealDayTable', () => {
     for (const sel of draft) for (const part of sel.split(',')) expect(part.trim()).not.toMatch(/(^|\s)td$|\.fz$/)
   })
 
-  it('只有草稿的餐別仍列出、合計為 0，展開後為未入帳', () => {
+  it('只有草稿的餐別仍列出、合計為 0，展開後有待確認標記', () => {
     const w = mountTable(['dinner'], [entry('d', 'dinner', '2026-11-29T18:00:00Z', '400', 'draft')])
     const g = w.find('[data-testid="meal-group"]')
     expect(g.text()).toContain('晚餐')
     expect(g.find('[data-col="energy"]').text()).toBe('0')
     const row = w.find('[data-testid="meal-row"]')
     expect(row.attributes('data-draft')).toBeDefined()
-    expect(row.get('.sr-only').text()).toBe('（未入帳）')
+    expect(row.find('[data-testid="badge-draft"]').exists()).toBe(true)
     w.unmount()
+  })
+
+  it('今天以後的列有「預排」標記，今天與過去的列沒有；草稿兩個都有', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T04:00:00Z'))
+    try {
+      const at = (id: string, on: string, status = 'confirmed') => ({ ...entry(id, 'lunch', `${on}T04:00:00Z`, '100', status), eaten_on: on })
+      const w = mountTable(['lunch'], [at('p', '2026-12-01'), at('f', '2026-12-02'), at('g', '2026-12-02', 'draft')])
+      const rows = w.findAll('[data-testid="meal-row"]')
+      expect(rows.map((r) => r.find('[data-testid="badge-upcoming"]').exists())).toEqual([false, true, true])
+      expect(rows.map((r) => r.find('[data-testid="badge-draft"]').exists())).toEqual([false, false, true])
+      w.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

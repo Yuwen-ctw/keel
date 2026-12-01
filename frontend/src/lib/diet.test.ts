@@ -32,8 +32,19 @@ describe('NUTRIENTS', () => {
 describe('API', () => {
   it('listMeals 組查詢字串並取出 entries', async () => {
     mocked.mockResolvedValue({ entries: [{ id: 'm1' }] })
-    expect(await listMeals({ from: '2026-11-01', to: '2026-11-26', includeDrafts: true })).toEqual([{ id: 'm1' }])
+    expect(await listMeals({ from: '2026-11-01', to: '2026-11-26', includeDrafts: true })).toEqual({ entries: [{ id: 'm1' }], upcoming: [] })
     expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/meals?from=2026-11-01&to=2026-11-26&include_drafts=true')
+  })
+  it('listMeals 依 plan 組預排參數並取出 upcoming', async () => {
+    mocked.mockResolvedValue({ entries: [], upcoming: [{ id: 'u1' }] })
+    const r = await listMeals({ plan: { upcoming: 'only', upcomingFrom: '2026-12-05', upcomingTo: '2026-12-10' } })
+    expect(r).toEqual({ entries: [], upcoming: [{ id: 'u1' }] })
+    expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/meals?upcoming=only&upcoming_from=2026-12-05&upcoming_to=2026-12-10')
+  })
+  it('listMeals 有 plan 時取代 from、to，並保留 q', async () => {
+    mocked.mockResolvedValue({ entries: [] })
+    await listMeals({ from: 'x', to: 'y', q: '麵', plan: { from: '2026-12-01', to: '2026-12-01', upcoming: 'true' } })
+    expect(mocked).toHaveBeenCalledWith('GET', '/v1/diet/meals?from=2026-12-01&to=2026-12-01&upcoming=true&q=%E9%BA%B5')
   })
   it('setTarget 一定送出 min 與 max', async () => {
     mocked.mockResolvedValue({})

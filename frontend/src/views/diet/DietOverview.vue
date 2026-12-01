@@ -23,7 +23,7 @@ const todayRes = useResource(async () => {
     listMeals({ from: today, to: today, includeDrafts: true }),
     dietDraftSummary(),
   ])
-  return { summary, drafts, meals: [...meals].sort((a, b) => a.eaten_at.localeCompare(b.eaten_at)) }
+  return { summary, drafts, meals: [...meals.entries].sort((a, b) => a.eaten_at.localeCompare(b.eaten_at)) }
 })
 
 const rangeKey = ref<DietRange>('1w')

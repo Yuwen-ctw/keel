@@ -107,8 +107,9 @@ describe('DietRecords', () => {
     await flushPromises()
     await w.findAll('.chip').find((b) => b.text() === '自訂')!.trigger('click')
     await flushPromises()
-    const before = mealPaths().length
     await w.find('input[aria-label="起日"]').setValue('2025-01-01')
+    await flushPromises()
+    const before = mealPaths().length
     await w.find('input[aria-label="迄日"]').setValue('2026-02-05')
     await flushPromises()
     expect(w.find('[role="alert"]').text()).toContain('400')
@@ -203,6 +204,118 @@ describe('DietRecords', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('預排列', () => {
+    const upcomingMeals = () => [
+      meal({ id: 'u1', event_id: 'eu1', eaten_at: '2026-12-03T04:00:00Z', eaten_on: '2026-12-03', name: '預排便當' }, '600', '30'),
+      meal({ id: 'u2', event_id: 'eu2', event_status: 'draft', eaten_at: '2026-12-03T10:00:00Z', eaten_on: '2026-12-03', name: '草稿晚餐' }, '700', '35'),
+    ]
+    const stubs = {
+      DraftCard: { name: 'DraftCard', props: ['eventId'], emits: ['changed'], template: '<div data-testid="dc" />' },
+      MealForm: { name: 'MealForm', props: ['entry', 'mode'], emits: ['saved', 'cancel'], template: '<div data-testid="mf" />' },
+    }
+    const q = () => new URLSearchParams(mealPaths().at(-1)!.split('?')[1])
+    const setup = (entries: unknown[], upcoming: unknown[]) =>
+      apiMock.mockImplementation(async (_m: string, p: string) => {
+        if (p.startsWith('/v1/diet/meals')) return { entries, upcoming }
+        throw new Error('unexpected ' + p)
+      })
+    const mountAt = async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-01T04:00:00Z'))
+      const w = mount(DietRecords, { global: { stubs }, attachTo: document.body })
+      await flushPromises()
+      return w
+    }
+    afterEach(() => vi.useRealTimers())
+
+    it('本月請求帶 upcoming=true、to 為今天；上月沒有 upcoming', async () => {
+      setup(meals, [])
+      const w = await mountAt()
+      expect(q().get('upcoming')).toBe('true')
+      expect(q().get('to')).toBe('2026-12-01')
+      await w.findAll('.chip').find((b) => b.text() === '上月')!.trigger('click')
+      await flushPromises()
+      expect(q().has('upcoming')).toBe(false)
+      expect(q().get('to')).toBe('2026-11-30')
+    })
+
+    it('預排列排在最前，帶標記，日合計不含草稿；今天的列無標記', async () => {
+      setup([meal({ id: 't', eaten_at: '2026-12-01T04:00:00Z', eaten_on: '2026-12-01', name: '今日早餐' }, '300', '10')], upcomingMeals())
+      const w = await mountAt()
+      const heads = w.findAll('[data-testid="day-head"]').map((h) => h.text())
+      expect(heads[0]).toContain('12/03（四）')
+      expect(heads[0]).toContain('2 筆')
+      expect(heads[1]).toContain('12/01（二）')
+      for (const g of w.findAll('[data-testid="meal-group"]')) await g.trigger('click')
+      const rows = w.findAll('[data-testid="meal-row"]')
+      expect(rows).toHaveLength(3)
+      expect(rows.map((r) => r.find('[data-testid="badge-upcoming"]').exists())).toEqual([true, true, false])
+      expect(rows.map((r) => r.find('[data-testid="badge-draft"]').exists())).toEqual([false, true, false])
+      const totals = w.findAll('[data-testid="day-total"]')
+      expect(totals[0].find('[data-col="energy"]').text()).toBe('600')
+      expect(totals[1].find('[data-col="energy"]').text()).toBe('300')
+    })
+
+    it('點草稿開啟 DraftCard，點已確認開啟 MealForm', async () => {
+      setup([], upcomingMeals())
+      const w = await mountAt()
+      await w.find('[data-testid="meal-group"]').trigger('click')
+      await w.findAll('[data-testid="meal-row"]')[1].trigger('click')
+      await flushPromises()
+      expect(w.findComponent({ name: 'DraftCard' }).props('eventId')).toBe('eu2')
+      expect(w.findComponent({ name: 'MealForm' }).exists()).toBe(false)
+      w.findComponent({ name: 'DraftCard' }).vm.$emit('changed', { id: 'eu2', status: 'confirmed' })
+      await flushPromises()
+      expect(w.findComponent({ name: 'DraftCard' }).exists()).toBe(false)
+      await w.findAll('[data-testid="meal-row"]')[0].trigger('click')
+      await flushPromises()
+      expect(w.findComponent({ name: 'MealForm' }).props('entry').id).toBe('u1')
+    })
+
+    it('只有預排列時不顯示無紀錄', async () => {
+      setup([], upcomingMeals())
+      const w = await mountAt()
+      expect(w.text()).not.toContain('無紀錄')
+      expect(w.findAll('[data-testid="day-head"]')).toHaveLength(1)
+    })
+
+    it('沒有任何紀錄時顯示無紀錄', async () => {
+      setup([], [])
+      const w = await mountAt()
+      expect(w.text()).toContain('無紀錄')
+    })
+
+    it('自訂期間：整段在未來只查預排；未填結束日 to 為今天並帶 upcoming', async () => {
+      setup([], upcomingMeals())
+      const w = await mountAt()
+      await w.findAll('.chip').find((b) => b.text() === '自訂')!.trigger('click')
+      await w.find('input[aria-label="起日"]').setValue('2026-12-05')
+      await flushPromises()
+      expect(q().get('upcoming')).toBe('only')
+      expect(q().get('upcoming_from')).toBe('2026-12-05')
+      expect(q().has('upcoming_to')).toBe(false)
+      expect(q().has('from')).toBe(false)
+      await w.find('input[aria-label="起日"]').setValue('2026-11-20')
+      await flushPromises()
+      expect(q().get('from')).toBe('2026-11-20')
+      expect(q().get('to')).toBe('2026-12-01')
+      expect(q().get('upcoming')).toBe('true')
+      await w.find('input[aria-label="迄日"]').setValue('2026-12-10')
+      await flushPromises()
+      expect(q().get('upcoming_to')).toBe('2026-12-10')
+    })
+
+    it('自訂期間未填起日不查詢', async () => {
+      setup([], [])
+      const w = await mountAt()
+      await w.findAll('.chip').find((b) => b.text() === '自訂')!.trigger('click')
+      const before = mealPaths().length
+      await w.find('input[aria-label="迄日"]').setValue('2026-12-10')
+      await flushPromises()
+      expect(mealPaths()).toHaveLength(before)
+    })
   })
 
   describe('手動新增', () => {
