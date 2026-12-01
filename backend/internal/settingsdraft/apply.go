@@ -327,6 +327,14 @@ func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op) (
 		}
 	}
 	for i, o := range ops {
+		// 在套用這個 op 之前記下原本值，所以同草稿較前面的 op 已反映在內。
+		b, err := opBefore(ctx, tx, o, a.categoryName)
+		if err != nil {
+			return Content{}, err
+		}
+		if b != nil {
+			a.out.Before[i] = b
+		}
 		if err := a.op(i, o); err != nil {
 			return Content{}, err
 		}
@@ -339,6 +347,16 @@ func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op) (
 func current(ctx context.Context, tx pgx.Tx, ops []Op) (Content, error) {
 	c := newContent(ops)
 	var catIDs, foodIDs []uuid.UUID
+	// 原本值依目前資料逐項計算，不考慮同草稿較前面的 op；原本預算的名稱併入下方的名稱查詢。
+	for i, o := range ops {
+		b, err := opBefore(ctx, tx, o, func(id uuid.UUID) error { catIDs = append(catIDs, id); return nil })
+		if err != nil {
+			return c, err
+		}
+		if b != nil {
+			c.Before[i] = b
+		}
+	}
 	for _, o := range ops {
 		if isFoodOp(o.Op) {
 			if id, err := uuid.Parse(o.ID); err == nil {

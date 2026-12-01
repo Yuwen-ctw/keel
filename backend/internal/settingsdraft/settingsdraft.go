@@ -65,10 +65,13 @@ type Content struct {
 	Names   map[string]string `json:"names"` // 分類、食物 ID → 名稱；ref 解析後的 ID 也在內
 	Refs    map[string]string `json:"refs"`  // 代稱 → 實際 ID（只在已確認時有值）
 	Applied bool              `json:"applied"`
+	// Before 是營養門檻與預算規則套用前的值，鍵為 op 索引；草稿依目前資料計算，已確認時為確認當下的紀錄。
+	// 舊的確認紀錄沒有這個欄位。
+	Before map[int]OpBefore `json:"before,omitempty"`
 }
 
 func newContent(ops []Op) Content {
-	return Content{Ops: ops, Names: map[string]string{}, Refs: map[string]string{}}
+	return Content{Ops: ops, Names: map[string]string{}, Refs: map[string]string{}, Before: map[int]OpBefore{}}
 }
 
 // Module 把設定變更掛進事件生命週期。
