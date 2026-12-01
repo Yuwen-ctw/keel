@@ -12,6 +12,7 @@ import Button from '../components/Button.vue'
 import Card from '../components/Card.vue'
 import DraftCard from '../components/DraftCard.vue'
 import Icon from '../components/Icon.vue'
+import PeriodChips from '../components/PeriodChips.vue'
 import ManualFinanceForm, { type FinanceSnapshot } from '../components/ManualFinanceForm.vue'
 import Sheet from '../components/Sheet.vue'
 import PostedFinanceLine from '../components/PostedFinanceLine.vue'
@@ -441,24 +442,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="filters">
-      <div class="chips" role="group" aria-label="期間">
-        <button
-          v-for="p in PERIODS"
-          :key="p.key"
-          type="button"
-          class="chip"
-          :class="{ on: filters.period === p.key }"
-          :aria-pressed="filters.period === p.key"
-          @click="filters.period = p.key"
-        >
-          {{ p.label }}
-        </button>
-      </div>
-      <div v-if="filters.period === 'custom'" class="custom">
-        <input v-model="filters.from" type="date" aria-label="起始日期" />
-        <span>～</span>
-        <input v-model="filters.to" type="date" aria-label="結束日期" />
-      </div>
+      <PeriodChips v-model="filters.period" v-model:from="filters.from" v-model:to="filters.to" :periods="PERIODS" />
       <p v-if="customInvalid" class="err" role="alert">起始日期不能晚於結束日期</p>
       <div class="row">
         <input v-model="search" type="search" class="search" :placeholder="kindText.search" aria-label="搜尋" />
@@ -624,29 +608,29 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 .seg { display: flex; gap: 8px; }
-.chips {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-}
+/* 與期間標籤（PeriodChips）同一種樣式 */
 .chip {
   flex: none;
-  min-height: 36px;
+  min-height: var(--tap);
   padding: 0 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-tag);
-  background: transparent;
+  background: var(--bg);
   color: var(--text);
+  font: inherit;
+  font-size: var(--fs-md);
+  cursor: pointer;
 }
 .chip.on {
-  border-color: currentColor;
-  font-weight: 700;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
 }
-.row,
-.custom {
+.row {
   display: flex;
   gap: 8px;
-  align-items: center;
+  align-items: stretch;
 }
 .search {
   flex: 1;

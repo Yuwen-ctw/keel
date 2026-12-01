@@ -11,6 +11,7 @@ import Card from '../../components/Card.vue'
 import DraftCard from '../../components/DraftCard.vue'
 import Icon from '../../components/Icon.vue'
 import MealDayTable from '../../components/MealDayTable.vue'
+import PeriodChips from '../../components/PeriodChips.vue'
 import MealForm, { type MealSnapshot } from '../../components/MealForm.vue'
 import Sheet from '../../components/Sheet.vue'
 
@@ -141,21 +142,7 @@ function openCreate() {
       <h1 class="title">飲食紀錄</h1>
       <button type="button" class="add tap" aria-label="新增飲食紀錄" @click="openCreate"><Icon name="plus" /></button>
     </div>
-    <div class="chips" role="group" aria-label="期間">
-      <button
-        v-for="p in PERIODS"
-        :key="p.key"
-        type="button"
-        class="chip tap"
-        :aria-pressed="filters.period === p.key"
-        @click="filters.period = p.key"
-      >{{ p.label }}</button>
-    </div>
-    <div v-if="filters.period === 'custom'" class="custom">
-      <input v-model="filters.from" type="date" aria-label="起日" />
-      <span>至</span>
-      <input v-model="filters.to" type="date" aria-label="迄日" />
-    </div>
+    <PeriodChips v-model="filters.period" v-model:from="filters.from" v-model:to="filters.to" :periods="PERIODS" />
     <p v-if="customError" class="err" role="alert">{{ customError }}</p>
     <input v-model="search" type="search" class="search" placeholder="搜尋品名、備註" aria-label="搜尋" />
 
@@ -199,12 +186,7 @@ function openCreate() {
 .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .title { font-size: var(--fs-2xl); font-weight: 700; margin: 0; }
 .add { display: inline-flex; align-items: center; justify-content: center; border: 0; background: none; color: var(--accent); cursor: pointer; }
-.chips { display: flex; gap: 6px; overflow-x: auto; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
-.chip { flex: none; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-tag); background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-md); cursor: pointer; }
-.chip[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.custom { display: flex; align-items: center; gap: 8px; font-size: var(--fs-md); color: var(--text-muted); flex-wrap: wrap; }
-.custom input { min-height: var(--tap); }
 .search { min-height: 36px; min-width: 0; }
 .dhead { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-md); color: var(--text-muted); padding-bottom: 6px; font-variant-numeric: tabular-nums; }
 .link { display: inline-flex; align-items: center; background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
