@@ -74,9 +74,9 @@ cd frontend && pnpm vue-tsc -b   # 型別檢查
 | `KEEL_ENV` | Vertex AI 請求的 `env` 標籤（`prod`／`dev`），供 BigQuery 帳單匯出依環境拆分；真模型測試固定為 `test`；其他值啟動失敗 | `dev` |
 | `BLOB_BUCKET` | 附件的 GCS 值區名稱（不含 `gs://`）；設定時優先於 `BLOB_DIR` | 無 |
 | `BLOB_DIR` | 附件的本機目錄（相對於 `backend/`） | `./var/blobs` |
-| `GCP_REGION` | `scripts/push-image.sh` 推送映像的區域 | `asia-east1` |
-| `ARTIFACT_REPOSITORY` | `scripts/push-image.sh` 的 Artifact Registry 存放區 | `keel` |
-| `IMAGE_NAME` | `scripts/push-image.sh` 的映像名稱 | `keel` |
+| `GCP_REGION` | `scripts/push-image.sh`、`scripts/deploy.sh` 推送與部署的區域 | `asia-east1` |
+| `ARTIFACT_REPOSITORY` | `scripts/push-image.sh`、`scripts/deploy.sh` 的 Artifact Registry 存放區 | `keel` |
+| `IMAGE_NAME` | `scripts/push-image.sh`、`scripts/deploy.sh` 的映像名稱 | `keel` |
 
 測試專用的環境變數（`TEST_ADMIN_DATABASE_URL`、`STORAGE_EMULATOR_HOST`、`KEEL_EVAL_*`）見[開發指南](docs/development.md)。
 
