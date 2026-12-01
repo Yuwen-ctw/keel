@@ -12,7 +12,6 @@ import ModelPicker from '../components/ModelPicker.vue'
 import UsagePopover from '../components/UsagePopover.vue'
 import PhotoViewer from '../components/PhotoViewer.vue'
 import { ApiError, api, upload } from '../lib/api'
-import { setComposerDirty } from '../lib/appUpdate'
 import { discardAttachment } from '../lib/attachments'
 import { attachmentFailed } from '../lib/attachmentUrls'
 import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
@@ -48,13 +47,6 @@ const input = ref('')
 const sending = ref(false)
 const uploading = ref(false)
 const streamingText = ref('')
-// 有未送出的文字、正在送出或等待回覆、正在上傳時，新版不在回到分頁時接管（重載會中斷回覆與上傳，見 lib/appUpdate）。
-watch(
-  [input, sending, uploading],
-  ([v, s, u]) => setComposerDirty(v.trim() !== '' || s || u),
-  { immediate: true },
-)
-onBeforeUnmount(() => setComposerDirty(false))
 const errorText = ref('')
 const errorEventIds = ref<string[]>([])
 const attachments = ref<{ id: string }[]>([])

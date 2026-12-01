@@ -9,7 +9,7 @@ const CHECK_INTERVAL_MS = 60 * 60 * 1000
 const TAKEOVER_TIMEOUT_MS = 3000
 
 let pending = false
-let composerDirty = false
+let busy: () => boolean = () => false
 let updateSW: ((reloadPage?: boolean) => Promise<void>) | null = null
 let registration: ServiceWorkerRegistration | undefined
 // applying 只在本分頁呼叫 applyUpdate 後為 true；其他分頁啟用新版造成的接管不導向本分頁。
@@ -87,12 +87,14 @@ export async function applyUpdate(url: string, opts: { replace?: boolean } = {})
   }
 }
 
-// setComposerDirty：聊天輸入框有未送出的文字，或正在送出、上傳、等待回覆。
-export function setComposerDirty(dirty: boolean): void {
-  composerDirty = dirty
+// setBusySource：註冊「App 忙碌中」的判斷（有對話在回覆、附件上傳中）；忙碌時重新載入會中斷這些工作。
+// 未送出的聊天輸入已存在 localStorage，不算忙碌。
+export function setBusySource(fn: () => boolean): void {
+  busy = fn
 }
 
 function fieldChanged(el: Element): boolean {
+  if (el.hasAttribute('data-persisted')) return false // 內容已保存（聊天輸入框），重新載入會還原
   if (el instanceof HTMLInputElement) {
     if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked
     if (['button', 'submit', 'reset', 'hidden', 'file'].includes(el.type)) return false
@@ -103,10 +105,10 @@ function fieldChanged(el: Element): boolean {
   return false
 }
 
-// isTyping：頁面上有未完成的輸入——聊天忙碌、焦點在可輸入元素、有開著的對話框，
+// isTyping：頁面上有未完成的輸入——App 忙碌、焦點在可輸入元素、有開著的對話框，
 // 或任何欄位的值與初始值不同。寧可多判定為輸入中（改在下次換頁套用新版），也不讓使用者的內容遺失。
 export function isTyping(): boolean {
-  if (composerDirty) return true
+  if (busy()) return true
   const el = document.activeElement
   if (el instanceof HTMLElement && (el.matches('input, textarea, select') || el.isContentEditable === true)) return true
   if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return true
