@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/agent/tools"
+	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/finance"
 	"keel/internal/finance/accounts"
@@ -195,6 +196,26 @@ func TestDraftMutation_ReplacedDraftStaysInConversation(t *testing.T) {
 
 	dis, err := f.toolbox(f.uid, f.conv).DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
 	testdb.Require(t, err == nil && dis.Event.Status == "discarded", "discard: %+v %v", dis.Event, err)
+}
+
+// 對話刪除後，它留下的草稿不再屬於任何對話：其他對話不能替換或捨棄，草稿本身不變。
+func TestReplaceDraft_DeletedConversation(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	convA := f.newConversation(f.uid)
+	res, err := f.toolbox(f.uid, convA).CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "350")})
+	testdb.Require(t, err == nil, "create: %v", err)
+	id := res.Event.ID
+
+	testdb.Require(t, (&chat.Service{Pool: f.pool}).DeleteConversation(f.ctx, f.uid, convA) == nil, "delete conversation")
+
+	other := f.toolbox(f.uid, f.newConversation(f.uid))
+	_, err = other.ReplaceDraft(f.ctx, tools.ReplaceDraftArgs{ID: id.String(), Kind: "general", OccurredOn: "2026-03-02", Finance: expenseLines(food, "9999")})
+	wantCode(t, err, "invalid")
+	_, err = other.DiscardDraft(f.ctx, tools.DiscardDraftArgs{ID: id.String()})
+	wantCode(t, err, "invalid")
+	got, err := f.ev.Get(f.ctx, f.uid, id)
+	testdb.Require(t, err == nil && got.Status == "draft" && linesOf(t, got).Expenses[0].Amount.String() == "350", "draft changed: %+v %v", got, err)
 }
 
 // 已確認支出 350 → 提案草稿含 current.amount "350"；原支出不變。

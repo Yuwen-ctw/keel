@@ -298,7 +298,7 @@ async function confirmDelete() {
     await goAfterDelete()
   } catch (e) {
     confirmOpen.value = false
-    showError(e) // 例如還有草稿（409）：顯示後端訊息並留在原對話
+    showError(e) // 顯示後端訊息並留在原對話
   } finally {
     deleting.value = false
   }
