@@ -62,9 +62,10 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
 
 ```bash
 ./scripts/push-image.sh
+./scripts/deploy.sh
 ```
 
-以目前 git commit 為標籤建置 `linux/amd64` 映像，推送到 `asia-east1-docker.pkg.dev/<專案>/keel/keel`，完成後印出 digest 與部署指令。部署順序固定為：更新並執行 migration 工作 `keel-migrate`（`--wait`，失敗就停止）→ 部署 `keel-api` → 把 `live` 標記移到新映像 → 更新 `keel-job-daily`；`keel_owner` 的連線字串只有 `keel-migrate` 拿得到，對外的 API 沒有。`keel-migrate` 完成到新的 `keel-api` 版本上線之間，舊版 API 可能短暫在食品清單中列出衛福部食品，所以部署步驟要接連執行。專案、區域、存放區與映像名稱讀自 `.env` 的 `GOOGLE_CLOUD_PROJECT`、`GCP_REGION`、`ARTIFACT_REPOSITORY`、`IMAGE_NAME`（見 `.env.example`）；`gcloud` 預設專案與 `.env` 不同時會提醒，但仍以 `.env` 為準。`backend`、`frontend` 或 `Dockerfile` 有未 commit 的變更時會拒絕執行（標籤會對不上程式碼），確定要推送可加 `ALLOW_DIRTY=1`，標籤會帶 `-dirty`。存放區設有清理政策，只保留最新推送的 3 個映像與標記 `live` 的線上映像，其餘大約每天清除一次，Cloud Run 可回滾的範圍就是這幾版。「最新 3 個」只看推送時間，部署後一定要移動 `live` 標記，否則連續推送未部署的映像時，線上映像會被刪掉。存放區需先建立，GCP 專案建置步驟見 `docs/gcp/gcp-setup.html`（用瀏覽器開啟，填入專案 ID 等設定後指令可直接複製）。
+`push-image.sh` 以目前 git commit 為標籤建置 `linux/amd64` 映像，推送到 `asia-east1-docker.pkg.dev/<專案>/keel/keel`，完成後印出 digest 與部署指令。`deploy.sh [標籤] [-y]` 部署已推送的映像，標籤省略時用目前的 git commit；映像不存在時會提示先推送，執行前要輸入 `y` 確認（`-y` 略過）。部署順序固定為：更新並執行 migration 工作 `keel-migrate`（`--wait`，失敗就停止）→ 部署 `keel-api`（帶 `KEEL_ENV=prod`）→ 把 `live` 標記移到新映像 → 更新 `keel-job-daily`，任一步失敗就停止，每一步都可以重複執行，修正後重跑即可；`keel_owner` 的連線字串只有 `keel-migrate` 拿得到，對外的 API 沒有。`keel-migrate` 完成到新的 `keel-api` 版本上線之間，舊版 API 可能短暫在食品清單中列出衛福部食品，所以部署步驟要接連執行。兩支腳本的專案、區域、存放區與映像名稱讀自 `.env` 的 `GOOGLE_CLOUD_PROJECT`、`GCP_REGION`、`ARTIFACT_REPOSITORY`、`IMAGE_NAME`（見 `.env.example`）；`gcloud` 預設專案與 `.env` 不同時會提醒，但仍以 `.env` 為準。`backend`、`frontend` 或 `Dockerfile` 有未 commit 的變更時會拒絕執行（標籤會對不上程式碼），確定要推送可加 `ALLOW_DIRTY=1`，標籤會帶 `-dirty`。存放區設有清理政策，只保留最新推送的 3 個映像與標記 `live` 的線上映像，其餘大約每天清除一次，Cloud Run 可回滾的範圍就是這幾版。「最新 3 個」只看推送時間，所以 `deploy.sh` 部署後會移動 `live` 標記；不經腳本手動部署時也要移動，否則連續推送未部署的映像時，線上映像會被刪掉。存放區需先建立，GCP 專案建置步驟見 `docs/gcp/gcp-setup.html`（用瀏覽器開啟，填入專案 ID 等設定後指令可直接複製）。
 
 ## 每季更新衛福部食品資料
 
@@ -80,4 +81,4 @@ DATABASE_URL=postgres://keel_app:keel_app@localhost:5433/keel go run ./cmd/job
    資料有缺漏或格式異常時會列出所有問題並中止。
 3. 檢查 `git diff --stat`：筆數與異動範圍是否合理。
 4. commit 後執行 `./scripts/push-image.sh` 推送映像。
-5. 部署；`keel-migrate` 會執行 migration 並同步食品，日誌會印出「衛福部食品 新增 N、更新 N、停用 N」。
+5. 執行 `./scripts/deploy.sh` 部署；`keel-migrate` 會執行 migration 並同步食品，日誌會印出「衛福部食品 新增 N、更新 N、停用 N」。

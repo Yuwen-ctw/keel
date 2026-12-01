@@ -22,7 +22,7 @@
   - `docs/ai.md`：AI 工具權限、草稿規則、用量與上限、快取、串流事件。
   - `docs/operations.md`：每日排程、價格來源、月底快照、附件清理、部署、衛福部資料更新。
   - `docs/api.md`：API 慣例、錯誤格式、速率限制、資源上限、端點清單。
-- `docs/gcp/gcp-setup.html` 是 GCP 建置與部署的完整步驟，要與規格連動：規格新增或修改環境變數、GCP 資源、IAM 權限、部署步驟或維運操作（例如帳單查詢）時，同一個分支更新這份 HTML 的指令版與主控台版。新增環境變數時，同時檢查 `.env.example`、README 的環境變數表與 `scripts/push-image.sh`。
+- `docs/gcp/gcp-setup.html` 是 GCP 建置與部署的完整步驟，要與規格連動：規格新增或修改環境變數、GCP 資源、IAM 權限、部署步驟或維運操作（例如帳單查詢）時，同一個分支更新這份 HTML 的指令版與主控台版。新增環境變數時，同時檢查 `.env.example`、README 的環境變數表與 `scripts/lib/gcp-env.sh`。
 
 - 新增 migration 時，`tools/excel-import/config.go` 的 `ExpectedMigration` 要改成最新的 migration 編號。`tools/excel-import/` 已 gitignore，修改只在本機。
 - 衛福部資料每季更新：下載 CSV → `go run ./cmd/tfda-convert` → 檢查 diff → commit → 部署（步驟見 `docs/operations.md`）。
