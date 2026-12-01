@@ -1,4 +1,5 @@
 import { resetCatalog } from './catalog'
+import { resetReplies } from './chatReplies'
 import { draftSummary } from './draftSummary'
 import { clearNotice } from './notice'
 import { resetReapplyQueue } from './reapplyQueue'
@@ -9,4 +10,5 @@ export function resetSession(): void {
   draftSummary.value = null
   clearNotice()
   resetReapplyQueue()
+  resetReplies()
 }

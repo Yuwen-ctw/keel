@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+const resetReplies = vi.fn()
+vi.mock('./chatReplies', () => ({ resetReplies: () => resetReplies() }))
 import { reapplyState, requestReapply } from './reapplyQueue'
 import { resetSession } from './session'
 
@@ -8,5 +11,10 @@ describe('resetSession', () => {
     resetSession()
     expect(reapplyState.queue).toEqual([])
     expect(reapplyState.current).toBeNull()
+  })
+
+  it('中止並清空所有對話的回覆狀態', () => {
+    resetSession()
+    expect(resetReplies).toHaveBeenCalled()
   })
 })
