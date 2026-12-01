@@ -369,8 +369,8 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 		if e.FoodID != nil && ref != "" {
 			return nil, apperr.Invalid(field+".food_ref", "food_id 與 food_ref 只能擇一")
 		}
-		if len(e.Components) > 0 && (e.FoodID != nil || ref != "" || !emptyJSON(e.Nutrients)) {
-			return nil, apperr.Invalid(field+".components", "有明細時不可同時指定 food_id、food_ref 或 nutrients")
+		if len(e.Components) > 0 && (e.FoodID != nil || ref != "") {
+			return nil, apperr.Invalid(field+".components", "有明細時不可同時指定 food_id 或 food_ref")
 		}
 
 		var food *Food
@@ -419,6 +419,13 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 			cs, total, err := buildComponents(ctx, tx, cache, field+".components", e.Components, componentOpts{existing: existing})
 			if err != nil {
 				return nil, err
+			}
+			// 讀出的內容會帶明細加總，原樣帶回可以接受；和加總不同代表想直接改營養，與明細互相矛盾。
+			if !emptyJSON(e.Nutrients) {
+				n, err := ParseNutrients(e.Nutrients, field+".nutrients")
+				if err != nil || !n.Equal(total) {
+					return nil, apperr.Invalid(field+".components", "有明細時營養由明細加總，不可另外指定不同的 nutrients；要直接改營養請同時給 components: []")
+				}
 			}
 			r.components, r.nutrients = cs, total
 		} else if !emptyJSON(e.Nutrients) {

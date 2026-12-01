@@ -3,8 +3,8 @@
 // 探測測試：用真的 Gemini 模型與本機資料庫裡某位使用者的真實資料跑一次對話，
 // 記錄模型呼叫了哪些工具、帶什麼參數、工具回傳什麼，以及最後的回答，用來檢查 AI 的實際行為。
 //
-// 與 live_test.go 同屬真模型測試，共用 live build tag，一般的 go test ./... 不會編譯；
-// 另外需要 PROBE_* 環境變數才會執行，所以只跑 live 冒煙測試時會自動略過。
+// 與 live_eval_test.go 同屬真模型測試，共用 live build tag，一般的 go test ./... 不會編譯；
+// 另外需要 PROBE_* 環境變數才會執行，所以只跑冒煙評估時會自動略過。
 // 會呼叫付費的模型 API，只在調整 AI 相關功能、經過同意後才手動執行。
 //
 // 執行（在 backend/ 下，先載入 ../.env 取得 DATABASE_URL 與 GOOGLE_CLOUD_PROJECT）：

@@ -48,7 +48,7 @@ type DraftArgs struct {
 type ReplaceDraftArgs struct {
 	ID         string           `json:"id" jsonschema:"要替換的草稿事件 ID（UUID）"`
 	Kind       string           `json:"kind,omitempty" jsonschema:"記帳草稿必填：事件類型 general（一般）或 salary（薪資分配）；設定變更草稿不用"`
-	OccurredOn string           `json:"occurred_on" jsonschema:"發生日期，格式 YYYY-MM-DD"`
+	OccurredOn string           `json:"occurred_on,omitempty" jsonschema:"選填：發生日期，格式 YYYY-MM-DD；省略時沿用草稿目前的日期，飲食草稿不看這個欄位"`
 	Note       string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
 	Finance    map[string]any   `json:"finance,omitempty" jsonschema:"記帳草稿必填：完整的新財務明細（物件），會整份取代原本的明細；欄位說明見工具描述"`
 	Ops        []map[string]any `json:"ops,omitempty" jsonschema:"設定變更草稿必填：完整的新設定變更清單，會整份取代原本的清單；格式同 propose_settings_change"`
@@ -316,7 +316,7 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 	}
 	var in events.CreateInput
 	if cur.Kind == diet.KindMeal {
-		in, err = tb.replaceMealInput(args)
+		in, err = tb.replaceMealInput(args, cur)
 	} else if args.Entries != nil || args.NewFoods != nil {
 		return DraftResult{}, apperr.Invalid("entries", msgDietKindSwitch)
 	} else if cur.Kind == settingsdraft.Kind {
@@ -332,7 +332,11 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 		if args.Ops != nil {
 			return DraftResult{}, apperr.Invalid("ops", msgKindSwitch)
 		}
-		in, err = draftInput(args.Kind, args.OccurredOn, args.Note, args.Finance, tb.source())
+		on := args.OccurredOn
+		if on == "" {
+			on = cur.OccurredOn
+		}
+		in, err = draftInput(args.Kind, on, args.Note, args.Finance, tb.source())
 	}
 	if err != nil {
 		return DraftResult{}, err
