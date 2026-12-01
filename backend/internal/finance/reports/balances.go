@@ -88,7 +88,7 @@ m AS (
            coalesce(sum(be.amount) FILTER (WHERE be.amount > 0), 0) AS m_in,
            coalesce(-sum(be.amount) FILTER (WHERE be.amount < 0), 0) AS m_out
     FROM finance.posted_budget_entries be
-    WHERE be.occurred_on BETWEEN $2::date AND $3::date
+    WHERE be.occurred_on BETWEEN $2::date AND LEAST($3::date, $1::date)
     GROUP BY 1
 )
 SELECT c.id, c.name, c.currency, coalesce(s.total, 0), coalesce(m.m_in, 0), coalesce(m.m_out, 0)

@@ -61,6 +61,28 @@ func TestBudgets_MonthInOut(t *testing.T) {
 	testdb.Require(t, ok && ae.Code == "invalid", "bad month %v", err)
 }
 
+func TestBudgets_MonthInOutStopsAtAsOf(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindBudget, "投資儲蓄", nil)
+	usd := f.usdBudget("美金預算")
+	f.salary("2026-11-10", "500", entry(b, "500", "allocation"))
+	f.confirmLines("general", "2026-11-20", `{"budget_entries":[`+entry(b, "-200", "withdrawal")+`]}`)
+	f.confirmLines("general", "2026-11-25", `{"budget_entries":[`+entry(usd, "30", "allocation")+`]}`)
+
+	mid := f.budgetRow("2026-11-15", "", "投資儲蓄")
+	testdb.Require(t, mid.MonthIn.String() == "500" && mid.MonthOut.String() == "0", "mid %+v", mid)
+	midUSD := f.budgetRow("2026-11-15", "", "美金預算")
+	testdb.Require(t, midUSD.MonthIn.String() == "0", "usd %+v", midUSD)
+	day := f.budgetRow("2026-11-20", "", "投資儲蓄")
+	testdb.Require(t, day.MonthOut.String() == "200", "day %+v", day)
+	past := f.budgetRow("2026-11-15", "2026-10", "投資儲蓄")
+	testdb.Require(t, past.MonthIn.String() == "0" && past.MonthOut.String() == "0", "past %+v", past)
+	next := f.budgetRow("2026-11-15", "2026-12", "投資儲蓄")
+	testdb.Require(t, next.MonthIn.String() == "0" && next.MonthOut.String() == "0", "next %+v", next)
+	nextUSD := f.budgetRow("2026-11-15", "2026-12", "美金預算")
+	testdb.Require(t, nextUSD.MonthIn.String() == "0", "next usd %+v", nextUSD)
+}
+
 func TestBudgetEntries_RunningBalance(t *testing.T) {
 	f := setup(t)
 	b := f.category(categories.KindBudget, "投資儲蓄", nil)
