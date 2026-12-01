@@ -264,7 +264,7 @@ func (tb *Toolbox) possibleDuplicates(ctx context.Context, ev events.Event) []re
 }
 
 // msgNotThisConversation 是草稿不屬於本對話時給模型的訊息：請它轉告使用者自行到介面操作。
-const msgNotThisConversation = "只能捨棄或替換本對話中由你建立的草稿；這筆草稿不是，請告訴使用者到待審核清單（介面上）自行捨棄或修改"
+const msgNotThisConversation = "只能捨棄或替換本對話中由你建立的草稿；這筆草稿不是，請告訴使用者到草稿頁（介面上）自行捨棄或修改"
 
 // conversationDraft 取得事件，並確認它是本對話中 AI 建立的：來源為 chat，且 source_ref（建立或最後替換它的使用者訊息 ID）
 // 屬於目前對話。手動建立、週期性排程產生、其他對話建立的草稿一律 invalid；未設定對話時全部拒絕。

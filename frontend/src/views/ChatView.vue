@@ -20,9 +20,8 @@ import { compressImage } from '../lib/compressImage'
 import { todayTaipei } from '../lib/dates'
 import { lastOccurrence } from '../lib/chatCards'
 import type { Conversation, ConversationStats, Message, ModelList } from '../lib/chatTypes'
-import { draftSummary, refreshDraftSummary } from '../lib/draftSummary'
+import { refreshDraftSummary } from '../lib/draftSummary'
 import { bumpEvents } from '../lib/eventRevision'
-import { formatMoney, isZeroMoney } from '../lib/money'
 import { showError, showNotice } from '../lib/notice'
 import { sendMessage, type ChatEvent } from '../lib/sse'
 import ConversationList from './ConversationList.vue'
@@ -87,17 +86,6 @@ const selectedModel = computed(() => (modelRemoved.value ? models.value.default 
 const modelNotice = computed(() =>
   modelRemoved.value ? `原模型 ${convModel.value} 已停用，接下來會使用 ${models.value.default}` : '',
 )
-const noticeText = computed(() => {
-  const s = draftSummary.value
-  if (!s || s.count <= 0) return ''
-  // 依幣別分列並以 + 串接；合計為 0 的幣別不列，全部為 0（例如只有收入草稿）時不顯示「共 0」
-  const parts = s.expense_totals
-    .filter((t) => !isZeroMoney(t.amount))
-    .map((t) => formatMoney(t.amount, { currency: t.currency }))
-  return parts.length === 0
-    ? `另有 ${s.count} 筆草稿尚未確認`
-    : `另有 ${s.count} 筆、共 ${parts.join(' + ')} 尚未確認`
-})
 
 // 日期分隔線：第一則或與前一則不同天（台北時區）時顯示
 const today = computed(() => {
@@ -562,11 +550,6 @@ onBeforeUnmount(() => {
       </button>
     </header>
 
-    <div v-if="noticeText" class="draft-notice">
-      <span>{{ noticeText }}</span>
-      <button type="button" class="link" @click="router.push('/review')">查看</button>
-    </div>
-
     <div ref="scroller" class="messages" @scroll.passive="onScroll">
       <button v-if="next" type="button" class="older" :disabled="loadingOlder" @click="loadOlder">
         {{ loadingOlder ? '載入中…' : '載入更早的訊息' }}
@@ -628,7 +611,7 @@ onBeforeUnmount(() => {
     </div>
 
     <form class="composer" @submit.prevent="submit">
-      <div v-if="modelNotice" class="draft-notice model-notice">
+      <div v-if="modelNotice" class="notice-bar model-notice">
         <span>{{ modelNotice }}</span>
       </div>
       <div v-if="attachments.length || uploading" class="previews">
@@ -741,7 +724,7 @@ onBeforeUnmount(() => {
   color: var(--border-strong);
   cursor: not-allowed;
 }
-.draft-notice {
+.notice-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -755,17 +738,6 @@ onBeforeUnmount(() => {
 .model-notice {
   margin: 0 calc(var(--gutter) * -1) 8px;
   padding: 0 var(--gutter);
-}
-.link {
-  min-height: var(--tap);
-  padding: 0 8px;
-  background: none;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  font-weight: 700;
-  text-decoration: underline;
-  cursor: pointer;
 }
 .messages {
   flex: 1;

@@ -87,7 +87,7 @@ async function batchConfirm() {
 <template>
   <section class="page">
     <header class="top">
-      <h1 class="title">待審核</h1>
+      <h1 class="title">草稿</h1>
       <div v-if="items.length" class="bulk">
         <label class="all">
           <input type="checkbox" :checked="allSelected" @change="toggleAll" />
@@ -99,7 +99,7 @@ async function batchConfirm() {
       </div>
     </header>
 
-    <p v-if="loaded && items.length === 0" class="empty">沒有待審核的草稿</p>
+    <p v-if="loaded && items.length === 0" class="empty">沒有草稿</p>
 
     <ul class="list">
       <li v-for="it in items" :key="it.id" class="item">

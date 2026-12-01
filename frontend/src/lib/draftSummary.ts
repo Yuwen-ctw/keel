@@ -8,7 +8,7 @@ export interface DraftSummary {
   expense_totals: { currency: Currency; amount: string }[]
 }
 
-// 草稿摘要（待審核徽章、對話頁「尚未確認」提示共用）
+// 草稿摘要（分頁列草稿徽章用）
 export const draftSummary = ref<DraftSummary | null>(null)
 
 export async function refreshDraftSummary(): Promise<void> {

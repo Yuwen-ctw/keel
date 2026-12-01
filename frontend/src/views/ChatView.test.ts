@@ -127,7 +127,7 @@ describe('ChatView', () => {
     expect(sendMock).toHaveBeenCalledTimes(2)
   })
 
-  it('有草稿時顯示尚未確認提示列', async () => {
+  it('有草稿時對話頁不顯示尚未確認提示列', async () => {
     apiMock.mockImplementation(async (_m: string, path: string) => {
       if (path.startsWith('/v1/events/summary')) return { count: 3, expense_totals: [{ currency: 'TWD', amount: '450' }] }
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
@@ -135,47 +135,8 @@ describe('ChatView', () => {
     })
     await refreshDraftSummary()
     const w = await mountView()
-    expect(w.text()).toContain('另有 3 筆、共 450 尚未確認')
-  })
-
-  it('只有非支出草稿（支出合計 0）時不顯示「共 0」', async () => {
-    apiMock.mockImplementation(async (_m: string, path: string) => {
-      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_totals: [{ currency: 'TWD', amount: '0.00' }] }
-      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
-      return { id: 'c1', title: 't' }
-    })
-    await refreshDraftSummary()
-    const w = await mountView()
-    expect(w.text()).toContain('另有 1 筆草稿尚未確認')
-    expect(w.text()).not.toContain('共 0')
-  })
-
-  it('草稿含美元支出時依幣別分列，不跨幣別相加；合計為 0 的幣別不列', async () => {
-    apiMock.mockImplementation(async (_m: string, path: string) => {
-      if (path.startsWith('/v1/events/summary'))
-        return {
-          count: 4,
-          expense_totals: [
-            { currency: 'TWD', amount: '3000' },
-            { currency: 'USD', amount: '100' },
-          ],
-        }
-      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
-      return { id: 'c1', title: 't' }
-    })
-    await refreshDraftSummary()
-    const w = await mountView()
-    expect(w.text()).toContain('另有 4 筆、共 3,000 + US$100 尚未確認')
-
-    apiMock.mockImplementation(async (_m: string, path: string) => {
-      if (path.startsWith('/v1/events/summary'))
-        return { count: 1, expense_totals: [{ currency: 'TWD', amount: '0' }, { currency: 'USD', amount: '12.5' }] }
-      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
-      return { id: 'c1', title: 't' }
-    })
-    await refreshDraftSummary()
-    await flushPromises()
-    expect(w.text()).toContain('另有 1 筆、共 US$12.50 尚未確認')
+    expect(w.find('.draft-notice').exists()).toBe(false)
+    expect(w.text()).not.toContain('尚未確認')
   })
 
   it('AI 取代或捨棄草稿後，同一事件只顯示在最後一則訊息，且卡片重新讀取', async () => {
