@@ -4,7 +4,6 @@ package chat
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -186,10 +185,10 @@ func (s *Service) ConversationStats(ctx context.Context, uid, id uuid.UUID) (Con
 	return out, err
 }
 
-// DeleteConversation 刪除對話與其所有訊息；對話還有未處理的草稿時回 conflict，不刪除任何東西。
+// DeleteConversation 刪除對話與其所有訊息；對話中仍是草稿的事件不擋刪除，也不會被動到。
 // 事件（含 finance）與用量不在刪除範圍：用量列的對話與訊息 ID 由外鍵清為 NULL，每日 token 上限照常計入。
-// 工具建立草稿時不鎖對話列，計數之後並行的回覆仍可能新增草稿；前端在回覆串流中不允許刪除來避免這種情況。
-// 草稿本身永不刪除，即使對話已刪，仍留在待審清單中可確認或捨棄。
+// 草稿本身永不刪除，仍留在待審清單中可確認、捨棄或修改；對話刪除後訊息已不存在，
+// 沒有對話能再透過 AI 的 replace_draft／discard_draft 改動它們（來源訊息不屬於任何對話）。
 func (s *Service) DeleteConversation(ctx context.Context, uid, id uuid.UUID) error {
 	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		// 鎖住對話列：AppendMessage 同樣先鎖對話列，同一對話的新訊息須等刪除結束。
@@ -200,24 +199,6 @@ func (s *Service) DeleteConversation(ctx context.Context, uid, id uuid.UUID) err
 		}
 		if err != nil {
 			return err
-		}
-		// 草稿以訊息的 event_ids 或事件的 source_ref（訊息 ID 文字）連結到對話；同一筆兩種都連到時只算一次。
-		var drafts int64
-		err = tx.QueryRow(ctx,
-			`SELECT count(*) FROM (
-				SELECT e.id FROM core.events e
-				JOIN chat.messages m ON e.id = ANY (m.event_ids)
-				WHERE m.conversation_id = $1 AND e.status = 'draft'
-				UNION
-				SELECT e.id FROM core.events e
-				JOIN chat.messages m ON e.source_type = 'chat' AND e.source_ref = m.id::text
-				WHERE m.conversation_id = $1 AND e.status = 'draft'
-			) d`, id).Scan(&drafts)
-		if err != nil {
-			return err
-		}
-		if drafts > 0 {
-			return apperr.Conflict(fmt.Sprintf("這個對話還有 %d 筆草稿，請先確認或捨棄", drafts))
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM chat.messages WHERE conversation_id = $1`, id); err != nil {
 			return err

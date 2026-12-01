@@ -5,14 +5,17 @@ import { api } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { formatDateY, todayTaipei } from '../lib/dates'
 import { formatMoney, type Currency } from '../lib/money'
+import { planRange, rangeParams } from '../lib/recordRange'
 import { useManualCreate } from '../lib/manualCreate'
 import { showError, showNotice } from '../lib/notice'
 import Button from '../components/Button.vue'
 import Card from '../components/Card.vue'
+import DraftCard from '../components/DraftCard.vue'
 import Icon from '../components/Icon.vue'
 import ManualFinanceForm, { type FinanceSnapshot } from '../components/ManualFinanceForm.vue'
 import Sheet from '../components/Sheet.vue'
 import PostedFinanceLine from '../components/PostedFinanceLine.vue'
+import RecordBadges from '../components/RecordBadges.vue'
 
 interface Item {
   line_id: string
@@ -27,6 +30,8 @@ interface Item {
   merchant: string
   note: string
   source_type: string
+  // 草稿為尚未確認的紀錄，只會出現在預排列
+  status: 'confirmed' | 'draft'
   // 支出才有：標籤與指定扣款的預算
   tag_ids?: string[]
   budget_override_id?: string | null
@@ -42,6 +47,8 @@ interface Result {
   next: string
   // 合計依幣別分列（台幣在前），不跨幣別相加
   totals: Totals
+  // 第一頁且帶預排參數時才有：今天以後的已確認與草稿明細，日期新到舊
+  upcoming?: Item[]
 }
 interface Totals {
   count: number
@@ -57,6 +64,8 @@ const PERIODS = [
   { key: 'all', label: '全部' },
   { key: 'custom', label: '自訂' },
 ]
+// 預排不設上限的期間
+const OPEN_ENDED = new Set(['this', '3m', 'year', 'all'])
 const SHORTCUTS = PERIODS.filter((p) => p.key === 'last' || p.key === '3m')
 const SOURCES: Record<string, string> = { chat: '對話', upload: '上傳', manual: '手動', import: '匯入', recurring: '週期性' }
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
@@ -172,6 +181,8 @@ function toggleCat(g: Group, id: string) {
 
 // 查詢
 const items = ref<Item[]>([])
+// 預排列：只在第一頁取得，載入更多時不變
+const upcoming = ref<Item[]>([])
 const next = ref('')
 const totals = ref<Totals | null>(null)
 const loading = ref(false)
@@ -181,9 +192,8 @@ let seq = 0
 
 function params(more: boolean): string {
   const r = rangeOf(filters.period, { from: filters.from, to: filters.to })
-  const p = new URLSearchParams()
-  if (r.from) p.set('from', r.from)
-  if (r.to) p.set('to', r.to)
+  const plan = planRange(r, todayTaipei(), OPEN_ENDED.has(filters.period))
+  const p = new URLSearchParams(rangeParams(plan))
   if (filters.cats.length) p.set('category_ids', filters.cats.join(','))
   if (filters.q) p.set('q', filters.q)
   p.set('limit', '50')
@@ -205,6 +215,7 @@ async function load(more = false): Promise<void> {
     items.value = more
       ? [...items.value, ...res.items.filter((x) => !items.value.some((y) => y.line_id === x.line_id))]
       : res.items
+    if (!more) upcoming.value = res.upcoming ?? []
     next.value = res.next ?? ''
     totals.value = res.totals
     loaded.value = true
@@ -213,6 +224,7 @@ async function load(more = false): Promise<void> {
     if (mine === seq) {
       if (!more) {
         items.value = []
+        upcoming.value = []
         next.value = ''
         totals.value = null
         loaded.value = false
@@ -262,13 +274,16 @@ function fromScaled(v: bigint): string {
 function weekday(date: string): string {
   return WEEKDAYS[new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay()]
 }
-// 小計依幣別分別加總（台幣在前），不同幣別不相加
+// 小計依幣別分別加總（台幣在前），不同幣別不相加；草稿尚未確認，不計入。
+// 全部都是草稿時，依草稿的幣別各顯示 0
 function subtotalText(rows: Item[]): string {
+  const confirmed = rows.filter((x) => x.status !== 'draft')
   const sums = new Map<string, bigint>()
-  for (const it of rows) sums.set(it.currency, addMoney(sums.get(it.currency) ?? 0n, it.amount))
+  if (confirmed.length === 0) for (const it of rows) sums.set(it.currency, 0n)
+  for (const it of confirmed) sums.set(it.currency, addMoney(sums.get(it.currency) ?? 0n, it.amount))
   return [...sums.entries()]
     .sort(([a], [b]) => (a === 'TWD' ? -1 : b === 'TWD' ? 1 : a.localeCompare(b)))
-    .map(([c, v]) => formatMoney(fromScaled(v), { currency: c as Currency }))
+    .map(([c, v]) => formatMoney(v === 0n ? '0' : fromScaled(v), { currency: c as Currency }))
     .join(' + ')
 }
 // 消費類型（大類）依設定頁的順序排列；目錄裡找不到的（例如已刪除）排在最後
@@ -281,7 +296,7 @@ const topOrder = computed(() => {
 const topName = (it: Item) => it.parent_name || it.category_name
 const days = computed(() => {
   const out: { date: string; rows: Item[] }[] = []
-  for (const it of items.value) {
+  for (const it of [...upcoming.value, ...items.value]) {
     let g = out[out.length - 1]
     if (!g || g.date !== it.date) {
       g = { date: it.date, rows: [] }
@@ -329,8 +344,27 @@ function toggleType(date: string, name: string) {
   openByDay[date] = cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name]
 }
 
-// 明細
+const isDraft = (it: Item) => it.status === 'draft'
+const isUpcoming = (it: Item) => it.date > todayTaipei()
+
+// 明細：草稿開草稿卡，其餘開修改表單
 const selected = ref<Item | null>(null)
+const selectedDraft = ref<string | null>(null)
+const draftOpen = computed({
+  get: () => selectedDraft.value !== null,
+  set: (v: boolean) => {
+    if (!v) selectedDraft.value = null
+  },
+})
+function open(it: Item) {
+  if (isDraft(it)) selectedDraft.value = it.event_id
+  else selected.value = it
+}
+// 確認或捨棄後關閉草稿卡；仍是草稿的修改只重新載入，草稿卡保持開啟
+function draftChanged(e: { status: string }) {
+  if (e.status !== 'draft') selectedDraft.value = null
+  void load()
+}
 const showDetail = computed({
   get: () => selected.value !== null,
   set: (v: boolean) => {
@@ -449,9 +483,9 @@ onBeforeUnmount(() => {
 
     <p v-if="totals" class="summary" data-testid="summary">共 {{ totals.count }} 筆<template v-if="totalText"> · 合計 {{ totalText }}</template></p>
 
-    <p v-if="failed && items.length === 0" class="empty" role="alert">載入失敗，請稍後再試</p>
+    <p v-if="failed && items.length === 0 && upcoming.length === 0" class="empty" role="alert">載入失敗，請稍後再試</p>
 
-    <div v-if="loaded && items.length === 0" class="empty" data-testid="empty-state">
+    <div v-if="loaded && items.length === 0 && upcoming.length === 0" class="empty" data-testid="empty-state">
       <p>{{ kindText.empty }}</p>
       <div class="shortcuts">
         <button v-for="p in SHORTCUTS" :key="p.key" type="button" class="chip" @click="filters.period = p.key">{{ p.label }}</button>
@@ -483,10 +517,13 @@ onBeforeUnmount(() => {
               <td class="num">{{ g.subtotal }}</td>
             </tr>
             <template v-if="isOpen(d.date, g.name)">
-              <tr v-for="it in g.rows" :key="it.line_id" class="rec" data-testid="record" @click="selected = it">
+              <tr v-for="it in g.rows" :key="it.line_id" class="rec" data-testid="record" :data-draft="isDraft(it) || undefined" @click="open(it)">
                 <td class="first">
-                  <button type="button" class="cellbtn main" @click.stop="selected = it">
-                    <span class="name">{{ title(it) }}</span>
+                  <button type="button" class="cellbtn main" @click.stop="open(it)">
+                    <span class="line">
+                      <span class="name">{{ title(it) }}</span>
+                      <RecordBadges :upcoming="isUpcoming(it)" :draft="isDraft(it)" />
+                    </span>
                     <span v-if="groupSubtitle(it)" class="sub">{{ groupSubtitle(it) }}</span>
                   </button>
                 </td>
@@ -495,10 +532,13 @@ onBeforeUnmount(() => {
             </template>
           </template>
           <template v-if="!d.groups.length">
-            <tr v-for="it in d.rows" :key="it.line_id" class="rec" data-testid="record" @click="selected = it">
+            <tr v-for="it in d.rows" :key="it.line_id" class="rec" data-testid="record" :data-draft="isDraft(it) || undefined" @click="open(it)">
               <td class="first">
-                <button type="button" class="cellbtn main" @click.stop="selected = it">
-                  <span class="name">{{ title(it) }}</span>
+                <button type="button" class="cellbtn main" @click.stop="open(it)">
+                  <span class="line">
+                    <span class="name">{{ title(it) }}</span>
+                    <RecordBadges :upcoming="isUpcoming(it)" :draft="isDraft(it)" />
+                  </span>
                   <span v-if="subtitle(it)" class="sub">{{ subtitle(it) }}</span>
                 </button>
               </td>
@@ -530,6 +570,10 @@ onBeforeUnmount(() => {
         @saved="saved"
         @cancel="selected = null"
       />
+    </Sheet>
+
+    <Sheet v-model="draftOpen" title="草稿">
+      <DraftCard v-if="selectedDraft" :event-id="selectedDraft" @changed="draftChanged" />
     </Sheet>
 
     <Sheet v-model="creating" title="新增財務紀錄">
@@ -729,6 +773,18 @@ onBeforeUnmount(() => {
 }
 .chev.on {
   transform: rotate(90deg);
+}
+.line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+/* 草稿只讓名稱、副標與金額變淡，標記維持原色，比照飲食紀錄的表格（MealDayTable） */
+tr[data-draft] .name,
+tr[data-draft] .sub,
+tr[data-draft] td.num {
+  opacity: 0.55;
 }
 .name {
   min-width: 0;

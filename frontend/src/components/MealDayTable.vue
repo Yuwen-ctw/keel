@@ -3,7 +3,9 @@ import Icon from './Icon.vue'
 import { computed } from 'vue'
 import { formatNutrient, NUTRIENTS, type MealEntry } from '../lib/diet'
 import { groupMeals, type MealGroupKey } from '../lib/mealGroups'
+import { todayTaipei } from '../lib/dates'
 import FrozenTable from './FrozenTable.vue'
+import RecordBadges from './RecordBadges.vue'
 import TruncatedName from './TruncatedName.vue'
 
 const props = defineProps<{ entries: MealEntry[]; label: string }>()
@@ -16,6 +18,7 @@ const toggle = (k: MealGroupKey) => {
   open.value = isOpen(k) ? open.value.filter((x) => x !== k) : [...open.value, k]
 }
 const isDraft = (m: MealEntry) => m.event_status === 'draft'
+const today = todayTaipei()
 const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
 </script>
 
@@ -58,7 +61,7 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
             <td class="fz mdt-col">
               <button type="button" class="mdt-item" @click.stop="emit('select', m)">
                 <TruncatedName :text="m.name" />
-                <span v-if="isDraft(m)" class="sr-only">（未入帳）</span>
+                <RecordBadges :upcoming="m.eaten_on > today" :draft="isDraft(m)" />
               </button>
             </td>
             <td class="num hot" data-col="energy">{{ formatNutrient(m.nutrients.energy) }}</td>
@@ -125,11 +128,18 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
 }
 .mdt-item {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 0;
 }
-/* 草稿只讓內容變淡；凍結首欄的儲存格本身維持不透明 */
-tr[data-draft] .fz > *,
+/* 首欄窄，名稱占滿整欄寬度，標記換到第二行；沒有標記時不多佔高度 */
+.mdt-item :deep(.tn) {
+  flex: none;
+  width: 100%;
+}
+/* 草稿只讓名稱與數值變淡，標記維持原色；凍結首欄的儲存格本身維持不透明 */
+tr[data-draft] .mdt-item :deep(.tn),
 tr[data-draft] td:not(.fz) {
   opacity: 0.55;
 }

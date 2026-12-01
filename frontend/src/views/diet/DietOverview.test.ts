@@ -56,14 +56,15 @@ describe('DietOverview', () => {
     expect(el.classes()).toContain('alert')
   })
 
-  it('草稿列顯示未入帳，並顯示未入帳摘要', async () => {
+  it('草稿列顯示待確認標記而非未入帳文字，並顯示未入帳摘要', async () => {
     setup([], [meal({}), meal({ id: 'm2', event_id: 'e2', event_status: 'draft', name: '拿鐵' })], { count: 2, energy: '350' })
     const w = mount(DietOverview)
     await flushPromises()
     const rows = w.findAll('[data-testid="meal-row"]')
     expect(rows).toHaveLength(2)
-    expect(rows[1].text()).toContain('未入帳')
-    expect(rows[0].text()).not.toContain('未入帳')
+    expect(rows[1].find('[data-testid="badge-draft"]').exists()).toBe(true)
+    expect(rows[1].text()).not.toContain('未入帳')
+    expect(rows[0].find('[data-testid="badge-draft"]').exists()).toBe(false)
     expect(w.text()).toContain('另有 2 筆、共 350 kcal 未入帳')
   })
 

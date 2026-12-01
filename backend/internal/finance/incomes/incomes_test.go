@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,7 @@ import (
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
+	"keel/internal/platform/upcoming"
 	"keel/internal/server"
 )
 
@@ -43,7 +45,9 @@ func setup(t *testing.T) *fixture {
 		t: t, ctx: context.Background(),
 		ev:  &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}},
 		cat: &categories.Service{Pool: pool},
-		svc: &incomes.Service{Pool: pool},
+		svc: &incomes.Service{Pool: pool, Now: func() time.Time {
+			return time.Date(2026, 12, 1, 12, 0, 0, 0, time.FixedZone("Asia/Taipei", 8*3600))
+		}},
 		uid: testdb.NewUser(t, pool),
 	}
 	f.salary = f.category("薪資")
@@ -230,6 +234,10 @@ func TestHandler(t *testing.T) {
 		rec := get(p)
 		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`), "%s = %d %s", p, rec.Code, rec.Body)
 	}
+	for p, field := range map[string]string{"/v1/incomes?upcoming=yes": "upcoming", "/v1/incomes?upcoming_to=bad": "upcoming_to"} {
+		rec := get(p)
+		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"field":"`+field+`"`), "%s = %d %s", p, rec.Code, rec.Body)
+	}
 }
 
 func TestList_AccountIDs(t *testing.T) {
@@ -247,4 +255,99 @@ func TestList_AccountIDs(t *testing.T) {
 	s, d := byAmt["100"], byAmt["50"]
 	testdb.Require(t, s.AccountID != nil && *s.AccountID == bank && s.BasketAccountID == nil, "salary %+v", s)
 	testdb.Require(t, d.BasketAccountID != nil && *d.BasketAccountID == broker && d.AccountID == nil, "dividend %+v", d)
+}
+
+// upItems 把預排列轉成 "日期:金額:狀態"；Upcoming 為 nil 時回傳空切片。
+func upItems(res incomes.Result) []string {
+	out := []string{}
+	if res.Upcoming == nil {
+		return out
+	}
+	for _, it := range *res.Upcoming {
+		out = append(out, it.Date+":"+it.Amount.String()+":"+it.Status)
+	}
+	return out
+}
+
+// upcomingFixture 建立（今天為 2026-12-01）：已確認今天 100、已確認 12-05 200、草稿 12-03 300（帶入帳帳戶）、
+// 已捨棄草稿 12-04、已作廢明細 12-06；回傳帳戶 ID。
+func upcomingFixture(f *fixture) uuid.UUID {
+	f.t.Helper()
+	bank := f.account("國泰銀行", accounts.TypeCash)
+	f.earn("2026-12-01", f.salary, "100", "", true)
+	f.earn("2026-12-05", f.bonus, "200", "", true)
+	f.earn("2026-12-03", f.salary, "300", fmt.Sprintf(`,"account_id":%q`, bank), false)
+	d := f.earn("2026-12-04", f.salary, "400", "", false)
+	testdb.Require(f.t, f.ev.Discard(f.ctx, f.uid, d.ID) == nil, "discard")
+	voided := f.earn("2026-12-06", f.salary, "500", "", true)
+	testdb.Require(f.t, db.WithUserTx(f.ctx, f.svc.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE finance.income_lines SET voided_at = now() WHERE event_id = $1`, voided.ID)
+		return err
+	}) == nil, "void")
+	return bank
+}
+
+func TestList_Upcoming(t *testing.T) {
+	f := setup(t)
+	bank := upcomingFixture(f)
+	res := f.list(incomes.Query{From: "2026-12-01", To: "2026-12-01", Upcoming: upcoming.Params{Mode: upcoming.With}})
+	testdb.Require(t, slices.Equal(amounts(res), []string{"100"}) && res.Items[0].Status == "confirmed", "items = %+v", res.Items)
+	testdb.Require(t, res.Totals.Count == 1 && len(res.Totals.ByCurrency) == 1 && res.Totals.ByCurrency[0].Amount.String() == "100", "totals %+v", res.Totals)
+	got := upItems(res)
+	testdb.Require(t, slices.Equal(got, []string{"2026-12-05:200:confirmed", "2026-12-03:300:draft"}), "upcoming = %v", got)
+	d := (*res.Upcoming)[1]
+	testdb.Require(t, d.CategoryName == "薪資" && d.AccountName == "國泰銀行" && d.AccountID != nil && *d.AccountID == bank && d.SourceType != "", "draft item %+v", d)
+	// 分類與上限照常作用；上限早於明天時回傳空陣列
+	got = upItems(f.list(incomes.Query{CategoryIDs: []uuid.UUID{f.salary}, Upcoming: upcoming.Params{Mode: upcoming.With, To: "2026-12-04"}}))
+	testdb.Require(t, slices.Equal(got, []string{"2026-12-03:300:draft"}), "filtered = %v", got)
+	empty := f.list(incomes.Query{Upcoming: upcoming.Params{Mode: upcoming.With, To: "2026-12-01"}})
+	testdb.Require(t, empty.Upcoming != nil && len(*empty.Upcoming) == 0, "empty bounds = %v", upItems(empty))
+}
+
+func TestList_UpcomingOnly(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	res := f.list(incomes.Query{Upcoming: upcoming.Params{Mode: upcoming.Only}})
+	testdb.Require(t, len(res.Items) == 0 && res.Totals.Count == 0 && len(res.Totals.ByCurrency) == 0 && res.Next == "", "only = %+v", res)
+	testdb.Require(t, len(upItems(res)) == 2, "upcoming = %v", upItems(res))
+	b, _ := json.Marshal(res)
+	testdb.Require(t, strings.Contains(string(b), `"items":[]`) && strings.Contains(string(b), `"by_currency":[]`), "json = %s", b)
+}
+
+func TestList_UpcomingSkippedOnLaterPages(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	for _, q := range []incomes.Query{
+		{Before: &incomes.Cursor{Date: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), ID: uuid.New()}, Upcoming: upcoming.Params{Mode: upcoming.With}},
+		{},
+	} {
+		res := f.list(q)
+		testdb.Require(t, res.Upcoming == nil, "%+v: upcoming = %v", q, upItems(res))
+		b, _ := json.Marshal(res)
+		testdb.Require(t, !strings.Contains(string(b), `"upcoming"`), "json = %s", b)
+	}
+	b, _ := json.Marshal(f.list(incomes.Query{Upcoming: upcoming.Params{Mode: upcoming.Only, To: "2026-11-30"}}))
+	testdb.Require(t, strings.Contains(string(b), `"upcoming":[]`), "json = %s", b)
+}
+
+// Q 也作用在預排列。
+func TestList_UpcomingQ(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	f.earn("2026-12-07", f.bonus, "700", `,"note":"年終獎金"`, false)
+	got := upItems(f.list(incomes.Query{Q: "年終", Upcoming: upcoming.Params{Mode: upcoming.With}}))
+	testdb.Require(t, slices.Equal(got, []string{"2026-12-07:700:draft"}), "q = %v", got)
+}
+
+// Only 完全忽略 From、To：格式錯誤或先後顛倒都不回錯誤。
+func TestList_UpcomingOnlyIgnoresFromTo(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	for _, q := range []incomes.Query{
+		{From: "bad", Upcoming: upcoming.Params{Mode: upcoming.Only}},
+		{From: "2026-12-31", To: "2026-01-01", Upcoming: upcoming.Params{Mode: upcoming.Only}},
+	} {
+		res, err := f.svc.List(f.ctx, f.uid, q)
+		testdb.Require(t, err == nil && len(upItems(res)) == 2, "%+v: err=%v upcoming=%v", q, err, upItems(res))
+	}
 }

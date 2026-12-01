@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,7 @@ import (
 	"keel/internal/market"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
+	"keel/internal/platform/upcoming"
 	"keel/internal/server"
 )
 
@@ -46,7 +48,9 @@ func setup(t *testing.T) *fixture {
 		t: t, ctx: context.Background(),
 		ev:  &events.Service{Pool: pool, Modules: []events.Module{finance.Module{}}},
 		cat: &categories.Service{Pool: pool},
-		svc: &expenses.Service{Pool: pool},
+		svc: &expenses.Service{Pool: pool, Now: func() time.Time {
+			return time.Date(2026, 12, 1, 12, 0, 0, 0, time.FixedZone("Asia/Taipei", 8*3600))
+		}},
 		rep: &reports.Service{Pool: pool},
 		uid: testdb.NewUser(t, pool),
 	}
@@ -332,6 +336,10 @@ func TestHandler_InvalidParamsAndOK(t *testing.T) {
 		rec := get(q)
 		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), "invalid"), "%s = %d %s", q, rec.Code, rec.Body)
 	}
+	for q, field := range map[string]string{"?upcoming=yes": "upcoming", "?upcoming_to=bad": "upcoming_to"} {
+		rec := get(q)
+		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"field":"`+field+`"`), "%s = %d %s", q, rec.Code, rec.Body)
+	}
 	rec = get("?category_ids=" + uuid.NewString() + "," + uuid.NewString() + "&limit=500")
 	testdb.Require(t, rec.Code == http.StatusOK, "valid = %d %s", rec.Code, rec.Body)
 }
@@ -487,4 +495,144 @@ func TestList_TagIDsExcludeRemovedAndKeepOrder(t *testing.T) {
 	testdb.Require(t, err == nil, "confirm amendment: %v", err)
 	got := f.list(expenses.Query{}).Items[0].TagIDs
 	testdb.Require(t, len(got) == 2 && got[0] == b && got[1] == c, "after amendment: %v", got)
+}
+
+// voidLine 直接把指定金額的明細標為作廢。
+func (f *fixture) voidLine(amount string) {
+	f.t.Helper()
+	err := db.WithUserTx(f.ctx, f.svc.Pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE finance.expense_lines SET voided_at = now() WHERE amount = $1::numeric`, amount)
+		return err
+	})
+	testdb.Require(f.t, err == nil, "void: %v", err)
+}
+
+// upItems 把預排列轉成 "日期:金額:狀態"；Upcoming 為 nil 時回傳空切片。
+func upItems(res expenses.Result) []string {
+	out := []string{}
+	if res.Upcoming == nil {
+		return out
+	}
+	for _, it := range *res.Upcoming {
+		out = append(out, it.Date+":"+it.Amount.String()+":"+it.Status)
+	}
+	return out
+}
+
+// upcomingFixture 建立（今天為 2026-12-01）：已確認今天 100、已確認 12-05 200（醫療，商家「藥局」）、
+// 草稿 12-03 300（伙食，品項「藥品」，帶一個標籤）、已捨棄草稿 12-04、已作廢明細 12-06；回傳標籤 ID。
+func upcomingFixture(f *fixture) uuid.UUID {
+	f.t.Helper()
+	tag, err := f.cat.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindTag, Name: "出差"})
+	testdb.Require(f.t, err == nil, "tag: %v", err)
+	f.spend("2026-12-01", f.food, "100")
+	f.spend("2026-12-05", f.med, "200", spec{merchant: "藥局"})
+	lines := fmt.Sprintf(`{"expenses":[{"amount":"300","category_id":%q,"item":"藥品","tag_ids":[%q]}]}`, f.food, tag.ID)
+	_, err = f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-12-03",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)}})
+	testdb.Require(f.t, err == nil, "draft: %v", err)
+	d := f.draft(f.uid, "2026-12-04", f.food, "400", spec{})
+	testdb.Require(f.t, f.ev.Discard(f.ctx, f.uid, d.ID) == nil, "discard")
+	f.spend("2026-12-06", f.food, "500")
+	f.voidLine("500")
+	return tag.ID
+}
+
+func TestList_Upcoming(t *testing.T) {
+	f := setup(t)
+	tag := upcomingFixture(f)
+	res := f.list(expenses.Query{From: "2026-12-01", To: "2026-12-01", Upcoming: upcoming.Params{Mode: upcoming.With}})
+	testdb.Require(t, eqStrings(amounts(res), []string{"100"}) && res.Items[0].Status == "confirmed", "items = %+v", res.Items)
+	wantTotals(t, res, 1, "TWD:100")
+	got := upItems(res)
+	testdb.Require(t, eqStrings(got, []string{"2026-12-05:200:confirmed", "2026-12-03:300:draft"}), "upcoming = %v", got)
+	d := (*res.Upcoming)[1]
+	testdb.Require(t, len(d.TagIDs) == 1 && d.TagIDs[0] == tag && d.CategoryName == "伙食" && d.ParentName == "生活" &&
+		d.SourceType != "" && d.AmountTWD != nil && d.AmountTWD.Equal(decimal.NewFromInt(300)), "draft item %+v", d)
+}
+
+func TestList_UpcomingFilters(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	with := upcoming.Params{Mode: upcoming.With}
+	// Q 作用在預排；From、To 不作用
+	got := upItems(f.list(expenses.Query{From: "2026-01-01", To: "2026-01-31", Q: "藥", Upcoming: with}))
+	testdb.Require(t, eqStrings(got, []string{"2026-12-05:200:confirmed", "2026-12-03:300:draft"}), "q = %v", got)
+	// Q 與分類同時作用
+	got = upItems(f.list(expenses.Query{Q: "藥", CategoryIDs: []uuid.UUID{f.med}, Upcoming: with}))
+	testdb.Require(t, eqStrings(got, []string{"2026-12-05:200:confirmed"}), "q+cat = %v", got)
+	got = upItems(f.list(expenses.Query{Upcoming: upcoming.Params{Mode: upcoming.With, To: "2026-12-04"}}))
+	testdb.Require(t, eqStrings(got, []string{"2026-12-03:300:draft"}), "to = %v", got)
+	got = upItems(f.list(expenses.Query{Upcoming: upcoming.Params{Mode: upcoming.With, From: "2026-12-04"}}))
+	testdb.Require(t, eqStrings(got, []string{"2026-12-05:200:confirmed"}), "from = %v", got)
+	// 上限早於明天：不查詢，但仍回傳空陣列
+	res := f.list(expenses.Query{Upcoming: upcoming.Params{Mode: upcoming.With, To: "2026-12-01"}})
+	testdb.Require(t, res.Upcoming != nil && len(*res.Upcoming) == 0, "empty bounds = %v", upItems(res))
+}
+
+func TestList_UpcomingOnly(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	res := f.list(expenses.Query{Upcoming: upcoming.Params{Mode: upcoming.Only}})
+	testdb.Require(t, len(res.Items) == 0 && res.Totals.Count == 0 && len(res.Totals.ByCurrency) == 0 && res.Next == "", "only = %+v", res)
+	testdb.Require(t, len(upItems(res)) == 2, "upcoming = %v", upItems(res))
+	b, _ := json.Marshal(res)
+	testdb.Require(t, strings.Contains(string(b), `"items":[]`) && strings.Contains(string(b), `"by_currency":[]`), "json = %s", b)
+}
+
+func TestList_UpcomingSkippedOnLaterPages(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	with := upcoming.Params{Mode: upcoming.With}
+	for _, q := range []expenses.Query{
+		{Before: &expenses.Cursor{Date: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), ID: uuid.New()}, Upcoming: with},
+		{Sort: "amount", Upcoming: with},
+		{},
+	} {
+		res := f.list(q)
+		testdb.Require(t, res.Upcoming == nil, "%+v: upcoming = %v", q, upItems(res))
+		b, _ := json.Marshal(res)
+		testdb.Require(t, !strings.Contains(string(b), `"upcoming"`), "json = %s", b)
+	}
+	// 有開啟但上限早於明天時序列化為 []
+	b, _ := json.Marshal(f.list(expenses.Query{Upcoming: upcoming.Params{Mode: upcoming.Only, To: "2026-11-30"}}))
+	testdb.Require(t, strings.Contains(string(b), `"upcoming":[]`), "json = %s", b)
+}
+
+func TestList_UpcomingCurrency(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-12-01", f.food, "100")
+	f.usdSpend("2026-12-10", f.trav, "12.5")
+	res := f.list(expenses.Query{To: "2026-12-01", Upcoming: upcoming.Params{Mode: upcoming.With}})
+	wantTotals(t, res, 1, "TWD:100")
+	got := []string{}
+	for _, it := range *res.Upcoming {
+		got = append(got, it.Currency+":"+it.Amount.String())
+	}
+	testdb.Require(t, eqStrings(got, []string{"USD:12.5"}), "upcoming = %v", got)
+}
+
+// Direct 也作用在預排列：選大類時只列直接記在大類上的明細，不含子類。
+func TestList_UpcomingDirect(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f) // 12-05 醫療 200、12-03 伙食草稿 300，都是「生活」的子類
+	f.spend("2026-12-07", f.life, "700")
+	with := upcoming.Params{Mode: upcoming.With}
+	got := upItems(f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}, Direct: true, Upcoming: with}))
+	testdb.Require(t, eqStrings(got, []string{"2026-12-07:700:confirmed"}), "direct = %v", got)
+	got = upItems(f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}, Upcoming: with}))
+	testdb.Require(t, eqStrings(got, []string{"2026-12-07:700:confirmed", "2026-12-05:200:confirmed", "2026-12-03:300:draft"}), "with children = %v", got)
+}
+
+// Only 完全忽略 From、To：格式錯誤或先後顛倒都不回錯誤。
+func TestList_UpcomingOnlyIgnoresFromTo(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	for _, q := range []expenses.Query{
+		{From: "bad", Upcoming: upcoming.Params{Mode: upcoming.Only}},
+		{From: "2026-12-31", To: "2026-01-01", Upcoming: upcoming.Params{Mode: upcoming.Only}},
+	} {
+		res, err := f.svc.List(f.ctx, f.uid, q)
+		testdb.Require(t, err == nil && len(upItems(res)) == 2, "%+v: err=%v upcoming=%v", q, err, upItems(res))
+	}
 }

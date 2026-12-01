@@ -19,6 +19,7 @@ import (
 
 	"keel/internal/auth/authtest"
 	"keel/internal/chat"
+	"keel/internal/core/events"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
@@ -370,16 +371,6 @@ func insertEvent(t *testing.T, s *chat.Service, uid uuid.UUID, status, sourceRef
 }
 
 // setEventStatus 把草稿確認或捨棄。
-func setEventStatus(t *testing.T, s *chat.Service, uid, id uuid.UUID, status string) {
-	t.Helper()
-	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
-		_, err := tx.Exec(context.Background(),
-			`UPDATE core.events SET status = $2, confirmed_at = CASE WHEN $2 = 'confirmed' THEN now() END WHERE id = $1`, id, status)
-		return err
-	})
-	testdb.Require(t, err == nil, "set event status: %v", err)
-}
-
 func appendMsgWithEvents(t *testing.T, s *chat.Service, uid, cid uuid.UUID, eventIDs ...uuid.UUID) chat.Message {
 	t.Helper()
 	var m chat.Message
@@ -468,42 +459,31 @@ func TestDeleteConversation_KeepsEvents(t *testing.T) {
 	testdb.Require(t, eventExists(t, s, uid, discarded, "discarded"), "已捨棄事件應保留")
 }
 
-// 還有草稿（以 event_ids 或 source_ref 連結）時拒絕刪除，不動任何資料；草稿確認後即可刪除。
-func TestDeleteConversation_RejectsDrafts(t *testing.T) {
-	for name, link := range map[string]func(t *testing.T, s *chat.Service, uid, cid uuid.UUID) uuid.UUID{
-		"event_ids": func(t *testing.T, s *chat.Service, uid, cid uuid.UUID) uuid.UUID {
-			d := insertEvent(t, s, uid, "draft", "")
-			appendMsgWithEvents(t, s, uid, cid, d)
-			return d
-		},
-		"source_ref": func(t *testing.T, s *chat.Service, uid, cid uuid.UUID) uuid.UUID {
-			m := appendMsg(t, s, uid, cid, "user", "午餐 120")
-			return insertEvent(t, s, uid, "draft", m.ID.String())
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, uid, _ := setup(t)
-			ctx := context.Background()
-			c, _ := s.CreateConversation(ctx, uid, "scripted")
-			draft := link(t, s, uid, c.ID)
-			// 同一筆草稿同時以兩種方式連結時只算一筆。
-			appendMsgWithEvents(t, s, uid, c.ID, draft)
-			n := messageCount(t, s, uid, c.ID)
+// 對話還有草稿（以 event_ids 或 source_ref 連結）時照常刪除；草稿保留原狀，仍可確認或捨棄。
+func TestDeleteConversation_WithDrafts(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, _ := s.CreateConversation(ctx, uid, "scripted")
+	byIDs := insertEvent(t, s, uid, "draft", "")
+	appendMsgWithEvents(t, s, uid, c.ID, byIDs)
+	m := appendMsg(t, s, uid, c.ID, "user", "午餐 120")
+	byRef := insertEvent(t, s, uid, "draft", m.ID.String())
 
-			err := s.DeleteConversation(ctx, uid, c.ID)
-			wantApp(t, err, "conflict", "")
-			var ae *apperr.Error
-			errors.As(err, &ae)
-			testdb.Require(t, ae.Message == "這個對話還有 1 筆草稿，請先確認或捨棄", "message %q", ae.Message)
-			_, err = s.GetConversation(ctx, uid, c.ID)
-			testdb.Require(t, err == nil, "對話應仍在: %v", err)
-			testdb.Require(t, messageCount(t, s, uid, c.ID) == n, "訊息應仍在")
+	testdb.Require(t, s.DeleteConversation(ctx, uid, c.ID) == nil, "有草稿也應可刪除")
+	_, err := s.GetConversation(ctx, uid, c.ID)
+	wantApp(t, err, "not_found", "")
+	testdb.Require(t, messageCount(t, s, uid, c.ID) == 0, "訊息應已刪除")
+	testdb.Require(t, eventExists(t, s, uid, byIDs, "draft") && eventExists(t, s, uid, byRef, "draft"), "草稿應保留為 draft")
+	var ref string
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT source_ref FROM core.events WHERE id = $1`, byRef).Scan(&ref)
+	})
+	testdb.Require(t, err == nil && ref == m.ID.String(), "source_ref 應不變: %v %q", err, ref)
 
-			setEventStatus(t, s, uid, draft, "confirmed")
-			testdb.Require(t, s.DeleteConversation(ctx, uid, c.ID) == nil, "草稿確認後應可刪除")
-			testdb.Require(t, eventExists(t, s, uid, draft, "confirmed"), "事件應保留")
-		})
-	}
+	ev := &events.Service{Pool: s.Pool}
+	_, err = ev.Confirm(ctx, uid, byIDs)
+	testdb.Require(t, err == nil, "刪除後應可確認草稿: %v", err)
+	testdb.Require(t, ev.Discard(ctx, uid, byRef) == nil, "刪除後應可捨棄草稿")
 }
 
 // 別人的對話回 not_found，對方資料不變。
@@ -518,7 +498,7 @@ func TestDeleteConversation_OtherUser(t *testing.T) {
 	testdb.Require(t, messageCount(t, s, a, c.ID) == 1, "對方訊息應仍在")
 }
 
-// DELETE 端點：成功 204、有草稿 409、別人的 404；舊的 usage 端點已移除。
+// DELETE 端點：成功 204（有草稿也一樣）、別人的 404；舊的 usage 端點已移除。
 func TestHandler_DeleteConversation(t *testing.T) {
 	h, svc := modelHandler(t)
 	ctx := context.Background()
@@ -546,8 +526,8 @@ func TestHandler_DeleteConversation(t *testing.T) {
 	draft := insertEvent(t, svc, alice, "draft", "")
 	appendMsgWithEvents(t, svc, alice, uuid.MustParse(id), draft)
 	rec = doReq(h, "DELETE", "/v1/conversations/"+id, "alice", "")
-	testdb.Require(t, rec.Code == http.StatusConflict && strings.Contains(rec.Body.String(), "這個對話還有 1 筆草稿，請先確認或捨棄"),
-		"draft: %d %s", rec.Code, rec.Body)
+	testdb.Require(t, rec.Code == http.StatusNoContent, "draft: %d %s", rec.Code, rec.Body)
+	testdb.Require(t, eventExists(t, svc, alice, draft, "draft"), "草稿應保留")
 }
 
 // 對話資訊：訊息數、累計 token 與各模型明細；別人的對話回 not_found。

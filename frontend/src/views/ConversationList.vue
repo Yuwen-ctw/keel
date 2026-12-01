@@ -64,7 +64,7 @@ async function confirmDelete() {
     items.value = items.value.filter((x) => x.id !== c.id)
     emit('deleted', c.id)
   } catch (e) {
-    showError(e) // 例如還有草稿（409）：顯示後端訊息，列保留
+    showError(e) // 顯示後端訊息，列保留
   } finally {
     deleting.value = false
     confirmOpen.value = false

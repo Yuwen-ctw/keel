@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import source from './MealDayTable.vue?raw'
 import MealDayTable from './MealDayTable.vue'
@@ -68,14 +68,15 @@ describe('MealDayTable', () => {
     w.unmount()
   })
 
-  it('草稿列帶 data-draft、沒有可見標籤、螢幕閱讀器唸出未入帳，點擊仍 emit select', async () => {
+  it('草稿列帶 data-draft 與「待確認」標記，點擊仍 emit select', async () => {
     const w = mountTable(['lunch'])
     const rows = w.findAll('[data-testid="meal-row"]')
     expect(rows[0].attributes('data-draft')).toBeUndefined()
     expect(rows[1].attributes('data-draft')).toBeDefined()
-    expect(rows[1].find('.badge').exists()).toBe(false)
-    expect(rows[1].get('.sr-only').text()).toBe('（未入帳）')
-    expect(rows[0].find('.sr-only').exists()).toBe(false)
+    expect(rows[1].find('[data-testid="badge-draft"]').exists()).toBe(true)
+    expect(rows[1].find('[data-testid="badge-upcoming"]').exists()).toBe(false)
+    expect(rows[1].find('.sr-only').exists()).toBe(false)
+    expect(rows[0].find('[data-testid="badge-draft"]').exists()).toBe(false)
     await rows[1].trigger('click')
     expect((w.emitted('select')![0][0] as MealEntry).id).toBe('c')
     w.unmount()
@@ -111,21 +112,57 @@ describe('MealDayTable', () => {
     w.unmount()
   })
 
-  it('草稿只讓內容變淡，凍結首欄儲存格本身不透明', () => {
+  it('草稿只讓名稱與數值變淡，標記不變淡，凍結首欄儲存格本身不透明', () => {
     const rules = [...source.matchAll(/([^{}]+)\{([^}]*opacity[^}]*)\}/g)].map((m) => m[1])
     const draft = rules.filter((sel) => sel.includes('data-draft'))
     expect(draft.length).toBeGreaterThan(0)
-    for (const sel of draft) for (const part of sel.split(',')) expect(part.trim()).not.toMatch(/(^|\s)td$|\.fz$/)
+    const parts = draft.flatMap((sel) => sel.split(',')).map((p) => p.replace(/\/\*[\s\S]*?\*\//g, '').trim())
+    for (const part of parts) expect(part).not.toMatch(/(^|\s)td$|\.fz$/)
+    // 以實際 DOM 套用選擇器（去掉 :deep()）：變淡的元素不含標記，名稱與數值欄都有變淡
+    const w = mountTable(['lunch'])
+    const row = w.findAll('[data-testid="meal-row"]')[1].element
+    const faded = parts.flatMap((p) => [...document.querySelectorAll(p.replace(/:deep\(([^)]*)\)/g, '$1'))])
+    expect(faded.length).toBeGreaterThan(0)
+    for (const el of faded) expect(el.querySelector('[data-testid^="badge-"]')).toBeNull()
+    const badge = row.querySelector('[data-testid="badge-draft"]')!
+    expect(faded.some((el) => el.contains(badge))).toBe(false)
+    expect(faded).toContain(row.querySelector('.tn'))
+    expect(faded).toContain(row.querySelector('[data-col="energy"]'))
+    w.unmount()
   })
 
-  it('只有草稿的餐別仍列出、合計為 0，展開後為未入帳', () => {
+  it('首欄標記在名稱下方另一行，沒有標記的列只有名稱', () => {
+    const w = mountTable(['lunch'])
+    const [plain, draft] = w.findAll('[data-testid="meal-row"] .mdt-item')
+    expect([...plain.element.children].map((c) => c.className)).toEqual(['tn'])
+    expect([...draft.element.children].map((c) => c.className)).toEqual(['tn', 'badges'])
+    expect(source).toMatch(/\.mdt-item \{[^}]*flex-direction: column/)
+    w.unmount()
+  })
+
+  it('只有草稿的餐別仍列出、合計為 0，展開後有待確認標記', () => {
     const w = mountTable(['dinner'], [entry('d', 'dinner', '2026-11-29T18:00:00Z', '400', 'draft')])
     const g = w.find('[data-testid="meal-group"]')
     expect(g.text()).toContain('晚餐')
     expect(g.find('[data-col="energy"]').text()).toBe('0')
     const row = w.find('[data-testid="meal-row"]')
     expect(row.attributes('data-draft')).toBeDefined()
-    expect(row.get('.sr-only').text()).toBe('（未入帳）')
+    expect(row.find('[data-testid="badge-draft"]').exists()).toBe(true)
     w.unmount()
+  })
+
+  it('今天以後的列有「預排」標記，今天與過去的列沒有；草稿兩個都有', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T04:00:00Z'))
+    try {
+      const at = (id: string, on: string, status = 'confirmed') => ({ ...entry(id, 'lunch', `${on}T04:00:00Z`, '100', status), eaten_on: on })
+      const w = mountTable(['lunch'], [at('p', '2026-12-01'), at('f', '2026-12-02'), at('g', '2026-12-02', 'draft')])
+      const rows = w.findAll('[data-testid="meal-row"]')
+      expect(rows.map((r) => r.find('[data-testid="badge-upcoming"]').exists())).toEqual([false, true, true])
+      expect(rows.map((r) => r.find('[data-testid="badge-draft"]').exists())).toEqual([false, false, true])
+      w.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
