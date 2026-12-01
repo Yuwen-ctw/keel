@@ -82,5 +82,6 @@ cat <<EOF
   gcloud run jobs update keel-migrate --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
   gcloud run jobs execute keel-migrate --region=${REGION} --project=${PROJECT_ID} --wait
   gcloud run deploy keel-api --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID} --update-env-vars=KEEL_ENV=prod
+  gcloud artifacts docker tags add ${IMAGE} ${REF}:live --project=${PROJECT_ID}
   gcloud run jobs update keel-job-daily --image=${IMAGE} --region=${REGION} --project=${PROJECT_ID}
 EOF

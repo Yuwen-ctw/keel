@@ -122,6 +122,7 @@ body[data-mode="console"] .only-cli{display:none}
       <tr><td>服務網址</td><td><code><span data-v="RUN_URL"></span></code></td></tr>
       <tr><td>Cloud SQL 連線名稱</td><td><code><span data-v="CONN"></span></code></td></tr>
       <tr><td>映像</td><td><code><span data-v="IMAGE_REF"></span></code></td></tr>
+      <tr><td>線上映像標記</td><td><code><span data-v="IMAGE_LIVE"></span></code></td></tr>
       <tr><td>服務帳號</td><td><code><span data-v="API_SA"></span></code><br><code><span data-v="JOB_SA"></span></code><br><code><span data-v="SCHED_SA"></span></code></td></tr>
     </table>
   </div>
@@ -285,8 +286,20 @@ gcloud iam service-accounts add-iam-policy-binding <span data-v="API_SA"></span>
 <h2><span class="n">5</span>建立映像存放區並推送映像</h2>
 <pre class="only-cli"><code>gcloud artifacts repositories create keel \
   --repository-format=docker --location=<span data-v="REGION"></span> \
-  --description="Keel 容器映像"</code></pre>
-<p class="only-console"><strong>Artifact Registry → 存放區（Repositories）→ 建立存放區</strong>：名稱 <code>keel</code>，格式 Docker，模式「標準」，位置類型「區域」選 <code><span data-v="REGION"></span></code>。</p>
+  --description="Keel 容器映像"
+
+cat > cleanup-policy.json &lt;&lt;'EOF'
+[
+  {"name": "delete-all", "action": {"type": "Delete"}, "condition": {"tagState": "any"}},
+  {"name": "keep-recent-3", "action": {"type": "Keep"}, "mostRecentVersions": {"keepCount": 3}},
+  {"name": "keep-live", "action": {"type": "Keep"}, "condition": {"tagState": "tagged", "tagPrefixes": ["live"]}}
+]
+EOF
+gcloud artifacts repositories set-cleanup-policies keel \
+  --location=<span data-v="REGION"></span> --policy=cleanup-policy.json --no-dry-run
+rm cleanup-policy.json</code></pre>
+<p class="only-console"><strong>Artifact Registry → 存放區（Repositories）→ 建立存放區</strong>：名稱 <code>keel</code>，格式 Docker，模式「標準」，位置類型「區域」選 <code><span data-v="REGION"></span></code>。清除政策選「刪除構件」（不是試營運），新增三條：<code>delete-all</code> 類型「條件式刪除」、標記狀態「任何標記狀態」；<code>keep-recent-3</code> 類型「保留最新版本」、保留數量 <code>3</code>；<code>keep-live</code> 類型「條件式保留」、標記狀態「已加上標記」、標記前置字串 <code>live</code>。</p>
+<p>清理政策保留最新推送的 3 個映像，加上標記 <code>live</code> 的線上映像，其餘刪除。保留政策只會把映像排除在刪除之外，一定要搭配刪除政策才會清理。「最新 3 個」只看推送時間，不看是否部署，所以每次部署 <code>keel-api</code> 後都要把 <code>live</code> 標記移到新映像（第 9、11 步），連續推送多個未部署的映像時，線上映像才不會被刪。清理是背景作業，大約每天執行一次；被刪掉的映像無法再讓 Cloud Run 回滾，可回滾的範圍是最近 3 版與線上映像。</p>
 <p>推送映像（需要指令，在 repo 根目錄）：</p>
 <pre><code>./scripts/push-image.sh</code></pre>
 <p>腳本以 git commit 當標籤建置 <code>linux/amd64</code> 映像並推送，專案與區域讀自 repo 根目錄的 <code>.env</code>（建立方式見 <a href="../../README.md">README</a>，至少要填 <code>GOOGLE_CLOUD_PROJECT</code> 與 <code>GCP_REGION</code>）。<code>backend</code>、<code>frontend</code> 有未 commit 的變更時會拒絕執行。推送後把印出的標籤填進上方設定的「映像標籤」。</p>
@@ -485,6 +498,9 @@ gcloud run deploy keel-api \
 <li>服務對外公開，但 API 都要有效的登入權杖，且 email 必須在 <code>KEEL_ALLOWED_EMAILS</code> 名單內。</li>
 <li>密鑰綁定固定版本（<code>1</code>）：輪替時新增版本並重新部署，部署紀錄能清楚對應用的是哪一版。</li>
 </ul>
+<h3>標記線上映像</h3>
+<p>把 <code>live</code> 標記加到線上映像，清理政策才不會刪掉它（需要指令）：</p>
+<pre><code>gcloud artifacts docker tags add <span data-v="IMAGE_REF"></span> <span data-v="IMAGE_LIVE"></span></code></pre>
 <h3>開啟服務</h3>
 <p>用手機或電腦的瀏覽器開 <code><span data-v="RUN_URL"></span></code>，會導向 Google 登入頁。</p>
 <pre class="only-cli"><code>curl <span data-v="RUN_URL"></span>/healthz
@@ -555,11 +571,13 @@ gcloud scheduler jobs create http keel-daily \
 <pre class="only-cli"><code>gcloud run jobs update keel-migrate --image=<span data-v="IMAGE_REF"></span> --region=<span data-v="REGION"></span>
 gcloud run jobs execute keel-migrate --region=<span data-v="REGION"></span> --wait
 gcloud run deploy keel-api --image=<span data-v="IMAGE_REF"></span> --region=<span data-v="REGION"></span> --update-env-vars=KEEL_ENV=prod
+gcloud artifacts docker tags add <span data-v="IMAGE_REF"></span> <span data-v="IMAGE_LIVE"></span>
 gcloud run jobs update keel-job-daily --image=<span data-v="IMAGE_REF"></span> --region=<span data-v="REGION"></span></code></pre>
-<p class="only-cli"><code>execute --wait</code> 在執行失敗時以非零結束碼返回；看到錯誤就不要繼續執行後面兩行。</p>
+<p class="only-cli"><code>execute --wait</code> 在執行失敗時以非零結束碼返回；看到錯誤就不要繼續執行後面幾行。</p>
 <ol class="only-console">
 <li><strong>Cloud Run → 工作 → keel-migrate → 編輯</strong>，映像換成 <code><span data-v="IMAGE_REF"></span></code>，儲存後按<strong>執行</strong>，等執行結果顯示成功。</li>
 <li><strong>Cloud Run → keel-api → 編輯並部署新的修訂版本</strong>，映像換成同一個映像，其他設定沿用。</li>
+<li>把 <code>live</code> 標記移到新映像（需要指令）：<code>gcloud artifacts docker tags add <span data-v="IMAGE_REF"></span> <span data-v="IMAGE_LIVE"></span></code>。</li>
 <li><code>keel-job-daily</code> <strong>編輯</strong>，換成同一個映像。</li>
 </ol>
 <p>只換映像時，其他設定（含環境變數與登入設定）沿用上一版。輪替資料庫密碼：在 Cloud SQL 改密碼 → Secret Manager 對應密鑰新增版本 → 部署設定中的版本 <code>1</code> 改成新版本號重新部署 → 停用舊版本。</p>
@@ -685,6 +703,7 @@ ORDER BY day DESC, cost DESC;</code></pre>
     d.MIGRATE_SA = 'keel-migrate@' + v.PROJECT_ID + '.iam.gserviceaccount.com';
     d.SCHED_SA = 'keel-scheduler@' + v.PROJECT_ID + '.iam.gserviceaccount.com';
     d.IMAGE_REF = v.REGION + '-docker.pkg.dev/' + v.PROJECT_ID + '/keel/keel:' + v.TAG;
+    d.IMAGE_LIVE = v.REGION + '-docker.pkg.dev/' + v.PROJECT_ID + '/keel/keel:live';
     d.BILLING_TABLE = v.PROJECT_ID + '.billing_export.gcp_billing_export_v1_' + v.BILLING_ACCOUNT.replace(/-/g, '_');
     return d;
   }
