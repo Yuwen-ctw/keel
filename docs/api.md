@@ -34,6 +34,16 @@
 | `POST /api/v1/diet/foods/{id}/reapply` | 將食物目前的營養素重新套用到引用它的紀錄 |
 | `GET /api/v1/diet/targets` | 列出營養素門檻，回 `{"targets": [...]}` |
 | `PUT /api/v1/diet/targets/{nutrient}` | 設定單一營養素的門檻；`min`、`max` 都必須出現，為十進位字串或 `null`，兩者皆 `null` 即刪除 |
-| `GET /api/v1/diet/meals?from=&to=&q=&include_drafts=` | 飲食紀錄清單（`from`、`to` 必填，最長 400 天），回 `{"entries": [...]}` |
+| `GET /api/v1/diet/meals?from=&to=&q=&include_drafts=&upcoming=&upcoming_from=&upcoming_to=` | 飲食紀錄清單（`from`、`to` 必填，最長 400 天），回 `{"entries": [...]}`；`upcoming` 見「未來日期的紀錄」 |
 | `GET /api/v1/diet/drafts/summary` | 飲食草稿摘要 |
 | `GET /api/v1/nutrition/summary?from=&to=&period=` | 營養彙總；`period` 為 `day`、`week` 或 `month` |
+
+## 未來日期的紀錄
+
+`GET /api/v1/expenses`、`GET /api/v1/incomes`、`GET /api/v1/diet/meals` 可額外回傳日期晚於今天（Asia/Taipei）的紀錄，這些紀錄到那天才計入統計：
+
+- **`upcoming`**：不帶、`false`、`0` 為關閉（回應沒有 `upcoming` 欄位）；`true`、`1` 為除了原本結果，另回 `upcoming` 陣列；`only` 為只回未來紀錄（`items` 或 `entries` 為空陣列、合計為 0 筆、沒有 `next`，`from`、`to` 可省略且忽略；飲食端點平常 `from`、`to` 必填）。其他值回 400，`field` 為 `upcoming`。
+- **`upcoming_from`、`upcoming_to`**（`YYYY-MM-DD`，選填）：限縮未來紀錄的日期範圍。`upcoming_to` 不晚於今天時回空陣列；`upcoming_from` 早於明天視同未設定；`upcoming_from` 晚於 `upcoming_to` 回 400，`field` 為 `upcoming_from`；格式錯誤回 400，`field` 為該參數。
+- **`upcoming` 陣列內容**：日期晚於今天的已確認與草稿紀錄（已捨棄的事件與已作廢的明細不含），項目格式與主清單相同。`q`、`category_ids`、`direct` 套用，`from`、`to` 不套用；排序與主清單相同；最多 500 筆、不分頁；只出現在第一頁（財務端點帶 `before` 或 `sort=amount` 時不回）。不影響 `items`、`entries`、合計與 `next`。
+- **狀態欄位**：財務項目一律帶 `status`（`confirmed` 或 `draft`）；飲食紀錄帶 `event_status`。
+- **預算**：「本月收入、本月支出」只計到 `as_of`，之後日期的紀錄不計入。
