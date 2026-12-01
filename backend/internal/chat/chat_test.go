@@ -371,16 +371,6 @@ func insertEvent(t *testing.T, s *chat.Service, uid uuid.UUID, status, sourceRef
 }
 
 // setEventStatus 把草稿確認或捨棄。
-func setEventStatus(t *testing.T, s *chat.Service, uid, id uuid.UUID, status string) {
-	t.Helper()
-	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
-		_, err := tx.Exec(context.Background(),
-			`UPDATE core.events SET status = $2, confirmed_at = CASE WHEN $2 = 'confirmed' THEN now() END WHERE id = $1`, id, status)
-		return err
-	})
-	testdb.Require(t, err == nil, "set event status: %v", err)
-}
-
 func appendMsgWithEvents(t *testing.T, s *chat.Service, uid, cid uuid.UUID, eventIDs ...uuid.UUID) chat.Message {
 	t.Helper()
 	var m chat.Message
