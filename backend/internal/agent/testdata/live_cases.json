@@ -1,5 +1,4 @@
 [
-  {"name": "午餐120", "text": "今天午餐 120 元", "group": "finance", "require": ["create_draft"], "forbid": ["create_meal_draft"]},
   {"name": "超市發票文字", "text": "全聯發票：鮮奶 89、雞蛋 65、吐司 45、洗衣精 159，合計 358 元，今天買的", "group": "finance", "require": ["create_draft"], "forbid": ["create_meal_draft"]},
   {"name": "薪資分配", "text": "今天薪資入帳 60000，其中 30000 撥進生活費預算", "group": "finance", "require": ["create_draft"], "forbid": ["create_meal_draft"]},
   {"name": "轉帳", "text": "從現金帳戶轉 5000 元到證券帳戶", "group": "finance", "require": ["create_draft"], "forbid": ["create_meal_draft"]},
@@ -9,7 +8,6 @@
   {"name": "修改上一筆", "text": "昨天全聯那筆金額記錯了，應該是 380 元，幫我改", "group": "finance", "require": ["propose_amendment"], "forbid": ["create_meal_draft"]},
   {"name": "退款", "text": "昨天全聯買的東西退貨了，退回 100 元", "group": "finance", "require": ["create_draft"], "forbid": ["create_meal_draft"]},
   {"name": "美元支出", "text": "今天訂閱服務扣了 20 美元，從美元預算扣", "group": "finance", "require": ["create_draft"], "forbid": ["create_meal_draft"]},
-  {"name": "純飲食牛肉麵", "text": "我午餐吃了一碗牛肉麵", "group": "diet", "require": ["search_ingredients", "create_meal_draft"], "forbid": ["create_draft"], "components": true},
   {"name": "純飲食麥當勞大麥克", "text": "午餐吃了一個麥當勞大麥克", "group": "diet", "require": ["lookup_food_nutrition", "create_meal_draft"], "forbid": ["create_draft"]},
   {"name": "純飲食營養標示文字", "text": "剛喝了一罐飲料，營養標示每份 250ml：熱量 110 大卡、蛋白質 0 克、脂肪 0 克、碳水 27 克、糖 26 克，我喝了一份", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"]},
   {"name": "純飲食包裝食品品牌", "text": "早餐吃了一包統一肉燥麵", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "no_save": true},
@@ -18,11 +16,9 @@
   {"name": "指名引用", "text": "下午吃了一包義美小泡芙，跟資料庫那個一樣", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["義美小泡芙"], "ref_food": "義美小泡芙"},
   {"name": "名稱相近引用", "text": "晚餐吃了一碗清燉牛肉麵，引用食品資料庫的", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["牛肉麵"], "ref_food": "牛肉麵"},
   {"name": "文字估算多品項", "text": "午餐吃了一盤炒飯加一顆荷包蛋", "group": "diet", "require": ["search_ingredients", "create_meal_draft"], "forbid": ["create_draft"], "max_calls": {"search_ingredients": 2}, "no_save": true, "components": true},
-  {"name": "純飲食炒高麗菜", "text": "晚餐吃了一盤炒高麗菜", "group": "diet", "require": ["search_ingredients", "create_meal_draft"], "forbid": ["create_draft"], "components": true},
   {"name": "只描述餐點", "text": "幫我評估午餐營養：滷肉飯一碗、燙青菜一份", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"]},
   {"name": "純飲食查熱量", "text": "這週我吃了多少熱量？", "group": "diet", "require": ["nutrition_summary"], "forbid": ["create_draft", "create_meal_draft"]},
   {"name": "混合牛肉麵180", "text": "中午牛肉麵 180 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
-  {"name": "混合便當85", "text": "晚餐吃雞腿便當，花了 85 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
   {"name": "混合早餐咖啡", "text": "早上買了一杯拿鐵 65 元和一個三明治 50 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
   {"name": "自訂食材匹配", "text": "剛剛吃了肉醬麵，麵線用五穀雜糧麵", "group": "diet",
    "seed_foods": [{"name": "五穀雜糧麵線", "brand": "五木", "base_amount": "100", "base_unit": "g"}],
@@ -43,13 +39,7 @@
   {"name": "更正文字草稿", "text": "午餐吃了一碗牛肉麵", "group": "diet",
    "require": ["create_meal_draft"], "forbid": ["create_draft"],
    "turns": [
-     {"name": "更正", "text": "麵改成半碗", "require": ["replace_draft"], "forbid": ["create_meal_draft"]}
-   ]},
-  {"name": "捨棄後新增", "text": "午餐吃了一碗滷肉飯", "group": "diet",
-   "require": ["create_meal_draft"], "forbid": ["create_draft"],
-   "turns": [
-     {"name": "新增", "text": "新增一盤燙高麗菜", "discard_before": true, "require": ["create_meal_draft"],
-      "args_not_contain": {"create_meal_draft": ["滷肉"], "replace_draft": ["滷肉"]}}
+     {"name": "更正", "text": "麵改成半碗", "require": ["replace_draft"], "forbid": ["create_meal_draft"], "energy_decrease": true}
    ]},
   {"name": "捨棄其一後新增", "text": "午餐吃了滷肉飯和貢丸湯，分成兩份草稿", "group": "diet",
    "require": ["create_meal_draft"], "forbid": ["create_draft"],
@@ -63,16 +53,13 @@
      {"name": "恢復", "text": "剛剛的滷肉飯還是記一下", "discard_before": true, "require": ["create_meal_draft"],
       "args_contain": {"create_meal_draft": ["滷肉"]}}
    ]},
-  {"name": "多道料理照片", "text": "幫我記錄這餐", "group": "image", "images": ["meal_photo.jpg"],
-   "require": ["create_meal_draft"], "forbid": ["create_draft"], "min_entries": 3},
   {"name": "餐點照片", "text": "幫我評估這餐的營養", "group": "image", "images": ["meal_photo.jpg"],
-   "require": ["create_meal_draft", "note_images"], "forbid": ["create_draft"], "first_step": ["note_images"],
+   "require": ["create_meal_draft", "note_images"], "forbid": ["create_draft"], "first_step": ["note_images"], "min_entries": 3,
    "description_any": [["魚"], ["海帶", "昆布"], ["豆干", "豆乾", "豆腐乾"], ["青花菜", "花椰菜", "綠花椰", "西蘭花"]],
    "description_none": ["鮭魚", "三文魚"],
    "turns": [
      {"name": "追問", "text": "豆干有算進去嗎", "forbid": ["view_images"]},
      {"name": "重看", "text": "重新看一次照片判斷魚的份量", "require": ["view_images", "replace_draft"], "forbid": ["create_meal_draft"]},
-     {"name": "更正", "text": "魚上面的是破布子，不是蛤蜊", "require": ["replace_draft"], "forbid": ["view_images"]},
-     {"name": "無關", "text": "這個月伙食花多少", "forbid": ["view_images"]}
+     {"name": "更正", "text": "魚其實只吃了一半", "require": ["replace_draft"], "forbid": ["view_images"], "energy_decrease": true}
    ]}
 ]

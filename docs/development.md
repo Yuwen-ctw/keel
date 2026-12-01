@@ -179,20 +179,11 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
 
 不要下載 service account 金鑰 JSON，也不要建立 Gemini API key。不再需要本機憑證時執行 `gcloud auth application-default revoke`。
 
-### 真模型冒煙測試
-
-自動化測試不會連到真模型。設定好上述 ADC 與 `GOOGLE_CLOUD_PROJECT` 後，可手動執行：
-
-```bash
-cd backend
-GOOGLE_CLOUD_PROJECT=your_project_id go test -tags=live ./internal/agent/
-```
-
-未設定 `GOOGLE_CLOUD_PROJECT` 時，測試會自動略過。測試會印出這次回覆的呼叫次數、總 token，以及每次呼叫的輸入、快取命中、輸出、思考 token。
-
 ### 冒煙評估
 
-`backend/internal/agent/live_eval_test.go` 用真的 Gemini 跑一組固定案例（`internal/agent/testdata/live_cases.json`），量出各組的工具選擇通過率與 token 用量，用來比較調整提示詞或新增工具前後的差異。會呼叫付費的模型 API，只在調整 AI 相關功能且經過同意後手動執行；使用測試資料庫，不碰真實使用者資料。
+自動化測試不會連到真模型。真模型測試用 `live` build tag，一般的 `go test ./...` 不會編譯；需要先設定好上述 ADC 與 `GOOGLE_CLOUD_PROJECT`，未設定時自動略過。
+
+`backend/internal/agent/live_eval_test.go` 用真的 Gemini 跑一組固定案例（`internal/agent/testdata/live_cases.json`），量出各組的工具選擇通過率與 token 用量，用來比較調整提示詞或新增工具前後的差異。每一輪回覆都要帶回用量（呼叫次數、token），缺少時該輪不通過。會呼叫付費的模型 API，只在調整 AI 相關功能且經過同意後手動執行；使用測試資料庫，不碰真實使用者資料。
 
 ```bash
 cd backend
@@ -213,14 +204,17 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
   - `require_any`：至少呼叫其中一個工具。
   - `discard_before`：送出前以使用者身分捨棄上一輪建立、仍是草稿的事件（等同在卡片上按捨棄）；`true` 捨棄全部，字串只捨棄內容含這個字的草稿。
   - `args_contain`、`args_not_contain`：格式同案例層級（見下方），只檢查這一輪的工具參數。
+  - `energy_decrease`：這一輪結束後，使用者仍是草稿的飲食草稿熱量合計要比送出前少。用來確認更正真的改了草稿，而不是原樣替換。
 
-  第一則與中間輪次只檢查各自的 `require`、`require_any`、`forbid` 與輪次的參數條件；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`reply_contains`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step` 與 `description_any`、`description_none` 仍檢查第一則；第一則失敗時其餘輪次直接記為失敗。
+  第一則與中間輪次只檢查各自的 `require`、`require_any`、`forbid` 與輪次的參數條件；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`reply_contains`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step`、`min_entries` 與 `description_any`、`description_none` 仍檢查第一則（後續輪次可能合併或刪減紀錄，筆數要看第一次的辨識結果）；第一則失敗時其餘輪次直接記為失敗。
 - `first_step`：第一則回覆的第一步必須呼叫的工具。
 - `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
 - `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
 - `args_contain`、`args_not_contain`：工具名稱對應字串清單。這則回覆中該工具至少一次呼叫的參數（JSON）要包含每個字串；任何一次呼叫的參數都不得包含另一組字串。例如 `{"propose_settings_change": ["food_update"]}`。
 
 有圖片案例時，報表多印兩行：`note_images 第一步呼叫 x/y`，以及 `補漏 x/y`（附件有描述，但該輪模型沒呼叫 `note_images`，由背景補上）。
+
+有輪次呼叫 `replace_draft` 時，報表印出 `replace_draft 第一次成功 x/y`：分母是有呼叫的輪次數，分子是其中第一次呼叫就成功的輪次數。有工具回傳錯誤時，報表最後列出「次數 工具 案例：錯誤內容」，相同工具與內容的錯誤合併計數，依次數由多到少排列。
 
 ## 建置部署映像
 

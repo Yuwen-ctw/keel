@@ -54,6 +54,17 @@ func (n Nutrients) Add(o Nutrients) Nutrients {
 	return out
 }
 
+// Equal 判斷九項營養素數值是否都相同（不看小數位數的寫法，例如 1 與 1.0 相同）。
+func (n Nutrients) Equal(o Nutrients) bool {
+	a, b := n.Fields(), o.Fields()
+	for i := range a {
+		if !a[i].Equal(*b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // Places 是換算後營養保留的小數位數，與前端 scaleDecimal 相同。
 const Places = 4
 

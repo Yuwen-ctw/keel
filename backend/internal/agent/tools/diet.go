@@ -201,7 +201,8 @@ func (tb *Toolbox) now() time.Time {
 
 // mealInput 組出飲食草稿：沒給 eaten_at 的紀錄填入現在時間（台北），occurred_on 為第一筆 eaten_at 的台北日期。
 // 數值經 decimalStrings 檢查；其餘格式由飲食模組驗證。
-func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (events.CreateInput, error) {
+// prev 是替換前同一草稿中拆解紀錄的營養加總（以紀錄 id 對應），建立草稿時為 nil。
+func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any, prev map[string]diet.Nutrients) (events.CreateInput, error) {
 	if len(entries) == 0 {
 		return events.CreateInput{}, apperr.Invalid("entries", "至少需要一筆飲食紀錄")
 	}
@@ -231,6 +232,7 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any) (e
 	}
 	normalizeEntryRefs(list, normalized)
 	normalizeComponents(list)
+	dropStaleSums(list, prev)
 	clean, err := decimalStrings("diet", map[string]any{"entries": list, "new_foods": foods})
 	if err != nil {
 		return events.CreateInput{}, err
@@ -370,6 +372,12 @@ func normalizeComponents(entries []any) {
 		if s, _ := m["source"].(string); strings.TrimSpace(s) == "breakdown" {
 			delete(m, "source")
 		}
+		// get_event 讀出的拆解紀錄帶 null 的 food_id、food_ref，視為沒給；加總營養由飲食模組比對。
+		for _, k := range []string{"nutrients", "food_id", "food_ref"} {
+			if v, has := m[k]; has && v == nil {
+				delete(m, k)
+			}
+		}
 		out := make([]any, len(cs))
 		for i, c := range cs {
 			cm, ok := c.(map[string]any)
@@ -397,6 +405,48 @@ func normalizeComponents(entries []any) {
 	}
 }
 
+// dropStaleSums 略過照抄的舊加總：拆解紀錄帶的營養等於替換前同一筆（同 id）的加總時，
+// 代表模型只是把 get_event 讀出的值原樣帶回（可能同時改了明細），由程式重新加總。
+// 其他值保留，交給飲食模組比對，與新的加總不同時回報錯誤。
+func dropStaleSums(entries []any, prev map[string]diet.Nutrients) {
+	if len(prev) == 0 {
+		return
+	}
+	for _, e := range entries {
+		m, _ := e.(map[string]any)
+		if cs, _ := m["components"].([]any); len(cs) == 0 || m["nutrients"] == nil {
+			continue
+		}
+		id, _ := m["id"].(string)
+		old, ok := prev[strings.TrimSpace(id)]
+		if !ok {
+			continue
+		}
+		raw, err := json.Marshal(m["nutrients"])
+		if err != nil {
+			continue
+		}
+		if n, err := diet.ParseNutrients(raw, "nutrients"); err == nil && n.Equal(old) {
+			delete(m, "nutrients")
+		}
+	}
+}
+
+// breakdownSums 取出飲食草稿中各拆解紀錄目前的營養加總（以紀錄 id 對應）。
+func breakdownSums(ev events.Event) map[string]diet.Nutrients {
+	var c diet.Content
+	if json.Unmarshal(ev.Payload[diet.ModuleName], &c) != nil {
+		return nil
+	}
+	out := map[string]diet.Nutrients{}
+	for _, e := range c.Entries {
+		if len(e.Components) > 0 {
+			out[e.ID.String()] = e.Nutrients
+		}
+	}
+	return out
+}
+
 // unquoteKeys 把外層多包一層雙引號的欄位名稱還原（例如 "\"name\"" 視為 name）；已有同名欄位時不覆蓋。
 func unquoteKeys(m map[string]any) {
 	for k, v := range m {
@@ -413,7 +463,7 @@ func unquoteKeys(m map[string]any) {
 
 // CreateMealDraft 建立 kind=meal 的飲食草稿，來源為觸發這次回覆的訊息。
 func (tb *Toolbox) CreateMealDraft(ctx context.Context, args MealDraftArgs) (DraftResult, error) {
-	in, err := tb.mealInput(args.Note, args.Entries, args.NewFoods)
+	in, err := tb.mealInput(args.Note, args.Entries, args.NewFoods, nil)
 	if err != nil {
 		return DraftResult{}, err
 	}
@@ -473,17 +523,17 @@ var mealKindAliases = map[string]bool{diet.KindMeal: true, "meal_draft": true, "
 
 // replaceMealInput 組出替換飲食草稿的內容。空的 finance、ops 視為沒帶；
 // 帶了實際內容的 finance、ops，或不是飲食的 kind（沒帶 entries 時），才算種類互換，並指出是哪個欄位。
-func (tb *Toolbox) replaceMealInput(args ReplaceDraftArgs) (events.CreateInput, error) {
+func (tb *Toolbox) replaceMealInput(args ReplaceDraftArgs, cur events.Event) (events.CreateInput, error) {
 	if len(args.Finance) > 0 {
-		return events.CreateInput{}, apperr.Invalid("finance", "目前草稿是飲食草稿，不能帶 finance；"+msgDietKindSwitch)
+		return events.CreateInput{}, apperr.Invalid("finance", "目前草稿是飲食草稿，請拿掉 finance，只帶 entries、new_foods；"+msgDietKindSwitch)
 	}
 	if len(args.Ops) > 0 {
-		return events.CreateInput{}, apperr.Invalid("ops", "目前草稿是飲食草稿，不能帶 ops；"+msgDietKindSwitch)
+		return events.CreateInput{}, apperr.Invalid("ops", "目前草稿是飲食草稿，請拿掉 ops，只帶 entries、new_foods；"+msgDietKindSwitch)
 	}
 	if k := strings.ToLower(strings.TrimSpace(args.Kind)); k != "" && !mealKindAliases[k] && len(args.Entries) == 0 {
-		return events.CreateInput{}, apperr.Invalid("kind", "目前草稿是飲食草稿，kind 不能是 "+args.Kind+"（可省略）；"+msgDietKindSwitch)
+		return events.CreateInput{}, apperr.Invalid("kind", "目前草稿是飲食草稿，請拿掉 kind（不能是 "+args.Kind+"），只帶 entries、new_foods；"+msgDietKindSwitch)
 	}
-	return tb.mealInput(args.Note, args.Entries, args.NewFoods)
+	return tb.mealInput(args.Note, args.Entries, args.NewFoods, breakdownSums(cur))
 }
 
 // dietAmendments 把 meal_entry 目標組成 payload.diet.amendments（修改提案由飲食模組驗證）。

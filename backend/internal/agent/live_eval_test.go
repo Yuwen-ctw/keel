@@ -3,7 +3,8 @@
 // 冒煙評估：用真的 Gemini 模型跑一組固定案例，量出各組的工具選擇通過率與 token 用量，
 // 用來比較調整提示詞或新增工具前後的差異。案例在 testdata/live_cases.json。
 //
-// 與 live_test.go 同屬真模型測試，一般的 go test ./... 不會編譯；未設 GOOGLE_CLOUD_PROJECT 時略過。
+// 屬於真模型測試（live build tag），一般的 go test ./... 不會編譯；未設 GOOGLE_CLOUD_PROJECT 時略過。
+// 每一輪回覆都要帶回用量（呼叫次數與 token），缺少時該輪不通過。
 // 會呼叫付費的模型 API，只在調整 AI 相關功能、經過同意後才手動執行。使用測試資料庫，不碰真實使用者資料。
 //
 // 執行（在 backend/ 下，先載入 ../.env）：
@@ -97,6 +98,7 @@ type liveTurn struct {
 	Forbid     []string `json:"forbid"`
 
 	DiscardBefore  discardSpec         `json:"discard_before,omitempty"`   // 送出前以使用者身分捨棄上一輪建立的草稿
+	EnergyDecrease bool                `json:"energy_decrease,omitempty"`  // 這一輪結束後，仍是草稿的飲食草稿熱量合計要比送出前少
 	ArgsContain    map[string][]string `json:"args_contain,omitempty"`     // 同案例層級，只檢查這一輪
 	ArgsNotContain map[string][]string `json:"args_not_contain,omitempty"` // 同案例層級，只檢查這一輪
 }
@@ -189,12 +191,20 @@ type toolRecorder struct {
 	steps [][]string
 	// failures 記錄工具回傳錯誤的詳細內容（錯誤訊息與模型送出的參數），供診斷。
 	failures []string
-	lastArgs map[string]string
+	// errs 記錄工具回傳的錯誤（工具名稱與錯誤內容，不含參數），供報表彙整。
+	errs []toolErr
+	// replaceOK 依呼叫順序記錄 replace_draft 每次是否成功。
+	replaceOK []bool
+	lastArgs  map[string]string
 	// args 記錄這次回覆每次函式呼叫的參數（JSON），依工具名稱分組。
 	args map[string][]string
 }
 
+// toolErr 是一次工具錯誤：工具名稱與回傳的錯誤內容。
+type toolErr struct{ tool, msg string }
+
 // noteFailures 檢查送回模型的工具結果，若是錯誤就記下訊息；create_meal_draft 另附模型送出的參數（截斷）。
+// replace_draft 的每次結果另記成功與否。
 func (r *toolRecorder) noteFailures(req *model.LLMRequest) {
 	if req == nil || len(req.Contents) == 0 {
 		return
@@ -206,10 +216,17 @@ func (r *toolRecorder) noteFailures(req *model.LLMRequest) {
 			continue
 		}
 		b, _ := json.Marshal(fr.Response)
-		if !strings.Contains(string(b), "rror") {
+		// ADK 把工具錯誤放在回應的 error 鍵；不比對整份內容，免得成功結果中的品名或備註被誤判。
+		_, failed := fr.Response["error"]
+		r.mu.Lock()
+		if fr.Name == "replace_draft" {
+			r.replaceOK = append(r.replaceOK, !failed)
+		}
+		if !failed {
+			r.mu.Unlock()
 			continue
 		}
-		r.mu.Lock()
+		r.errs = append(r.errs, toolErr{tool: fr.Name, msg: string(b)})
 		msg := fmt.Sprintf("工具 %s 失敗：%s", fr.Name, b)
 		if fr.Name == "create_meal_draft" || fr.Name == "replace_draft" {
 			a := r.lastArgs[fr.Name]
@@ -229,6 +246,24 @@ func (r *toolRecorder) takeFailures() []string {
 	out := r.failures
 	r.failures = nil
 	return out
+}
+
+// reset 在送出下一則訊息前清空所有紀錄。
+func (r *toolRecorder) reset() {
+	r.take()
+	r.takeSteps()
+	r.takeFailures()
+	r.takeOutcomes()
+	r.takeArgs()
+}
+
+// takeOutcomes 取出並清空這次回覆的工具錯誤與 replace_draft 每次的結果。
+func (r *toolRecorder) takeOutcomes() ([]toolErr, []bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	errs, ok := r.errs, r.replaceOK
+	r.errs, r.replaceOK = nil, nil
+	return errs, ok
 }
 
 func (r *toolRecorder) Name() string { return r.inner.Name() }
@@ -350,6 +385,9 @@ type evalRun struct {
 	ok     bool
 	err    error
 
+	errs      []toolErr // 這一輪工具回傳的錯誤
+	replaceOK []bool    // 這一輪 replace_draft 每次是否成功（依呼叫順序）
+
 	// 以下只在有圖片的第一則回覆填入。
 	image      bool
 	firstNote  bool // 第一步就呼叫 note_images
@@ -461,14 +499,12 @@ func TestLiveEval(t *testing.T) {
 				testdb.Require(t, err == nil, "上傳圖片 %s：%v", img, err)
 				attIDs = append(attIDs, att.ID)
 			}
-			rec.take()
-			rec.takeSteps()
-			rec.takeFailures()
-			rec.takeArgs()
+			rec.reset()
 			res, err := svc.Reply(ctx, uid, conv.ID, c.Text, attIDs, func(agent.Delta) {})
 			steps := rec.takeSteps()
 			args := rec.takeArgs()
 			r := evalRun{tools: rec.take(), err: err}
+			r.errs, r.replaceOK = rec.takeOutcomes()
 			for _, f := range rec.takeFailures() {
 				t.Logf("[%s #%d] %s", c.Name, i+1, f)
 			}
@@ -480,9 +516,22 @@ func TestLiveEval(t *testing.T) {
 				t.Logf("[%s #%d] 回覆失敗：%v 工具=%v", c.Name, i+1, err, r.tools)
 			}
 			r.ok = err == nil && passes(c, r.tools)
+			if err == nil {
+				if why := usageProblem(res); why != "" {
+					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
+					r.ok = false
+				}
+			}
 			// 有後續輪次時，案例層級的斷言改檢查最後一輪。
 			if err == nil && len(c.Turns) == 0 {
 				for _, why := range append(checkCase(ctx, t, ev, uid, c, r.tools, res), checkArgs(c, args)...) {
+					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
+					r.ok = false
+				}
+			}
+			// min_entries 檢查第一則建立的草稿：後續輪次可能合併或刪減紀錄，筆數不代表第一次的辨識結果。
+			if err == nil && len(c.Turns) > 0 && c.MinEntries > 0 {
+				for _, why := range checkCase(ctx, t, ev, uid, liveCase{MinEntries: c.MinEntries}, r.tools, res) {
 					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
 					r.ok = false
 				}
@@ -526,12 +575,14 @@ func TestLiveEval(t *testing.T) {
 					testdb.Require(t, derr == nil, "[%s #%d] 捨棄草稿：%v", tc.Name, i+1, derr)
 					t.Logf("[%s #%d] 送出前捨棄 %d 份草稿", tc.Name, i+1, len(gone))
 				}
-				rec.take()
-				rec.takeSteps()
-				rec.takeFailures()
-				rec.takeArgs()
+				var energyBefore decimal.Decimal
+				if tn.EnergyDecrease {
+					energyBefore = draftMealEnergy(ctx, t, ev, uid)
+				}
+				rec.reset()
 				tres, err := svc.Reply(ctx, uid, conv.ID, tn.Text, nil, func(agent.Delta) {})
 				tr := evalRun{tools: rec.take(), err: err}
+				tr.errs, tr.replaceOK = rec.takeOutcomes()
 				targs := rec.takeArgs()
 				if err == nil {
 					lastIDs = tres.AssistantMessage.EventIDs
@@ -553,13 +604,25 @@ func TestLiveEval(t *testing.T) {
 					t.Logf("[%s #%d] 未通過：工具=%v require=%v require_any=%v forbid=%v", tc.Name, i+1, tr.tools, tn.Require, tn.RequireAny, tn.Forbid)
 				}
 				if err == nil {
-					for _, why := range checkArgs(tc, targs) {
-						t.Logf("[%s #%d] 未通過：%s", tc.Name, i+1, why)
+					why := checkArgs(tc, targs)
+					if u := usageProblem(tres); u != "" {
+						why = append(why, u)
+					}
+					if tn.EnergyDecrease {
+						after := draftMealEnergy(ctx, t, ev, uid)
+						if !after.LessThan(energyBefore) {
+							why = append(why, fmt.Sprintf("飲食草稿熱量沒有變少（%s → %s kcal）", energyBefore, after))
+						}
+					}
+					for _, w := range why {
+						t.Logf("[%s #%d] 未通過：%s", tc.Name, i+1, w)
 						tr.ok = false
 					}
 				}
 				if err == nil && ti == len(c.Turns)-1 {
-					for _, why := range checkCase(ctx, t, ev, uid, c, tr.tools, tres) {
+					last := c
+					last.MinEntries = 0 // 已在第一則檢查
+					for _, why := range checkCase(ctx, t, ev, uid, last, tr.tools, tres) {
 						t.Logf("[%s #%d] 未通過：%s", tc.Name, i+1, why)
 						tr.ok = false
 					}
@@ -619,6 +682,87 @@ func reportUsage(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uids []u
 		fmt.Fprintf(&b, "%s %s %d %d %d %d %d %d\n", k.model, k.kind, s.calls, s.prompt, s.cached, s.output, s.thinking, s.toolPrompt)
 	}
 	t.Log(b.String())
+}
+
+// usageProblem 檢查回覆有沒有帶回用量（呼叫次數、token）；正常時回空字串。
+func usageProblem(res agent.ReplyResult) string {
+	u := res.AssistantMessage.Usage
+	if u == nil || u.Calls < 1 || u.Tokens <= 0 {
+		return fmt.Sprintf("回覆沒有用量：%+v", u)
+	}
+	return ""
+}
+
+// draftMealEnergy 加總使用者目前仍是草稿的飲食草稿熱量。
+func draftMealEnergy(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.UUID) decimal.Decimal {
+	t.Helper()
+	list, err := ev.List(ctx, uid, events.ListFilter{Status: "draft"})
+	testdb.Require(t, err == nil, "列出草稿：%v", err)
+	var total decimal.Decimal
+	for _, s := range list {
+		if s.Kind != diet.KindMeal {
+			continue
+		}
+		e, err := ev.Get(ctx, uid, s.ID)
+		testdb.Require(t, err == nil, "讀取草稿：%v", err)
+		var c diet.Content
+		testdb.Require(t, json.Unmarshal(e.Payload[diet.ModuleName], &c) == nil, "解析飲食草稿")
+		for _, en := range c.Entries {
+			total = total.Add(en.Nutrients.Energy)
+		}
+	}
+	return total
+}
+
+// replaceSummary 統計有呼叫 replace_draft 的輪次數，與其中第一次呼叫就成功的輪次數。
+func replaceSummary(results map[string][]evalRun) (firstOK, tried int) {
+	for _, rs := range results {
+		for _, r := range rs {
+			if len(r.replaceOK) == 0 {
+				continue
+			}
+			tried++
+			if r.replaceOK[0] {
+				firstOK++
+			}
+		}
+	}
+	return firstOK, tried
+}
+
+// failureLine 是報表中的一種工具錯誤：出現的案例、工具、錯誤內容與次數。
+type failureLine struct {
+	cases     []string
+	tool, msg string
+	count     int
+}
+
+// groupFailures 依工具與錯誤內容合併所有輪次的錯誤，依次數由多到少排序，次數相同時依出現順序。
+func groupFailures(order []liveCase, results map[string][]evalRun) []failureLine {
+	idx := map[toolErr]*failureLine{}
+	var out []*failureLine
+	for _, c := range order {
+		for _, r := range results[c.Name] {
+			for _, e := range r.errs {
+				l := idx[e]
+				if l == nil {
+					l = &failureLine{tool: e.tool, msg: e.msg}
+					idx[e] = l
+					out = append(out, l)
+				}
+				l.count++
+				if !slices.Contains(l.cases, c.Name) {
+					l.cases = append(l.cases, c.Name)
+				}
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b *failureLine) int { return b.count - a.count })
+	lines := make([]failureLine, len(out))
+	for i, l := range out {
+		lines[i] = *l
+	}
+	return lines
 }
 
 func firstOf(steps [][]string) []string {
@@ -754,6 +898,19 @@ func reportEval(t *testing.T, modelName string, runs int, order []liveCase, resu
 	for _, g := range groupOrder {
 		a := groups[g]
 		fmt.Fprintf(&b, "組 %-8s 通過率 %d/%d (%.0f%%)  平均 token %d\n", g, a.pass, a.total, 100*float64(a.pass)/float64(max(a.total, 1)), a.tokens/max(a.total, 1))
+	}
+	if ok, tried := replaceSummary(results); tried > 0 {
+		fmt.Fprintf(&b, "replace_draft 第一次成功 %d/%d\n", ok, tried)
+	}
+	if fs := groupFailures(order, results); len(fs) > 0 {
+		b.WriteString("工具錯誤（次數 工具 案例：內容）\n")
+		for _, f := range fs {
+			msg := f.msg
+			if r := []rune(msg); len(r) > 300 {
+				msg = string(r[:300]) + "…"
+			}
+			fmt.Fprintf(&b, "%d %s %s：%s\n", f.count, f.tool, strings.Join(f.cases, "、"), msg)
+		}
 	}
 	t.Log(b.String())
 }
@@ -931,7 +1088,16 @@ func TestLiveCasesParse(t *testing.T) {
 			}
 		}
 	}
-	testdb.Require(t, all == 2 && match == 1, "discard_before all=%d match=%d", all, match)
+	testdb.Require(t, all == 1 && match == 1, "discard_before all=%d match=%d", all, match)
+	energy := 0
+	for _, c := range cases {
+		for _, tn := range c.Turns {
+			if tn.EnergyDecrease {
+				energy++
+			}
+		}
+	}
+	testdb.Require(t, energy == 2, "energy_decrease %d", energy)
 	var d discardSpec
 	testdb.Require(t, json.Unmarshal([]byte(`1`), &d) != nil, "number should fail")
 	testdb.Require(t, json.Unmarshal([]byte(`""`), &d) != nil, "empty string should fail")
@@ -962,6 +1128,22 @@ func TestDiscardDrafts(t *testing.T) {
 		e, err := ev.Get(ctx, uid, id)
 		testdb.Require(t, err == nil && e.Status == want, "%s status %s want %s", id, e.Status, want)
 	}
+}
+
+// replaceSummary 只算有呼叫 replace_draft 的輪次，以第一次呼叫的結果判斷；groupFailures 合併相同錯誤並依次數排序。
+func TestReplaceSummaryAndFailures(t *testing.T) {
+	bad := toolErr{tool: "replace_draft", msg: `{"error":"缺 occurred_on"}`}
+	other := toolErr{tool: "create_meal_draft", msg: `{"error":"x"}`}
+	results := map[string][]evalRun{
+		"A":   {{replaceOK: []bool{true}}, {replaceOK: []bool{false, true}, errs: []toolErr{bad}}},
+		"A/B": {{}, {replaceOK: []bool{false}, errs: []toolErr{bad, other}}},
+	}
+	ok, tried := replaceSummary(results)
+	testdb.Require(t, ok == 1 && tried == 3, "summary %d/%d", ok, tried)
+
+	fs := groupFailures([]liveCase{{Name: "A"}, {Name: "A/B"}}, results)
+	testdb.Require(t, len(fs) == 2 && fs[0].count == 2 && fs[0].tool == "replace_draft" && slices.Equal(fs[0].cases, []string{"A", "A/B"}) &&
+		fs[1].count == 1 && fs[1].tool == "create_meal_draft", "failures %+v", fs)
 }
 
 func TestPassesAny(t *testing.T) {
