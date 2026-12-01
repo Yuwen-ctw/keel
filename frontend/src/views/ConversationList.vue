@@ -5,11 +5,13 @@ import ConfirmDeleteSheet from '../components/ConfirmDeleteSheet.vue'
 import Sheet from '../components/Sheet.vue'
 import { api } from '../lib/api'
 import type { Conversation } from '../lib/chatTypes'
+import { replyState } from '../lib/chatReplies'
 import { formatDate } from '../lib/dates'
 import { showError } from '../lib/notice'
 
-// busyId：正在串流回覆的對話，回覆完成前不允許刪除
-const props = defineProps<{ modelValue: boolean; currentId?: string; busyId?: string }>()
+const props = defineProps<{ modelValue: boolean; currentId?: string }>()
+// 正在回覆的對話（不限目前對話）回覆完成前不允許刪除
+const busy = (id: string) => replyState(id).sending
 const emit = defineEmits<{ 'update:modelValue': [boolean]; deleted: [string] }>()
 
 const router = useRouter()
@@ -53,7 +55,7 @@ async function confirmDelete() {
   const c = pending.value
   if (!c || deleting.value) return
   // 確認框開著時開始串流回覆：不刪除
-  if (c.id === props.busyId) {
+  if (busy(c.id)) {
     confirmOpen.value = false
     pending.value = null
     return
@@ -87,7 +89,7 @@ async function confirmDelete() {
           type="button"
           class="delete"
           :aria-label="`刪除 ${c.title || '新對話'}`"
-          :disabled="c.id === busyId"
+          :disabled="busy(c.id)"
           @click="askDelete(c)"
         >
           刪除

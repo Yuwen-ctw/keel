@@ -4,10 +4,10 @@ import { acquireAttachment, releaseAttachment } from '../lib/attachmentUrls'
 
 // 以 Bearer token 取回圖片並顯示；網址由共用快取管理（大圖沿用同一份），卸載時釋放引用
 const props = defineProps<{ id: string; size?: number }>()
-const emit = defineEmits<{ loaded: []; failed: [] }>()
-const { url, failed } = acquireAttachment(props.id)
-// 讀取失敗（附件已被刪除或不存在）時通知一次，例如輸入草稿要移除它
-watch(failed, (f) => f && emit('failed'), { immediate: true })
+const emit = defineEmits<{ loaded: []; missing: [] }>()
+const { url, failed, missing } = acquireAttachment(props.id)
+// 附件已被刪除或不存在（404）時通知一次，例如輸入草稿要移除它；暫時性錯誤只顯示「無法載入」
+watch(missing, (m) => m && emit('missing'), { immediate: true })
 
 onBeforeUnmount(() => releaseAttachment(props.id))
 </script>

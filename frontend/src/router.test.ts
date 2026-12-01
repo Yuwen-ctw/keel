@@ -10,9 +10,10 @@ vi.mock('./lib/auth', async () => {
   }
 })
 
-const u = vi.hoisted(() => ({ pending: false, apply: vi.fn(async (_url: string, _opts?: { replace?: boolean }) => {}) }))
+const u = vi.hoisted(() => ({ pending: false, busy: false, apply: vi.fn(async (_url: string, _opts?: { replace?: boolean }) => {}) }))
 vi.mock('./lib/appUpdate', () => ({
   hasPendingUpdate: () => u.pending,
+  isBusy: () => u.busy,
   applyUpdate: (...a: [string, { replace?: boolean }?]) => u.apply(...a),
 }))
 
@@ -23,6 +24,7 @@ describe('router 守衛', () => {
     h.user.value = null
     h.ready = () => Promise.resolve()
     u.pending = false
+    u.busy = false
     u.apply.mockClear()
     await router.replace('/login').catch(() => {})
   })
@@ -96,6 +98,16 @@ describe('router 守衛', () => {
     await router.push('/settings/accounts')
     expect(router.currentRoute.value.path).toBe('/overview')
     expect(u.apply).toHaveBeenCalledWith(new URL('/settings/accounts', location.origin).href)
+  })
+
+  it('有新版但有對話在回覆或附件上傳中時，換頁照常不套用', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    await router.push('/overview')
+    u.pending = true
+    u.busy = true
+    await router.push('/records')
+    expect(router.currentRoute.value.path).toBe('/records')
+    expect(u.apply).not.toHaveBeenCalled()
   })
 
   it('沒有新版時換頁照常', async () => {

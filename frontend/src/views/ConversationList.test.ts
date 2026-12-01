@@ -16,6 +16,9 @@ vi.mock('../lib/api', () => ({
   },
 }))
 
+const replying = new Set<string>()
+vi.mock('../lib/chatReplies', () => ({ replyState: (id: string) => ({ sending: replying.has(id) }) }))
+
 import ConversationList from './ConversationList.vue'
 import { ApiError } from '../lib/api'
 import { notice } from '../lib/notice'
@@ -88,9 +91,11 @@ describe('ConversationList 刪除', () => {
     expect(w.emitted('deleted')).toBeUndefined()
   })
 
-  it('回覆串流中的對話（busyId）刪除按鈕停用，其他對話仍可刪除', async () => {
+  it('回覆中的對話（不限目前對話）刪除按鈕停用，其他對話仍可刪除', async () => {
+    replying.clear()
+    replying.add('c1')
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div/>' } }] })
-    mount(ConversationList, { props: { modelValue: true, busyId: 'c1' }, global: { plugins: [router] }, attachTo: document.body })
+    mount(ConversationList, { props: { modelValue: true, currentId: 'c2' }, global: { plugins: [router] }, attachTo: document.body })
     await flushPromises()
     const del = (name: string) => document.body.querySelector<HTMLButtonElement>(`button[aria-label="刪除 ${name}"]`)!
     expect(del('第一個').disabled).toBe(true)

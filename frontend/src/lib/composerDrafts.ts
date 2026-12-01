@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { currentUser } from './auth'
 
 // 對話輸入草稿：每個對話各自保存未送出的文字與已上傳的附件，存在 localStorage，一位使用者一個鍵。
@@ -17,12 +17,29 @@ type Store = Record<string, ComposerDraft>
 
 const keyOf = (uid: string) => `keel:composer:${uid}`
 
+const isDraft = (d: unknown): d is ComposerDraft => {
+  if (!d || typeof d !== 'object') return false
+  const x = d as Record<string, unknown>
+  return (
+    typeof x.text === 'string' &&
+    typeof x.updatedAt === 'number' &&
+    Array.isArray(x.attachments) &&
+    x.attachments.every(
+      (a) => !!a && typeof a === 'object' && typeof (a as { id?: unknown }).id === 'string' && typeof (a as { addedAt?: unknown }).addedAt === 'number',
+    )
+  )
+}
+
+// 讀取並丟掉格式不對的項目（舊版或被手動改過的資料），格式不對視為沒有草稿
 function read(uid: string): Store {
   try {
     const raw = localStorage.getItem(keyOf(uid))
     if (!raw) return {}
     const v = JSON.parse(raw) as unknown
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Store) : {}
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+    const out: Store = {}
+    for (const [id, d] of Object.entries(v)) if (isDraft(d)) out[id] = d
+    return out
   } catch {
     return {}
   }
@@ -43,17 +60,17 @@ const isEmpty = (d: ComposerDraft) => d.text === '' && d.attachments.length === 
 function prune(store: Store, now: number): boolean {
   let changed = false
   for (const [id, d] of Object.entries(store)) {
-    if (!d || typeof d.updatedAt !== 'number' || now - d.updatedAt > DRAFT_TTL_MS) {
+    if (now - d.updatedAt > DRAFT_TTL_MS) {
       delete store[id]
       changed = true
       continue
     }
-    const atts = (d.attachments ?? []).filter((a) => now - a.addedAt <= DRAFT_TTL_MS)
-    if (atts.length !== (d.attachments ?? []).length) {
+    const atts = d.attachments.filter((a) => now - a.addedAt <= DRAFT_TTL_MS)
+    if (atts.length !== d.attachments.length) {
       d.attachments = atts
       changed = true
     }
-    if (isEmpty({ ...d, text: d.text ?? '' })) {
+    if (isEmpty(d)) {
       delete store[id]
       changed = true
     }
@@ -87,10 +104,19 @@ export function saveText(uid: string, convId: string, text: string): void {
   })
 }
 
+// 附件加入草稿時通知正在顯示該對話的畫面（上傳可能在另一個 ChatView 實例開始）
+type AddedListener = (uid: string, convId: string, id: string) => void
+const addedListeners = new Set<AddedListener>()
+export function onDraftAttachmentAdded(fn: AddedListener): () => void {
+  addedListeners.add(fn)
+  return () => addedListeners.delete(fn)
+}
+
 export function addDraftAttachment(uid: string, convId: string, id: string): void {
   update(uid, convId, (d) => {
     if (!d.attachments.some((a) => a.id === id)) d.attachments.push({ id, addedAt: Date.now() })
   })
+  for (const fn of [...addedListeners]) fn(uid, convId, id)
 }
 
 export function removeDraftAttachment(uid: string, convId: string, id: string): void {
@@ -109,7 +135,8 @@ export function clearDraft(uid: string, convId: string): void {
 /** 清掃整個鍵的過期項目。 */
 export function sweepDrafts(uid: string): void {
   const store = read(uid)
-  if (prune(store, Date.now())) write(uid, store)
+  prune(store, Date.now())
+  write(uid, store)
 }
 
 /** 刪除使用者的所有草稿。 */
@@ -121,14 +148,19 @@ export function clearAllDrafts(uid: string): void {
   }
 }
 
-// 附件上傳中的數量；上傳不隨 ChatView 卸載中止，新版接管要等它結束
-const uploads = ref(0)
-export const uploadingAny = computed(() => uploads.value > 0)
-export function beginUpload(): void {
-  uploads.value++
+// 各對話上傳中的數量；上傳不隨 ChatView 卸載或換對話中止，回到該對話時仍顯示上傳中，新版接管也要等它結束
+const uploads = reactive(new Map<string, number>())
+export const uploadingAny = computed(() => [...uploads.values()].some((n) => n > 0))
+export function uploadingFor(convId: string): boolean {
+  return (uploads.get(convId) ?? 0) > 0
 }
-export function endUpload(): void {
-  uploads.value = Math.max(0, uploads.value - 1)
+export function beginUpload(convId: string): void {
+  uploads.set(convId, (uploads.get(convId) ?? 0) + 1)
+}
+export function endUpload(convId: string): void {
+  const n = (uploads.get(convId) ?? 1) - 1
+  if (n > 0) uploads.set(convId, n)
+  else uploads.delete(convId)
 }
 
 /**

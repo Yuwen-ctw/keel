@@ -33,6 +33,7 @@ import { refreshDraftSummary } from '../lib/draftSummary'
 import { ApiError, apiBlob, upload } from '../lib/api'
 import { notice } from '../lib/notice'
 import { isTyping, setBusySource } from '../lib/appUpdate'
+import { currentUser } from '../lib/auth'
 import { anyReplying, resetReplies } from '../lib/chatReplies'
 import { addDraftAttachment, loadDraft, saveText, uploadingAny } from '../lib/composerDrafts'
 
@@ -737,14 +738,113 @@ describe('ChatView', () => {
       expect(loadDraft('u1', 'c1')?.text).toBe('還沒存')
     })
 
-    it('預覽縮圖載入失敗時從草稿移除該附件', async () => {
-      vi.mocked(apiBlob).mockRejectedValueOnce(new Error('gone'))
+    it('預覽縮圖回 404 時從草稿移除該附件', async () => {
+      vi.mocked(apiBlob).mockRejectedValueOnce(new ApiError(404, 'not_found', '找不到'))
       addDraftAttachment('u1', 'c1', 'dead')
       const w = await mountView()
       await flushPromises()
       expect(w.findAll('.preview')).toHaveLength(0)
       expect(loadDraft('u1', 'c1')).toBeNull()
       w.unmount()
+    })
+
+    it('縮圖因網路錯誤讀不到時保留草稿裡的附件', async () => {
+      vi.mocked(apiBlob).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      addDraftAttachment('u1', 'c1', 'flaky')
+      const w = await mountView()
+      await flushPromises()
+      expect(w.findAll('.preview')).toHaveLength(1)
+      expect(loadDraft('u1', 'c1')?.attachments.map((a) => a.id)).toEqual(['flaky'])
+    })
+
+    it('送出後離開、在 user 事件前回到同一對話：user 事件清空新畫面的輸入', async () => {
+      const w = await mountView()
+      await send(w, '午餐 120')
+      w.unmount()
+      const w2 = await mountView()
+      streams[0].emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
+      await flushPromises()
+      expect(textarea(w2).value).toBe('')
+      expect(loadDraft('u1', 'c1')).toBeNull()
+    })
+
+    it('送出後離開再回到同一對話：回覆完成後由新畫面重讀標題', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        let titled = false
+        const base = apiMock.getMockImplementation()!
+        apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+          if (path === '/v1/conversations/c1') return { id: 'c1', title: titled ? '午餐紀錄' : '' }
+          return base(method, path, b)
+        })
+        const w = await mountView()
+        await send(w, '午餐 120')
+        w.unmount()
+        const w2 = await mountView()
+        titled = true
+        streams[0].emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(2100)
+        await flushPromises()
+        expect(w2.find('h1.title').text()).toBe('午餐紀錄')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('上傳中離開再回到同一對話：顯示上傳中、不能送出，完成後附件出現在畫面', async () => {
+      let finish!: (v: unknown) => void
+      vi.mocked(upload).mockImplementation(() => new Promise((r) => (finish = r)))
+      const w = await mountView()
+      await pickFile(w)
+      await flushPromises()
+      w.unmount()
+      const w2 = await mountView()
+      await w2.find('textarea').setValue('有字')
+      expect(w2.text()).toContain('上傳中')
+      expect(w2.find('button.send').attributes('disabled')).toBeDefined()
+      finish({ id: 'att1' })
+      await flushPromises()
+      expect(w2.findAll('.preview')).toHaveLength(1)
+      expect(w2.find('button.send').attributes('disabled')).toBeUndefined()
+    })
+
+    it('登出時還在上傳：完成後不重建前一位使用者的草稿', async () => {
+      let finish!: (v: unknown) => void
+      vi.mocked(upload).mockImplementation(() => new Promise((r) => (finish = r)))
+      const w = await mountView()
+      await pickFile(w)
+      await flushPromises()
+      w.unmount()
+      currentUser.value = null
+      localStorage.clear()
+      finish({ id: 'att1' })
+      await flushPromises()
+      currentUser.value = { uid: 'u1', email: 'me@example.com' }
+      expect(localStorage.getItem('keel:composer:u1')).toBeNull()
+    })
+
+    it('輸入後 300ms 內刪除目前對話：不把文字寫回已刪除對話的草稿', async () => {
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+        if (method === 'DELETE') return undefined
+        if (method === 'GET' && path === '/v1/conversations') return { items: [{ id: 'c2' }] }
+        if (path === '/v1/conversations/c1') return { id: 'c1', title: 't', created_at: '2026-11-19T00:00:00Z', last_active_at: '2026-11-19T00:00:00Z' }
+        if (path === '/v1/conversations/c1/stats') return { messages: 0, tokens: 0, by_model: [] }
+        return base(method, path, b)
+      })
+      const w = await mountView()
+      await w.find('textarea').setValue('打到一半')
+      await w.find('button[aria-label="對話資訊"]').trigger('click')
+      await flushPromises()
+      await w.find('button.delete').trigger('click')
+      await flushPromises()
+      const confirm = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === '確認刪除')!
+      confirm.click()
+      await flushPromises()
+      await testRouter.isReady()
+      await flushPromises()
+      expect(loadDraft('u1', 'c1')).toBeNull()
     })
 
     it('上傳中切換對話，附件進原對話草稿、不出現在新對話', async () => {

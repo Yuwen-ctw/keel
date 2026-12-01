@@ -93,6 +93,11 @@ export function setBusySource(fn: () => boolean): void {
   busy = fn
 }
 
+// isBusy：App 是否忙碌中；換頁時也不套用新版（見 router 的 beforeResolve）
+export function isBusy(): boolean {
+  return busy()
+}
+
 function fieldChanged(el: Element): boolean {
   if (el.hasAttribute('data-persisted')) return false // 內容已保存（聊天輸入框），重新載入會還原
   if (el instanceof HTMLInputElement) {

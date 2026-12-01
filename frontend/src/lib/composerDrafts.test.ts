@@ -17,10 +17,12 @@ import {
   endUpload,
   initComposerDrafts,
   loadDraft,
+  onDraftAttachmentAdded,
   removeDraftAttachment,
   saveText,
   sweepDrafts,
   uploadingAny,
+  uploadingFor,
 } from './composerDrafts'
 
 const HOUR = 60 * 60 * 1000
@@ -136,19 +138,49 @@ describe('composerDrafts', () => {
     expect(() => sweepDrafts('u1')).not.toThrow()
   })
 
+  it('項目格式不對（缺 attachments、text 不是字串、附件格式錯）時移除該項，不丟例外', () => {
+    localStorage.setItem(
+      'keel:composer:u1',
+      JSON.stringify({
+        a: { text: 'x', updatedAt: NOW },
+        b: { text: 5, attachments: [], updatedAt: NOW },
+        c: { text: 'y', attachments: [{ id: 1 }], updatedAt: NOW },
+        d: { text: 'ok', attachments: [], updatedAt: NOW },
+      }),
+    )
+    expect(() => sweepDrafts('u1')).not.toThrow()
+    expect(loadDraft('u1', 'a')).toBeNull()
+    expect(loadDraft('u1', 'b')).toBeNull()
+    expect(loadDraft('u1', 'c')).toBeNull()
+    expect(loadDraft('u1', 'd')?.text).toBe('ok')
+  })
+
   it('JSON 損毀：loadDraft 回 null', () => {
     localStorage.setItem('keel:composer:u1', '{壞掉')
     expect(loadDraft('u1', 'c1')).toBeNull()
   })
 
-  it('beginUpload／endUpload 改變 uploadingAny', () => {
+  it('beginUpload／endUpload 依對話記錄，改變 uploadingFor 與 uploadingAny', () => {
     expect(uploadingAny.value).toBe(false)
-    beginUpload()
-    beginUpload()
-    endUpload()
+    beginUpload('c1')
+    beginUpload('c1')
+    beginUpload('c2')
+    endUpload('c1')
+    expect(uploadingFor('c1')).toBe(true)
+    endUpload('c1')
+    expect(uploadingFor('c1')).toBe(false)
     expect(uploadingAny.value).toBe(true)
-    endUpload()
+    endUpload('c2')
     expect(uploadingAny.value).toBe(false)
+  })
+
+  it('addDraftAttachment 通知訂閱者，取消後不再通知', () => {
+    const seen: string[] = []
+    const off = onDraftAttachmentAdded((uid, convId, id) => seen.push(`${uid}/${convId}/${id}`))
+    addDraftAttachment('u1', 'c1', 'a1')
+    off()
+    addDraftAttachment('u1', 'c1', 'a2')
+    expect(seen).toEqual(['u1/c1/a1'])
   })
 
   it('initComposerDrafts：uid 由 A 變為 null 或 B 時刪除 A 的鍵；由無到 A 時只清掃過期項目', async () => {
