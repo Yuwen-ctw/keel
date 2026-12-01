@@ -13,6 +13,7 @@ vi.mock('../lib/dates', async (orig) => ({
 }))
 
 import FinanceRecords from './FinanceRecords.vue'
+import source from './FinanceRecords.vue?raw'
 import { resetCatalog } from '../lib/catalog'
 import { formatMoney } from '../lib/money'
 
@@ -215,6 +216,38 @@ describe('財務紀錄的預排列', () => {
     expect(posted.exists()).toBe(true)
     expect((posted.props('line') as { line_id: string }).line_id).toBe('u1')
     expect(w.findComponent({ name: 'DraftCard' }).exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('草稿卡修改後仍是草稿：只重新載入，草稿卡不關閉', async () => {
+    respond = () => ({ items: [], upcoming: [row('u2', '2026-12-05', '300', { status: 'draft' })] })
+    const w = await mountView()
+    await w.get('[data-testid="record"]').trigger('click')
+    await flushPromises()
+    const before = listCalls().length
+    w.findComponent({ name: 'DraftCard' }).vm.$emit('changed', { id: 'eu2', status: 'draft' })
+    await flushPromises()
+    expect(listCalls().length).toBe(before + 1)
+    expect(w.findComponent({ name: 'DraftCard' }).exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('草稿只讓名稱與金額變淡，標記不變淡', async () => {
+    respond = () => ({ items: [], upcoming: [row('u2', '2026-12-05', '300', { status: 'draft' })] })
+    const w = await mountView()
+    const rules = [...source.matchAll(/([^{}]+)\{([^}]*opacity[^}]*)\}/g)].map((m) => m[1])
+    const parts = rules
+      .filter((sel) => sel.includes('data-draft'))
+      .flatMap((sel) => sel.split(','))
+      .map((p) => p.replace(/\/\*[\s\S]*?\*\//g, '').trim())
+    expect(parts.length).toBeGreaterThan(0)
+    const faded = parts.flatMap((p) => [...document.querySelectorAll(p)])
+    const rec = w.get('[data-testid="record"]').element
+    const badge = rec.querySelector('[data-testid="badge-draft"]')!
+    expect(badge).not.toBeNull()
+    expect(faded.some((el) => el.contains(badge))).toBe(false)
+    expect(faded).toContain(rec.querySelector('.name'))
+    expect(faded).toContain(rec.querySelector('td.num'))
     w.unmount()
   })
 

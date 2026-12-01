@@ -112,11 +112,32 @@ describe('MealDayTable', () => {
     w.unmount()
   })
 
-  it('草稿只讓內容變淡，凍結首欄儲存格本身不透明', () => {
+  it('草稿只讓名稱與數值變淡，標記不變淡，凍結首欄儲存格本身不透明', () => {
     const rules = [...source.matchAll(/([^{}]+)\{([^}]*opacity[^}]*)\}/g)].map((m) => m[1])
     const draft = rules.filter((sel) => sel.includes('data-draft'))
     expect(draft.length).toBeGreaterThan(0)
-    for (const sel of draft) for (const part of sel.split(',')) expect(part.trim()).not.toMatch(/(^|\s)td$|\.fz$/)
+    const parts = draft.flatMap((sel) => sel.split(',')).map((p) => p.replace(/\/\*[\s\S]*?\*\//g, '').trim())
+    for (const part of parts) expect(part).not.toMatch(/(^|\s)td$|\.fz$/)
+    // 以實際 DOM 套用選擇器（去掉 :deep()）：變淡的元素不含標記，名稱與數值欄都有變淡
+    const w = mountTable(['lunch'])
+    const row = w.findAll('[data-testid="meal-row"]')[1].element
+    const faded = parts.flatMap((p) => [...document.querySelectorAll(p.replace(/:deep\(([^)]*)\)/g, '$1'))])
+    expect(faded.length).toBeGreaterThan(0)
+    for (const el of faded) expect(el.querySelector('[data-testid^="badge-"]')).toBeNull()
+    const badge = row.querySelector('[data-testid="badge-draft"]')!
+    expect(faded.some((el) => el.contains(badge))).toBe(false)
+    expect(faded).toContain(row.querySelector('.tn'))
+    expect(faded).toContain(row.querySelector('[data-col="energy"]'))
+    w.unmount()
+  })
+
+  it('首欄標記在名稱下方另一行，沒有標記的列只有名稱', () => {
+    const w = mountTable(['lunch'])
+    const [plain, draft] = w.findAll('[data-testid="meal-row"] .mdt-item')
+    expect([...plain.element.children].map((c) => c.className)).toEqual(['tn'])
+    expect([...draft.element.children].map((c) => c.className)).toEqual(['tn', 'badges'])
+    expect(source).toMatch(/\.mdt-item \{[^}]*flex-direction: column/)
+    w.unmount()
   })
 
   it('只有草稿的餐別仍列出、合計為 0，展開後有待確認標記', () => {

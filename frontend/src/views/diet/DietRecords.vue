@@ -111,8 +111,9 @@ function saved() {
   selected.value = null
   void res.reload()
 }
-function draftChanged() {
-  selectedDraft.value = null
+// 確認或捨棄後關閉草稿卡；仍是草稿的修改只重新載入，草稿卡保持開啟
+function draftChanged(e: { status: string }) {
+  if (e.status !== 'draft') selectedDraft.value = null
   void res.reload()
 }
 

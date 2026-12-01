@@ -273,6 +273,19 @@ describe('DietRecords', () => {
       expect(w.findComponent({ name: 'MealForm' }).props('entry').id).toBe('u1')
     })
 
+    it('草稿卡修改後仍是草稿：只重新載入，草稿卡不關閉', async () => {
+      setup([], upcomingMeals())
+      const w = await mountAt()
+      await w.find('[data-testid="meal-group"]').trigger('click')
+      await w.findAll('[data-testid="meal-row"]')[1].trigger('click')
+      await flushPromises()
+      const before = mealPaths().length
+      w.findComponent({ name: 'DraftCard' }).vm.$emit('changed', { id: 'eu2', status: 'draft' })
+      await flushPromises()
+      expect(mealPaths().length).toBe(before + 1)
+      expect(w.findComponent({ name: 'DraftCard' }).exists()).toBe(true)
+    })
+
     it('只有預排列時不顯示無紀錄', async () => {
       setup([], upcomingMeals())
       const w = await mountAt()

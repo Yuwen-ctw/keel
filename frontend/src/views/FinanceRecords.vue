@@ -360,8 +360,9 @@ function open(it: Item) {
   if (isDraft(it)) selectedDraft.value = it.event_id
   else selected.value = it
 }
-function draftChanged() {
-  selectedDraft.value = null
+// 確認或捨棄後關閉草稿卡；仍是草稿的修改只重新載入，草稿卡保持開啟
+function draftChanged(e: { status: string }) {
+  if (e.status !== 'draft') selectedDraft.value = null
   void load()
 }
 const showDetail = computed({
@@ -779,8 +780,10 @@ onBeforeUnmount(() => {
   gap: 6px;
   min-width: 0;
 }
-/* 草稿只讓內容變淡，比照飲食紀錄的表格（MealDayTable） */
-tr[data-draft] td > * {
+/* 草稿只讓名稱、副標與金額變淡，標記維持原色，比照飲食紀錄的表格（MealDayTable） */
+tr[data-draft] .name,
+tr[data-draft] .sub,
+tr[data-draft] td.num {
   opacity: 0.55;
 }
 .name {

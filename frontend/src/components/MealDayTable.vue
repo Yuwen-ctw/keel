@@ -128,11 +128,18 @@ const OTHER_NUTRIENTS = NUTRIENTS.slice(1)
 }
 .mdt-item {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 0;
 }
-/* 草稿只讓內容變淡；凍結首欄的儲存格本身維持不透明 */
-tr[data-draft] .fz > *,
+/* 首欄窄，名稱占滿整欄寬度，標記換到第二行；沒有標記時不多佔高度 */
+.mdt-item :deep(.tn) {
+  flex: none;
+  width: 100%;
+}
+/* 草稿只讓名稱與數值變淡，標記維持原色；凍結首欄的儲存格本身維持不透明 */
+tr[data-draft] .mdt-item :deep(.tn),
 tr[data-draft] td:not(.fz) {
   opacity: 0.55;
 }
