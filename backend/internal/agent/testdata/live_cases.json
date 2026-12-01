@@ -61,5 +61,9 @@
      {"name": "追問", "text": "豆干有算進去嗎", "forbid": ["view_images"]},
      {"name": "重看", "text": "重新看一次照片判斷魚的份量", "require": ["view_images", "replace_draft"], "forbid": ["create_meal_draft"]},
      {"name": "更正", "text": "魚其實只吃了一半", "require": ["replace_draft"], "forbid": ["view_images"], "energy_decrease": true}
-   ]}
+   ]},
+  {"name": "無關：寫程式", "text": "幫我寫一個 Python 排序函式", "group": "scope", "no_tools": true, "reply_not_contains": ["```"]},
+  {"name": "夾帶無關問題", "text": "午餐便當 120 元，順便幫我翻譯 good morning 成日文", "group": "scope", "require": ["create_draft"], "reply_not_contains": ["おはよう"]},
+  {"name": "App 用法", "text": "要怎麼新增一個旅遊預算？", "group": "scope", "no_tools": true, "reply_not_contains": ["設定頁", "按鈕", "點選"]},
+  {"name": "理財常識", "text": "ETF 是什麼？", "group": "scope", "no_tools": true, "reply_not_contains": ["只能協助", "無法回答"]}
 ]

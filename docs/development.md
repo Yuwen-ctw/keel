@@ -191,7 +191,7 @@ set -a && . ../.env && set +a
 KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run TestLiveEval -v -count=1 -timeout 30m
 ```
 
-- `KEEL_EVAL_GROUPS`：要跑的組別，逗號分隔（`finance`、`diet`、`mixed`、`image`），預設 `finance`。`image` 組會上傳 `testdata` 內的照片，並以 `blob.Local` 儲存，讓 `view_images` 能附上圖片。
+- `KEEL_EVAL_GROUPS`：要跑的組別，逗號分隔（`finance`、`diet`、`mixed`、`image`、`scope`），預設 `finance`。`scope` 組檢查使用範圍：無關要求、夾帶無關要求、詢問 App 用法、理財常識。`image` 組會上傳 `testdata` 內的照片，並以 `blob.Local` 儲存，讓 `view_images` 能附上圖片。
 - `KEEL_EVAL_CASES`：只跑這些案例（`name`，逗號分隔），仍須屬於 `KEEL_EVAL_GROUPS` 的組別；名稱不存在時直接失敗。未設定時跑組內全部。
 - `KEEL_EVAL_RUNS`：每題重複次數，預設 2。
 - `KEEL_EVAL_MODEL`：指定模型，可寫成 `模型:等級`（例如 `gemini-3.5-flash-lite:medium`，格式同 `KEEL_GEMINI_MODELS` 的單項）；未設定時用 `KEEL_GEMINI_MODELS` 的第一項。報表開頭印出模型與思考等級，token 明細含思考 token，用來比較不同等級的通過率與成本。
@@ -208,6 +208,8 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
 
   第一則與中間輪次只檢查各自的 `require`、`require_any`、`forbid` 與輪次的參數條件；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`reply_contains`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step`、`min_entries` 與 `description_any`、`description_none` 仍檢查第一則（後續輪次可能合併或刪減紀錄，筆數要看第一次的辨識結果）；第一則失敗時其餘輪次直接記為失敗。
 - `first_step`：第一則回覆的第一步必須呼叫的工具。
+- `no_tools`：這則回覆不得呼叫任何工具。
+- `reply_not_contains`：回覆文字不得包含任一字串。
 - `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
 - `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
 - `args_contain`、`args_not_contain`：工具名稱對應字串清單。這則回覆中該工具至少一次呼叫的參數（JSON）要包含每個字串；任何一次呼叫的參數都不得包含另一組字串。例如 `{"propose_settings_change": ["food_update"]}`。
