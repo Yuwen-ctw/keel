@@ -132,6 +132,32 @@ describe('財務紀錄的預排列', () => {
     w.unmount()
   })
 
+  it('自訂跨過今天：範圍截到今天，預排到結束日', async () => {
+    const w = await mountView('/records?p=custom&from=2026-11-20&to=2026-12-10')
+    const q = listCalls()[0]
+    expect(q.get('from')).toBe('2026-11-20')
+    expect(q.get('to')).toBe('2026-12-01')
+    expect(q.get('upcoming')).toBe('true')
+    expect(q.get('upcoming_to')).toBe('2026-12-10')
+    expect(q.has('upcoming_from')).toBe(false)
+    w.unmount()
+  })
+
+  it('全部都是草稿時，類型小計與當日合計依幣別顯示 0', async () => {
+    respond = () => ({
+      items: [],
+      upcoming: [
+        row('u1', '2026-12-05', '10', { currency: 'USD', status: 'draft' }),
+        row('u2', '2026-12-05', '300', { status: 'draft' }),
+      ],
+    })
+    const w = await mountView()
+    const zero = `${formatMoney('0', { currency: 'TWD' })} + ${formatMoney('0', { currency: 'USD' })}`
+    expect(w.get('[data-testid="type-group"]').text()).toBe(`交通2${zero}`)
+    expect(w.get('[data-testid="day-total"]').text()).toBe(`當日合計${zero}`)
+    w.unmount()
+  })
+
   it('載入更多：第二頁沒有預排，預排列仍在且不重複', async () => {
     respond = (p) =>
       p.has('before')

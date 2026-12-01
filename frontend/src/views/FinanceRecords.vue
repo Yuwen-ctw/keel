@@ -274,13 +274,16 @@ function fromScaled(v: bigint): string {
 function weekday(date: string): string {
   return WEEKDAYS[new Date(`${date.slice(0, 10)}T00:00:00Z`).getUTCDay()]
 }
-// 小計依幣別分別加總（台幣在前），不同幣別不相加；草稿尚未確認，不計入
+// 小計依幣別分別加總（台幣在前），不同幣別不相加；草稿尚未確認，不計入。
+// 全部都是草稿時，依草稿的幣別各顯示 0
 function subtotalText(rows: Item[]): string {
+  const confirmed = rows.filter((x) => x.status !== 'draft')
   const sums = new Map<string, bigint>()
-  for (const it of rows.filter((x) => x.status !== 'draft')) sums.set(it.currency, addMoney(sums.get(it.currency) ?? 0n, it.amount))
+  if (confirmed.length === 0) for (const it of rows) sums.set(it.currency, 0n)
+  for (const it of confirmed) sums.set(it.currency, addMoney(sums.get(it.currency) ?? 0n, it.amount))
   return [...sums.entries()]
     .sort(([a], [b]) => (a === 'TWD' ? -1 : b === 'TWD' ? 1 : a.localeCompare(b)))
-    .map(([c, v]) => formatMoney(fromScaled(v), { currency: c as Currency }))
+    .map(([c, v]) => formatMoney(v === 0n ? '0' : fromScaled(v), { currency: c as Currency }))
     .join(' + ')
 }
 // 消費類型（大類）依設定頁的順序排列；目錄裡找不到的（例如已刪除）排在最後
@@ -572,7 +575,7 @@ onBeforeUnmount(() => {
       <DraftCard v-if="selectedDraft" :event-id="selectedDraft" @changed="draftChanged" />
     </Sheet>
 
-    <Sheet v-model="creating"title="新增財務紀錄">
+    <Sheet v-model="creating" title="新增財務紀錄">
       <ManualFinanceForm
         :key="createKey"
         :initial-kind="kind"

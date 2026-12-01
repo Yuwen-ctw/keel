@@ -48,6 +48,21 @@ describe('planRange', () => {
       upcomingTo: '2026-12-10',
     })
   })
+
+  it('自訂未填結束日：範圍截到今天，預排不設上限', () => {
+    expect(planRange({ from: '2026-11-20', to: '' }, today, false)).toEqual({
+      from: '2026-11-20',
+      to: '2026-12-01',
+      upcoming: 'true',
+    })
+  })
+
+  it('自訂起始日在未來且未填結束日：只查預排，不設上限', () => {
+    expect(planRange({ from: '2026-12-05', to: '' }, today, false)).toEqual({
+      upcoming: 'only',
+      upcomingFrom: '2026-12-05',
+    })
+  })
 })
 
 describe('rangeParams', () => {
