@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import AttachmentImg from '../components/AttachmentImg.vue'
@@ -20,9 +20,19 @@ import { todayTaipei } from '../lib/dates'
 import { lastOccurrence } from '../lib/chatCards'
 import type { Conversation, ConversationStats, Message, ModelList } from '../lib/chatTypes'
 import { refreshDraftSummary } from '../lib/draftSummary'
-import { bumpEvents } from '../lib/eventRevision'
 import { showError, showNotice } from '../lib/notice'
-import { sendMessage, type ChatEvent } from '../lib/sse'
+import type { ChatEvent } from '../lib/sse'
+import { currentUser } from '../lib/auth'
+import { replyState, startReply, subscribeReply } from '../lib/chatReplies'
+import {
+  addDraftAttachment,
+  beginUpload,
+  clearDraft,
+  endUpload,
+  loadDraft,
+  removeDraftAttachment,
+  saveText,
+} from '../lib/composerDrafts'
 import ConversationList from './ConversationList.vue'
 
 const MAX_ATTACHMENTS = 5
@@ -44,12 +54,18 @@ const visibleIds = computed(() => {
 const next = ref('')
 const loadingOlder = ref(false)
 const input = ref('')
-const sending = ref(false)
-const uploading = ref(false)
-const streamingText = ref('')
-const errorText = ref('')
-const errorEventIds = ref<string[]>([])
 const attachments = ref<{ id: string }[]>([])
+const uid = computed(() => currentUser.value?.uid ?? '')
+// 回覆狀態在元件外依對話保存：換頁、換對話不中止串流（見 lib/chatReplies）
+const reply = computed(() => replyState(convId.value))
+const sending = computed(() => reply.value.sending)
+const streamingText = computed(() => reply.value.streamingText)
+const errorEventIds = computed(() => reply.value.errorEventIds)
+const sendError = ref('') // 串流開始前的錯誤（驗證、每日上限）；訊息未送出
+const errorText = computed(() => sendError.value || reply.value.errorText)
+// 上傳中的數量依對話記錄；上傳不隨換對話或卸載中止，完成後附件進開始上傳時的對話草稿
+const uploadingIn = reactive(new Map<string, number>())
+const uploading = computed(() => (uploadingIn.get(convId.value) ?? 0) > 0)
 const listOpen = ref(false)
 const scroller = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -63,7 +79,6 @@ const infoOpen = ref(false)
 const confirmOpen = ref(false)
 const deleting = ref(false)
 
-let abort: AbortController | null = null
 let titleTimer: ReturnType<typeof setTimeout> | null = null
 let pinned = true // 使用者是否貼近底部；是才自動捲到底
 
@@ -273,6 +288,7 @@ async function confirmDelete() {
   deleting.value = true
   try {
     await api('DELETE', convPath(id))
+    if (uid.value) clearDraft(uid.value, id)
     confirmOpen.value = false
     infoOpen.value = false
     await goAfterDelete()
@@ -282,6 +298,12 @@ async function confirmDelete() {
   } finally {
     deleting.value = false
   }
+}
+
+// 從對話列表刪除：清掉它的輸入草稿；刪的是目前的對話時改到最近的對話
+function onListDeleted(id: string) {
+  if (uid.value) clearDraft(uid.value, id)
+  if (id === convId.value) void goAfterDelete()
 }
 
 function askDelete() {
@@ -312,18 +334,61 @@ async function changeModel(model: string) {
   }
 }
 
+// 輸入草稿：畫面上的輸入屬於 shownFor 這個對話；文字變動 300ms 後寫入 localStorage，
+// 換對話、卸載、pagehide 時立即寫入。只有和上次寫入不同才寫，避免開啟對話就刷新 24 小時期限。
+let shownFor = ''
+let savedText = ''
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+function persistText() {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = null
+  if (!shownFor || !uid.value || input.value === savedText) return
+  saveText(uid.value, shownFor, input.value)
+  savedText = input.value
+}
+watch(input, () => {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(persistText, 300)
+})
+window.addEventListener('pagehide', persistText)
+onBeforeUnmount(() => {
+  persistText()
+  window.removeEventListener('pagehide', persistText)
+})
+
+function restoreDraft(id: string) {
+  const d = uid.value ? loadDraft(uid.value, id) : null
+  shownFor = id
+  savedText = d?.text ?? ''
+  input.value = savedText
+  attachments.value = (d?.attachments ?? []).map((a) => ({ id: a.id }))
+}
+
+// 串流事件：只處理正在看的對話；狀態本身由 lib/chatReplies 保存
+function onReplyEvent(e: ChatEvent) {
+  if (e.type === 'user' || e.type === 'done') upsert(e.message)
+  else if (e.type === 'error' && e.message) upsert(e.message)
+  scrollToBottom()
+}
+let unsubscribe: (() => void) | null = null
+watch(
+  convId,
+  (id) => {
+    unsubscribe?.()
+    unsubscribe = id ? subscribeReply(id, onReplyEvent) : null
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => unsubscribe?.())
+
 async function loadConversation(id: string) {
-  abort?.abort()
+  persistText()
   if (titleTimer) clearTimeout(titleTimer)
   pinned = true
   messages.value = []
   next.value = ''
-  streamingText.value = ''
-  errorText.value = ''
-  errorEventIds.value = []
-  attachments.value = []
-  input.value = ''
-  sending.value = false
+  sendError.value = ''
+  restoreDraft(id)
   title.value = '新對話'
   convModel.value = ''
   conversation.value = null
@@ -343,12 +408,15 @@ async function loadConversation(id: string) {
     title.value = conv.title || '新對話'
     convModel.value = conv.model ?? ''
     messages.value = [...page.items].reverse()
+    // 讀取期間串流可能已送來訊息：合併回覆狀態中的訊息，避免被讀取結果覆蓋
+    for (const m of replyState(id).messages) upsert(m)
     next.value = page.next ?? ''
     scrollToBottom(true)
   } catch (e) {
     if (id !== convId.value) return
     // 對話不存在或 ID 格式不正確（例如過期的連結）：改接續最近的對話
     if (e instanceof ApiError && (e.code === 'not_found' || (e.code === 'invalid' && e.field === 'id'))) {
+      if (uid.value) clearDraft(uid.value, id)
       void router.replace('/chat')
       return
     }
@@ -421,97 +489,74 @@ async function onFiles(ev: Event) {
   const room = MAX_ATTACHMENTS - attachments.value.length
   if (files.length > room) showNotice(`最多附 ${MAX_ATTACHMENTS} 張圖片`)
   const startedIn = convId.value
-  uploading.value = true
+  const u = uid.value
+  uploadingIn.set(startedIn, (uploadingIn.get(startedIn) ?? 0) + 1)
+  beginUpload()
   try {
     for (const f of files.slice(0, Math.max(room, 0))) {
       const a = (await upload('/v1/attachments', await compressImage(f))) as { id: string }
-      if (convId.value !== startedIn) {
-        discardAttachment(a.id) // 上傳期間切換了對話：丟棄並刪除，不附到新對話
-        return
-      }
-      attachments.value.push({ id: a.id })
+      // 上傳期間換了對話或離開頁面：附件仍進開始上傳時的對話草稿
+      if (u) addDraftAttachment(u, startedIn, a.id)
+      if (shownFor === startedIn && convId.value === startedIn) attachments.value.push({ id: a.id })
     }
   } catch (e) {
     showError(e)
   } finally {
-    uploading.value = false
+    uploadingIn.set(startedIn, Math.max(0, (uploadingIn.get(startedIn) ?? 1) - 1))
+    endUpload()
   }
 }
 
 function removeAttachment(id: string) {
   attachments.value = attachments.value.filter((a) => a.id !== id)
+  if (uid.value) removeDraftAttachment(uid.value, convId.value, id)
   discardAttachment(id)
+}
+
+// 草稿裡的附件已被後端清理（縮圖讀不到）：從草稿移除，不再呼叫刪除
+function dropMissingAttachment(id: string) {
+  attachments.value = attachments.value.filter((a) => a.id !== id)
+  if (uid.value) removeDraftAttachment(uid.value, convId.value, id)
 }
 
 function upsert(m: Message) {
   if (!messages.value.some((x) => x.id === m.id)) messages.value.push(m)
 }
 
-function onEvent(e: ChatEvent) {
-  switch (e.type) {
-    case 'user':
-      scrollToBottom(true)
-      upsert(e.message)
-      input.value = ''
-      attachments.value = []
-      break
-    case 'delta':
-      streamingText.value += e.text
-      break
-    case 'done':
-      streamingText.value = ''
-      upsert(e.message)
-      // 同一事件可能也出現在較早的訊息（AI 取代或捨棄草稿）：讓所有卡片重新讀取
-      bumpEvents([...e.event_ids, ...(e.message.event_ids ?? [])])
-      void refreshDraftSummary()
-      if (convId.value) {
-        refreshTitleLater(convId.value)
-        void refreshAfterReply(convId.value)
-      }
-      break
-    case 'error':
-      streamingText.value = ''
-      errorText.value = e.error.message
-      if (e.message) upsert(e.message)
-      else errorEventIds.value = e.shown_event_ids
-      bumpEvents([...e.event_ids, ...(e.message?.event_ids ?? [])])
-      void refreshDraftSummary()
-      // 後端呼叫模型前已寫回對話模型，失敗前的呼叫也已計入用量
-      if (convId.value) void refreshAfterReply(convId.value)
-      break
-  }
-  scrollToBottom()
-}
-
 async function submit() {
-  if (!canSend.value || !convId.value) return
-  sending.value = true
-  errorText.value = ''
-  errorEventIds.value = []
-  streamingText.value = ''
-  const ctrl = new AbortController()
-  abort = ctrl
+  const id = convId.value
+  if (!canSend.value || !id) return
+  const u = uid.value
+  sendError.value = ''
   try {
-    await sendMessage(
-      convId.value,
+    await startReply(
+      id,
       { text: input.value.trim(), attachment_ids: attachments.value.map((a) => a.id) },
-      onEvent,
-      ctrl.signal,
+      {
+        onUser: () => {
+          if (u) clearDraft(u, id)
+          if (shownFor === id) {
+            savedText = ''
+            input.value = ''
+            attachments.value = []
+          }
+          if (convId.value === id) scrollToBottom(true)
+        },
+        // 後端呼叫模型前已寫回對話模型，失敗前的呼叫也已計入用量；只在正在看這個對話時重讀
+        onFinish: (e) => {
+          if (convId.value !== id) return
+          if (e.type === 'done') refreshTitleLater(id)
+          void refreshAfterReply(id)
+        },
+      },
     )
   } catch (e) {
-    if (ctrl.signal.aborted) return // 切換對話或離開畫面造成的中止，不顯示錯誤
     // 串流開始前的錯誤：訊息尚未送出，保留輸入內容讓使用者修改
-    errorText.value = e instanceof ApiError ? e.message : '送出失敗，請稍後再試'
-  } finally {
-    if (abort === ctrl) {
-      sending.value = false
-      streamingText.value = ''
-    }
+    if (convId.value === id) sendError.value = e instanceof ApiError ? e.message : '送出失敗，請稍後再試'
   }
 }
 
 onBeforeUnmount(() => {
-  abort?.abort()
   if (titleTimer) clearTimeout(titleTimer)
 })
 </script>
@@ -614,7 +659,7 @@ onBeforeUnmount(() => {
             aria-label="查看照片"
             @click="openViewer(PENDING, attachments.map((x) => x.id), attachments.indexOf(a), $event)"
           >
-            <AttachmentImg :id="a.id" :size="56" />
+            <AttachmentImg :id="a.id" :size="56" @failed="dropMissingAttachment(a.id)" />
           </button>
           <button type="button" class="remove" aria-label="移除圖片" @click="removeAttachment(a.id)"><Icon name="close" size="sm" /></button>
         </div>
@@ -643,6 +688,7 @@ onBeforeUnmount(() => {
           rows="1"
           placeholder="輸入訊息"
           aria-label="訊息"
+          data-persisted
           :disabled="sending"
         />
         <button type="submit" class="send" :disabled="!canSend">送出</button>
@@ -653,7 +699,7 @@ onBeforeUnmount(() => {
       v-model="listOpen"
       :current-id="convId"
       :busy-id="sending ? convId : ''"
-      @deleted="(id) => id === convId && goAfterDelete()"
+      @deleted="onListDeleted"
     />
 
     <ModelPicker v-model="modelOpen" :models="models.items" :current="selectedModel" @select="changeModel" />
