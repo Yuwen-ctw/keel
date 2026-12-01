@@ -71,9 +71,9 @@ function range(): { from: string; to: string } {
 const OPEN_ENDED = new Set(['this', '3m', 'year'])
 
 const res = useResource(async () => {
-  // 自訂期間需有起日且未超過上限才查詢，避免無範圍查詢；未填結束日由 planRange 處理
-  if (filters.period === 'custom' && (customError.value || !filters.from)) return { entries: [] as MealEntry[], upcoming: [] as MealEntry[] }
-  const plan = planRange(range(), todayTaipei(), OPEN_ENDED.has(filters.period))
+  // 自訂期間需兩端皆有效且未超過上限才查詢，避免無範圍查詢
+  if (filters.period === 'custom' && (customError.value || !filters.from || !filters.to)) return { entries: [] as MealEntry[], upcoming: [] as MealEntry[] }
+  const plan = planRange(range(), today, OPEN_ENDED.has(filters.period))
   return listMeals({ plan, q: filters.q })
 })
 watch(() => [filters.period, filters.from, filters.to, filters.q], () => { void res.reload() })

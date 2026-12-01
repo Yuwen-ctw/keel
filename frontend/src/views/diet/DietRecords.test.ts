@@ -107,9 +107,8 @@ describe('DietRecords', () => {
     await flushPromises()
     await w.findAll('.chip').find((b) => b.text() === '自訂')!.trigger('click')
     await flushPromises()
-    await w.find('input[aria-label="起日"]').setValue('2025-01-01')
-    await flushPromises()
     const before = mealPaths().length
+    await w.find('input[aria-label="起日"]').setValue('2025-01-01')
     await w.find('input[aria-label="迄日"]').setValue('2026-02-05')
     await flushPromises()
     expect(w.find('[role="alert"]').text()).toContain('400')
@@ -287,31 +286,34 @@ describe('DietRecords', () => {
       expect(w.text()).toContain('無紀錄')
     })
 
-    it('自訂期間：整段在未來只查預排；未填結束日 to 為今天並帶 upcoming', async () => {
+    it('自訂期間：整段在未來只查預排；跨過今天截到今天並帶 upcoming_to', async () => {
       setup([], upcomingMeals())
       const w = await mountAt()
       await w.findAll('.chip').find((b) => b.text() === '自訂')!.trigger('click')
       await w.find('input[aria-label="起日"]').setValue('2026-12-05')
+      await w.find('input[aria-label="迄日"]').setValue('2026-12-10')
       await flushPromises()
       expect(q().get('upcoming')).toBe('only')
       expect(q().get('upcoming_from')).toBe('2026-12-05')
-      expect(q().has('upcoming_to')).toBe(false)
+      expect(q().get('upcoming_to')).toBe('2026-12-10')
       expect(q().has('from')).toBe(false)
       await w.find('input[aria-label="起日"]').setValue('2026-11-20')
       await flushPromises()
       expect(q().get('from')).toBe('2026-11-20')
       expect(q().get('to')).toBe('2026-12-01')
       expect(q().get('upcoming')).toBe('true')
-      await w.find('input[aria-label="迄日"]').setValue('2026-12-10')
-      await flushPromises()
       expect(q().get('upcoming_to')).toBe('2026-12-10')
     })
 
-    it('自訂期間未填起日不查詢', async () => {
+    it('自訂期間只填起日或只填迄日都不查詢', async () => {
       setup([], [])
       const w = await mountAt()
       await w.findAll('.chip').find((b) => b.text() === '自訂')!.trigger('click')
       const before = mealPaths().length
+      await w.find('input[aria-label="起日"]').setValue('2026-11-20')
+      await flushPromises()
+      expect(mealPaths()).toHaveLength(before)
+      await w.find('input[aria-label="起日"]').setValue('')
       await w.find('input[aria-label="迄日"]').setValue('2026-12-10')
       await flushPromises()
       expect(mealPaths()).toHaveLength(before)
