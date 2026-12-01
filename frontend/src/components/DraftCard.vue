@@ -91,7 +91,7 @@ interface SettingsRow { key: string; text: string; op: SettingsOp; expandable: b
 const settingsRows = computed<SettingsRow[]>(() =>
   settings.value.ops.map((op: SettingsOp, i) => ({
     key: String(i),
-    text: describeOp(op, settings.value),
+    text: describeOp(op, settings.value, i),
     op,
     expandable: (op.op === 'food_create' || op.op === 'food_update') && !!op.food,
   })),

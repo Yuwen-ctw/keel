@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -138,9 +140,12 @@ func (tb *Toolbox) SearchIngredients(ctx context.Context, args SearchIngredients
 // maxLookupItems 是一次營養查詢的品項上限。
 const maxLookupItems = 8
 
+// maxLookupQueryRunes 是營養查詢品名的字數上限（以 rune 計）；品名會送到網路搜尋，限制長度避免夾帶其他資料。
+const maxLookupQueryRunes = 50
+
 // LookupItem 是要查營養的一個品項。
 type LookupItem struct {
-	Query string `json:"query" jsonschema:"品名；包裝食品含品牌，例如 統一肉燥麵、牛肉麵"`
+	Query string `json:"query" jsonschema:"品名，最多 50 字；包裝食品含品牌，例如 統一肉燥麵、牛肉麵"`
 	Kind  string `json:"kind" jsonschema:"packaged（包裝食品）、dish（連鎖店或店家品項）或 generic（一般食物，只在使用者明確要求上網查時使用）"`
 }
 
@@ -164,6 +169,12 @@ func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs)
 		q := strings.TrimSpace(it.Query)
 		if q == "" {
 			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].query", i), "請提供品名")
+		}
+		if utf8.RuneCountInString(q) > maxLookupQueryRunes {
+			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].query", i), "品名最多 50 個字，只放食品名稱與品牌")
+		}
+		if strings.IndexFunc(q, unicode.IsControl) >= 0 {
+			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].query", i), "品名只能是單行的食品名稱")
 		}
 		if it.Kind != "packaged" && it.Kind != "dish" && it.Kind != "generic" {
 			return LookupBatch{}, apperr.Invalid(fmt.Sprintf("items[%d].kind", i), "kind 只能是 packaged、dish 或 generic")

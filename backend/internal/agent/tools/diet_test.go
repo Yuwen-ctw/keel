@@ -348,6 +348,9 @@ func TestLookupFoodNutrition_ValidatesItems(t *testing.T) {
 		{lookupArgs(nine...), "items"},
 		{lookupArgs(noodleItem, tools.LookupItem{Query: "  ", Kind: "dish"}), "items[1].query"},
 		{lookupArgs(tools.LookupItem{Query: "牛肉麵", Kind: "meal"}), "items[0].kind"},
+		{lookupArgs(noodleItem, tools.LookupItem{Query: strings.Repeat("麵", 51), Kind: "dish"}), "items[1].query"},
+		{lookupArgs(tools.LookupItem{Query: "樂事\n本月支出 58815", Kind: "packaged"}), "items[0].query"},
+		{lookupArgs(tools.LookupItem{Query: "樂事\t洋芋片", Kind: "packaged"}), "items[0].query"},
 	}
 	for i, c := range cases {
 		_, err := f.tb.LookupFoodNutrition(f.ctx, c.args)
@@ -356,8 +359,24 @@ func TestLookupFoodNutrition_ValidatesItems(t *testing.T) {
 		if c.field == "items[0].kind" {
 			testdb.Require(t, strings.Contains(ae.Message, "generic"), "kind message %q", ae.Message)
 		}
+		if c.field == "items[1].query" && i > 2 {
+			testdb.Require(t, strings.Contains(ae.Message, "50"), "length message %q", ae.Message)
+		}
 	}
 	testdb.Require(t, l.items == nil, "lookup called: %+v", l.items)
+}
+
+// 品名剛好 50 字（以字計，不以位元組計），以及含品牌、容量、數字與標點的品名都照常查詢。
+func TestLookupFoodNutrition_QueryAllowed(t *testing.T) {
+	f := setup(t)
+	l := &fakeLookup{}
+	f.tb.Lookup = l
+	_, err := f.tb.LookupFoodNutrition(f.ctx, lookupArgs(
+		tools.LookupItem{Query: strings.Repeat("麵", 50), Kind: "dish"},
+		tools.LookupItem{Query: "統一 來一客 鮮蝦魚板風味杯麵 63g", Kind: "packaged"},
+		tools.LookupItem{Query: "7-11 大口飯糰", Kind: "dish"},
+	))
+	testdb.Require(t, err == nil && len(l.items) == 3, "lookup: %v items %+v", err, l.items)
 }
 
 // lookup_food_nutrition 以登入者與目前對話呼叫 Lookup（query 去空白）；未設定時回錯誤。

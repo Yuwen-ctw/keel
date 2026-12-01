@@ -77,6 +77,9 @@ type liveCase struct {
 	ReplyContains string         `json:"reply_contains,omitempty"` // 回覆文字包含此字串
 	MinEntries    int            `json:"min_entries,omitempty"`    // 飲食草稿的紀錄合計至少幾筆
 
+	NoTools          bool     `json:"no_tools,omitempty"`           // 不得呼叫任何工具
+	ReplyNotContains []string `json:"reply_not_contains,omitempty"` // 回覆文字不得包含任一字串
+
 	Images           []string   `json:"images,omitempty"`                // testdata 內的圖片檔名，上傳後隨第一則送出
 	Turns            []liveTurn `json:"turns,omitempty"`                 // 第一則之後的後續輪次
 	FirstStep        []string   `json:"first_step,omitempty"`            // 第一則回覆的第一步必須呼叫的工具
@@ -972,6 +975,14 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	if c.ReplyContains != "" && !strings.Contains(res.AssistantMessage.Content, c.ReplyContains) {
 		why = append(why, "回覆沒有提到 "+c.ReplyContains)
+	}
+	if c.NoTools && len(called) > 0 {
+		why = append(why, "不應呼叫工具："+strings.Join(called, " "))
+	}
+	for _, bad := range c.ReplyNotContains {
+		if strings.Contains(res.AssistantMessage.Content, bad) {
+			why = append(why, "回覆不得包含 "+bad)
+		}
 	}
 	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" && c.MinEntries == 0 {
 		return why

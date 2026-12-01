@@ -38,6 +38,31 @@ export interface SettingsPayload {
   names?: Record<string, string>
   refs?: Record<string, string>
   applied?: boolean
+  // 營養門檻與預算規則套用前的值，鍵為 op 索引；null 代表原本沒有。舊的確認紀錄沒有這個欄位。
+  before?: Record<string, Record<string, string | null>>
+}
+
+// 兩個可為空的數字字串是否相等（"60" 與 "60.0000" 相等）
+const sameNum = (a: string | null | undefined, b: string | null | undefined) =>
+  a == null || b == null ? a == null && b == null : Number(a) === Number(b)
+
+// describeTargetChange 以原本值描述營養門檻的變化：只列有變化的一側；全部清除與不變另有寫法。
+function describeTargetChange(op: SettingsOp, before: Record<string, string | null>): string {
+  const n = NUTRIENTS.find((x) => x.key === op.nutrient)
+  const label = n?.label ?? op.nutrient ?? ''
+  const show = (side: string, v: string | null | undefined) => (v == null ? '無' : `${side} ${formatNutrient(v)} ${n?.unit ?? ''}`)
+  const sides: [string, string | null | undefined, string | null | undefined][] = [
+    ['下限', before.min, op.min],
+    ['上限', before.max, op.max],
+  ]
+  const had = sides.filter(([, b]) => b != null)
+  if (op.min == null && op.max == null) {
+    return had.length ? `清除${label}門檻（原本${had.map(([s, b]) => show(s, b)).join('、')}）` : `清除${label}門檻`
+  }
+  const changed = sides.filter(([, b, a]) => !sameNum(b, a))
+  if (!changed.length) return `${label}門檻：不變（${sides.filter(([, , a]) => a != null).map(([s, , a]) => show(s, a)).join('、')}）`
+  if (!had.length) return `${label}門檻：無 → ${sides.filter(([, , a]) => a != null).map(([s, , a]) => show(s, a)).join('、')}`
+  return `${label}門檻：${changed.map(([s, b, a]) => `${show(s, b)} → ${show(s, a)}`).join('、')}`
 }
 
 const KIND_TEXT: Record<string, string> = { expense: '支出', income: '收入', budget: '預算', tag: '標籤' }
@@ -69,10 +94,20 @@ export function makeFoodNameOf(s: SettingsPayload): (id: string) => string {
   }
 }
 
-export function describeOp(op: SettingsOp, s: SettingsPayload): string {
+// index 為 op 在草稿中的位置；有對應的原本值（s.before）時，營養門檻與預算規則改以前後對照描述。
+export function describeOp(op: SettingsOp, s: SettingsPayload, index?: number): string {
   const nameOf = makeNameOf(s)
   const foodNameOf = makeFoodNameOf(s)
   if (op.op.startsWith('metric_')) return '指標變更（此功能已移除）'
+  const before = index === undefined ? undefined : s.before?.[String(index)]
+  if (before && op.op === 'nutrient_target_set') return describeTargetChange(op, before)
+  if (before && op.op === 'budget_rule_create' && 'budget_id' in before) {
+    const head = `自 ${op.effective_from ?? ''} 起「${nameOf(op.expense_category_id)}」扣款預算：`
+    const after = nameOf(op.budget_id)
+    // UUID 不分大小寫：後端輸出小寫，op 照送來的字串保存
+    if (before.budget_id && before.budget_id.toLowerCase() === op.budget_id?.toLowerCase()) return `${head}${after}（不變）`
+    return `${head}${before.budget_id ? nameOf(before.budget_id) : '無'} → ${after}`
+  }
   switch (op.op) {
     case 'category_create': {
       const parent = op.parent_id ? `（上層：${nameOf(op.parent_id)}）` : ''

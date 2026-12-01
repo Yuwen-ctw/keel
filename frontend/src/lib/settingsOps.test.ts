@@ -54,6 +54,34 @@ describe('describeOp 飲食', () => {
   })
 })
 
+describe('describeOp 原本值', () => {
+  const names = { b1: '生活費', b2: '外食', 'c-food': '餐飲' }
+  const at = (op: SettingsOp, before: Record<string, string | null>) => describeOp(op, { ops: [op], names, before: { '0': before } }, 0)
+  const rule: SettingsOp = { op: 'budget_rule_create', effective_from: '2026-12-01', expense_category_id: 'c-food', budget_id: 'b2' }
+  it('營養門檻只列有變化的一側', () => {
+    expect(at({ op: 'nutrient_target_set', nutrient: 'protein', min: '60' }, { min: '50', max: '120' })).toBe(
+      '蛋白質門檻：下限 50 g → 下限 60 g、上限 120 g → 無',
+    )
+    expect(at({ op: 'nutrient_target_set', nutrient: 'protein', min: '60' }, { min: null, max: null })).toBe('蛋白質門檻：無 → 下限 60 g')
+  })
+  it('營養門檻清除與不變', () => {
+    expect(at({ op: 'nutrient_target_set', nutrient: 'protein' }, { min: '50', max: null })).toBe('清除蛋白質門檻（原本下限 50 g）')
+    expect(at({ op: 'nutrient_target_set', nutrient: 'protein', min: '60' }, { min: '60.0000', max: null })).toBe('蛋白質門檻：不變（下限 60 g）')
+  })
+  it('預算規則', () => {
+    expect(at(rule, { budget_id: 'b1' })).toBe('自 2026-12-01 起「餐飲」扣款預算：生活費 → 外食')
+    expect(at(rule, { budget_id: null })).toBe('自 2026-12-01 起「餐飲」扣款預算：無 → 外食')
+    expect(at(rule, { budget_id: 'b2' })).toBe('自 2026-12-01 起「餐飲」扣款預算：外食（不變）')
+    // 後端輸出小寫 UUID，op 的 ID 可能是大寫：同一個預算仍視為不變
+    const upper: SettingsOp = { ...rule, budget_id: 'B2' }
+    expect(describeOp(upper, { ops: [upper], names, before: { '0': { budget_id: 'b2' } } }, 0)).toContain('（不變）')
+  })
+  it('沒有原本值（舊紀錄或未傳索引）維持原文字', () => {
+    expect(describeOp(rule, { ops: [rule], names }, 0)).toBe('自 2026-12-01 起「餐飲」從「外食」預算扣款')
+    expect(describeOp(rule, { ops: [rule], names, before: { '0': { budget_id: 'b1' } } })).toBe('自 2026-12-01 起「餐飲」從「外食」預算扣款')
+  })
+})
+
 describe('foodUpdateIds', () => {
   it('只取 food_update 的食品 id，去除重複', () => {
     const p: SettingsPayload = {
