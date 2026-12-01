@@ -49,16 +49,28 @@ func ruleBefore(ctx context.Context, tx pgx.Tx, expenseCategoryID uuid.UUID, eff
 }
 
 // opBefore 計算單一 op 套用前的值；不是營養門檻或預算規則時回傳 nil。
-// 預算規則的消費類型是 ref:（同草稿新建的分類）、ID 或日期格式不正確時，原本值為 null（格式錯誤由套用時回報）。
-// budgetName 用來記下原本預算的名稱。
-func opBefore(ctx context.Context, tx pgx.Tx, o Op, budgetName func(uuid.UUID) error) (OpBefore, error) {
+// 預算規則的消費類型是 ref:（同草稿新建的分類）時，由 refCategory 給出要查規則的分類（沒有時原本值為 null）：
+// 確認時是新建後的分類本身，草稿時是它的上層分類（分類最多兩層，新分類只會繼承上層的規則）。
+// ID 或日期格式不正確時原本值為 null，不查詢，格式錯誤由套用時回報。budgetName 用來記下原本預算的名稱。
+func opBefore(ctx context.Context, tx pgx.Tx, o Op, refCategory func(ref string) (uuid.UUID, bool), budgetName func(uuid.UUID) error) (OpBefore, error) {
 	switch o.Op {
 	case "nutrient_target_set":
 		return targetBefore(ctx, tx, o.Nutrient)
 	case "budget_rule_create":
-		id, err := uuid.Parse(o.ExpenseCategoryID)
-		if _, dErr := time.Parse(time.DateOnly, o.EffectiveFrom); strings.HasPrefix(o.ExpenseCategoryID, refPrefix) || err != nil || dErr != nil {
-			return OpBefore{"budget_id": nil}, nil
+		none := OpBefore{"budget_id": nil}
+		if _, err := time.Parse(time.DateOnly, o.EffectiveFrom); err != nil {
+			return none, nil
+		}
+		var id uuid.UUID
+		if ref, ok := strings.CutPrefix(o.ExpenseCategoryID, refPrefix); ok {
+			if id, ok = refCategory(ref); !ok {
+				return none, nil
+			}
+		} else {
+			var err error
+			if id, err = uuid.Parse(o.ExpenseCategoryID); err != nil {
+				return none, nil
+			}
 		}
 		b, budgetID, err := ruleBefore(ctx, tx, id, o.EffectiveFrom)
 		if err != nil || budgetID == nil {

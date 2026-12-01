@@ -328,7 +328,7 @@ func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op) (
 	}
 	for i, o := range ops {
 		// 在套用這個 op 之前記下原本值，所以同草稿較前面的 op 已反映在內。
-		b, err := opBefore(ctx, tx, o, a.categoryName)
+		b, err := opBefore(ctx, tx, o, func(ref string) (uuid.UUID, bool) { id, ok := a.refs[ref]; return id, ok }, a.categoryName)
 		if err != nil {
 			return Content{}, err
 		}
@@ -348,8 +348,19 @@ func current(ctx context.Context, tx pgx.Tx, ops []Op) (Content, error) {
 	c := newContent(ops)
 	var catIDs, foodIDs []uuid.UUID
 	// 原本值依目前資料逐項計算，不考慮同草稿較前面的 op；原本預算的名稱併入下方的名稱查詢。
+	// 同草稿新建分類的上層（只取實際 ID；上層也是 ref: 時代表上層同樣是新的，沒有規則）
+	refParent := map[string]uuid.UUID{}
+	for _, o := range ops {
+		if o.Op == "category_create" && o.Ref != "" {
+			if p, err := uuid.Parse(o.ParentID); err == nil {
+				refParent[o.Ref] = p
+			}
+		}
+	}
 	for i, o := range ops {
-		b, err := opBefore(ctx, tx, o, func(id uuid.UUID) error { catIDs = append(catIDs, id); return nil })
+		b, err := opBefore(ctx, tx, o,
+			func(ref string) (uuid.UUID, bool) { p, ok := refParent[ref]; return p, ok },
+			func(id uuid.UUID) error { catIDs = append(catIDs, id); return nil })
 		if err != nil {
 			return c, err
 		}

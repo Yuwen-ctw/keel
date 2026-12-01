@@ -72,6 +72,9 @@ describe('describeOp 原本值', () => {
     expect(at(rule, { budget_id: 'b1' })).toBe('自 2026-12-01 起「餐飲」扣款預算：生活費 → 外食')
     expect(at(rule, { budget_id: null })).toBe('自 2026-12-01 起「餐飲」扣款預算：無 → 外食')
     expect(at(rule, { budget_id: 'b2' })).toBe('自 2026-12-01 起「餐飲」扣款預算：外食（不變）')
+    // 後端輸出小寫 UUID，op 的 ID 可能是大寫：同一個預算仍視為不變
+    const upper: SettingsOp = { ...rule, budget_id: 'B2' }
+    expect(describeOp(upper, { ops: [upper], names, before: { '0': { budget_id: 'b2' } } }, 0)).toContain('（不變）')
   })
   it('沒有原本值（舊紀錄或未傳索引）維持原文字', () => {
     expect(describeOp(rule, { ops: [rule], names }, 0)).toBe('自 2026-12-01 起「餐飲」從「外食」預算扣款')

@@ -104,7 +104,8 @@ export function describeOp(op: SettingsOp, s: SettingsPayload, index?: number): 
   if (before && op.op === 'budget_rule_create' && 'budget_id' in before) {
     const head = `自 ${op.effective_from ?? ''} 起「${nameOf(op.expense_category_id)}」扣款預算：`
     const after = nameOf(op.budget_id)
-    if (before.budget_id === op.budget_id) return `${head}${after}（不變）`
+    // UUID 不分大小寫：後端輸出小寫，op 照送來的字串保存
+    if (before.budget_id && before.budget_id.toLowerCase() === op.budget_id?.toLowerCase()) return `${head}${after}（不變）`
     return `${head}${before.budget_id ? nameOf(before.budget_id) : '無'} → ${after}`
   }
   switch (op.op) {

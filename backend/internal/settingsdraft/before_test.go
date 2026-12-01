@@ -3,6 +3,7 @@ package settingsdraft_test
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -91,10 +92,15 @@ func TestBefore_BudgetRule(t *testing.T) {
 	ev := f.mustPropose(fmt.Sprintf(`[{"op":"budget_rule_create","expense_category_id":%q,"budget_id":%q,"effective_from":"2026-12-01"},`+
 		`{"op":"budget_rule_create","expense_category_id":%q,"budget_id":%q,"effective_from":"2026-12-01"},`+
 		`{"op":"category_create","ref":"n1","kind":"expense","name":"宵夜"},`+
-		`{"op":"budget_rule_create","expense_category_id":"ref:n1","budget_id":%q,"effective_from":"2026-12-01"}]`,
-		bf.ID, eatOut.ID, other.ID, eatOut.ID, eatOut.ID))
+		`{"op":"budget_rule_create","expense_category_id":"ref:n1","budget_id":%q,"effective_from":"2026-12-01"},`+
+		`{"op":"category_create","ref":"n2","kind":"expense","name":"午餐","parent_id":%q},`+
+		`{"op":"budget_rule_create","expense_category_id":"ref:n2","budget_id":%q,"effective_from":"2026-12-01"}]`,
+		bf.ID, eatOut.ID, other.ID, eatOut.ID, eatOut.ID, food.ID, eatOut.ID))
 	check := func(c settingsdraft.Content, when string) {
 		t.Helper()
+		// 同草稿新建、上層有規則的分類：原本會繼承上層的預算
+		b5 := c.Before[5]["budget_id"]
+		testdb.Require(t, b5 != nil && *b5 == living.ID.String(), "%s ref with parent: %+v", when, c.Before)
 		b0 := c.Before[0]["budget_id"]
 		testdb.Require(t, b0 != nil && *b0 == living.ID.String() && c.Names[living.ID.String()] == "生活費", "%s inherited: %+v names %+v", when, c.Before, c.Names)
 		testdb.Require(t, hasKey(c.Before[1], "budget_id") && c.Before[1]["budget_id"] == nil, "%s no rule: %+v", when, c.Before)
@@ -103,6 +109,34 @@ func TestBefore_BudgetRule(t *testing.T) {
 	check(contentOf(t, ev), "draft")
 	f.mustConfirm(ev.ID)
 	check(f.reload(ev), "confirmed")
+}
+
+// 格式錯誤的預算規則：計算原本值不搶先查詢，錯誤仍是原本的欄位錯誤（不是 SQL 錯誤）。
+func TestBefore_MalformedRuleKeepsFieldError(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindBudget, "生活費")
+	e := f.category(categories.KindExpense, "餐飲")
+	_, err := f.propose(fmt.Sprintf(`[{"op":"budget_rule_create","expense_category_id":%q,"budget_id":%q,"effective_from":"2026-13-01"}]`, e.ID, b.ID))
+	wantApp(t, err, "invalid", "ops[0].effective_from")
+	_, err = f.propose(fmt.Sprintf(`[{"op":"budget_rule_create","expense_category_id":"not-a-uuid","budget_id":%q,"effective_from":"2026-12-01"}]`, b.ID))
+	wantApp(t, err, "invalid", "ops[0].expense_category_id")
+}
+
+// 舊的確認紀錄（加入原本值之前確認的）沒有 before，讀取時原樣回傳、不補欄位。
+func TestBefore_LegacyConfirmedHasNoBefore(t *testing.T) {
+	f := setup(t)
+	ev := f.mustPropose(`[{"op":"nutrient_target_set","nutrient":"protein","min":"60"}]`)
+	f.mustConfirm(ev.ID)
+	su := testdb.Superuser(t, f.pool)
+	_, err := su.Exec(f.ctx, `SET session_replication_role = replica`)
+	testdb.Require(t, err == nil, "replica: %v", err)
+	_, err = su.Exec(f.ctx, `UPDATE core.events SET content = $2 WHERE id = $1`, ev.ID,
+		`{"ops":[{"op":"nutrient_target_set","nutrient":"protein","min":"60"}],"names":{},"refs":{},"applied":true}`)
+	testdb.Require(t, err == nil, "legacy content: %v", err)
+	got, err := f.ev.Get(f.ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	raw := string(got.Payload[settingsdraft.ModuleName])
+	testdb.Require(t, !strings.Contains(raw, `"before"`), "legacy must not gain before: %s", raw)
 }
 
 // 卡片逐項修改後重新讀取：原本值依新的 op 重算。
