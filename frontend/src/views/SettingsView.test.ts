@@ -23,6 +23,8 @@ vi.mock('../lib/version', () => ({
   fetchLatestVersion: () => fetchLatestVersion(),
 }))
 const fetchTodayUsage = vi.fn(async () => '123.5k / 500.0k')
+const showNotice = vi.fn()
+vi.mock('../lib/notice', () => ({ showNotice: (...a: unknown[]) => showNotice(...a) }))
 vi.mock('../lib/aiUsage', () => ({ fetchTodayUsage: () => fetchTodayUsage() }))
 
 import { reactive } from 'vue'
@@ -38,19 +40,46 @@ describe('SettingsView 帳號區塊', () => {
     vi.clearAllMocks()
   })
 
-  it('選單頁顯示目前 email 與帳號 ID 前 8 碼加「…」', () => {
+  it('選單頁顯示目前 email 與完整帳號 ID', () => {
     const w = mountView()
     expect(w.text()).toContain('me@example.com')
-    expect(w.get('[data-testid="uid"]').text()).toBe('abcdefgh…')
-    expect(w.text()).not.toContain('abcdefgh12345678')
+    expect(w.get('[data-testid="uid"]').text()).toBe('abcdefgh12345678')
   })
 
-  it('複製失敗時改顯示完整帳號 ID 供手動複製', async () => {
+  it('複製按鈕為圖示按鈕，aria-label 為「複製帳號 ID」', () => {
+    const w = mountView()
+    const btn = w.get('button[aria-label="複製帳號 ID"]')
+    expect(btn.text()).toBe('')
+    expect(btn.find('svg').exists()).toBe(true)
+  })
+
+  it('複製成功後圖示變打勾，2 秒後恢復，不顯示提示', async () => {
+    vi.useFakeTimers()
+    try {
+      const writeText = vi.fn(async () => {})
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+      const w = mountView()
+      const btn = w.get('button[aria-label="複製帳號 ID"]')
+      const before = btn.find('path').attributes('d')
+      await btn.trigger('click')
+      await flushPromises()
+      expect(writeText).toHaveBeenCalledWith('abcdefgh12345678')
+      expect(btn.find('path').attributes('d')).toBe('M5 12l5 5 9-10')
+      expect(showNotice).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(2000)
+      await flushPromises()
+      expect(btn.find('path').attributes('d')).toBe(before)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('複製失敗顯示長按提示', async () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn(async () => { throw new Error('x') }) }, configurable: true })
     const w = mountView()
-    await w.findAll('button').find((b) => b.text() === '複製')!.trigger('click')
+    await w.get('button[aria-label="複製帳號 ID"]').trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid="uid"]').text()).toBe('abcdefgh12345678')
+    expect(showNotice).toHaveBeenCalledWith('無法複製，請長按帳號 ID 手動複製')
   })
 
   it('食品資料庫選項以「組合」稱呼自訂組合', () => {
@@ -129,14 +158,6 @@ describe('SettingsView 帳號區塊', () => {
     const w = mountView()
     await flushPromises()
     expect(w.get('[data-testid="version"]').text()).toContain('最新版本無法取得')
-  })
-
-  it('按「複製」把 uid 寫入剪貼簿', async () => {
-    const writeText = vi.fn(async () => {})
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    const w = mountView()
-    await w.findAll('button').find((b) => b.text() === '複製')!.trigger('click')
-    expect(writeText).toHaveBeenCalledWith('abcdefgh12345678')
   })
 
   it('按「登出」呼叫 signOutAll、resetSession 並導向 /login', async () => {
