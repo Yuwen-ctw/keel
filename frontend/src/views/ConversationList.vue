@@ -5,13 +5,13 @@ import ConfirmDeleteSheet from '../components/ConfirmDeleteSheet.vue'
 import Sheet from '../components/Sheet.vue'
 import { api } from '../lib/api'
 import type { Conversation } from '../lib/chatTypes'
-import { replyState } from '../lib/chatReplies'
+import { isReplying } from '../lib/chatReplies'
 import { formatDate } from '../lib/dates'
 import { showError } from '../lib/notice'
 
 const props = defineProps<{ modelValue: boolean; currentId?: string }>()
 // 正在回覆的對話（不限目前對話）回覆完成前不允許刪除
-const busy = (id: string) => replyState(id).sending
+const busy = (id: string) => isReplying(id)
 const emit = defineEmits<{ 'update:modelValue': [boolean]; deleted: [string] }>()
 
 const router = useRouter()

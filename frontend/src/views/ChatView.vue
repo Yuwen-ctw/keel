@@ -720,7 +720,7 @@ onBeforeUnmount(() => {
     <ConversationList
       v-model="listOpen"
       :current-id="convId"
-        @deleted="onListDeleted"
+      @deleted="onListDeleted"
     />
 
     <ModelPicker v-model="modelOpen" :models="models.items" :current="selectedModel" @select="changeModel" />

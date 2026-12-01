@@ -43,6 +43,11 @@ export function replyState(convId: string): ReplyState {
   return entry(convId).state
 }
 
+/** 對話是否正在回覆；只讀取，不為沒有回覆過的對話建立狀態（列表逐筆判斷用）。 */
+export function isReplying(convId: string): boolean {
+  return entries.get(convId)?.state.sending ?? false
+}
+
 /** 任一對話正在回覆。 */
 export const anyReplying = computed(() => [...entries.values()].some((e) => e.state.sending))
 

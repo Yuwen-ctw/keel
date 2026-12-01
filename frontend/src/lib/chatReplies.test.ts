@@ -19,7 +19,7 @@ vi.mock('./eventRevision', () => ({ bumpEvents: (ids: string[]) => bumpEvents(id
 const refreshDraftSummary = vi.fn(async () => {})
 vi.mock('./draftSummary', () => ({ refreshDraftSummary: () => refreshDraftSummary() }))
 
-import { anyReplying, replyState, resetReplies, startReply, subscribeReply } from './chatReplies'
+import { anyReplying, isReplying, replyState, resetReplies, startReply, subscribeReply } from './chatReplies'
 
 const msg = (id: string, role: string, event_ids: string[] = []) => ({
   id,
@@ -118,6 +118,16 @@ describe('chatReplies', () => {
     calls[1].resolve() // 串流沒有 done 就結束（sse 會先送 interrupted 錯誤；這裡直接結束）
     await p2
     expect(anyReplying.value).toBe(false)
+  })
+
+  it('isReplying 只讀取不建立狀態：回覆中為 true，其他對話與結束後為 false', async () => {
+    expect(isReplying('c9')).toBe(false)
+    const p = startReply('c1', body)
+    expect(isReplying('c1')).toBe(true)
+    expect(isReplying('c2')).toBe(false)
+    calls[0].resolve()
+    await p
+    expect(isReplying('c1')).toBe(false)
   })
 
   it('subscribeReply 收到事件，取消後不再收到', () => {

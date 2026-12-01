@@ -17,7 +17,7 @@ vi.mock('../lib/api', () => ({
 }))
 
 const replying = new Set<string>()
-vi.mock('../lib/chatReplies', () => ({ replyState: (id: string) => ({ sending: replying.has(id) }) }))
+vi.mock('../lib/chatReplies', () => ({ isReplying: (id: string) => replying.has(id) }))
 
 import ConversationList from './ConversationList.vue'
 import { ApiError } from '../lib/api'
