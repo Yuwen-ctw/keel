@@ -13,7 +13,9 @@ import (
 
 	"keel/internal/analytics"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
+	"keel/internal/platform/upcoming"
 )
 
 const (
@@ -23,7 +25,18 @@ const (
 )
 
 // Service 提供消費紀錄查詢。
-type Service struct{ Pool *pgxpool.Pool }
+type Service struct {
+	Pool *pgxpool.Pool
+	// Now 回傳目前時間，用來決定預排列的起始日（台北時間的明天）；nil 時使用 time.Now。
+	Now func() time.Time
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
 
 // Query 是消費紀錄的篩選條件。
 type Query struct {
@@ -37,6 +50,9 @@ type Query struct {
 	Sort         string
 	Before       *Cursor       // 日期排序：上一頁最後一筆的游標
 	BeforeAmount *AmountCursor // 金額排序：上一頁最後一筆的游標
+	// Upcoming 為預排列（明天起的已確認與草稿明細）的納入方式；From、To 不作用在預排列，Q 與分類照常作用。
+	// 只在第一頁、依日期排序時查詢。Only 時不查一般列表與合計。
+	Upcoming upcoming.Params
 }
 
 // AmountCursor 標示 (台幣金額 DESC NULLS LAST, occurred_on DESC, line id DESC) 排序中的位置；TWD 為 nil 代表缺匯率那一段。
@@ -127,6 +143,7 @@ type Item struct {
 	SourceType       string           `json:"source_type"`
 	TagIDs           []uuid.UUID      `json:"tag_ids"`            // 沒有標籤時為空陣列
 	BudgetOverrideID *uuid.UUID       `json:"budget_override_id"` // 指定扣款的預算；沒有時為 null
+	Status           string           `json:"status"`             // 所屬事件狀態：一般列一律 confirmed，預排列為 confirmed 或 draft
 }
 
 // CurrencyAmount 是單一幣別的合計。
@@ -143,10 +160,12 @@ type Totals struct {
 }
 
 // Result 是查詢結果；Next 為空代表沒有更多。
+// Upcoming 為預排列（日期新到舊，最多 500 筆，不計入 Totals）；有查詢時一定非 nil（空時為 []），未查詢時省略。
 type Result struct {
-	Items  []Item `json:"items"`
-	Next   string `json:"next"`
-	Totals Totals `json:"totals"`
+	Items    []Item  `json:"items"`
+	Next     string  `json:"next"`
+	Totals   Totals  `json:"totals"`
+	Upcoming *[]Item `json:"upcoming,omitempty"`
 }
 
 func validDate(field, v string) error {
@@ -168,14 +187,26 @@ func likePattern(kw string) string {
 // el 為支出明細的別名：fxJoin 查當天或之前最近的匯率、twdAmount 為換算成台幣的金額（缺匯率為 NULL）。
 var fxJoin, twdAmount = analytics.TWDAmountSQL("el")
 
+// 明細與標籤的來源：一般列表用已入帳的 view；預排列含已確認與草稿（不含已捨棄、已作廢）。
+const (
+	postedLines   = `finance.posted_expense_lines`
+	postedTags    = `finance.posted_expense_line_tags`
+	upcomingLines = `(SELECT x.*, e.occurred_on, e.status FROM finance.expense_lines x
+     JOIN core.events e ON e.id = x.event_id
+     WHERE e.status IN ('confirmed', 'draft') AND x.voided_at IS NULL)`
+	upcomingTags = `(SELECT * FROM finance.expense_line_tags WHERE voided_at IS NULL)`
+)
+
+// baseSQLFrom 以 lines 為明細來源產生篩選 CTE。
 // 與報表樞紐相同的分類比對：解析合併後的分類等於所選，或其大類等於所選（Direct 時只比對本身）。
-var baseSQL = `
+func baseSQLFrom(lines string) string {
+	return `
 WITH f AS (
     SELECT finance.resolve_category(x) AS id FROM unnest($3::uuid[]) x
 ), l AS (
     SELECT el.id, el.event_id, el.amount, el.currency, el.item, el.merchant, el.note, el.occurred_on, el.budget_override_id,
            finance.resolve_category(el.category_id) AS rc, ` + twdAmount + ` AS twd
-    FROM finance.posted_expense_lines el
+    FROM ` + lines + ` el
     ` + fxJoin + `
     WHERE ($1::text = '' OR el.occurred_on >= $1::date)
       AND ($2::text = '' OR el.occurred_on <= $2::date)
@@ -187,29 +218,42 @@ WITH f AS (
     LEFT JOIN finance.categories p ON p.id = finance.resolve_category(c.parent_id)
     WHERE cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR (NOT $5::bool AND p.id IN (SELECT id FROM f))
 )`
+}
+
+// listColsFrom 以 tags 為標籤來源產生列表欄位；狀態取自所屬事件。
+func listColsFrom(tags string) string {
+	return `
+SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.currency, m.twd, m.rc, m.category_name,
+       coalesce(m.parent_name, ''), m.item, m.merchant, m.note, coalesce(e.source_type, ''),
+       m.budget_override_id,
+       coalesce((SELECT array_agg(t.tag_id ORDER BY t.position) FROM ` + tags + ` t WHERE t.expense_line_id = m.id), '{}'::uuid[]),
+       e.status
+FROM m
+JOIN core.events e ON e.id = m.event_id`
+}
+
+var baseSQL = baseSQLFrom(postedLines)
 
 var totalsSQL = baseSQL + `
 SELECT currency, count(*), sum(amount) FROM m
 GROUP BY currency
 ORDER BY currency <> 'TWD', currency`
 
-const listCols = `
-SELECT m.id, m.event_id, to_char(m.occurred_on, 'YYYY-MM-DD'), m.amount, m.currency, m.twd, m.rc, m.category_name,
-       coalesce(m.parent_name, ''), m.item, m.merchant, m.note, coalesce(e.source_type, ''),
-       m.budget_override_id,
-       coalesce((SELECT array_agg(t.tag_id ORDER BY t.position) FROM finance.posted_expense_line_tags t WHERE t.expense_line_id = m.id), '{}'::uuid[])
-FROM m
-JOIN core.events e ON e.id = m.event_id`
+const byDateOrder = `
+ORDER BY m.occurred_on DESC, m.id DESC`
 
 // listByDateSQL：$6、$7 為游標的日期與 ID（沒有游標時為 NULL），$8 為筆數。
-var listByDateSQL = baseSQL + listCols + `
-WHERE ($6::date IS NULL OR (m.occurred_on, m.id) < ($6::date, $7::uuid))
-ORDER BY m.occurred_on DESC, m.id DESC
+var listByDateSQL = baseSQL + listColsFrom(postedTags) + `
+WHERE ($6::date IS NULL OR (m.occurred_on, m.id) < ($6::date, $7::uuid))` + byDateOrder + `
 LIMIT $8`
+
+// upcomingSQL：$1、$2 為預排的日期下限與上限（上限空字串為不設），排序同 listByDateSQL，無游標，$6 為筆數。
+var upcomingSQL = baseSQLFrom(upcomingLines) + listColsFrom(upcomingTags) + byDateOrder + `
+LIMIT $6`
 
 // listByAmountSQL：$6、$7 為游標的日期與 ID，$9 為游標的台幣金額（NULL 代表游標在缺匯率那一段）。
 // 游標有金額時，下一頁是金額較小（或同額但日期、ID 較小）以及所有缺匯率的明細；游標在缺匯率段時只往後取缺匯率的明細。
-var listByAmountSQL = baseSQL + listCols + `
+var listByAmountSQL = baseSQL + listColsFrom(postedTags) + `
 WHERE $6::date IS NULL
    OR ($9::numeric IS NOT NULL AND (m.twd IS NULL OR (m.twd, m.occurred_on, m.id) < ($9::numeric, $6::date, $7::uuid)))
    OR ($9::numeric IS NULL AND m.twd IS NULL AND (m.occurred_on, m.id) < ($6::date, $7::uuid))
@@ -261,24 +305,27 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, err
 	}
 	args = append([]any{q.From, q.To, cats, pattern, q.Direct, bDate, bID, q.Limit + 1}, args...)
 	res := Result{Items: []Item{}, Totals: Totals{ByCurrency: []CurrencyAmount{}}}
+	// 預排列只在第一頁、依日期排序時附上
+	withUpcoming := q.Upcoming.Mode != upcoming.Off && q.Before == nil && q.Sort != "amount"
+	upFrom, upTo, upEmpty := q.Upcoming.Bounds(clock.TodayTaipei(s.now()))
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		if err := scanTotals(ctx, tx, &res.Totals, q.From, q.To, cats, pattern, q.Direct); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, sql, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var it Item
-			if err := rows.Scan(&it.LineID, &it.EventID, &it.Date, &it.Amount, &it.Currency, &it.AmountTWD, &it.CategoryID, &it.CategoryName,
-				&it.ParentName, &it.Item, &it.Merchant, &it.Note, &it.SourceType, &it.BudgetOverrideID, &it.TagIDs); err != nil {
+		if q.Upcoming.Mode != upcoming.Only {
+			if err := scanTotals(ctx, tx, &res.Totals, q.From, q.To, cats, pattern, q.Direct); err != nil {
 				return err
 			}
-			res.Items = append(res.Items, it)
+			if err := scanItems(ctx, tx, &res.Items, sql, args...); err != nil {
+				return err
+			}
 		}
-		return rows.Err()
+		if !withUpcoming {
+			return nil
+		}
+		up := []Item{}
+		res.Upcoming = &up
+		if upEmpty {
+			return nil
+		}
+		return scanItems(ctx, tx, res.Upcoming, upcomingSQL, upFrom, upTo, cats, pattern, q.Direct, maxLimit)
 	})
 	if err != nil {
 		return Result{}, err
@@ -294,6 +341,24 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, err
 		}
 	}
 	return res, nil
+}
+
+// scanItems 執行列表查詢（欄位依 listColsFrom）並把結果附加到 items。
+func scanItems(ctx context.Context, tx pgx.Tx, items *[]Item, sql string, args ...any) error {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var it Item
+		if err := rows.Scan(&it.LineID, &it.EventID, &it.Date, &it.Amount, &it.Currency, &it.AmountTWD, &it.CategoryID, &it.CategoryName,
+			&it.ParentName, &it.Item, &it.Merchant, &it.Note, &it.SourceType, &it.BudgetOverrideID, &it.TagIDs, &it.Status); err != nil {
+			return err
+		}
+		*items = append(*items, it)
+	}
+	return rows.Err()
 }
 
 // scanTotals 讀取依幣別分列的合計，筆數為各幣別筆數之和。

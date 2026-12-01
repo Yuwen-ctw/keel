@@ -10,6 +10,7 @@ import (
 	"keel/internal/auth"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/httpx"
+	"keel/internal/platform/upcoming"
 )
 
 // Handler 提供消費紀錄的 HTTP 端點。
@@ -62,6 +63,12 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	up, err := upcoming.Parse(v)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	q.Upcoming = up
 	res, err := h.Svc.List(r.Context(), p.UserID, q)
 	if err != nil {
 		httpx.WriteError(w, err)
