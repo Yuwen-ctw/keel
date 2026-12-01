@@ -545,7 +545,7 @@ func TestReply_FailureAfterDraftLinksDrafts(t *testing.T) {
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
 	testdb.Require(t, err != nil, "want error")
 	am := res.AssistantMessage
-	testdb.Require(t, am.Role == "assistant" && am.Content == "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。" && len(am.EventIDs) == 1, "assistant %+v", am)
+	testdb.Require(t, am.Role == "assistant" && am.Content == "回覆中斷，已建立或修改的草稿如下，請到草稿頁確認。" && len(am.EventIDs) == 1, "assistant %+v", am)
 	ms := f.messages(f.conv.ID)
 	testdb.Require(t, len(ms) == 2 && ms[0].ID == am.ID && ms[0].Content == am.Content && len(ms[0].EventIDs) == 1 && ms[0].EventIDs[0] == am.EventIDs[0], "messages %+v", ms)
 	for _, m := range ms {
@@ -635,7 +635,7 @@ func TestReply_SeparatesTurns(t *testing.T) {
 	testdb.Require(t, strings.Join(deltas, "") == "我先建立草稿\n\n已建立草稿", "deltas %q", deltas)
 }
 
-// 模型只呼叫工具、沒有文字：保存固定文字，有草稿時提示到待審核清單。
+// 模型只呼叫工具、沒有文字：保存固定文字，有草稿時提示到草稿頁。
 func TestReply_EmptyFinalText(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
@@ -643,7 +643,7 @@ func TestReply_EmptyFinalText(t *testing.T) {
 	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
-	testdb.Require(t, res.AssistantMessage.Content == "已完成。請到待審核清單確認草稿。" && len(res.AssistantMessage.EventIDs) == 1, "assistant %+v", res.AssistantMessage)
+	testdb.Require(t, res.AssistantMessage.Content == "已完成。請到草稿頁確認。" && len(res.AssistantMessage.EventIDs) == 1, "assistant %+v", res.AssistantMessage)
 
 	f.model.Steps = []agenttest.Step{{}}
 	res, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "好", nil, func(agent.Delta) {})

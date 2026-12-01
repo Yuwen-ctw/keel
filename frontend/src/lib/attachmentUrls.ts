@@ -1,10 +1,11 @@
 import { ref, type Ref } from 'vue'
-import { apiBlob } from './api'
+import { ApiError, apiBlob } from './api'
 
 // 附件圖片的 blob: URL 共用快取：同一個附件只下載一次，依引用數管理，最後一個使用者釋放時才 revoke。
 // 縮圖與大圖共用同一份，開大圖不再下載；送出訊息時預覽換成訊息縮圖也沿用同一份。
 
-export type AttachmentEntry = { url: Ref<string | null>; failed: Ref<boolean> }
+// failed：讀取失敗（任何原因）；missing：後端回 404，附件已被刪除或不存在
+export type AttachmentEntry = { url: Ref<string | null>; failed: Ref<boolean>; missing: Ref<boolean> }
 
 type Slot = AttachmentEntry & { refs: number }
 
@@ -17,7 +18,7 @@ export function acquireAttachment(id: string): AttachmentEntry {
     existing.refs++
     return existing
   }
-  const slot: Slot = { url: ref(null), failed: ref(false), refs: 1 }
+  const slot: Slot = { url: ref(null), failed: ref(false), missing: ref(false), refs: 1 }
   slots.set(id, slot)
   apiBlob(`/v1/attachments/${id}`)
     .then((blob) => {
@@ -26,9 +27,10 @@ export function acquireAttachment(id: string): AttachmentEntry {
       if (slots.get(id) !== slot) URL.revokeObjectURL(u)
       else slot.url.value = u
     })
-    .catch(() => {
-      // 下載或建立網址失敗
+    .catch((e) => {
+      // 下載或建立網址失敗；離線、5xx 等暫時性錯誤不算不存在
       slot.failed.value = true
+      if (e instanceof ApiError && e.status === 404) slot.missing.value = true
     })
   return slot
 }

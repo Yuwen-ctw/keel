@@ -193,7 +193,7 @@ func TestSSE_ErrorEventCarriesEventIDs(t *testing.T) {
 	shownIDs, ok := last.Data["shown_event_ids"].([]any)
 	testdb.Require(t, ok && len(shownIDs) == 1 && shownIDs[0] == ids[0], "shown_event_ids %v", last.Data)
 	m, ok := last.Data["message"].(map[string]any)
-	testdb.Require(t, ok && m["role"] == "assistant" && m["content"] == "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。", "message %v", last.Data["message"])
+	testdb.Require(t, ok && m["role"] == "assistant" && m["content"] == "回覆中斷，已建立或修改的草稿如下，請到草稿頁確認。", "message %v", last.Data["message"])
 }
 
 // 模型拒絕請求（4xx）時用不同的固定訊息；沒有草稿時 event_ids 為空陣列、沒有 message。

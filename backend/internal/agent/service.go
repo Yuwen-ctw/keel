@@ -59,12 +59,12 @@ type ReplyResult struct {
 }
 
 // interruptedText 是回覆中途失敗、但已有草稿時保存的 assistant 訊息內容。
-const interruptedText = "回覆中斷，已建立或修改的草稿如下，請到待審核清單確認。"
+const interruptedText = "回覆中斷，已建立或修改的草稿如下，請到草稿頁確認。"
 
 // 模型只呼叫工具、沒有輸出文字時保存的內容；有草稿時再加上 emptyDraftsText。
 const (
 	emptyReplyText  = "已完成。"
-	emptyDraftsText = "請到待審核清單確認草稿。"
+	emptyDraftsText = "請到草稿頁確認。"
 )
 
 // turnSeparator 分隔不同次模型呼叫的文字。

@@ -16,7 +16,7 @@
 // 注意：
 //   - 提問只用查詢類問題，不要在提問裡附上預期答案；結果自行與資料庫比對。
 //   - 結束時會刪除這次建立的對話；用量紀錄會保留（計入每日 token 上限）。
-//   - 若模型建立了草稿，對話不會被刪除，需到待審核清單捨棄草稿後再自行刪除對話。
+//   - 若模型建立了草稿，對話不會被刪除，需到草稿頁捨棄草稿後再自行刪除對話。
 package agent_test
 
 import (
@@ -124,7 +124,7 @@ func TestProbe(t *testing.T) {
 	t.Logf("conversation %s", conv.ID)
 	defer func() {
 		if err := svc.Chat.DeleteConversation(context.Background(), uid, conv.ID); err != nil {
-			t.Logf("未刪除對話 %s（可能有草稿，請到待審核清單處理後自行刪除）：%v", conv.ID, err)
+			t.Logf("未刪除對話 %s（可能有草稿，請到草稿頁處理後自行刪除）：%v", conv.ID, err)
 		}
 	}()
 

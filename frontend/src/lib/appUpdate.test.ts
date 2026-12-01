@@ -100,10 +100,10 @@ describe('appUpdate', () => {
     expect(assign).not.toHaveBeenCalled()
   })
 
-  it('輸入中回到可見不套用：聊天有未送出的文字', async () => {
+  it('忙碌中回到可見不套用：有對話在回覆或附件上傳中', async () => {
     const { m, opts, assign } = await setup()
     opts.onNeedRefresh?.()
-    m.setComposerDirty(true)
+    m.setBusySource(() => true)
     expect(m.isTyping()).toBe(true)
     setVisible()
     await vi.advanceTimersByTimeAsync(10)
@@ -160,6 +160,15 @@ describe('appUpdate', () => {
     setVisible()
     await vi.advanceTimersByTimeAsync(10)
     expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('已保存的輸入框（data-persisted）有文字、未聚焦時不視為輸入中', async () => {
+    const { m } = await setup()
+    const t = document.createElement('textarea')
+    t.setAttribute('data-persisted', '')
+    document.body.appendChild(t)
+    t.value = '已存在 localStorage 的文字'
+    expect(m.isTyping()).toBe(false)
   })
 
   it('欄位維持預設值時不視為輸入中', async () => {

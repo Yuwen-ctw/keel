@@ -20,7 +20,7 @@ describe('TabBar', () => {
   it('顯示六個分頁', async () => {
     const w = await mountAt('/chat')
     const labels = w.findAll('a').map((a) => a.text().replace(/\d+/g, '').trim())
-    expect(labels).toEqual(['對話', '待審核', '總覽', '紀錄', '報表', '設定'])
+    expect(labels).toEqual(['對話', '草稿', '總覽', '紀錄', '報表', '設定'])
   })
 
   it('目前分頁帶 aria-current="page"', async () => {
@@ -40,11 +40,11 @@ describe('TabBar', () => {
   it('徽章疊在圖示角落、不佔標籤寬度，兩位數時標籤也不換行', async () => {
     const w = await mountAt('/chat', 42)
     const tab = w.findAll('a')[1]
-    expect(tab.get('.label').text()).toBe('待審核')
+    expect(tab.get('.label').text()).toBe('草稿')
     expect(tab.get('.icon').find('[data-testid="review-badge"]').text()).toBe('42')
   })
 
-  it('待審核顯示草稿數徽章，0 時不顯示', async () => {
+  it('草稿分頁顯示草稿數徽章，0 時不顯示', async () => {
     const w = await mountAt('/chat', 3)
     expect(w.find('[data-testid="review-badge"]').text()).toBe('3')
     const z = await mountAt('/chat', 0)

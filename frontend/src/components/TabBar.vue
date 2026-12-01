@@ -9,7 +9,7 @@ const route = useRoute()
 
 const tabs = [
   { key: 'chat', label: '對話', to: '/chat', icon: 'chat' as const },
-  { key: 'review', label: '待審核', to: '/review', icon: 'review' as const },
+  { key: 'review', label: '草稿', to: '/review', icon: 'review' as const },
   { key: 'overview', label: '總覽', to: '/overview', icon: 'overview' as const },
   { key: 'records', label: '紀錄', to: '/records', icon: 'records' as const },
   { key: 'reports', label: '報表', to: '/reports', icon: 'reports' as const },
@@ -71,7 +71,7 @@ const currentKey = computed(() => {
   color: var(--accent);
   font-weight: 600;
 }
-/* 徽章疊在圖示右上角，不佔標籤寬度：字級放大後「待審核」加上兩位數徽章也不會擠到換行 */
+/* 徽章疊在圖示右上角，不佔標籤寬度：字級放大後標籤加上兩位數徽章也不會擠到換行 */
 .icon {
   position: relative;
   display: flex;

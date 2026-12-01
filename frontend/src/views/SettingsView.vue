@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Icon from '../components/Icon.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { currentUser, signOutAll } from '../lib/auth'
 import { currentVersion, fetchLatestVersion } from '../lib/version'
@@ -13,22 +13,20 @@ import { FONT_SIZES, fontSize, setFontSize } from '../lib/fontSize'
 const route = useRoute()
 const router = useRouter()
 
-// 帳號 ID 平常只顯示前 8 碼；複製失敗時改顯示完整 ID 供長按手動複製
-const uidFull = ref(false)
-const uidText = computed(() => {
-  const uid = currentUser.value?.uid ?? ''
-  return uidFull.value || uid.length <= 8 ? uid : `${uid.slice(0, 8)}…`
-})
-
+// 複製成功時圖示暫時換成打勾；失敗時提示長按手動複製（帳號 ID 已完整顯示、可選取）
+const copied = ref(false)
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
 async function copyUid() {
   try {
     await navigator.clipboard.writeText(currentUser.value?.uid ?? '')
-    showNotice('已複製帳號 ID')
+    copied.value = true
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => (copied.value = false), 2000)
   } catch {
-    uidFull.value = true
     showNotice('無法複製，請長按帳號 ID 手動複製')
   }
 }
+onBeforeUnmount(() => clearTimeout(copiedTimer))
 
 async function logout() {
   await signOutAll().catch(() => {})
@@ -131,8 +129,10 @@ watch(
       <div class="row">
         <span class="label">帳號 ID</span>
         <span class="uid-line">
-          <span class="value uid" data-testid="uid">{{ uidText }}</span>
-          <Button variant="secondary" @click="copyUid">複製</Button>
+          <span class="value uid" data-testid="uid">{{ currentUser.uid }}</span>
+          <button type="button" class="copy" aria-label="複製帳號 ID" @click="copyUid">
+            <Icon :name="copied ? 'check' : 'copy'" />
+          </button>
         </span>
       </div>
       <div class="row">
@@ -275,6 +275,21 @@ watch(
 .uid {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
   user-select: all;
+}
+.copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tap);
+  height: var(--tap);
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
 }
 </style>

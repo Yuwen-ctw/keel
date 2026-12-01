@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { applyUpdate, hasPendingUpdate } from './lib/appUpdate'
+import { applyUpdate, hasPendingUpdate, isBusy } from './lib/appUpdate'
 import { authReady, currentUser } from './lib/auth'
 import { installChunkRecovery } from './lib/chunkRecovery'
 
@@ -70,7 +70,8 @@ router.afterEach(() => {
 })
 router.beforeResolve((to) => {
   const pop = popTarget !== null && (to.fullPath === popTarget || to.redirectedFrom?.fullPath === popTarget)
-  if (!hasPendingUpdate() || pop) return
+  // 有對話在回覆或附件上傳中：照常在畫面內換頁，整頁載入會中斷它們
+  if (!hasPendingUpdate() || pop || isBusy()) return
   void applyUpdate(new URL(router.resolve(to).href, window.location.origin).href)
   return false
 })

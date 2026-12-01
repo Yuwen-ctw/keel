@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { ChatEvent } from '../lib/sse'
 
@@ -20,6 +20,10 @@ vi.mock('../lib/api', () => ({
     }
   },
 }))
+vi.mock('../lib/auth', async () => {
+  const { ref } = await import('vue')
+  return { currentUser: ref({ uid: 'u1', email: 'me@example.com' }) }
+})
 const sendMock = vi.fn()
 vi.mock('../lib/sse', () => ({ sendMessage: (...a: unknown[]) => sendMock(...a) }))
 
@@ -28,7 +32,13 @@ import PhotoViewer from '../components/PhotoViewer.vue'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { ApiError, apiBlob, upload } from '../lib/api'
 import { notice } from '../lib/notice'
-import { isTyping } from '../lib/appUpdate'
+import { isTyping, setBusySource } from '../lib/appUpdate'
+import { currentUser } from '../lib/auth'
+import { anyReplying, resetReplies } from '../lib/chatReplies'
+import { addDraftAttachment, loadDraft, saveText, uploadingAny } from '../lib/composerDrafts'
+
+// 前一個測試的元件留著會在 debounce 後寫入草稿，污染下一個測試
+enableAutoUnmount(afterEach)
 
 let testRouter: ReturnType<typeof createRouter>
 
@@ -62,6 +72,8 @@ async function mountView(path = '/chat/c1') {
 
 describe('ChatView', () => {
   beforeEach(() => {
+    resetReplies()
+    localStorage.clear()
     apiMock.mockReset()
     sendMock.mockReset()
     apiMock.mockImplementation(async (_method: string, path: string) => {
@@ -127,7 +139,7 @@ describe('ChatView', () => {
     expect(sendMock).toHaveBeenCalledTimes(2)
   })
 
-  it('有草稿時顯示尚未確認提示列', async () => {
+  it('有草稿時對話頁不顯示尚未確認提示列', async () => {
     apiMock.mockImplementation(async (_m: string, path: string) => {
       if (path.startsWith('/v1/events/summary')) return { count: 3, expense_totals: [{ currency: 'TWD', amount: '450' }] }
       if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
@@ -135,47 +147,8 @@ describe('ChatView', () => {
     })
     await refreshDraftSummary()
     const w = await mountView()
-    expect(w.text()).toContain('另有 3 筆、共 450 尚未確認')
-  })
-
-  it('只有非支出草稿（支出合計 0）時不顯示「共 0」', async () => {
-    apiMock.mockImplementation(async (_m: string, path: string) => {
-      if (path.startsWith('/v1/events/summary')) return { count: 1, expense_totals: [{ currency: 'TWD', amount: '0.00' }] }
-      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
-      return { id: 'c1', title: 't' }
-    })
-    await refreshDraftSummary()
-    const w = await mountView()
-    expect(w.text()).toContain('另有 1 筆草稿尚未確認')
-    expect(w.text()).not.toContain('共 0')
-  })
-
-  it('草稿含美元支出時依幣別分列，不跨幣別相加；合計為 0 的幣別不列', async () => {
-    apiMock.mockImplementation(async (_m: string, path: string) => {
-      if (path.startsWith('/v1/events/summary'))
-        return {
-          count: 4,
-          expense_totals: [
-            { currency: 'TWD', amount: '3000' },
-            { currency: 'USD', amount: '100' },
-          ],
-        }
-      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
-      return { id: 'c1', title: 't' }
-    })
-    await refreshDraftSummary()
-    const w = await mountView()
-    expect(w.text()).toContain('另有 4 筆、共 3,000 + US$100 尚未確認')
-
-    apiMock.mockImplementation(async (_m: string, path: string) => {
-      if (path.startsWith('/v1/events/summary'))
-        return { count: 1, expense_totals: [{ currency: 'TWD', amount: '0' }, { currency: 'USD', amount: '12.5' }] }
-      if (path.startsWith('/v1/conversations/c1/messages')) return { items: [], next: '' }
-      return { id: 'c1', title: 't' }
-    })
-    await refreshDraftSummary()
-    await flushPromises()
-    expect(w.text()).toContain('另有 1 筆、共 US$12.50 尚未確認')
+    expect(w.find('.draft-notice').exists()).toBe(false)
+    expect(w.text()).not.toContain('尚未確認')
   })
 
   it('AI 取代或捨棄草稿後，同一事件只顯示在最後一則訊息，且卡片重新讀取', async () => {
@@ -204,7 +177,7 @@ describe('ChatView', () => {
     let emit!: (e: ChatEvent) => void
     sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
       emit = on
-      return Promise.resolve()
+      return new Promise<void>(() => {}) // 串流維持開著，事件由測試送出
     })
     const w = await mountView()
     expect(w.findAll('[data-testid="draft-slot"]')[0].text()).toContain('120')
@@ -258,35 +231,6 @@ describe('ChatView', () => {
     expect(paths).toContain('/v1/conversations/a%3Fb')
     expect(paths.some((p) => p.startsWith('/v1/conversations/a%3Fb/messages?limit='))).toBe(true)
     expect(paths.some((p) => p.startsWith('/v1/conversations/a?b'))).toBe(false)
-  })
-
-  it('送出中切換對話：中止不顯示錯誤', async () => {
-    sendMock.mockImplementation(
-      (_id: string, _b: unknown, _on: unknown, signal: AbortSignal) =>
-        new Promise<void>((_r, rej) =>
-          signal.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError'))),
-        ),
-    )
-    const w = await mountView()
-    await send(w, '午餐')
-    await testRouter.push('/chat/c2')
-    await flushPromises()
-    expect(w.find('[role="alert"]').exists()).toBe(false)
-    expect(w.find('textarea').attributes('disabled')).toBeUndefined()
-  })
-
-  it('上傳期間切換對話：丟棄附件', async () => {
-    let finish!: (v: unknown) => void
-    vi.mocked(upload).mockImplementation(() => new Promise((r) => (finish = r)))
-    const w = await mountView()
-    const input = w.find('input[type="file"]')
-    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })] })
-    await input.trigger('change')
-    await testRouter.push('/chat/c2')
-    await flushPromises()
-    finish({ id: 'att1' })
-    await flushPromises()
-    expect(w.findAll('.preview')).toHaveLength(0)
   })
 
   it('done 後約 2 秒重新讀取標題', async () => {
@@ -514,7 +458,7 @@ describe('ChatView', () => {
       let emit!: (e: ChatEvent) => void
       sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
         emit = on
-        return Promise.resolve()
+        return new Promise<void>(() => {}) // 串流維持開著，事件由測試送出
       })
       const w = await mountView()
       expect(w.text()).toContain('原模型 gone 已停用，接下來會使用 a')
@@ -609,7 +553,7 @@ describe('ChatView', () => {
           let emit!: (e: ChatEvent) => void
           sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
             emit = on
-            return Promise.resolve()
+            return new Promise<void>(() => {}) // 串流維持開著，事件由測試送出
           })
           const w = await mountView()
           await openCard(w)
@@ -632,7 +576,7 @@ describe('ChatView', () => {
         let emit!: (e: ChatEvent) => void
         sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
           emit = on
-          return Promise.resolve()
+          return new Promise<void>(() => {}) // 串流維持開著，事件由測試送出
         })
         const w = await mountView()
         await send(w, 'hi')
@@ -744,42 +688,343 @@ describe('ChatView', () => {
     })
   })
 
-  it('聊天輸入框有未送出的文字時視為輸入中，清空或離開後解除', async () => {
-    document.body.innerHTML = '' // 前面的測試掛在 body 上未卸載；isTyping 會看整頁
-    const w = await mountView()
-    const ta = w.find('textarea')
-    await ta.setValue('還沒送出')
-    ;(ta.element as HTMLTextAreaElement).blur()
-    expect(isTyping()).toBe(true)
-    await ta.setValue('')
-    ;(ta.element as HTMLTextAreaElement).blur()
-    expect(isTyping()).toBe(false)
-    await ta.setValue('再打一次')
-    ;(ta.element as HTMLTextAreaElement).blur()
-    w.unmount()
-    expect(isTyping()).toBe(false)
+  describe('輸入草稿與背景回覆', () => {
+    // 可控的串流：每次送出留下 emit 與 finish
+    type Stream = { emit: (e: ChatEvent) => void; finish: () => void; signal: AbortSignal; convId: string }
+    let streams: Stream[]
+    beforeEach(() => {
+      streams = []
+      sendMock.mockImplementation((convId: string, _b: unknown, on: (e: ChatEvent) => void, signal: AbortSignal) =>
+        new Promise<void>((r) => streams.push({ emit: on, finish: r, signal, convId })),
+      )
+    })
+    const pickFile = async (w: Awaited<ReturnType<typeof mountView>>) => {
+      const input = w.find('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })], configurable: true })
+      await input.trigger('change')
+    }
+    const textarea = (w: Awaited<ReturnType<typeof mountView>>) => w.find('textarea').element as HTMLTextAreaElement
+
+    it('換對話再回來，各自的輸入框內容保留', async () => {
+      const w = await mountView()
+      await w.find('textarea').setValue('c1 的草稿')
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      expect(textarea(w).value).toBe('')
+      await w.find('textarea').setValue('c2 的草稿')
+      await testRouter.push('/chat/c1')
+      await flushPromises()
+      expect(textarea(w).value).toBe('c1 的草稿')
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      expect(textarea(w).value).toBe('c2 的草稿')
+      w.unmount()
+    })
+
+    it('重新掛載後還原文字與附件', async () => {
+      saveText('u1', 'c1', '晚餐')
+      addDraftAttachment('u1', 'c1', 'att1')
+      const w = await mountView()
+      expect(textarea(w).value).toBe('晚餐')
+      expect(w.findAll('.preview')).toHaveLength(1)
+      expect(w.find('textarea').attributes('data-persisted')).toBeDefined()
+      w.unmount()
+    })
+
+    it('輸入後卸載立即寫入，不等 debounce', async () => {
+      const w = await mountView()
+      await w.find('textarea').setValue('還沒存')
+      w.unmount()
+      expect(loadDraft('u1', 'c1')?.text).toBe('還沒存')
+    })
+
+    it('預覽縮圖回 404 時從草稿移除該附件', async () => {
+      vi.mocked(apiBlob).mockRejectedValueOnce(new ApiError(404, 'not_found', '找不到'))
+      addDraftAttachment('u1', 'c1', 'dead')
+      const w = await mountView()
+      await flushPromises()
+      expect(w.findAll('.preview')).toHaveLength(0)
+      expect(loadDraft('u1', 'c1')).toBeNull()
+      w.unmount()
+    })
+
+    it('縮圖因網路錯誤讀不到時保留草稿裡的附件', async () => {
+      vi.mocked(apiBlob).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      addDraftAttachment('u1', 'c1', 'flaky')
+      const w = await mountView()
+      await flushPromises()
+      expect(w.findAll('.preview')).toHaveLength(1)
+      expect(loadDraft('u1', 'c1')?.attachments.map((a) => a.id)).toEqual(['flaky'])
+    })
+
+    it('送出後離開、在 user 事件前回到同一對話：user 事件清空新畫面的輸入', async () => {
+      const w = await mountView()
+      await send(w, '午餐 120')
+      w.unmount()
+      const w2 = await mountView()
+      streams[0].emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
+      await flushPromises()
+      expect(textarea(w2).value).toBe('')
+      expect(loadDraft('u1', 'c1')).toBeNull()
+    })
+
+    it('送出後離開再回到同一對話：回覆完成後由新畫面重讀標題', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        let titled = false
+        const base = apiMock.getMockImplementation()!
+        apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+          if (path === '/v1/conversations/c1') return { id: 'c1', title: titled ? '午餐紀錄' : '' }
+          return base(method, path, b)
+        })
+        const w = await mountView()
+        await send(w, '午餐 120')
+        w.unmount()
+        const w2 = await mountView()
+        titled = true
+        streams[0].emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(2100)
+        await flushPromises()
+        expect(w2.find('h1.title').text()).toBe('午餐紀錄')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('上傳中離開再回到同一對話：顯示上傳中、不能送出，完成後附件出現在畫面', async () => {
+      let finish!: (v: unknown) => void
+      vi.mocked(upload).mockImplementation(() => new Promise((r) => (finish = r)))
+      const w = await mountView()
+      await pickFile(w)
+      await flushPromises()
+      w.unmount()
+      const w2 = await mountView()
+      await w2.find('textarea').setValue('有字')
+      expect(w2.text()).toContain('上傳中')
+      expect(w2.find('button.send').attributes('disabled')).toBeDefined()
+      finish({ id: 'att1' })
+      await flushPromises()
+      expect(w2.findAll('.preview')).toHaveLength(1)
+      expect(w2.find('button.send').attributes('disabled')).toBeUndefined()
+    })
+
+    it('登出時還在上傳：完成後不重建前一位使用者的草稿', async () => {
+      let finish!: (v: unknown) => void
+      vi.mocked(upload).mockImplementation(() => new Promise((r) => (finish = r)))
+      const w = await mountView()
+      await pickFile(w)
+      await flushPromises()
+      w.unmount()
+      currentUser.value = null
+      localStorage.clear()
+      finish({ id: 'att1' })
+      await flushPromises()
+      currentUser.value = { uid: 'u1', email: 'me@example.com' }
+      expect(localStorage.getItem('keel:composer:u1')).toBeNull()
+    })
+
+    it('輸入後 300ms 內刪除目前對話：不把文字寫回已刪除對話的草稿', async () => {
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation(async (method: string, path: string, b?: unknown) => {
+        if (method === 'DELETE') return undefined
+        if (method === 'GET' && path === '/v1/conversations') return { items: [{ id: 'c2' }] }
+        if (path === '/v1/conversations/c1') return { id: 'c1', title: 't', created_at: '2026-11-19T00:00:00Z', last_active_at: '2026-11-19T00:00:00Z' }
+        if (path === '/v1/conversations/c1/stats') return { messages: 0, tokens: 0, by_model: [] }
+        return base(method, path, b)
+      })
+      const w = await mountView()
+      await w.find('textarea').setValue('打到一半')
+      await w.find('button[aria-label="對話資訊"]').trigger('click')
+      await flushPromises()
+      await w.find('button.delete').trigger('click')
+      await flushPromises()
+      const confirm = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === '確認刪除')!
+      confirm.click()
+      await flushPromises()
+      await testRouter.isReady()
+      await flushPromises()
+      expect(loadDraft('u1', 'c1')).toBeNull()
+    })
+
+    it('上傳中切換對話，附件進原對話草稿、不出現在新對話', async () => {
+      let finish!: (v: unknown) => void
+      vi.mocked(upload).mockImplementation(() => new Promise((r) => (finish = r)))
+      const w = await mountView()
+      await pickFile(w)
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      finish({ id: 'att1' })
+      await flushPromises()
+      expect(w.findAll('.preview')).toHaveLength(0)
+      expect(loadDraft('u1', 'c1')?.attachments.map((a) => a.id)).toEqual(['att1'])
+      expect(loadDraft('u1', 'c2')).toBeNull()
+      w.unmount()
+    })
+
+    it('上傳中卸載，完成後附件進原對話草稿且 uploadingAny 回 false', async () => {
+      let finish!: (v: unknown) => void
+      vi.mocked(upload).mockImplementation(() => new Promise((r) => (finish = r)))
+      const w = await mountView()
+      await pickFile(w)
+      await flushPromises()
+      expect(uploadingAny.value).toBe(true)
+      w.unmount()
+      finish({ id: 'att1' })
+      await flushPromises()
+      expect(uploadingAny.value).toBe(false)
+      expect(loadDraft('u1', 'c1')?.attachments.map((a) => a.id)).toEqual(['att1'])
+    })
+
+    it('送出成功清除草稿；串流前失敗保留輸入', async () => {
+      const w = await mountView()
+      await w.find('textarea').setValue('午餐 120')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      streams[0].emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
+      await flushPromises()
+      expect(textarea(w).value).toBe('')
+      expect(loadDraft('u1', 'c1')).toBeNull()
+      streams[0].emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+      streams[0].finish()
+      await flushPromises()
+
+      sendMock.mockRejectedValueOnce(new ApiError(429, 'rate_limited', '今日用量已達上限'))
+      await w.find('textarea').setValue('晚餐 200')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(textarea(w).value).toBe('晚餐 200')
+      expect(w.find('[role="alert"]').text()).toContain('今日用量已達上限')
+      w.unmount()
+      expect(loadDraft('u1', 'c1')?.text).toBe('晚餐 200')
+    })
+
+    it('對話不存在時清除該對話草稿', async () => {
+      saveText('u1', 'c1', '孤兒草稿')
+      apiMock.mockImplementation(async (_m: string, path: string) => {
+        if (path.startsWith('/v1/conversations/c1')) throw new ApiError(404, 'not_found', '找不到')
+        if (path === '/v1/conversations') return { items: [] }
+        return {}
+      })
+      const w = await mountView()
+      expect(loadDraft('u1', 'c1')).toBeNull()
+      w.unmount()
+    })
+
+    it('回覆中卸載再掛載，顯示累積的串流文字並持續更新', async () => {
+      const w = await mountView()
+      await send(w, '午餐 120')
+      streams[0].emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
+      streams[0].emit({ type: 'delta', text: '好的' })
+      w.unmount()
+      expect(streams[0].signal.aborted).toBe(false)
+      const w2 = await mountView()
+      expect(w2.text()).toContain('好的')
+      streams[0].emit({ type: 'delta', text: '，已記錄' })
+      await flushPromises()
+      expect(w2.text()).toContain('好的，已記錄')
+      w2.unmount()
+    })
+
+    it('回覆中切換對話不中止 fetch，切回後不重複顯示訊息', async () => {
+      apiMock.mockImplementation(async (_m: string, path: string) => {
+        if (path.startsWith('/v1/conversations/c1/messages'))
+          return { items: [m('m2', 'assistant', '已記錄'), m('m1', 'user', '午餐 120')], next: '' }
+        if (path === '/v1/conversations/c2') return { id: 'c2', title: '第二個' }
+        if (path.startsWith('/v1/conversations/c2/messages')) return { items: [], next: '' }
+        if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
+        if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
+        return {}
+      })
+      const w = await mountView()
+      await send(w, '午餐 120')
+      streams[0].emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      expect(streams[0].signal.aborted).toBe(false)
+      expect(w.find('[role="alert"]').exists()).toBe(false)
+      streams[0].emit({ type: 'done', message: m('m2', 'assistant', '已記錄'), event_ids: [] })
+      streams[0].finish()
+      await testRouter.push('/chat/c1')
+      await flushPromises()
+      expect(w.findAll('.msg').filter((x) => x.text().includes('午餐 120'))).toHaveLength(1)
+      expect(w.findAll('.msg').filter((x) => x.text().includes('已記錄'))).toHaveLength(1)
+      w.unmount()
+    })
+
+    it('對話 A 回覆中可在對話 B 送出', async () => {
+      const w = await mountView()
+      await send(w, 'A')
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      expect(w.find('textarea').attributes('disabled')).toBeUndefined()
+      await send(w, 'B')
+      expect(streams.map((s) => s.convId)).toEqual(['c1', 'c2'])
+      w.unmount()
+    })
+
+    it('載入訊息期間收到 done，回覆仍在清單', async () => {
+      let release!: () => void
+      const w = await mountView()
+      await send(w, '午餐 120')
+      streams[0].emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      // 回到 c1 時訊息清單的讀取卡住，期間回覆完成；讀取結果還不含回覆
+      apiMock.mockImplementation(async (_m: string, path: string) => {
+        if (path.startsWith('/v1/conversations/c1/messages')) {
+          await new Promise<void>((r) => (release = r))
+          return { items: [m('m1', 'user', '午餐 120')], next: '' }
+        }
+        if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
+        return {}
+      })
+      const back = testRouter.push('/chat/c1')
+      await flushPromises()
+      streams[0].emit({ type: 'done', message: m('m2', 'assistant', '已記錄'), event_ids: [] })
+      streams[0].finish()
+      release()
+      await back
+      await flushPromises()
+      expect(w.text()).toContain('已記錄')
+      w.unmount()
+    })
+
+    it('離開時回覆失敗，回來顯示錯誤文字與卡片', async () => {
+      const w = await mountView()
+      await send(w, '午餐 120')
+      await testRouter.push('/chat/c2')
+      await flushPromises()
+      streams[0].emit({ type: 'error', error: { code: 'internal', message: '暫時無法回應' }, event_ids: ['e9'], shown_event_ids: ['e9'] })
+      streams[0].finish()
+      await testRouter.push('/chat/c1')
+      await flushPromises()
+      expect(w.find('[role="alert"]').text()).toContain('暫時無法回應')
+      expect(w.findAll('[data-testid="draft-slot"]')).toHaveLength(1)
+      w.unmount()
+    })
+
+    it('有對話在回覆時新版不接管；只有未送出文字時不擋', async () => {
+      setBusySource(() => anyReplying.value || uploadingAny.value)
+      document.body.innerHTML = ''
+      const w = await mountView()
+      await w.find('textarea').setValue('還沒送出')
+      ;(w.find('textarea').element as HTMLTextAreaElement).blur()
+      expect(isTyping()).toBe(false)
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
+      expect(isTyping()).toBe(true)
+      streams[0].emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
+      streams[0].finish()
+      await flushPromises()
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
+      expect(isTyping()).toBe(false)
+      w.unmount()
+      setBusySource(() => false)
+    })
   })
 
-  it('等待 AI 回覆期間視為輸入中，回覆完成後解除', async () => {
-    document.body.innerHTML = ''
-    let emit!: (e: ChatEvent) => void
-    let finish!: () => void
-    sendMock.mockImplementation((_id: string, _b: unknown, on: (e: ChatEvent) => void) => {
-      emit = on
-      return new Promise<void>((r) => (finish = r))
-    })
-    const w = await mountView()
-    await send(w, '午餐 120')
-    emit({ type: 'user', message: { id: 'm1', role: 'user', content: '午餐 120', event_ids: [], created_at: '2026-11-19T04:00:00Z' } as never })
-    await flushPromises()
-    ;(document.activeElement as HTMLElement | null)?.blur?.()
-    expect(isTyping()).toBe(true)
-    finish()
-    await flushPromises()
-    ;(document.activeElement as HTMLElement | null)?.blur?.()
-    expect(isTyping()).toBe(false)
-    w.unmount()
-  })
   describe('照片大圖', () => {
     const withPics = (id: string, ids: string[]) => ({ ...m(id, 'user', '午餐'), attachment_ids: ids })
 

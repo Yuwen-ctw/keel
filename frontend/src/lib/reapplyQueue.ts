@@ -2,7 +2,7 @@ import { reactive } from 'vue'
 
 // 食品修改後「是否把新的營養套用到過去紀錄」的全域詢問佇列。
 // 任何頁面確認了食品修改都把食品加進來；詢問視窗（ReapplyPrompt，在 AppShell 掛載一次）依序逐一處理。
-// 這樣即使確認後卡片已從畫面移除（待審核頁、批次確認），仍會詢問。
+// 這樣即使確認後卡片已從畫面移除（草稿頁、批次確認），仍會詢問。
 
 export const reapplyState = reactive<{ queue: string[]; current: string | null }>({ queue: [], current: null })
 

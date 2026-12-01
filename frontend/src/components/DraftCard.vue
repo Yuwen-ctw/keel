@@ -237,7 +237,7 @@ async function act(path: 'confirm' | 'discard'): Promise<void> {
     // 設定變更確認後，修改過的食物排入全域詢問：有紀錄使用時逐一詢問是否套用新的營養數值
     const foodIds = path === 'confirm' && isSettings.value ? foodUpdateIds(settings.value) : []
     if (path === 'confirm' && isSettings.value) reloadCatalog()
-    // 卡片可能在 sync 後被移出列表（待審核頁），先排入佇列
+    // 卡片可能在 sync 後被移出列表（草稿頁），先排入佇列
     if (foodIds.length > 0) void requestReapply(foodIds)
     await sync(path === 'confirm' ? 'confirmed' : 'discarded')
   } catch (e) {

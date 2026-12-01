@@ -19,10 +19,14 @@ function onScroll(e: Event) {
 
 <style scoped>
 .ft {
+  /* 首欄寬度以 100cqi（表格可見寬度）計算，見 --ft-num-w */
+  container-type: inline-size;
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
 .ft-table {
+  /* 數值欄的最小寬度（含左右內距）；使用端以它計算首欄要讓出多少寬度 */
+  --ft-num-w: calc(4.2em + 20px);
   border-collapse: separate;
   border-spacing: 0;
   width: max-content;
@@ -55,7 +59,7 @@ function onScroll(e: Event) {
   box-shadow: 6px 0 6px -6px rgb(0 0 0 / 0.25);
 }
 .ft-table :slotted(.num) {
-  min-width: 4.2em;
+  min-width: calc(var(--ft-num-w) - 20px);
   font-variant-numeric: tabular-nums;
 }
 /* 熱量欄：每列都淡色底（class 權重高於通用 th/td 背景） */

@@ -316,7 +316,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
   transform: rotate(90deg);
 }
 .parts {
-  margin: 4px 0 4px 12px;
+  margin: 4px 0;
 }
 .change {
   font-size: var(--fs-body-sm);

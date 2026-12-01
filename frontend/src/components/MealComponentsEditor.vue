@@ -289,10 +289,10 @@ async function submitRecipe() {
       <thead>
         <tr>
           <th class="fz name-col">品項</th>
+          <th class="qty-col">份量</th>
           <th class="num hot">
             <span class="nh"><span>熱量</span><span class="nu">kcal</span></span>
           </th>
-          <th>份量</th>
           <th v-for="n in OTHER_NUTRIENTS" :key="n.key" class="num">
             <span class="nh"><span>{{ n.label }}</span><span class="nu">{{ n.unit }}</span></span>
           </th>
@@ -333,8 +333,7 @@ async function submitRecipe() {
               <TruncatedName :text="r.comp.name" />
             </div>
           </td>
-          <td class="num hot" data-col="energy">{{ formatNutrient(r.comp.nutrients.energy) }}</td>
-          <td>
+          <td class="qty-col">
             <span class="mce-qty">
               <input
                 :value="r.qty"
@@ -353,6 +352,7 @@ async function submitRecipe() {
               <span class="mce-unit">{{ r.comp.unit }}</span>
             </span>
           </td>
+          <td class="num hot" data-col="energy">{{ formatNutrient(r.comp.nutrients.energy) }}</td>
           <td v-for="n in OTHER_NUTRIENTS" :key="n.key" class="num" :data-col="n.key">
             {{ formatNutrient(r.comp.nutrients[n.key]) }}
           </td>
@@ -360,8 +360,8 @@ async function submitRecipe() {
         </tr>
         <tr class="mce-sum" data-testid="components-total">
           <td class="fz name-col">合計</td>
+          <td class="qty-col"></td>
           <td class="num hot" data-col="energy">{{ formatNutrient(total.energy) }}</td>
-          <td></td>
           <td v-for="n in OTHER_NUTRIENTS" :key="n.key" class="num" :data-col="n.key">
             {{ formatNutrient(total[n.key]) }}
           </td>
@@ -466,10 +466,25 @@ async function submitRecipe() {
   flex-direction: column;
   gap: 8px;
 }
+/* 首欄：可見寬度扣掉份量、熱量、蛋白質三欄，預設看到蛋白質；
+   至少放得下替換、刪除兩個按鈕加 5 個字與截斷的「…」（含左右內距），寬螢幕最多 20em */
+.mce {
+  --mce-btn-w: calc(var(--icon-sm) + 8px);
+  --mce-qty-w: calc(3.2rem + 4px + 2em + 20px);
+}
 .name-col {
-  width: 9.6em;
-  min-width: 9.6em;
-  max-width: 9.6em;
+  --mce-name-w: clamp(
+    calc(6em + 2 * var(--mce-btn-w) + 8px + 20px),
+    calc(100cqi - 2 * var(--ft-num-w) - var(--mce-qty-w)),
+    20em
+  );
+  width: var(--mce-name-w);
+  min-width: var(--mce-name-w);
+  max-width: var(--mce-name-w);
+}
+.qty-col {
+  width: calc(var(--mce-qty-w) - 20px);
+  min-width: calc(var(--mce-qty-w) - 20px);
 }
 .mce-item {
   display: flex;
@@ -506,7 +521,7 @@ tr[data-replacing] {
   gap: 4px;
 }
 .mce-qty input {
-  width: 4.8rem;
+  width: 3.2rem;
   min-height: 2em;
   padding: 0 8px;
   text-align: right;
