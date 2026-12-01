@@ -13,3 +13,4 @@ tools/excel-import/
 .env.*
 !.env.example
 !backend/internal/diet/tfda/testdata/*.csv
+.claude/
