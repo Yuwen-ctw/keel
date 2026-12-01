@@ -874,6 +874,18 @@ describe('DraftCard 設定變更', () => {
     expect(document.body.textContent).toContain('飲食修改提案')
   })
 
+  it('設定變更卡片顯示營養門檻的原本值', async () => {
+    route({
+      '/v1/events/e7': () => ({
+        id: 'e7', kind: 'settings_change', status: 'draft', occurred_on: '2026-11-27', note: '',
+        source: { type: 'chat', ref: 'c1' },
+        payload: { settings: { ops: [{ op: 'nutrient_target_set', nutrient: 'protein', min: '60' }], names: {}, before: { '0': { min: '50', max: null } } } },
+      }),
+    })
+    const w = await mountCard('e7')
+    expect(w.text()).toContain('蛋白質門檻：下限 50 g → 下限 60 g')
+  })
+
   it('設定變更確認後，修改的食物都沒有紀錄使用時不詢問', async () => {
     let confirmed = false
     const foodEvent = () => ({
