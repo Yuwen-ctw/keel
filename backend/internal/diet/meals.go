@@ -214,7 +214,6 @@ LIMIT $4`, from, to, likeEscape(q.Q), maxUpcoming)
 	if err != nil {
 		return MealList{}, err
 	}
-	res.Upcoming = &list
 	return res, nil
 }
 

@@ -172,3 +172,9 @@ func TestMeals_ListUpcomingOff(t *testing.T) {
 	_, err = ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{}, upcoming.Params{})
 	invalidField(t, err, "from")
 }
+
+func TestMeals_ListUpcomingFrom(t *testing.T) {
+	e, ms := upcomingMealEnv(t)
+	got, err := ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{}, upcoming.Params{Mode: upcoming.Only, From: "2026-12-03"})
+	testdb.Require(t, err == nil && got.Upcoming != nil && len(*got.Upcoming) == 1 && (*got.Upcoming)[0].Name == "草稿午餐", "from %+v %v", got, err)
+}
