@@ -56,6 +56,7 @@ func TestBounds(t *testing.T) {
 		{"To 為今天", Params{To: "2026-12-01"}, "", "", true},
 		{"To 早於今天", Params{To: "2026-11-20"}, "", "", true},
 		{"From 早於今天", Params{From: "2026-11-01", To: "2026-12-31"}, "2026-12-02", "2026-12-31", false},
+		{"From 為今天", Params{From: "2026-12-01"}, "2026-12-02", "", false},
 		{"From 在未來", Params{From: "2026-12-10"}, "2026-12-10", "", false},
 	}
 	for _, c := range cases {
