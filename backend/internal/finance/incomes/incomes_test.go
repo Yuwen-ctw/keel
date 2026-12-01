@@ -329,3 +329,25 @@ func TestList_UpcomingSkippedOnLaterPages(t *testing.T) {
 	b, _ := json.Marshal(f.list(incomes.Query{Upcoming: upcoming.Params{Mode: upcoming.Only, To: "2026-11-30"}}))
 	testdb.Require(t, strings.Contains(string(b), `"upcoming":[]`), "json = %s", b)
 }
+
+// Q 也作用在預排列。
+func TestList_UpcomingQ(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	f.earn("2026-12-07", f.bonus, "700", `,"note":"年終獎金"`, false)
+	got := upItems(f.list(incomes.Query{Q: "年終", Upcoming: upcoming.Params{Mode: upcoming.With}}))
+	testdb.Require(t, slices.Equal(got, []string{"2026-12-07:700:draft"}), "q = %v", got)
+}
+
+// Only 完全忽略 From、To：格式錯誤或先後顛倒都不回錯誤。
+func TestList_UpcomingOnlyIgnoresFromTo(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	for _, q := range []incomes.Query{
+		{From: "bad", Upcoming: upcoming.Params{Mode: upcoming.Only}},
+		{From: "2026-12-31", To: "2026-01-01", Upcoming: upcoming.Params{Mode: upcoming.Only}},
+	} {
+		res, err := f.svc.List(f.ctx, f.uid, q)
+		testdb.Require(t, err == nil && len(upItems(res)) == 2, "%+v: err=%v upcoming=%v", q, err, upItems(res))
+	}
+}

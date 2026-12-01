@@ -46,7 +46,7 @@ type Query struct {
 	Limit       int         // 預設 100、上限 500
 	Before      *Cursor     // 上一頁最後一筆的游標
 	// Upcoming 為預排列（明天起的已確認與草稿明細）的納入方式；From、To 不作用在預排列，Q 與分類照常作用。
-	// 只在第一頁查詢。Only 時不查一般列表與合計。
+	// 只在第一頁查詢。Only 時不查一般列表與合計，也完全忽略 From、To（不驗證）。
 	Upcoming upcoming.Params
 }
 
@@ -136,6 +136,7 @@ func likePattern(kw string) string {
 }
 
 // 明細來源：一般列表用已入帳的 view；預排列含已確認與草稿（不含已捨棄、已作廢）。
+// upcomingLines 的條件除了草稿以外，要與 posted_income_lines 這個 view 一致（最新定義在 migrations/0026_multi_currency.sql）。
 const (
 	postedLines   = `finance.posted_income_lines`
 	upcomingLines = `(SELECT x.*, e.occurred_on, e.status FROM finance.income_lines x
@@ -196,6 +197,10 @@ LIMIT $5`
 
 // List 依條件列出已入帳且未作廢的收入明細（日期由新到舊），並回傳符合條件的全部合計。
 func (s *Service) List(ctx context.Context, uid uuid.UUID, q Query) (Result, error) {
+	if q.Upcoming.Mode == upcoming.Only {
+		// 只查預排列，From、To 完全不作用
+		q.From, q.To = "", ""
+	}
 	if err := validDate("from", q.From); err != nil {
 		return Result{}, err
 	}

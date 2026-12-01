@@ -611,3 +611,28 @@ func TestList_UpcomingCurrency(t *testing.T) {
 	}
 	testdb.Require(t, eqStrings(got, []string{"USD:12.5"}), "upcoming = %v", got)
 }
+
+// Direct 也作用在預排列：選大類時只列直接記在大類上的明細，不含子類。
+func TestList_UpcomingDirect(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f) // 12-05 醫療 200、12-03 伙食草稿 300，都是「生活」的子類
+	f.spend("2026-12-07", f.life, "700")
+	with := upcoming.Params{Mode: upcoming.With}
+	got := upItems(f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}, Direct: true, Upcoming: with}))
+	testdb.Require(t, eqStrings(got, []string{"2026-12-07:700:confirmed"}), "direct = %v", got)
+	got = upItems(f.list(expenses.Query{CategoryIDs: []uuid.UUID{f.life}, Upcoming: with}))
+	testdb.Require(t, eqStrings(got, []string{"2026-12-07:700:confirmed", "2026-12-05:200:confirmed", "2026-12-03:300:draft"}), "with children = %v", got)
+}
+
+// Only 完全忽略 From、To：格式錯誤或先後顛倒都不回錯誤。
+func TestList_UpcomingOnlyIgnoresFromTo(t *testing.T) {
+	f := setup(t)
+	upcomingFixture(f)
+	for _, q := range []expenses.Query{
+		{From: "bad", Upcoming: upcoming.Params{Mode: upcoming.Only}},
+		{From: "2026-12-31", To: "2026-01-01", Upcoming: upcoming.Params{Mode: upcoming.Only}},
+	} {
+		res, err := f.svc.List(f.ctx, f.uid, q)
+		testdb.Require(t, err == nil && len(upItems(res)) == 2, "%+v: err=%v upcoming=%v", q, err, upItems(res))
+	}
+}
