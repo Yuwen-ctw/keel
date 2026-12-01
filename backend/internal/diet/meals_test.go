@@ -1,11 +1,15 @@
 package diet_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"keel/internal/diet"
 	"keel/internal/platform/testdb"
+	"keel/internal/platform/upcoming"
 )
 
 func mealAt(at, name, energy string) string {
@@ -120,4 +124,51 @@ func TestMeals_ListRequiresBoundedRange(t *testing.T) {
 	testdb.Require(t, err == nil, "400 days: %v", err)
 	_, err = ms.List(e.ctx, e.uid, diet.MealQuery{From: "2025-10-22", To: "2026-11-26"})
 	invalidField(t, err, "to")
+}
+
+// upcomingMealEnv 建立固定「現在」為台北 2026-12-01 12:00 的服務，並備好今天、未來、草稿、已作廢四筆。
+func upcomingMealEnv(t *testing.T) (*mealEnv, *diet.MealService) {
+	e := newMealEnv(t)
+	e.confirmedMeal(mealAt("2026-12-01T23:30:00+08:00", "今天晚餐", "100"))
+	e.confirmedMeal(mealAt("2026-12-01T16:30:00Z", "明天宵夜", "200"))
+	e.draft("meal", mealAt("2026-12-03T12:00:00+08:00", "草稿午餐", "300"))
+	v := e.confirmedMeal(mealAt("2026-12-04T12:00:00+08:00", "已作廢", "400"))[0]
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"void":true}]`, v.ID))
+	ms := &diet.MealService{Pool: e.pool, Now: func() time.Time {
+		return time.Date(2026, 12, 1, 12, 0, 0, 0, time.FixedZone("TST", 8*3600))
+	}}
+	return e, ms
+}
+
+func TestMeals_ListUpcoming(t *testing.T) {
+	e, ms := upcomingMealEnv(t)
+	got, err := ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{From: "2026-12-01", To: "2026-12-01"}, upcoming.Params{Mode: upcoming.With})
+	testdb.Require(t, err == nil && len(got.Entries) == 1 && got.Entries[0].Name == "今天晚餐", "entries %+v %v", got.Entries, err)
+	testdb.Require(t, got.Upcoming != nil && len(*got.Upcoming) == 2, "upcoming %+v", got.Upcoming)
+	up := *got.Upcoming
+	testdb.Require(t, up[0].Name == "明天宵夜" && up[0].EventStatus == "confirmed" && up[0].EatenOn == "2026-12-02" &&
+		up[1].Name == "草稿午餐" && up[1].EventStatus == "draft", "order %+v", up)
+}
+
+func TestMeals_ListUpcomingOnly(t *testing.T) {
+	e, ms := upcomingMealEnv(t)
+	got, err := ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{}, upcoming.Params{Mode: upcoming.Only})
+	testdb.Require(t, err == nil && got.Entries != nil && len(got.Entries) == 0 && got.Upcoming != nil && len(*got.Upcoming) == 2, "only %+v %v", got, err)
+	got, err = ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{Q: "草稿"}, upcoming.Params{Mode: upcoming.Only})
+	testdb.Require(t, err == nil && len(*got.Upcoming) == 1 && (*got.Upcoming)[0].Name == "草稿午餐", "q %+v %v", got, err)
+	got, err = ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{}, upcoming.Params{Mode: upcoming.Only, To: "2026-12-02"})
+	testdb.Require(t, err == nil && len(*got.Upcoming) == 1 && (*got.Upcoming)[0].Name == "明天宵夜", "to %+v %v", got, err)
+	// 上限早於明天時不查詢，仍是空陣列
+	got, err = ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{}, upcoming.Params{Mode: upcoming.Only, To: "2026-12-01"})
+	testdb.Require(t, err == nil && got.Upcoming != nil && len(*got.Upcoming) == 0, "empty %+v %v", got, err)
+}
+
+func TestMeals_ListUpcomingOff(t *testing.T) {
+	e, ms := upcomingMealEnv(t)
+	got, err := ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{From: "2026-12-01", To: "2026-12-01"}, upcoming.Params{})
+	testdb.Require(t, err == nil && got.Upcoming == nil && len(got.Entries) == 1, "off %+v %v", got, err)
+	b, _ := json.Marshal(got)
+	testdb.Require(t, !strings.Contains(string(b), "upcoming"), "json %s", b)
+	_, err = ms.ListWithUpcoming(e.ctx, e.uid, diet.MealQuery{}, upcoming.Params{})
+	invalidField(t, err, "from")
 }

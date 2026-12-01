@@ -18,6 +18,7 @@ import (
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
 	"keel/internal/platform/httpx"
+	"keel/internal/platform/upcoming"
 )
 
 const maxBodyBytes = 1 << 20
@@ -347,12 +348,17 @@ func (h *Handler) ListMeals(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, apperr.Invalid("include_drafts", "include_drafts 必須是 true、false、1 或 0"))
 		return
 	}
-	list, err := h.Meals.List(r.Context(), u, mq)
+	up, err := upcoming.Parse(q)
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"entries": list})
+	list, err := h.Meals.ListWithUpcoming(r.Context(), u, mq, up)
+	if err != nil {
+		httpx.WriteError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, list)
 }
 
 func (h *Handler) DraftSummary(w http.ResponseWriter, r *http.Request) {

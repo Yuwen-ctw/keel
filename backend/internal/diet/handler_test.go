@@ -56,3 +56,19 @@ func TestFromComponentsEndpoint(t *testing.T) {
 	rec = post(`{"name":"空","components":[]}`)
 	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"components"`), "empty = %d %s", rec.Code, rec.Body)
 }
+
+func TestListMealsUpcomingParams(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, authtest.Verifier{})
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer test:alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := get("/v1/diet/meals?upcoming=only")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"entries":[]`) && strings.Contains(rec.Body.String(), `"upcoming":[]`), "only = %d %s", rec.Code, rec.Body)
+	rec = get("/v1/diet/meals?upcoming=x")
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"upcoming"`), "bad = %d %s", rec.Code, rec.Body)
+}
