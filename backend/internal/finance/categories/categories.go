@@ -195,6 +195,7 @@ func (s *Service) CreateTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in Cre
 		c := "TWD"
 		currency = &c
 	}
+	// sort_order 由資料庫 trigger 補上：排在同層（同種類、同上層）最後。
 	c, err := scan(tx.QueryRow(ctx,
 		`INSERT INTO finance.categories (user_id, kind, name, parent_id, nature, currency) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+cols,
 		uid, in.Kind, name, in.ParentID, nature, currency))
@@ -207,10 +208,12 @@ func (s *Service) CreateTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in Cre
 	return c, nil
 }
 
+// List 依樹狀順序列出分類：頂層依自訂順序，每個頂層後面緊接其子分類（同樣依自訂順序）；
+// 上層不在結果中的子分類當作頂層，依自身順序排列。
 func (s *Service) List(ctx context.Context, uid uuid.UUID, kind Kind) ([]Category, error) {
-	out := []Category{}
+	flat := []Category{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM finance.categories WHERE kind=$1 ORDER BY created_at, id`, kind)
+		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM finance.categories WHERE kind=$1 ORDER BY sort_order, created_at, id`, kind)
 		if err != nil {
 			return err
 		}
@@ -220,11 +223,37 @@ func (s *Service) List(ctx context.Context, uid uuid.UUID, kind Kind) ([]Categor
 			if err != nil {
 				return err
 			}
-			out = append(out, c)
+			flat = append(flat, c)
 		}
 		return rows.Err()
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return treeOrder(flat), nil
+}
+
+// treeOrder 把已依自訂順序排列的分類組成樹狀順序。
+func treeOrder(flat []Category) []Category {
+	ids := make(map[uuid.UUID]bool, len(flat))
+	for _, c := range flat {
+		ids[c.ID] = true
+	}
+	children := map[uuid.UUID][]Category{}
+	var tops []Category
+	for _, c := range flat {
+		if c.ParentID != nil && ids[*c.ParentID] {
+			children[*c.ParentID] = append(children[*c.ParentID], c)
+		} else {
+			tops = append(tops, c)
+		}
+	}
+	out := make([]Category, 0, len(flat))
+	for _, t := range tops {
+		out = append(out, t)
+		out = append(out, children[t.ID]...)
+	}
+	return out
 }
 
 func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Category, error) {

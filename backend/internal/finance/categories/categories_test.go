@@ -444,3 +444,78 @@ func TestUnarchive_OtherUserNotFound(t *testing.T) {
 	_, err = s.Unarchive(ctx, testdb.NewUser(t, s.Pool), a.ID)
 	wantApp(t, err, "not_found", "")
 }
+
+// sortOrder 直接讀分類的 sort_order。
+func sortOrder(t *testing.T, s *categories.Service, uid, id uuid.UUID) int {
+	t.Helper()
+	var n int
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT sort_order FROM finance.categories WHERE id = $1`, id).Scan(&n)
+	})
+	testdb.Require(t, err == nil, "sort_order: %v", err)
+	return n
+}
+
+func listNames(t *testing.T, s *categories.Service, uid uuid.UUID, kind categories.Kind) string {
+	t.Helper()
+	cs, err := s.List(context.Background(), uid, kind)
+	testdb.Require(t, err == nil, "list: %v", err)
+	names := make([]string, len(cs))
+	for i, c := range cs {
+		names[i] = c.Name
+	}
+	return strings.Join(names, ",")
+}
+
+// 新增的分類排在同層最後。
+func TestCreate_AppendsToSiblings(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	a1 := mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
+	a2 := mk(t, s, uid, categories.KindExpense, "a2", &a.ID, nil)
+	tag := mk(t, s, uid, categories.KindTag, "T", nil, nil)
+	got := []int{sortOrder(t, s, uid, a.ID), sortOrder(t, s, uid, b.ID), sortOrder(t, s, uid, a1.ID), sortOrder(t, s, uid, a2.ID), sortOrder(t, s, uid, tag.ID)}
+	testdb.Require(t, fmt.Sprint(got) == "[1 2 1 2 1]", "sort_order %v", got)
+}
+
+// 列表為樹狀順序：頂層後面緊接其子分類。
+func TestList_TreeOrder(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
+	mk(t, s, uid, categories.KindExpense, "b1", &b.ID, nil)
+	mk(t, s, uid, categories.KindExpense, "a2", &a.ID, nil)
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,a1,a2,B,b1", "list %s", got)
+}
+
+// sort_order 相同時依建立時間排序。
+func TestList_TieBreaksByCreatedAt(t *testing.T) {
+	s, uid := setup(t)
+	mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE finance.categories SET sort_order = 1 WHERE id = $1`, b.ID)
+		return err
+	})
+	testdb.Require(t, err == nil, "update: %v", err)
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,B", "list %s", got)
+}
+
+// 上層不在列表中的子分類仍會列出（當作頂層）。
+func TestList_OrphanChildKept(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	inc := mk(t, s, uid, categories.KindIncome, "薪資", nil, nil)
+	a1 := mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE finance.categories SET parent_id = $1 WHERE id = $2`, inc.ID, a1.ID)
+		return err
+	})
+	testdb.Require(t, err == nil, "update: %v", err)
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, strings.Contains(got, "a1") && strings.Contains(got, "A"), "list %s", got)
+}
