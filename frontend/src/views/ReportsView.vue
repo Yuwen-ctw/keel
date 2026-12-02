@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Icon from '../components/Icon.vue'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { refreshCatalog } from '../lib/catalog'
 import { todayTaipei } from '../lib/dates'
 import { shiftMonth } from '../lib/reportPeriods'
 import Card from '../components/Card.vue'
@@ -8,6 +9,9 @@ import PivotTable from '../components/reports/PivotTable.vue'
 import CellPanel from '../components/reports/CellPanel.vue'
 import DayHeatmap from '../components/reports/DayHeatmap.vue'
 import { slashDate, type Mode, type PanelTarget } from '../components/reports/types'
+
+// 進入報表頁時讓分類快取跟上其他裝置的異動（30 秒內最多一次）
+onMounted(() => refreshCatalog())
 
 const today = todayTaipei()
 const thisYear = Number(today.slice(0, 4))

@@ -27,8 +27,14 @@ let cache: {
   accounts: ReturnType<typeof useResource<Account[]>>
 } | null = null
 
+// 回到前景、進入報表或紀錄頁時重新載入的最短間隔
+export const CATALOG_REFRESH_MS = 30_000
+// 上次載入（建立或重新載入）的時間；null 表示快取尚未建立
+let lastLoad: number | null = null
+
 export function useCatalog() {
   if (!cache) {
+    lastLoad = Date.now()
     cache = {
       expense: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=expense')).items),
       income: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=income')).items),
@@ -43,6 +49,29 @@ export function useCatalog() {
 
 export function resetCatalog(): void {
   cache = null
+  lastLoad = null
+}
+
+// 讓快取跟上其他裝置或分頁的異動：快取不存在時建立；距離上次載入不到 30 秒則略過。
+// 重新載入期間與失敗時保留舊資料（useResource 不清空 data）。
+export function refreshCatalog(now: number = Date.now()): void {
+  if (!cache) {
+    useCatalog()
+    lastLoad = now
+    return
+  }
+  if (lastLoad !== null && now - lastLoad < CATALOG_REFRESH_MS) return
+  lastLoad = now
+  for (const r of [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts]) void r.reload()
+}
+
+// App 回到前景時重新載入分類快取；回傳移除監聽的函式
+export function initCatalogRefresh(doc: Document = document): () => void {
+  const onVisible = () => {
+    if (doc.visibilityState === 'visible') refreshCatalog()
+  }
+  doc.addEventListener('visibilitychange', onVisible)
+  return () => doc.removeEventListener('visibilitychange', onVisible)
 }
 
 // 「上層／子類」；沒有上層就只有名稱
@@ -56,5 +85,6 @@ export function categoryLabel(list: Category[] | null, id: string): string {
 // 設定頁異動分類或帳戶後呼叫，讓已載入的快取（草稿卡片的選項）保持最新
 export function reloadCatalog(): void {
   if (!cache) return
+  lastLoad = Date.now()
   for (const r of [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts]) void r.reload()
 }
