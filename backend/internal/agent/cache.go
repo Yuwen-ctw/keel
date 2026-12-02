@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"iter"
 	"log"
+	"net/http"
 	"sync"
 	"time"
 
@@ -21,17 +23,19 @@ const (
 	cacheMinLeft    = time.Minute // 快取剩不到這麼久就重建，避免請求途中過期
 )
 
-// CacheCreator 建立 Vertex AI 的顯式快取（cachedContents）。*genai.Caches 符合這個介面。
-type CacheCreator interface {
+// CacheStore 建立與刪除 Vertex AI 的顯式快取（cachedContents）。*genai.Caches 符合這個介面。
+type CacheStore interface {
 	Create(ctx context.Context, model string, cfg *genai.CreateCachedContentConfig) (*genai.CachedContent, error)
+	Delete(ctx context.Context, name string, cfg *genai.DeleteCachedContentConfig) (*genai.DeleteCachedContentResponse, error)
 }
 
 // CachingLLM 把帶工具的請求的系統提示、工具定義與工具設定放進顯式快取，命中的部分以快取價計費。
 // global 端點的隱式快取不會命中，所以由這一層自行建立與沿用快取：
 // 以三者的雜湊為鍵，TTL 內重複使用；沒有 FunctionDeclarations 的請求（標題、摘要、營養查詢）與建立失敗時照原請求呼叫。
+// 用完時以 Release 刪除，儲存費只算實際使用的期間。
 type CachingLLM struct {
 	Inner  model.LLM
-	Caches CacheCreator
+	Caches CacheStore
 	Model  string        // 建立快取用的模型名稱
 	TTL    time.Duration // 0 表示 10 分鐘
 	Now    func() time.Time
@@ -101,6 +105,37 @@ func (c *CachingLLM) invalidate(key, name string) {
 	defer c.mu.Unlock()
 	if cc, ok := c.entries[key]; ok && cc.Name == name {
 		c.remember(key, &genai.CachedContent{ExpireTime: now.Add(c.ttl())}, now)
+	}
+}
+
+// Release 刪除目前記住、已建立且未到期的快取，並清空記錄；之後的請求會重新建立快取。
+// 依序刪除，失敗只記 log（NOT_FOUND 視為已刪除），沒刪到的快取照 TTL 到期；ctx 取消時停止。
+func (c *CachingLLM) Release(ctx context.Context) {
+	now := c.now()
+	c.mu.Lock()
+	var names []string
+	for _, cc := range c.entries {
+		if cc.Name != "" && cc.ExpireTime.After(now) {
+			names = append(names, cc.Name)
+		}
+	}
+	c.entries = nil
+	c.mu.Unlock()
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		_, err := c.Caches.Delete(ctx, name, nil)
+		if err == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return // 期限到了，不是刪除失敗
+		}
+		var api genai.APIError
+		if !(errors.As(err, &api) && api.Code == http.StatusNotFound) {
+			log.Printf("agent cache delete code=%s", errCode(err))
+		}
 	}
 }
 

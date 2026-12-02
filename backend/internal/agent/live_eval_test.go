@@ -333,6 +333,13 @@ func (r *toolRecorder) takeSteps() [][]string {
 	return out
 }
 
+// releaseCaches 在測試結束時刪除 models 建立的顯式快取。測試內的 context 此時多半已取消，另給一段期限。
+func releaseCaches(models *agent.Models) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	models.Release(ctx)
+}
+
 // seedEvalUser 建立一位有分類、帳戶、預算、標的與已入帳紀錄的測試使用者，讓各案例有東西可以查或改。
 func seedEvalUser(ctx context.Context, t *testing.T, pool *pgxpool.Pool, ev *events.Service, now time.Time) uuid.UUID {
 	t.Helper()
@@ -456,6 +463,7 @@ func TestLiveEval(t *testing.T) {
 	t.Logf("模型：%s，思考等級：%s", spec.Name, level)
 	all, err := agent.NewModelsFromEnv(ctx, []agent.ModelSpec{spec}, agent.EnvTest)
 	testdb.Require(t, err == nil, "model: %v", err)
+	t.Cleanup(func() { releaseCaches(all) }) // 中途失敗時也刪除已建立的快取
 	inner, ok := all.Get(spec.Name)
 	testdb.Require(t, ok, "找不到模型 %s", spec.Name)
 	rec := &toolRecorder{inner: inner}
@@ -633,6 +641,8 @@ func TestLiveEval(t *testing.T) {
 				results[tc.Name] = append(results[tc.Name], tr)
 			}
 			svc.WaitIdle()
+			// 每次執行都是新的種子使用者，系統提示不同，快取不會被下一次執行用到：用完即刪。
+			all.Release(ctx)
 		}
 	}
 	reportEval(t, spec.Name+":"+level, runs, order, results)
