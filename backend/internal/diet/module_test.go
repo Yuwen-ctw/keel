@@ -344,8 +344,7 @@ func TestConfirm_FillsLookedUpAt(t *testing.T) {
 	e := newMealEnv(t)
 	ev, ids := confirmFoods(t, e, `"save":true,`+webFood("大杯拿鐵", "official", ""))
 	got := e.lookedUpAt(t, ids[0])
-	want := ev.CreatedAt.UTC().Truncate(time.Second)
-	testdb.Require(t, got != nil && got.Equal(want), "looked_up_at %v want %v", got, want)
+	testdb.Require(t, got != nil && nearTime(*got, ev.CreatedAt), "looked_up_at %v want near %v", got, ev.CreatedAt)
 }
 
 func TestConfirm_KeepsGivenLookedUpAt(t *testing.T) {
@@ -364,7 +363,30 @@ func TestConfirm_FillsLookedUpAtOnlyForWebSaved(t *testing.T) {
 		`"save":true,`+webFood("丙", "label", ""))
 	testdb.Require(t, e.foodCount() == before+2, "want 2 new foods, got %d", e.foodCount()-before)
 	got := e.lookedUpAt(t, ids[0])
-	testdb.Require(t, got != nil && got.Equal(ev.CreatedAt.UTC().Truncate(time.Second)), "official %v", got)
+	testdb.Require(t, got != nil && nearTime(*got, ev.CreatedAt), "official %v", got)
 	testdb.Require(t, ids[1] == nil, "unsaved food must not be written")
 	testdb.Require(t, e.lookedUpAt(t, ids[2]) == nil, "label food must not get looked_up_at")
+}
+
+// 草稿隔天才被替換（重新查詢）時，補上的查詢日期是替換那次的時間，不是原草稿的建立時間。
+func TestReplaceDraft_FillsLookedUpAtAtWriteTime(t *testing.T) {
+	e := newMealEnv(t)
+	payload := `{"entries":[{"eaten_at":"2026-11-26T12:00:00+08:00","meal_tag":"lunch","name":"拿鐵","food_ref":"ref:f0","quantity":"1","unit":"份"}],
+		"new_foods":[{"ref":"f0","save":true,` + webFood("大杯拿鐵", "official", "") + `}]}`
+	ev := e.draft("meal", payload)
+	_, err := testdb.Superuser(t, e.pool).Exec(e.ctx, `UPDATE core.events SET created_at = '2026-01-01T00:00:00Z' WHERE id = $1`, ev.ID)
+	testdb.Require(t, err == nil, "age draft: %v", err)
+	before := time.Now().Add(-time.Minute)
+	_, err = e.ev.ReplaceDraft(e.ctx, e.uid, ev.ID, e.input("meal", payload))
+	testdb.Require(t, err == nil, "replace: %v", err)
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	at := e.lookedUpAt(t, readMeal(t, got).Entries[0].FoodID)
+	testdb.Require(t, at != nil && at.After(before), "looked_up_at %v want after %v", at, before)
+}
+
+// nearTime：查詢日期在寫入草稿時補上，與草稿建立時間相差在數秒內。
+func nearTime(a, b time.Time) bool {
+	d := a.Sub(b)
+	return d > -5*time.Second && d < 5*time.Second
 }

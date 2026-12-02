@@ -536,6 +536,11 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err != nil {
 		return err
 	}
+	// 網路查詢的食品缺查詢日期時，以寫入草稿的時間補上（查詢與寫入草稿在同一次回覆，替換草稿時也是）
+	now := time.Now()
+	for _, d := range list {
+		fillLookedUpAt(&d.def, now)
+	}
 	existing, err := draftFoodIDs(ctx, tx, eventID)
 	if err != nil {
 		return err
@@ -718,11 +723,8 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 			continue
 		}
 		in := s.FoodInput
-		// 網路查詢的食品缺查詢日期時，以草稿建立時間補上（查詢與建立草稿在同一次回覆），不依賴模型照抄
-		if (in.Source == "official" || in.Source == "database") && in.LookedUpAt == nil {
-			t := ev.CreatedAt.UTC().Truncate(time.Second)
-			in.LookedUpAt = &t
-		}
+		// 寫入草稿時已補上查詢日期；這裡只補較早寫入、仍缺日期的草稿
+		fillLookedUpAt(&in, ev.CreatedAt)
 		id, err := CreateFoodTx(ctx, tx, uid, in)
 		if err != nil {
 			return prefixed(err, "new_foods["+itoa(i)+"].food")
@@ -741,3 +743,11 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 
 // msgQuantityPositive 是份量不為正數時的訊息；模型常在無法估計時給 0，所以指示它改給最小合理用量。
 const msgQuantityPositive = "份量必須大於 0；無法估計時給最小合理用量（例如調味料 5 g）"
+
+// fillLookedUpAt 在網路查詢的食品（official、database）沒有查詢日期時補上 at（UTC，截到秒）。
+func fillLookedUpAt(in *FoodInput, at time.Time) {
+	if (in.Source == "official" || in.Source == "database") && in.LookedUpAt == nil {
+		t := at.UTC().Truncate(time.Second)
+		in.LookedUpAt = &t
+	}
+}
