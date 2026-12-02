@@ -508,3 +508,46 @@ func (s *Service) Unmerge(ctx context.Context, uid, id uuid.UUID) (Category, err
 		return scan(tx.QueryRow(ctx, `UPDATE finance.categories SET merged_into=NULL WHERE id=$1 RETURNING `+cols, id))
 	})
 }
+
+// Reorder 依 ids 的順序重寫同層分類（同種類、同上層，含已封存、已合併）的 sort_order。
+// ids 必須恰好是該層全部分類（不多、不少、不重複），否則回 conflict（例如其他裝置剛新增了分類）。
+func (s *Service) Reorder(ctx context.Context, uid uuid.UUID, kind Kind, parentID *uuid.UUID, ids []uuid.UUID) error {
+	if !kind.valid() {
+		return apperr.Invalid("kind", "分類類型不正確")
+	}
+	conflict := apperr.Conflict("分類已在其他地方變更，請重新整理")
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id FROM finance.categories
+			WHERE kind = $1 AND parent_id IS NOT DISTINCT FROM $2 FOR UPDATE`, kind, parentID)
+		if err != nil {
+			return err
+		}
+		current := map[uuid.UUID]bool{}
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			current[id] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(ids) != len(current) {
+			return conflict
+		}
+		seen := make(map[uuid.UUID]bool, len(ids))
+		for _, id := range ids {
+			if !current[id] || seen[id] {
+				return conflict
+			}
+			seen[id] = true
+		}
+		_, err = tx.Exec(ctx, `UPDATE finance.categories c SET sort_order = o.n
+			FROM unnest($1::uuid[]) WITH ORDINALITY AS o(id, n)
+			WHERE c.id = o.id`, ids)
+		return err
+	})
+}

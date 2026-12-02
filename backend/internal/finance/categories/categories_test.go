@@ -519,3 +519,74 @@ func TestList_OrphanChildKept(t *testing.T) {
 	got := listNames(t, s, uid, categories.KindExpense)
 	testdb.Require(t, strings.Contains(got, "a1") && strings.Contains(got, "A"), "list %s", got)
 }
+
+func reorder(s *categories.Service, uid uuid.UUID, kind categories.Kind, parent *uuid.UUID, ids ...uuid.UUID) error {
+	return s.Reorder(context.Background(), uid, kind, parent, ids)
+}
+
+func TestReorder_RewritesOrder(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	c := mk(t, s, uid, categories.KindExpense, "C", nil, nil)
+	testdb.Require(t, reorder(s, uid, categories.KindExpense, nil, c.ID, a.ID, b.ID) == nil, "reorder")
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "C,A,B", "list %s", got)
+}
+
+func TestReorder_ChildrenWithinParent(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	a1 := mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
+	a2 := mk(t, s, uid, categories.KindExpense, "a2", &a.ID, nil)
+	testdb.Require(t, reorder(s, uid, categories.KindExpense, &a.ID, a2.ID, a1.ID) == nil, "reorder")
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,a2,a1,B", "list %s", got)
+}
+
+// 已封存、已合併的分類也屬於同層，必須列入。
+func TestReorder_IncludesArchivedAndMerged(t *testing.T) {
+	s, uid := setup(t)
+	ctx := context.Background()
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	c := mk(t, s, uid, categories.KindExpense, "C", nil, nil)
+	_, err := s.Archive(ctx, uid, b.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = s.Merge(ctx, uid, c.ID, a.ID)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	wantApp(t, reorder(s, uid, categories.KindExpense, nil, a.ID), "conflict", "")
+	testdb.Require(t, reorder(s, uid, categories.KindExpense, nil, c.ID, b.ID, a.ID) == nil, "reorder all")
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "C,B,A", "list %s", got)
+}
+
+func TestReorder_RejectsDuplicatesAndForeign(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	other := testdb.NewUser(t, s.Pool)
+	x := mk(t, s, other, categories.KindExpense, "X", nil, nil)
+	wantApp(t, reorder(s, uid, categories.KindExpense, nil, a.ID, a.ID), "conflict", "")
+	wantApp(t, reorder(s, uid, categories.KindExpense, nil, b.ID, a.ID, x.ID), "conflict", "")
+	wantApp(t, reorder(s, uid, categories.KindExpense, nil, b.ID), "conflict", "")
+	wantApp(t, reorder(s, uid, "bogus", nil, b.ID, a.ID), "invalid", "kind")
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,B", "list %s", got)
+}
+
+func TestReorder_UnmergeKeepsPosition(t *testing.T) {
+	s, uid := setup(t)
+	ctx := context.Background()
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	c := mk(t, s, uid, categories.KindExpense, "C", nil, nil)
+	_ = a
+	_, err := s.Merge(ctx, uid, b.ID, c.ID)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	_, err = s.Unmerge(ctx, uid, b.ID)
+	testdb.Require(t, err == nil, "unmerge: %v", err)
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,B,C", "list %s", got)
+}
