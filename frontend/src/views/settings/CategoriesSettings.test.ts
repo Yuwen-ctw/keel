@@ -447,4 +447,43 @@ describe('CategoriesSettings 拖拉排序', () => {
     expect(top.destroyed).toBe(true)
     expect(names()).toContain('購物')
   })
+
+  it('拖拉中別處改了順序：放開後不存檔，畫面依伺服器的新順序', async () => {
+    setup()
+    await flushPromises()
+    const top = groupOf('cat-top')
+    ;(top.opts as SortableOpts & { onStart: () => void }).onStart()
+    // 伺服器上順序變成 交通、餐飲、伙食
+    const p1 = expense.splice(0, 2)
+    expense.push(...p1)
+    expense.splice(0, 2, expense[1], expense[0])
+    await w.findAll('.st-tab')[1].trigger('click')
+    await w.findAll('.st-tab')[0].trigger('click')
+    await flushPromises()
+    // 使用者拖的是開始時排第一的「伙食」，Vue 已依新資料把它移到第三，SortableJS 再把它放到最後
+    const item = [...top.el.children].find((li) => li.textContent?.includes("伙食"))!
+    top.el.removeChild(item)
+    top.el.appendChild(item)
+    ;(top.opts as SortableOpts).onEnd({ item, from: top.el, to: top.el, oldIndex: 0, newIndex: 2 })
+    await flushPromises()
+    expect(orderCalls()).toHaveLength(0)
+    expect(names()).toEqual(['交通', '餐飲', '伙食', '外食'])
+    await drag('cat-top', 0, 1)
+    expect(orderCalls()[0][2]).toEqual({ kind: 'expense', parent_id: null, ids: ['p2', 'p3', 'p1'] })
+  })
+
+  it('放開事件沒有位置資訊時也會結束拖拉狀態，之後的拖拉照常存檔', async () => {
+    setup()
+    await flushPromises()
+    const top = groupOf('cat-top')
+    ;(top.opts as SortableOpts & { onStart: () => void }).onStart()
+    expense.push(cat('p4', '購物', null))
+    await w.findAll('.st-tab')[1].trigger('click')
+    await w.findAll('.st-tab')[0].trigger('click')
+    await flushPromises()
+    ;(top.opts as unknown as { onEnd: (e: object) => void }).onEnd({ item: top.el.children[0], from: top.el, to: top.el })
+    await flushPromises()
+    await drag('cat-top', 3, 0)
+    expect(orderCalls()[0][2]).toEqual({ kind: 'expense', parent_id: null, ids: ['p4', 'p1', 'p2', 'p3'] })
+  })
 })

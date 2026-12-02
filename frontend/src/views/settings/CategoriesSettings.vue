@@ -63,6 +63,8 @@ watch(locked, (v) => {
 // 拖拉進行中資料被換掉時（例如新增分類後重新載入），延到放開後才重建，並放棄這次拖拉
 let dragging = false
 let stale = false
+// 變更時 Vue 重新建立整個列表（拖拉中資料被換掉後用）
+const renderKey = ref(0)
 
 function rebuildSortables() {
   for (const s of sortables) s.destroy()
@@ -99,19 +101,19 @@ onBeforeUnmount(() => {
 
 async function onDrop(e: Sortable.SortableEvent, parent: string | null) {
   dragging = false
-  const { item, from, oldIndex, newIndex } = e
-  if (oldIndex === undefined || newIndex === undefined) return
-  // 把 SortableJS 動過的 DOM 放回原位，畫面順序交給 Vue 依資料重新排列
-  if (oldIndex !== newIndex) {
-    from.removeChild(item)
-    from.insertBefore(item, from.children[oldIndex] ?? null)
-  }
+  // 拖拉中資料已被換掉：DOM 與新資料的對應無法還原，整個列表重新建立，這次拖拉不存檔
   if (stale) {
     stale = false
+    renderKey.value++
+    await nextTick()
     rebuildSortables()
     return
   }
-  if (oldIndex === newIndex) return
+  const { item, from, oldIndex, newIndex } = e
+  if (oldIndex === undefined || newIndex === undefined || oldIndex === newIndex) return
+  // 把 SortableJS 動過的 DOM 放回原位，畫面順序交給 Vue 依資料重新排列
+  from.removeChild(item)
+  from.insertBefore(item, from.children[oldIndex] ?? null)
   const level = parent === null ? tree.value.map((t) => t.c) : (tree.value.find((t) => t.c.id === parent)?.kids ?? [])
   const ids = moveId(level.map((c) => c.id), oldIndex, newIndex)
   const moved = new Set(ids)
@@ -240,7 +242,7 @@ const remove = () => act(() => api('DELETE', `/v1/categories/${managing.value!.i
     <p v-else-if="!list.data.value" class="st-muted">載入中…</p>
     <p v-else-if="tree.length === 0" class="st-muted">還沒有分類</p>
     <p v-if="orderError" class="st-err" role="alert">{{ orderError }}</p>
-    <ul v-show="tree.length > 0 && list.data.value && !list.error.value" ref="topEl" class="st-list">
+    <ul v-show="tree.length > 0 && list.data.value && !list.error.value" :key="renderKey" ref="topEl" class="st-list">
       <li v-for="t in tree" :key="t.c.id" class="group">
         <div class="st-row" data-testid="cat-row">
           <span class="drag-handle" role="img" :aria-label="`拖曳排序 ${t.c.name}`"><Icon name="drag" /></span>
