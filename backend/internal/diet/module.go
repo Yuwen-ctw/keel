@@ -717,7 +717,13 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 		if !newFoods[i].Save {
 			continue
 		}
-		id, err := CreateFoodTx(ctx, tx, uid, s.FoodInput)
+		in := s.FoodInput
+		// 網路查詢的食品缺查詢日期時，以草稿建立時間補上（查詢與建立草稿在同一次回覆），不依賴模型照抄
+		if (in.Source == "official" || in.Source == "database") && in.LookedUpAt == nil {
+			t := ev.CreatedAt.UTC().Truncate(time.Second)
+			in.LookedUpAt = &t
+		}
+		id, err := CreateFoodTx(ctx, tx, uid, in)
 		if err != nil {
 			return prefixed(err, "new_foods["+itoa(i)+"].food")
 		}
