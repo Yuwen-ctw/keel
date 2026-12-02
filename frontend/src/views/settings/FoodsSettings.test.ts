@@ -330,6 +330,16 @@ describe('FoodsSettings 來源與查詢日期', () => {
     expect(w.get('[data-testid="food-row"] .st-sub').text()).toContain('網路查詢 2026/12/02')
   })
 
+  it('自訂組合的副標不顯示來源（組合的來源固定是自訂，與分組名稱重複）', async () => {
+    apiMock.mockImplementation(async () => ({
+      foods: [{ ...food('r1', '蛋炒飯'), kind: 'recipe', source: 'user' }],
+    }))
+    await mountPage()
+    const sub = w.get('[data-testid="food-row"] .st-sub').text()
+    expect(sub).toContain('kcal')
+    expect(sub).not.toContain('自訂食品')
+  })
+
   it('模型估算的食品副標顯示「模型估算」且沒有日期', async () => {
     apiMock.mockImplementation(async () => ({
       foods: [{ ...food('f1', '滷肉飯'), source: 'estimate', looked_up_at: '2026-12-01T17:00:00Z' }],

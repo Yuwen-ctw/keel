@@ -114,7 +114,7 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
                   <span v-if="f.owner === 'tfda'" class="fs-tag" data-testid="tfda-tag">衛福部</span>
                 </span>
                 <span class="st-sub">
-                  每 {{ f.base_amount }} {{ f.base_unit }}　{{ formatNutrient(f.nutrients.energy) }} kcal　{{ sourceText(f) }}
+                  每 {{ f.base_amount }} {{ f.base_unit }}　{{ formatNutrient(f.nutrients.energy) }} kcal<template v-if="f.kind !== 'recipe'">　{{ sourceText(f) }}</template>
                 </span>
               </span>
             </router-link>

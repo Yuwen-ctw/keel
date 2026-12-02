@@ -178,3 +178,15 @@ func TestPrompt_NoSourceURLs(t *testing.T) {
 	sys := replySystemPrompt(t)
 	testdb.Require(t, !strings.Contains(sys, "source_urls"), "system prompt still mentions source_urls")
 }
+
+// 最終審查：說出品牌的引用也要同品牌；要求上網查一般食物時同樣先查資料庫，已有同名食品不重複存入。
+func TestPrompt_BrandAndGenericDuplicates(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"連鎖店、店家品項與包裝食品另須同品牌（或同店家）才算相符",
+		"一般食物上網查之前同樣先用 search_foods 查自己的食品資料庫",
+		"例外是自己的食品資料庫已有同名（同品牌）的食品時為 false",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}

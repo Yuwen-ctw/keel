@@ -390,3 +390,26 @@ func nearTime(a, b time.Time) bool {
 	d := a.Sub(b)
 	return d > -5*time.Second && d < 5*time.Second
 }
+
+// 分支前就在等待確認的草稿：draft_foods 的定義仍是 official、帶 source_urls、沒有 looked_up_at。
+// 讀取時不帶出 source_urls、來源顯示為 web；確認時以草稿建立時間補上查詢日期。
+func TestConfirm_LegacyDraftFood(t *testing.T) {
+	e := newMealEnv(t)
+	payload := `{"entries":[{"eaten_at":"2026-11-26T12:00:00+08:00","meal_tag":"lunch","name":"拿鐵","food_ref":"ref:f0","quantity":"1","unit":"份"}],
+		"new_foods":[{"ref":"f0","save":true,` + webFood("大杯拿鐵", "official", "") + `}]}`
+	ev := e.draft("meal", payload)
+	_, err := testdb.Superuser(t, e.pool).Exec(e.ctx, `UPDATE diet.draft_foods
+		SET definition = (definition - 'looked_up_at') || '{"source":"official","source_urls":["https://example.com/a"]}'::jsonb
+		WHERE event_id = $1`, ev.ID)
+	testdb.Require(t, err == nil, "legacy definition: %v", err)
+
+	got, err := e.ev.Get(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	raw := string(got.Payload["diet"])
+	testdb.Require(t, !strings.Contains(raw, "source_urls") && strings.Contains(raw, `"source":"web"`), "draft payload %s", raw)
+
+	got, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	at := e.lookedUpAt(t, readMeal(t, got).Entries[0].FoodID)
+	testdb.Require(t, at != nil && nearTime(*at, ev.CreatedAt), "looked_up_at %v want near %v", at, ev.CreatedAt)
+}

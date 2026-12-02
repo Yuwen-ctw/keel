@@ -601,6 +601,9 @@ func readDraftFoods(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]NewFoo
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return nil, nil, err
 		}
+		// 較早寫入的定義可能仍是 official、database 並帶 source_urls：讀出時就轉成現行格式，
+		// 確認時才會依 web 補查詢日期，讀取草稿也不帶出網址。
+		s.Source, s.LegacySourceURLs = normalizeSource(s.Source), nil
 		nf.Food = s.FoodInput
 		out = append(out, nf)
 		stored = append(stored, s)
