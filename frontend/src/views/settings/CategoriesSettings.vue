@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import Sortable from 'sortablejs'
 import { api } from '../../lib/api'
+import { moveId } from '../../lib/reorder'
+import Icon from '../../components/Icon.vue'
 import { reloadCatalog } from '../../lib/catalog'
 import { NATURES } from '../../lib/categoryLabels'
 import { useFormErrors } from '../../lib/formErrors'
@@ -34,17 +37,100 @@ watch(kind, () => void list.reload())
 const all = computed(() => list.data.value ?? [])
 const nameOf = (id: string | null) => all.value.find((c) => c.id === id)?.name ?? '其他分類'
 
-// 兩層樹狀：頂層依序，子類緊接在上層底下；上層不在列表中的子類當作頂層
-const rows = computed(() => {
+// 兩層樹狀：頂層依序，子類在上層底下；上層不在列表中的子類當作頂層
+const tree = computed(() => {
   const ids = new Set(all.value.map((c) => c.id))
-  const tops = all.value.filter((c) => !c.parent_id || !ids.has(c.parent_id))
-  const out: { c: Cat; child: boolean }[] = []
-  for (const t of tops) {
-    out.push({ c: t, child: false })
-    for (const k of all.value.filter((c) => c.parent_id === t.id)) out.push({ c: k, child: true })
-  }
-  return out
+  return all.value
+    .filter((c) => !c.parent_id || !ids.has(c.parent_id))
+    .map((t) => ({ c: t, kids: all.value.filter((c) => c.parent_id === t.id) }))
 })
+
+// 拖拉排序：頂層一個清單、每個上層的子類各一個清單，group 名稱不同所以不能跨清單移動
+const topEl = ref<HTMLElement | null>(null)
+const subEls = new Map<string, HTMLElement>()
+function setSubEl(id: string, el: unknown) {
+  if (el instanceof HTMLElement) subEls.set(id, el)
+  else subEls.delete(id)
+}
+let sortables: Sortable[] = []
+const saving = ref(false)
+const orderError = ref('')
+// 儲存中或列表載入中（例如剛切換種類，畫面還是舊種類的列表）不能拖拉
+const locked = computed(() => saving.value || list.loading.value)
+watch(locked, (v) => {
+  for (const s of sortables) s.option('disabled', v)
+})
+// 拖拉進行中資料被換掉時（例如新增分類後重新載入），延到放開後才重建，並放棄這次拖拉
+let dragging = false
+let stale = false
+// 變更時 Vue 重新建立整個列表（拖拉中資料被換掉後用）
+const renderKey = ref(0)
+
+function rebuildSortables() {
+  for (const s of sortables) s.destroy()
+  sortables = []
+  const make = (el: HTMLElement, group: string, parent: string | null) =>
+    sortables.push(
+      Sortable.create(el, {
+        handle: '.drag-handle',
+        group,
+        animation: 150,
+        disabled: locked.value,
+        onStart: () => (dragging = true),
+        onEnd: (e) => void onDrop(e, parent),
+      }),
+    )
+  if (topEl.value) make(topEl.value, 'cat-top', null)
+  for (const [id, el] of subEls) if (el.isConnected) make(el, `cat-${id}`, id)
+}
+watch(
+  tree,
+  () =>
+    void nextTick(() => {
+      if (dragging) stale = true
+      else rebuildSortables()
+    }),
+  { flush: 'post' },
+)
+watch(kind, () => (orderError.value = ''))
+onMounted(rebuildSortables)
+onBeforeUnmount(() => {
+  for (const s of sortables) s.destroy()
+  sortables = []
+})
+
+async function onDrop(e: Sortable.SortableEvent, parent: string | null) {
+  dragging = false
+  // 拖拉中資料已被換掉：DOM 與新資料的對應無法還原，整個列表重新建立，這次拖拉不存檔
+  if (stale) {
+    stale = false
+    renderKey.value++
+    await nextTick()
+    rebuildSortables()
+    return
+  }
+  const { item, from, oldIndex, newIndex } = e
+  if (oldIndex === undefined || newIndex === undefined || oldIndex === newIndex) return
+  // 把 SortableJS 動過的 DOM 放回原位，畫面順序交給 Vue 依資料重新排列
+  from.removeChild(item)
+  from.insertBefore(item, from.children[oldIndex] ?? null)
+  const level = parent === null ? tree.value.map((t) => t.c) : (tree.value.find((t) => t.c.id === parent)?.kids ?? [])
+  const ids = moveId(level.map((c) => c.id), oldIndex, newIndex)
+  const moved = new Set(ids)
+  const byId = new Map(all.value.map((c) => [c.id, c]))
+  list.data.value = [...all.value.filter((c) => !moved.has(c.id)), ...ids.map((id) => byId.get(id)!)]
+  orderError.value = ''
+  saving.value = true
+  try {
+    await api('PUT', '/v1/categories/order', { kind: kind.value, parent_id: parent, ids })
+    reloadCatalog()
+  } catch (err) {
+    orderError.value = err instanceof Error ? err.message : '排序儲存失敗'
+    await list.reload()
+  } finally {
+    saving.value = false
+  }
+}
 const canParent = computed(() => kind.value !== 'tag')
 const hasNature = computed(() => kind.value === 'expense')
 // 只有頂層預算可選幣別；子預算沿用上層
@@ -154,17 +240,34 @@ const remove = () => act(() => api('DELETE', `/v1/categories/${managing.value!.i
       <button type="button" class="st-link" @click="list.reload()">重試</button>
     </p>
     <p v-else-if="!list.data.value" class="st-muted">載入中…</p>
-    <p v-else-if="rows.length === 0" class="st-muted">還沒有分類</p>
-    <ul v-else class="st-list">
-      <li v-for="r in rows" :key="r.c.id" class="st-row" :class="{ child: r.child }" data-testid="cat-row">
-        <div class="st-main">
-          <span class="name">{{ r.c.name }}</span>
-          <span v-if="r.c.currency === 'USD'" class="st-badge cur-badge">USD</span>
-          <span v-if="r.c.nature" class="st-sub">{{ NATURES[r.c.nature] ?? r.c.nature }}</span>
+    <p v-else-if="tree.length === 0" class="st-muted">還沒有分類</p>
+    <p v-if="orderError" class="st-err" role="alert">{{ orderError }}</p>
+    <ul v-show="tree.length > 0 && list.data.value && !list.error.value" :key="renderKey" ref="topEl" class="st-list">
+      <li v-for="t in tree" :key="t.c.id" class="group">
+        <div class="st-row" data-testid="cat-row">
+          <span class="drag-handle" role="img" :aria-label="`拖曳排序 ${t.c.name}`"><Icon name="drag" /></span>
+          <div class="st-main">
+            <span class="name">{{ t.c.name }}</span>
+            <span v-if="t.c.currency === 'USD'" class="st-badge cur-badge">USD</span>
+            <span v-if="t.c.nature" class="st-sub">{{ NATURES[t.c.nature] ?? t.c.nature }}</span>
+          </div>
+          <span v-if="t.c.merged_into" class="st-badge off">已併入 {{ nameOf(t.c.merged_into) }}</span>
+          <span v-else-if="t.c.status !== 'active'" class="st-badge off">已封存</span>
+          <button type="button" class="st-link" data-testid="manage" :aria-label="`管理 ${t.c.name}`" @click="openManage(t.c)">管理</button>
         </div>
-        <span v-if="r.c.merged_into" class="st-badge off">已併入 {{ nameOf(r.c.merged_into) }}</span>
-        <span v-else-if="r.c.status !== 'active'" class="st-badge off">已封存</span>
-        <button type="button" class="st-link" data-testid="manage" :aria-label="`管理 ${r.c.name}`" @click="openManage(r.c)">管理</button>
+        <ul v-if="t.kids.length" :ref="(el) => setSubEl(t.c.id, el)" class="st-list sub">
+          <li v-for="k in t.kids" :key="k.id" class="st-row child" data-testid="cat-row">
+            <span class="drag-handle" role="img" :aria-label="`拖曳排序 ${k.name}`"><Icon name="drag" /></span>
+            <div class="st-main">
+              <span class="name">{{ k.name }}</span>
+              <span v-if="k.currency === 'USD'" class="st-badge cur-badge">USD</span>
+              <span v-if="k.nature" class="st-sub">{{ NATURES[k.nature] ?? k.nature }}</span>
+            </div>
+            <span v-if="k.merged_into" class="st-badge off">已併入 {{ nameOf(k.merged_into) }}</span>
+            <span v-else-if="k.status !== 'active'" class="st-badge off">已封存</span>
+            <button type="button" class="st-link" data-testid="manage" :aria-label="`管理 ${k.name}`" @click="openManage(k)">管理</button>
+          </li>
+        </ul>
       </li>
     </ul>
 
@@ -241,3 +344,20 @@ const remove = () => act(() => api('DELETE', `/v1/categories/${managing.value!.i
     </Sheet>
   </div>
 </template>
+
+<style scoped>
+.group { display: flex; flex-direction: column; gap: 8px; }
+.drag-handle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  align-self: stretch;
+  margin: -8px 0 -8px -8px;
+  color: var(--text-muted);
+  cursor: grab;
+  touch-action: none;
+}
+.sortable-ghost { opacity: 0.4; }
+</style>

@@ -467,3 +467,120 @@ func TestPivot_RowMetaSameNameSubsAfterMerge(t *testing.T) {
 	testdb.Require(t, len(res.RowMeta) == 1, "meta %+v", res.RowMeta)
 	wantMeta(t, res, "其他", false, aOther, bOther)
 }
+
+// rowOrder 依 cells 中第一次出現的順序列出列值（以 "/" 串接多個維度）。
+func rowOrder(res pivot.PivotResult) string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, c := range res.Cells {
+		k := strings.Join(c.Row, "/")
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func TestPivot_OrdersCategoriesBySortOrder(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindExpense, "乙", nil)
+	a := f.category(categories.KindExpense, "甲", nil)
+	f.spend("2026-01-10", a, "10")
+	f.spend("2026-01-11", b, "20")
+	f.spend("2026-01-12", f.food, "30")
+	got := rowOrder(f.pivot(catRows()))
+	testdb.Require(t, got == "生活,乙,甲", "order %s", got)
+	testdb.Require(t, f.cat.Reorder(f.ctx, f.uid, categories.KindExpense, nil, []uuid.UUID{a, f.life, b}) == nil, "reorder")
+	got = rowOrder(f.pivot(catRows()))
+	testdb.Require(t, got == "甲,生活,乙", "order %s", got)
+}
+
+func TestPivot_SubcategoryUnspecifiedLast(t *testing.T) {
+	f := setup(t)
+	f.spend("2026-01-10", f.life, "5")
+	f.spend("2026-01-11", f.med, "10")
+	f.spend("2026-01-12", f.food, "20")
+	q := pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}, CategoryIDs: []uuid.UUID{f.life}}
+	got := rowOrder(f.pivot(q))
+	testdb.Require(t, got == "伙食,醫療,"+pivot.UnspecifiedSub, "order %s", got)
+	testdb.Require(t, f.cat.Reorder(f.ctx, f.uid, categories.KindExpense, &f.life, []uuid.UUID{f.med, f.food}) == nil, "reorder")
+	got = rowOrder(f.pivot(q))
+	testdb.Require(t, got == "醫療,伙食,"+pivot.UnspecifiedSub, "order %s", got)
+}
+
+func TestPivot_BudgetUnspecifiedLast(t *testing.T) {
+	f := setup(t)
+	other := f.category(categories.KindExpense, "交通", nil)
+	z := f.category(categories.KindBudget, "乙預算", nil)
+	_, err := f.rules.Create(f.ctx, f.uid, f.food, z, "2026-01-01")
+	testdb.Require(t, err == nil, "rule: %v", err)
+	_, err = f.rules.Create(f.ctx, f.uid, f.med, f.bdgt, "2026-01-01")
+	testdb.Require(t, err == nil, "rule: %v", err)
+	f.spend("2026-01-10", other, "5")
+	f.spend("2026-01-11", f.food, "10")
+	f.spend("2026-01-12", f.med, "20")
+	q := pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimBudget}, Cols: []pivot.Dim{pivot.DimYear}}
+	got := rowOrder(f.pivot(q))
+	testdb.Require(t, strings.HasPrefix(got, "生活費,乙預算,") && !strings.Contains(got[len("生活費,乙預算,"):], ","), "order %s", got)
+}
+
+func TestPivot_MultiDimOrder(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindExpense, "乙", nil)
+	b1 := f.category(categories.KindExpense, "乙一", &b)
+	f.spend("2026-01-10", b1, "10")
+	f.spend("2026-01-11", f.med, "10")
+	f.spend("2026-01-12", f.food, "10")
+	testdb.Require(t, f.cat.Reorder(f.ctx, f.uid, categories.KindExpense, &f.life, []uuid.UUID{f.med, f.food}) == nil, "reorder subs")
+	q := pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimCategory, pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}}
+	got := rowOrder(f.pivot(q))
+	testdb.Require(t, got == "生活/醫療,生活/伙食,乙/乙一", "order %s", got)
+}
+
+// 子預算排在它的上層之後，不與其他頂層預算依 sort_order 交錯。
+func TestPivot_BudgetTreeOrder(t *testing.T) {
+	f := setup(t)
+	other := f.category(categories.KindExpense, "交通", nil)
+	z := f.category(categories.KindBudget, "乙預算", nil)
+	z1 := f.category(categories.KindBudget, "乙一", &z)
+	for _, r := range [][2]uuid.UUID{{f.food, z1}, {f.med, f.bdgt}, {other, z}} {
+		_, err := f.rules.Create(f.ctx, f.uid, r[0], r[1], "2026-01-01")
+		testdb.Require(t, err == nil, "rule: %v", err)
+	}
+	f.spend("2026-01-10", other, "5")
+	f.spend("2026-01-11", f.food, "10")
+	f.spend("2026-01-12", f.med, "20")
+	got := rowOrder(f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimBudget}, Cols: []pivot.Dim{pivot.DimYear}}))
+	testdb.Require(t, got == "生活費,乙預算,乙一", "order %s", got)
+}
+
+// 不帶 category_ids 查子分類：依上層順序分組，再依子分類順序；未細分在最後。
+func TestPivot_SubcategoryCrossParentOrder(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindExpense, "乙", nil)
+	b1 := f.category(categories.KindExpense, "乙一", &b)
+	b2 := f.category(categories.KindExpense, "乙二", &b)
+	for i, id := range []uuid.UUID{f.life, f.food, f.med, b1, b2} {
+		f.spend(fmt.Sprintf("2026-01-%02d", 10+i), id, "10")
+	}
+	got := rowOrder(f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}}))
+	testdb.Require(t, got == "伙食,醫療,乙一,乙二,"+pivot.UnspecifiedSub, "order %s", got)
+}
+
+// 兩個上層的 sort_order 相同（並行新增）時，依上層建立時間決定先後，子分類不會跨上層交錯。
+func TestPivot_SubcategoryParentTieKeepsGroups(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindExpense, "乙", nil)
+	b1 := f.category(categories.KindExpense, "乙一", &b)
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE finance.categories SET sort_order = 1 WHERE id = ANY($1)`, []uuid.UUID{f.life, b})
+		return err
+	})
+	testdb.Require(t, err == nil, "tie: %v", err)
+	for i, id := range []uuid.UUID{f.food, f.med, b1} {
+		f.spend(fmt.Sprintf("2026-01-%02d", 10+i), id, "10")
+	}
+	got := rowOrder(f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}}))
+	testdb.Require(t, got == "伙食,醫療,乙一", "order %s", got)
+}

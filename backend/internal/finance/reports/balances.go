@@ -95,9 +95,12 @@ SELECT c.id, c.name, c.currency, coalesce(s.total, 0), coalesce(m.m_in, 0), coal
 FROM finance.categories c
 LEFT JOIN s ON s.id = c.id
 LEFT JOIN m ON m.id = c.id
+LEFT JOIN finance.categories par ON par.id = c.parent_id
 WHERE c.kind = 'budget' AND c.merged_into IS NULL
   AND (c.status = 'active' OR coalesce(s.total, 0) <> 0)
-ORDER BY c.name, c.id`, asOf, monthFrom, monthTo)
+-- 依分類自訂順序的樹狀排列：上層依其順序，子預算緊接在上層之後
+ORDER BY coalesce(par.sort_order, c.sort_order), coalesce(par.created_at, c.created_at), coalesce(par.id, c.id),
+         c.parent_id IS NOT NULL, c.sort_order, c.created_at, c.id`, asOf, monthFrom, monthTo)
 	if err != nil {
 		return out, err
 	}

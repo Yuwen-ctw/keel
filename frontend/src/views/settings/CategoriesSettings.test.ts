@@ -295,3 +295,195 @@ describe('CategoriesSettings', () => {
     expect(mergeOptions()).toEqual(['請選擇目標分類', '伙食', '伙食／外食', '餐飲'])
   })
 })
+
+type SortableOpts = { handle: string; group: string; disabled?: boolean; onEnd: (e: { item: Element; from: Element; to: Element; oldIndex: number; newIndex: number }) => void }
+const sortables = vi.hoisted(() => [] as { el: HTMLElement; opts: Record<string, unknown>; option: ReturnType<typeof vi.fn>; destroyed: boolean }[])
+vi.mock('sortablejs', () => ({
+  default: {
+    create: (el: HTMLElement, opts: Record<string, unknown>) => {
+      const s = { el, opts: { ...opts }, option: vi.fn((k: string, v: unknown) => (s.opts[k] = v)), destroyed: false }
+      sortables.push(s)
+      return { option: s.option, destroy: () => (s.destroyed = true) }
+    },
+  },
+}))
+
+describe('CategoriesSettings 拖拉排序', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    reloadSpy.mockReset()
+    resetCatalog()
+    sortables.length = 0
+  })
+  afterEach(() => {
+    w.unmount()
+    document.body.innerHTML = ''
+  })
+
+  const live = () => sortables.filter((s) => !s.destroyed)
+  const groupOf = (g: string) => live().find((s) => (s.opts as SortableOpts).group === g)!
+  // 模擬 SortableJS 已移動 DOM 後呼叫 onEnd
+  async function drag(g: string, oldIndex: number, newIndex: number) {
+    const s = groupOf(g)
+    const item = s.el.children[oldIndex]
+    s.el.removeChild(item)
+    s.el.insertBefore(item, s.el.children[newIndex] ?? null)
+    ;(s.opts as SortableOpts).onEnd({ item, from: s.el, to: s.el, oldIndex, newIndex })
+    await flushPromises()
+  }
+  const names = () => w.findAll('[data-testid="cat-row"]').map((r) => r.find('.name').text())
+  const orderCalls = () => apiMock.mock.calls.filter((c) => c[0] === 'PUT' && c[1] === '/v1/categories/order')
+
+  it('頂層清單與每個子清單各建立一個 Sortable，子清單的 group 名稱各不相同，都使用 .drag-handle', async () => {
+    setup()
+    await flushPromises()
+    const groups = live().map((s) => (s.opts as SortableOpts).group)
+    expect(groups).toContain('cat-top')
+    expect(groups).toContain('cat-p1')
+    expect(new Set(groups).size).toBe(groups.length)
+    for (const s of live()) expect((s.opts as SortableOpts).handle).toBe('.drag-handle')
+    expect(w.findAll('.drag-handle')).toHaveLength(4)
+  })
+
+  it('頂層拖拉後送出新順序，成功後呼叫 reloadCatalog', async () => {
+    setup()
+    await flushPromises()
+    await drag('cat-top', 2, 0)
+    expect(orderCalls()[0][2]).toEqual({ kind: 'expense', parent_id: null, ids: ['p3', 'p1', 'p2'] })
+    expect(names()).toEqual(['交通', '伙食', '外食', '餐飲'])
+    expect(reloadSpy).toHaveBeenCalled()
+  })
+
+  it('子清單拖拉只送該上層的子分類', async () => {
+    setup()
+    expense.push(cat('c2', '早餐', 'p1'))
+    await flushPromises()
+    await drag('cat-p1', 1, 0)
+    expect(orderCalls()[0][2]).toEqual({ kind: 'expense', parent_id: 'p1', ids: ['c2', 'c1'] })
+    expect(names()).toEqual(['伙食', '早餐', '外食', '餐飲', '交通'])
+  })
+
+  it('儲存中所有 Sortable 為 disabled，完成後恢復', async () => {
+    setup()
+    await flushPromises()
+    let finish: (v: unknown) => void = () => {}
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation((m: string, path: string, body?: unknown) =>
+      m === 'PUT' ? new Promise((r) => (finish = r)) : base(m, path, body))
+    await drag('cat-top', 0, 1)
+    for (const s of live()) expect(s.opts.disabled).toBe(true)
+    finish({})
+    await flushPromises()
+    for (const s of live()) expect(s.opts.disabled).toBe(false)
+  })
+
+  it('API 回 409 時顯示錯誤並重新載入列表，畫面回到伺服器順序', async () => {
+    setup()
+    await flushPromises()
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, body?: unknown) => {
+      if (m === 'PUT') throw new ApiError(409, 'conflict', '分類已在其他地方變更，請重新整理')
+      return base(m, path, body)
+    })
+    await drag('cat-top', 2, 0)
+    expect(w.get('[role="alert"]').text()).toContain('分類已在其他地方變更')
+    expect(names()).toEqual(['伙食', '外食', '餐飲', '交通'])
+    expect(apiMock.mock.calls.filter((c) => c[0] === 'GET' && String(c[1]).startsWith('/v1/categories?kind=expense')).length).toBe(2)
+  })
+
+  it('已封存、已合併的分類也在清單中、可拖拉', async () => {
+    setup()
+    expense[2].status = 'archived'
+    expense[3].merged_into = 'p1'
+    await flushPromises()
+    expect(names()).toEqual(['伙食', '外食', '餐飲', '交通'])
+    await drag('cat-top', 0, 2)
+    expect(orderCalls()[0][2]).toEqual({ kind: 'expense', parent_id: null, ids: ['p2', 'p3', 'p1'] })
+  })
+
+  it('切換種類、列表載入中時 Sortable 為 disabled，載入完成才恢復', async () => {
+    setup()
+    await flushPromises()
+    let finish: (v: unknown) => void = () => {}
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation((m: string, path: string, body?: unknown) =>
+      m === 'GET' && path.includes('kind=budget') ? new Promise((r) => (finish = r)) : base(m, path, body))
+    await w.findAll('.st-tab')[1].trigger('click')
+    await flushPromises()
+    expect(live().length).toBeGreaterThan(0)
+    for (const s of live()) expect(s.opts.disabled).toBe(true)
+    finish({ items: [] })
+    await flushPromises()
+    for (const s of live()) expect(s.opts.disabled).toBe(false)
+  })
+
+  it('切換種類時清除排序錯誤', async () => {
+    setup()
+    await flushPromises()
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, body?: unknown) => {
+      if (m === 'PUT') throw new ApiError(409, 'conflict', '分類已在其他地方變更，請重新整理')
+      return base(m, path, body)
+    })
+    await drag('cat-top', 2, 0)
+    expect(w.find('[role="alert"]').exists()).toBe(true)
+    await w.findAll('.st-tab')[1].trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('拖拉中列表資料更新時，等放開後才重建 Sortable', async () => {
+    setup()
+    await flushPromises()
+    const top = groupOf('cat-top')
+    ;(top.opts as SortableOpts & { onStart: () => void }).onStart()
+    expense.push(cat('p4', '購物', null))
+    await w.findAll('.st-tab')[1].trigger('click')
+    await w.findAll('.st-tab')[0].trigger('click')
+    await flushPromises()
+    expect(top.destroyed).toBe(false)
+    ;(top.opts as SortableOpts).onEnd({ item: top.el.children[0], from: top.el, to: top.el, oldIndex: 0, newIndex: 0 })
+    await flushPromises()
+    expect(top.destroyed).toBe(true)
+    expect(names()).toContain('購物')
+  })
+
+  it('拖拉中別處改了順序：放開後不存檔，畫面依伺服器的新順序', async () => {
+    setup()
+    await flushPromises()
+    const top = groupOf('cat-top')
+    ;(top.opts as SortableOpts & { onStart: () => void }).onStart()
+    // 伺服器上順序變成 交通、餐飲、伙食
+    const p1 = expense.splice(0, 2)
+    expense.push(...p1)
+    expense.splice(0, 2, expense[1], expense[0])
+    await w.findAll('.st-tab')[1].trigger('click')
+    await w.findAll('.st-tab')[0].trigger('click')
+    await flushPromises()
+    // 使用者拖的是開始時排第一的「伙食」，Vue 已依新資料把它移到第三，SortableJS 再把它放到最後
+    const item = [...top.el.children].find((li) => li.textContent?.includes("伙食"))!
+    top.el.removeChild(item)
+    top.el.appendChild(item)
+    ;(top.opts as SortableOpts).onEnd({ item, from: top.el, to: top.el, oldIndex: 0, newIndex: 2 })
+    await flushPromises()
+    expect(orderCalls()).toHaveLength(0)
+    expect(names()).toEqual(['交通', '餐飲', '伙食', '外食'])
+    await drag('cat-top', 0, 1)
+    expect(orderCalls()[0][2]).toEqual({ kind: 'expense', parent_id: null, ids: ['p2', 'p3', 'p1'] })
+  })
+
+  it('放開事件沒有位置資訊時也會結束拖拉狀態，之後的拖拉照常存檔', async () => {
+    setup()
+    await flushPromises()
+    const top = groupOf('cat-top')
+    ;(top.opts as SortableOpts & { onStart: () => void }).onStart()
+    expense.push(cat('p4', '購物', null))
+    await w.findAll('.st-tab')[1].trigger('click')
+    await w.findAll('.st-tab')[0].trigger('click')
+    await flushPromises()
+    ;(top.opts as unknown as { onEnd: (e: object) => void }).onEnd({ item: top.el.children[0], from: top.el, to: top.el })
+    await flushPromises()
+    await drag('cat-top', 3, 0)
+    expect(orderCalls()[0][2]).toEqual({ kind: 'expense', parent_id: null, ids: ['p4', 'p1', 'p2', 'p3'] })
+  })
+})

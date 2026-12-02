@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -443,4 +444,177 @@ func TestUnarchive_OtherUserNotFound(t *testing.T) {
 	testdb.Require(t, err == nil, "archive: %v", err)
 	_, err = s.Unarchive(ctx, testdb.NewUser(t, s.Pool), a.ID)
 	wantApp(t, err, "not_found", "")
+}
+
+// sortOrder 直接讀分類的 sort_order。
+func sortOrder(t *testing.T, s *categories.Service, uid, id uuid.UUID) int {
+	t.Helper()
+	var n int
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT sort_order FROM finance.categories WHERE id = $1`, id).Scan(&n)
+	})
+	testdb.Require(t, err == nil, "sort_order: %v", err)
+	return n
+}
+
+func listNames(t *testing.T, s *categories.Service, uid uuid.UUID, kind categories.Kind) string {
+	t.Helper()
+	cs, err := s.List(context.Background(), uid, kind)
+	testdb.Require(t, err == nil, "list: %v", err)
+	names := make([]string, len(cs))
+	for i, c := range cs {
+		names[i] = c.Name
+	}
+	return strings.Join(names, ",")
+}
+
+// 新增的分類排在同層最後。
+func TestCreate_AppendsToSiblings(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	a1 := mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
+	a2 := mk(t, s, uid, categories.KindExpense, "a2", &a.ID, nil)
+	tag := mk(t, s, uid, categories.KindTag, "T", nil, nil)
+	got := []int{sortOrder(t, s, uid, a.ID), sortOrder(t, s, uid, b.ID), sortOrder(t, s, uid, a1.ID), sortOrder(t, s, uid, a2.ID), sortOrder(t, s, uid, tag.ID)}
+	testdb.Require(t, fmt.Sprint(got) == "[1 2 1 2 1]", "sort_order %v", got)
+}
+
+// 列表為樹狀順序：頂層後面緊接其子分類。
+func TestList_TreeOrder(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
+	mk(t, s, uid, categories.KindExpense, "b1", &b.ID, nil)
+	mk(t, s, uid, categories.KindExpense, "a2", &a.ID, nil)
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,a1,a2,B,b1", "list %s", got)
+}
+
+// sort_order 相同時依建立時間排序。
+func TestList_TieBreaksByCreatedAt(t *testing.T) {
+	s, uid := setup(t)
+	mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE finance.categories SET sort_order = 1 WHERE id = $1`, b.ID)
+		return err
+	})
+	testdb.Require(t, err == nil, "update: %v", err)
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,B", "list %s", got)
+}
+
+// 上層不在列表中的子分類仍會列出（當作頂層）。
+func TestList_OrphanChildKept(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	inc := mk(t, s, uid, categories.KindIncome, "薪資", nil, nil)
+	mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	a1 := mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
+	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `UPDATE finance.categories SET parent_id = $1 WHERE id = $2`, inc.ID, a1.ID)
+		return err
+	})
+	testdb.Require(t, err == nil, "update: %v", err)
+	got := listNames(t, s, uid, categories.KindExpense)
+	// a1 的上層不在支出列表中，以頂層身分依自己的 sort_order（1）排列，與 A 同順序時依建立時間
+	testdb.Require(t, got == "A,a1,B", "list %s", got)
+}
+
+func reorder(s *categories.Service, uid uuid.UUID, kind categories.Kind, parent *uuid.UUID, ids ...uuid.UUID) error {
+	return s.Reorder(context.Background(), uid, kind, parent, ids)
+}
+
+func TestReorder_RewritesOrder(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	c := mk(t, s, uid, categories.KindExpense, "C", nil, nil)
+	testdb.Require(t, reorder(s, uid, categories.KindExpense, nil, c.ID, a.ID, b.ID) == nil, "reorder")
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "C,A,B", "list %s", got)
+}
+
+func TestReorder_ChildrenWithinParent(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	a1 := mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
+	a2 := mk(t, s, uid, categories.KindExpense, "a2", &a.ID, nil)
+	testdb.Require(t, reorder(s, uid, categories.KindExpense, &a.ID, a2.ID, a1.ID) == nil, "reorder")
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,a2,a1,B", "list %s", got)
+}
+
+// 已封存、已合併的分類也屬於同層，必須列入。
+func TestReorder_IncludesArchivedAndMerged(t *testing.T) {
+	s, uid := setup(t)
+	ctx := context.Background()
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	c := mk(t, s, uid, categories.KindExpense, "C", nil, nil)
+	_, err := s.Archive(ctx, uid, b.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = s.Merge(ctx, uid, c.ID, a.ID)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	wantApp(t, reorder(s, uid, categories.KindExpense, nil, a.ID), "conflict", "")
+	testdb.Require(t, reorder(s, uid, categories.KindExpense, nil, c.ID, b.ID, a.ID) == nil, "reorder all")
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "C,B,A", "list %s", got)
+}
+
+func TestReorder_RejectsDuplicatesAndForeign(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	other := testdb.NewUser(t, s.Pool)
+	x := mk(t, s, other, categories.KindExpense, "X", nil, nil)
+	wantApp(t, reorder(s, uid, categories.KindExpense, nil, a.ID, a.ID), "conflict", "")
+	wantApp(t, reorder(s, uid, categories.KindExpense, nil, b.ID, a.ID, x.ID), "conflict", "")
+	wantApp(t, reorder(s, uid, categories.KindExpense, nil, b.ID), "conflict", "")
+	wantApp(t, reorder(s, uid, "bogus", nil, b.ID, a.ID), "invalid", "kind")
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,B", "list %s", got)
+}
+
+func TestReorder_UnmergeKeepsPosition(t *testing.T) {
+	s, uid := setup(t)
+	ctx := context.Background()
+	mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	c := mk(t, s, uid, categories.KindExpense, "C", nil, nil)
+	_, err := s.Merge(ctx, uid, b.ID, c.ID)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	_, err = s.Unmerge(ctx, uid, b.ID)
+	testdb.Require(t, err == nil, "unmerge: %v", err)
+	got := listNames(t, s, uid, categories.KindExpense)
+	testdb.Require(t, got == "A,B,C", "list %s", got)
+}
+
+// 新增支出時的外鍵檢查會對分類取 KEY SHARE；重新排序不能被它擋住（也不能擋住它），避免與合併等操作死結。
+func TestReorder_NotBlockedByKeyShare(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	locked, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(context.Background(), `SELECT 1 FROM finance.categories WHERE id = $1 FOR KEY SHARE`, a.ID); err != nil {
+				close(locked)
+				return err
+			}
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := s.Reorder(ctx, uid, categories.KindExpense, nil, []uuid.UUID{b.ID, a.ID})
+	close(release)
+	testdb.Require(t, <-done == nil, "key share tx")
+	testdb.Require(t, err == nil, "reorder blocked: %v", err)
 }
