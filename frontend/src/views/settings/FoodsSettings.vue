@@ -5,7 +5,7 @@ import { useResource } from '../../lib/useResource'
 import { useFoodSearch } from '../../lib/useFoodSearch'
 import Button from '../../components/Button.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { FOOD_KINDS, FOOD_TAGS, isFoodTag, SOURCE_LABEL, type FoodTag } from '../../lib/foodLabels'
+import { FOOD_KINDS, FOOD_TAGS, isFoodTag, sourceText, type FoodTag } from '../../lib/foodLabels'
 
 const route = useRoute()
 const router = useRouter()
@@ -112,7 +112,7 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
                   <span v-if="f.owner === 'tfda'" class="fs-tag" data-testid="tfda-tag">衛福部</span>
                 </span>
                 <span class="st-sub">
-                  每 {{ f.base_amount }} {{ f.base_unit }}　{{ formatNutrient(f.nutrients.energy) }} kcal　{{ SOURCE_LABEL[f.source] ?? f.source }}
+                  每 {{ f.base_amount }} {{ f.base_unit }}　{{ formatNutrient(f.nutrients.energy) }} kcal　{{ sourceText(f) }}
                 </span>
               </span>
             </router-link>

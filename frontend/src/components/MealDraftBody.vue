@@ -182,7 +182,7 @@ function nutrientText(e: DietEntry, key: (typeof NUTRIENTS)[number]['key']): str
           <span v-if="e.meal_tag" class="chip">{{ MEAL_TAG_LABEL[e.meal_tag] ?? e.meal_tag }}</span>
           <span class="name">{{ e.name }}</span>
           <span v-if="quantityText(e)" class="qty">{{ quantityText(e) }}</span>
-          <span v-if="e.source === 'estimate'" class="chip est">估算</span>
+          <span v-if="e.source === 'estimate'" class="chip est">模型估算</span>
           <span class="num">{{ nutrientText(e, 'energy') }} kcal</span>
           <span class="num">蛋白質 {{ nutrientText(e, 'protein') }} g</span>
         </button>

@@ -320,3 +320,23 @@ describe('FoodsSettings 來源標籤', () => {
     for (const c of archivedCalls()) expect(String(c[1])).not.toContain('tag=')
   })
 })
+
+describe('FoodsSettings 來源與查詢日期', () => {
+  it('網路來源且有日期的食品副標為「品牌官網 2026/12/02」', async () => {
+    apiMock.mockImplementation(async () => ({
+      foods: [{ ...food('f1', '大杯拿鐵'), source: 'official', looked_up_at: '2026-12-01T17:00:00Z' }],
+    }))
+    await mountPage()
+    expect(w.get('[data-testid="food-row"] .st-sub').text()).toContain('品牌官網 2026/12/02')
+  })
+
+  it('模型估算的食品副標顯示「模型估算」且沒有日期', async () => {
+    apiMock.mockImplementation(async () => ({
+      foods: [{ ...food('f1', '滷肉飯'), source: 'estimate', looked_up_at: '2026-12-01T17:00:00Z' }],
+    }))
+    await mountPage()
+    const sub = w.get('[data-testid="food-row"] .st-sub').text()
+    expect(sub).toContain('模型估算')
+    expect(sub).not.toMatch(/\d{4}\/\d{2}\/\d{2}/)
+  })
+})

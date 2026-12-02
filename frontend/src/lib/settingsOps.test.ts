@@ -109,7 +109,7 @@ describe('食品明細', () => {
     expect(lines).toContainEqual({ label: '熱量', value: '350 kcal' })
     expect(lines).toContainEqual({ label: '鈉', value: '0 mg' })
     expect(lines).toContainEqual({ label: '換算單位', value: '1 包 = 50 g' })
-    expect(lines).toContainEqual({ label: '來源', value: '估算' })
+    expect(lines).toContainEqual({ label: '來源', value: '模型估算' })
   })
   const current = { ...input, id: 'f1', owner: 'me' as const, aliases: '', category: '', description: '', status: 'active', ingredients: [] }
   const withUser = { ...current, source: 'user' }
@@ -141,9 +141,9 @@ describe('食品明細', () => {
     expect(lines).toContainEqual({ label: '換算單位', value: '1 包 = 50 g → —' })
   })
   it('來源一律改為使用者修正，重新查詢時保留輸入的來源', () => {
-    expect(foodUpdateDiff(current, input)).toEqual([{ label: '來源', value: '估算 → 使用者修正' }])
+    expect(foodUpdateDiff(current, input)).toEqual([{ label: '來源', value: '模型估算 → 使用者修正' }])
     expect(foodUpdateDiff(current, input, true)).toEqual([])
-    expect(foodUpdateDiff(current, { ...input, source: 'label' }, true)).toEqual([{ label: '來源', value: '估算 → 營養標示' }])
+    expect(foodUpdateDiff(current, { ...input, source: 'label' }, true)).toEqual([{ label: '來源', value: '模型估算 → 營養標示' }])
   })
   const recipe = {
     kind: 'recipe' as const, name: '蛋炒飯', brand: '', base_amount: '1', base_unit: '份',

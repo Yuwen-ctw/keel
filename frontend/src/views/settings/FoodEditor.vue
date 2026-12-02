@@ -8,7 +8,7 @@ import Button from '../../components/Button.vue'
 import FoodForm from '../../components/FoodForm.vue'
 import { requestReapply } from '../../lib/reapplyQueue'
 import Sheet from '../../components/Sheet.vue'
-import { SOURCE_LABEL } from '../../lib/foodLabels'
+import { sourceText } from '../../lib/foodLabels'
 
 const props = defineProps<{ id?: string }>()
 const router = useRouter()
@@ -47,6 +47,14 @@ const initial = computed((): FoodInput => {
     ingredients: f.ingredients.map((i) => ({ food_id: i.food_id, quantity: i.quantity, unit: i.unit })),
   }
 })
+// 參考網址只顯示主機名稱；無法解析時顯示完整網址
+function hostOf(u: string): string {
+  try {
+    return new URL(u).hostname
+  } catch {
+    return u
+  }
+}
 // 讀不到的食材以讀取食品時附上的名稱顯示
 const nameOf = (foodId: string) => loaded.data.value?.ingredients.find((i) => i.food_id === foodId)?.name ?? ''
 const exclude = computed(() => (props.id ? [props.id] : []))
@@ -124,7 +132,12 @@ async function unarchive() {
     >
       <template #meta>
         <p v-if="isArchived" class="st-muted" data-testid="archived-badge">已封存</p>
-        <p v-if="props.id" class="st-sub">{{ SOURCE_LABEL[initial.source] ?? initial.source }}</p>
+        <p v-if="props.id" class="st-sub" data-testid="food-source">{{ sourceText(initial) }}</p>
+        <ul v-if="props.id && initial.source_urls?.length" class="fe-urls" data-testid="source-urls">
+          <li v-for="u in initial.source_urls" :key="u">
+            <a :href="u" target="_blank" rel="noopener noreferrer" class="st-link" data-testid="source-url">{{ hostOf(u) }}</a>
+          </li>
+        </ul>
       </template>
       <template #actions>
         <Button v-if="isArchived" type="button" variant="secondary" block :disabled="fe.busy.value" @click="unarchive">解除封存</Button>
@@ -163,6 +176,7 @@ async function unarchive() {
 </template>
 
 <style scoped>
+.fe-urls { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .fe-ask {
   margin: 0 0 16px;
   line-height: 1.6;

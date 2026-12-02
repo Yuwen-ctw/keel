@@ -5,6 +5,11 @@ const taipeiFormat = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 })
 
+// 時間點在台北時區的日期，格式 YYYY-MM-DD
+export function dateTaipei(iso: string): string {
+  return taipeiFormat.format(new Date(iso))
+}
+
 // 台北時區的今天，格式 YYYY-MM-DD
 export function todayTaipei(): string {
   return taipeiFormat.format(new Date())

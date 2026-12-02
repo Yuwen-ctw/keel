@@ -50,7 +50,7 @@ describe('MealComponentsEditor', () => {
     expect((rows(w)[0].find('input').element as HTMLInputElement).value).toBe('150')
     expect(rows(w)[0].text()).toContain('g')
     expect(rows(w)[0].text()).toContain('衛福部')
-    expect(rows(w)[2].text()).toContain('估算')
+    expect(rows(w)[2].text()).toContain('模型估算')
     expect(cell(total(w), 'energy')).toBe('130.7')
   })
 
