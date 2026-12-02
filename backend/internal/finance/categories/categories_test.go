@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -510,6 +511,7 @@ func TestList_OrphanChildKept(t *testing.T) {
 	s, uid := setup(t)
 	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
 	inc := mk(t, s, uid, categories.KindIncome, "薪資", nil, nil)
+	mk(t, s, uid, categories.KindExpense, "B", nil, nil)
 	a1 := mk(t, s, uid, categories.KindExpense, "a1", &a.ID, nil)
 	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), `UPDATE finance.categories SET parent_id = $1 WHERE id = $2`, inc.ID, a1.ID)
@@ -517,7 +519,8 @@ func TestList_OrphanChildKept(t *testing.T) {
 	})
 	testdb.Require(t, err == nil, "update: %v", err)
 	got := listNames(t, s, uid, categories.KindExpense)
-	testdb.Require(t, strings.Contains(got, "a1") && strings.Contains(got, "A"), "list %s", got)
+	// a1 的上層不在支出列表中，以頂層身分依自己的 sort_order（1）排列，與 A 同順序時依建立時間
+	testdb.Require(t, got == "A,a1,B", "list %s", got)
 }
 
 func reorder(s *categories.Service, uid uuid.UUID, kind categories.Kind, parent *uuid.UUID, ids ...uuid.UUID) error {
@@ -579,14 +582,39 @@ func TestReorder_RejectsDuplicatesAndForeign(t *testing.T) {
 func TestReorder_UnmergeKeepsPosition(t *testing.T) {
 	s, uid := setup(t)
 	ctx := context.Background()
-	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	mk(t, s, uid, categories.KindExpense, "A", nil, nil)
 	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
 	c := mk(t, s, uid, categories.KindExpense, "C", nil, nil)
-	_ = a
 	_, err := s.Merge(ctx, uid, b.ID, c.ID)
 	testdb.Require(t, err == nil, "merge: %v", err)
 	_, err = s.Unmerge(ctx, uid, b.ID)
 	testdb.Require(t, err == nil, "unmerge: %v", err)
 	got := listNames(t, s, uid, categories.KindExpense)
 	testdb.Require(t, got == "A,B,C", "list %s", got)
+}
+
+// 新增支出時的外鍵檢查會對分類取 KEY SHARE；重新排序不能被它擋住（也不能擋住它），避免與合併等操作死結。
+func TestReorder_NotBlockedByKeyShare(t *testing.T) {
+	s, uid := setup(t)
+	a := mk(t, s, uid, categories.KindExpense, "A", nil, nil)
+	b := mk(t, s, uid, categories.KindExpense, "B", nil, nil)
+	locked, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(context.Background(), `SELECT 1 FROM finance.categories WHERE id = $1 FOR KEY SHARE`, a.ID); err != nil {
+				close(locked)
+				return err
+			}
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := s.Reorder(ctx, uid, categories.KindExpense, nil, []uuid.UUID{b.ID, a.ID})
+	close(release)
+	testdb.Require(t, <-done == nil, "key share tx")
+	testdb.Require(t, err == nil, "reorder blocked: %v", err)
 }

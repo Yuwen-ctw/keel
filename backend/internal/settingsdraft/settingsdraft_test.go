@@ -533,3 +533,18 @@ func TestReadDraft_LegacyMetricOps(t *testing.T) {
 		testdb.Require(t, len(c.Ops) == 1 && c.Ops[0].Op == want, "ops: %+v", c.Ops)
 	}
 }
+
+// 一次新增多個分類：依草稿順序排在同層最後（同一交易的建立時間相同，順序只能靠 sort_order）。
+func TestConfirm_CreatedCategoriesAppendInDraftOrder(t *testing.T) {
+	f := setup(t)
+	f.category(categories.KindExpense, "餐飲")
+	ev := f.mustPropose(`[{"op":"category_create","kind":"expense","name":"甲"},{"op":"category_create","kind":"expense","name":"丙"},{"op":"category_create","kind":"expense","name":"乙"}]`)
+	f.mustConfirm(ev.ID)
+	list, err := f.cat.List(f.ctx, f.uid, categories.KindExpense)
+	testdb.Require(t, err == nil, "list: %v", err)
+	var names []string
+	for _, c := range list {
+		names = append(names, c.Name)
+	}
+	testdb.Require(t, strings.Join(names, ",") == "餐飲,甲,丙,乙", "order %v", names)
+}
