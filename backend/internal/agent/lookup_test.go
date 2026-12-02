@@ -29,7 +29,7 @@ var (
 	itemBeef   = tools.LookupItem{Query: "牛肉麵", Kind: "dish"}
 )
 
-// 回覆中第一個 JSON 陣列逐項解析成食物；數字也接受；來源網址取自 grounding（最多 5 個）；用量交回呼叫端。
+// 回覆中第一個 JSON 陣列逐項解析成食物；數字也接受；不儲存參考網址（grounding 只有轉址連結）；用量交回呼叫端。
 func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 	text := "查到了：\n```json\n" + `[{"found": true, "kind": "dish", "name": "肉燥麵", "brand": "統一", "base_amount": "100", "base_unit": "g",
 "nutrients": {"energy": 470, "protein": "9.6", "sodium": "1850"}, "units": [{"name": "包", "amount": "85"}], "source": "official", "extra": "x"}]` +
@@ -45,7 +45,7 @@ func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 		"food %+v", fd)
 	testdb.Require(t, fd.Nutrients.Energy.String() == "470" && fd.Nutrients.Protein.String() == "9.6" && fd.Nutrients.Sodium.String() == "1850", "nutrients %+v", fd.Nutrients)
 	testdb.Require(t, len(fd.Units) == 1 && fd.Units[0].Name == "包" && fd.Units[0].Amount.String() == "85", "units %+v", fd.Units)
-	testdb.Require(t, len(fd.SourceURLs) == 5 && fd.SourceURLs[0] == "https://example.com/1" && fd.SourceURLs[4] == "https://example.com/5", "urls %v", fd.SourceURLs)
+	testdb.Require(t, fd.SourceURLs != nil && len(fd.SourceURLs) == 0, "urls %v", fd.SourceURLs)
 	testdb.Require(t, fd.LookedUpAt != nil && fd.LookedUpAt.Equal(fixedNow), "looked up at %v", fd.LookedUpAt)
 
 	// 只帶 Google 搜尋工具，以預設模型呼叫。

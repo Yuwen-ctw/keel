@@ -381,51 +381,6 @@ describe('FoodEditor', () => {
   })
 })
 
-describe('FoodEditor 查詢日期與參考網址', () => {
-  const web = {
-    ...noodle, id: 'f-web', name: '大杯拿鐵', source: 'official', looked_up_at: '2026-12-01T17:00:00Z',
-    source_urls: ['https://www.example.com/menu/latte', 'https://db.example.org/item/1'],
-  }
-  beforeEach(() => {
-    const base = apiMock.getMockImplementation()!
-    apiMock.mockImplementation(async (m: string, path: string) =>
-      m === 'GET' && path === '/v1/diet/foods/f-web' ? web : base(m, path))
-  })
-
-  it('食品頁來源行顯示查詢日期，並列出參考網址（target=_blank、rel=noopener noreferrer）', async () => {
-    await mountEditor('f-web')
-    expect(w.get('[data-testid="food-source"]').text()).toBe('品牌官網 2026/12/02')
-    const links = w.findAll('[data-testid="source-url"]')
-    expect(links.map((a) => a.attributes('href'))).toEqual(web.source_urls)
-    expect(links.map((a) => a.text())).toEqual(['www.example.com', 'db.example.org'])
-    for (const a of links) {
-      expect(a.attributes('target')).toBe('_blank')
-      expect(a.attributes('rel')).toBe('noopener noreferrer')
-    }
-  })
-
-  it('沒有 source_urls 時不顯示網址區塊', async () => {
-    await mountEditor('f-noodle')
-    expect(w.get('[data-testid="food-source"]').text()).toBe('營養標示')
-    expect(w.find('[data-testid="source-urls"]').exists()).toBe(false)
-  })
-})
-
-describe('FoodEditor 參考網址的協定', () => {
-  it('只把 http、https 網址渲染成連結，其他不顯示', async () => {
-    const bad = {
-      ...noodle, id: 'f-bad', source: 'database', looked_up_at: null,
-      source_urls: ['javascript:alert(1)', 'https://ok.example.com/a', 'data:text/html,x'],
-    }
-    const base = apiMock.getMockImplementation()!
-    apiMock.mockImplementation(async (m: string, path: string) =>
-      m === 'GET' && path === '/v1/diet/foods/f-bad' ? bad : base(m, path))
-    await mountEditor('f-bad')
-    expect(w.findAll('[data-testid="source-url"]').map((a) => a.attributes('href'))).toEqual(['https://ok.example.com/a'])
-    expect(w.html()).not.toContain('javascript:')
-  })
-})
-
 describe('FoodEditor 回到列表保留篩選', () => {
   afterEach(() => window.history.replaceState(null, ''))
 
@@ -443,5 +398,28 @@ describe('FoodEditor 回到列表保留篩選', () => {
     await w.find('form').trigger('submit')
     await flushPromises()
     expect(push).toHaveBeenLastCalledWith('/settings/foods')
+  })
+})
+
+describe('FoodEditor 查詢日期', () => {
+  const web = {
+    ...noodle, id: 'f-web', name: '大杯拿鐵', source: 'official', looked_up_at: '2026-12-01T17:00:00Z',
+    source_urls: ['https://vertexaisearch.cloud.google.com/grounding-api-redirect/x'],
+  }
+  beforeEach(() => {
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string) =>
+      m === 'GET' && path === '/v1/diet/foods/f-web' ? web : base(m, path))
+  })
+
+  it('食品頁來源行顯示查詢日期，不顯示參考網址（即使舊資料有網址）', async () => {
+    await mountEditor('f-web')
+    expect(w.get('[data-testid="food-source"]').text()).toBe('品牌官網 2026/12/02')
+    expect(w.find('a[href^="https://vertexaisearch"]').exists()).toBe(false)
+  })
+
+  it('非網路來源只顯示來源', async () => {
+    await mountEditor('f-noodle')
+    expect(w.get('[data-testid="food-source"]').text()).toBe('營養標示')
   })
 })

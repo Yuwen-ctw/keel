@@ -172,3 +172,9 @@ func TestPrompt_LookupOrderConsistent(t *testing.T) {
 	testdb.Require(t, !strings.Contains(sys, "略過第 1、2 步"), "old skip rule still present")
 	testdb.Require(t, !strings.Contains(sys, "查到的品項依上方的取得順序"), "save rule still tied to order")
 }
+
+// 不再儲存參考網址，提示詞不要求照抄 source_urls。
+func TestPrompt_NoSourceURLs(t *testing.T) {
+	sys := replySystemPrompt(t)
+	testdb.Require(t, !strings.Contains(sys, "source_urls"), "system prompt still mentions source_urls")
+}

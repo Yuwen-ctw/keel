@@ -95,7 +95,7 @@ const dietPrompt = `# 飲食
 - 連鎖店、店家品項與包裝食品（使用者說出店名、品牌或包裝食品）依序取得營養（有營養標示時依營養標示的規則，不走這個順序）：
   1. 先用 search_foods 查自己的食品資料庫（用完整說法查不到時，再以核心品項重查一次）。
   2. 有同品牌（或同店家）且品項相符的食品：以 food_id 引用，不上網查。品牌或店家不同、或資料庫的食品沒有品牌時，視為沒有相符（例如要「星巴克大杯拿鐵」，資料庫只有「拿鐵」不算相符）。
-  3. 沒有相符的食品：用 lookup_food_nutrition 上網查；查到（found=true）的品項放進 new_foods，food 照抄查詢結果（含 source、source_urls、looked_up_at），紀錄以 food_ref 引用；save 依下方 new_foods 的 save 規則。
+  3. 沒有相符的食品：用 lookup_food_nutrition 上網查；查到（found=true）的品項放進 new_foods，food 照抄查詢結果（含 source、looked_up_at），紀錄以 food_ref 引用；save 依下方 new_foods 的 save 規則。
   4. 網路也查不到（found=false）：估算，source=estimate，回覆用一句話說明網路上查不到。
   - 使用者在這則訊息明確要求上網查時，略過第 2 步：仍先用 search_foods 查，但不引用，直接上網查；第 1 步查到同名同品牌的食品時，查詢結果仍放進 new_foods 但 save=false，回覆用一句話說明資料庫已有同名食品，要更新可以說「更新資料庫的那筆」（改用 propose_settings_change 的 food_update 加 from_lookup，id 為查到的那筆）。
 - 使用者在這則訊息明確要求上網查（「上網查」「網路搜尋」「查網路」），或明確表示不要衛福部資料時，一般食物（例如紫米飯、地瓜）用 lookup_food_nutrition 的 kind=generic 查；查不到（found=false）時告訴使用者網路上查不到可信的資料，並提議改用衛福部資料或由你估算，不要說成食品資料庫沒有。使用者要求上網查但這次沒有上網查時，回覆說明實際用了哪個來源。

@@ -18,9 +18,6 @@ import (
 	"keel/internal/diet"
 )
 
-// maxLookupURLs 是營養查詢保留的參考網址上限。
-const maxLookupURLs = 5
-
 // lookupPrompt 是營養查詢的系統指示：只輸出一個 JSON 陣列，每項對應一個輸入品項，欄位同 diet.FoodInput，另有 found。
 const lookupPrompt = `你負責上網查詢食物的營養成分。使用者會列出一到多個品項，每行格式為「序號. [種類] 品名」，種類 packaged 是包裝食品、dish 是連鎖店或店家品項、generic 是一般食物（例如紫米飯、地瓜）。
 用 Google 搜尋找出每個品項的營養成分：包裝食品優先採用品牌官網或商品包裝上的數字；店家品項採用店家公布或可信網站上常見份量的數字；一般食物採用營養資料庫或可信網站上常見的數字，source 為 database。
@@ -75,7 +72,6 @@ func (l *SearchLookup) Lookup(ctx context.Context, uid, convID uuid.UUID, items 
 	var (
 		sb   strings.Builder
 		call *chat.LLMCall
-		urls []string
 		err  error
 	)
 	for resp, rerr := range llm.GenerateContent(cctx, req, false) {
@@ -91,7 +87,6 @@ func (l *SearchLookup) Lookup(ctx context.Context, uid, convID uuid.UUID, items 
 			call = &c
 		}
 		sb.WriteString(modelText(resp.Content))
-		urls = appendGroundingURLs(urls, resp.GroundingMetadata)
 	}
 	if err != nil {
 		log.Printf("agent food_lookup conversation=%s code=%s", convID, errCode(err))
@@ -111,11 +106,8 @@ func (l *SearchLookup) Lookup(ctx context.Context, uid, convID uuid.UUID, items 
 		if !ok {
 			continue
 		}
-		// grounding 網址是整次查詢共用的，只有單一品項時才確定屬於它。
+		// 不儲存參考網址：grounding 回傳的是 Google 的轉址連結，看不出網站且可能失效。
 		food.SourceURLs = []string{}
-		if len(items) == 1 {
-			food.SourceURLs = append(food.SourceURLs, urls...)
-		}
 		food.LookedUpAt = &at
 		out.Results[i] = tools.LookupResult{Found: true, Food: &food}
 	}
@@ -153,29 +145,6 @@ func lookupObjects(text string, n int) []json.RawMessage {
 		out[i-1] = obj
 	}
 	return out
-}
-
-// appendGroundingURLs 加入 grounding 來源的網頁網址（不重複，最多 maxLookupURLs 個）。
-func appendGroundingURLs(urls []string, g *genai.GroundingMetadata) []string {
-	if g == nil {
-		return urls
-	}
-	for _, c := range g.GroundingChunks {
-		if len(urls) >= maxLookupURLs {
-			break
-		}
-		if c == nil || c.Web == nil || c.Web.URI == "" {
-			continue
-		}
-		dup := false
-		for _, u := range urls {
-			dup = dup || u == c.Web.URI
-		}
-		if !dup {
-			urls = append(urls, c.Web.URI)
-		}
-	}
-	return urls
 }
 
 // lookupFields 是從模型回覆採用的食物欄位；其他欄位（例如 found、note、模型自行加的說明）一律忽略。
