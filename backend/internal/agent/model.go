@@ -153,6 +153,18 @@ func (m *Models) Get(name string) (model.LLM, bool) {
 	return l, ok
 }
 
+// Release 對每個 CachingLLM 呼叫 Release，刪除它們建立的顯式快取；其他模型略過。nil 的 Models 不做事。
+func (m *Models) Release(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	for _, n := range m.names {
+		if c, ok := m.llms[n].(*CachingLLM); ok {
+			c.Release(ctx)
+		}
+	}
+}
+
 // Resolve 回傳實際要用的模型名稱：在清單內回傳原名，否則回傳預設模型。
 func (m *Models) Resolve(name string) string {
 	if _, ok := m.Get(name); ok {

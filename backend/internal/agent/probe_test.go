@@ -100,6 +100,7 @@ func TestProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { releaseCaches(all) })
 	llm, _ := all.Get(spec.Name)
 	m := agent.NewModels(&loggingLLM{inner: llm, t: t})
 	pool, err := db.Open(ctx, os.Getenv("DATABASE_URL"))

@@ -46,6 +46,24 @@ type fakeCaches struct {
 	tokens int32 // 建立成功時回傳的 UsageMetadata.TotalTokenCount
 	now    func() time.Time
 	block  map[string]chan struct{} // 系統提示 → 等到關閉才回傳
+
+	deleted []string         // 依序記錄刪除的快取名稱
+	delErr  map[string]error // 快取名稱 → 刪除時回傳的錯誤
+	onDel   func()           // 每次刪除後呼叫（測試中途取消 context）
+}
+
+func (f *fakeCaches) Delete(_ context.Context, name string, _ *genai.DeleteCachedContentConfig) (*genai.DeleteCachedContentResponse, error) {
+	f.mu.Lock()
+	f.deleted = append(f.deleted, name)
+	err := f.delErr[name]
+	f.mu.Unlock()
+	if f.onDel != nil {
+		f.onDel()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &genai.DeleteCachedContentResponse{}, nil
 }
 
 func (f *fakeCaches) Create(_ context.Context, _ string, cfg *genai.CreateCachedContentConfig) (*genai.CachedContent, error) {

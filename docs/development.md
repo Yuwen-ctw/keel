@@ -183,7 +183,7 @@ sed -i -e "s/^GOOGLE_CLOUD_PROJECT=.*/GOOGLE_CLOUD_PROJECT=<PROJECT_ID>/" \
 
 自動化測試不會連到真模型。真模型測試用 `live` build tag，一般的 `go test ./...` 不會編譯；需要先設定好上述 ADC 與 `GOOGLE_CLOUD_PROJECT`，未設定時自動略過。
 
-`backend/internal/agent/live_eval_test.go` 用真的 Gemini 跑一組固定案例（`internal/agent/testdata/live_cases.json`），量出各組的工具選擇通過率與 token 用量，用來比較調整提示詞或新增工具前後的差異。每一輪回覆都要帶回用量（呼叫次數、token），缺少時該輪不通過。會呼叫付費的模型 API，只在調整 AI 相關功能且經過同意後手動執行；使用測試資料庫，不碰真實使用者資料。
+`backend/internal/agent/live_eval_test.go` 用真的 Gemini 跑一組固定案例（`internal/agent/testdata/live_cases.json`），量出各組的工具選擇通過率與 token 用量，用來比較調整提示詞或新增工具前後的差異。每一輪回覆都要帶回用量（呼叫次數、token），缺少時該輪不通過。會呼叫付費的模型 API，只在調整 AI 相關功能且經過同意後手動執行；使用測試資料庫，不碰真實使用者資料。每次執行都用新的種子使用者，系統提示不同，各自建立一個顯式快取；這個快取在該次執行結束時刪除（測試中途失敗時於結束時刪除），不會閒置到 10 分鐘到期才停止計算儲存費。跑完可以用 `cachedContents` 清單確認沒有殘留：`curl -H "Authorization: Bearer $(gcloud auth print-access-token)" "https://aiplatform.googleapis.com/v1/projects/$GOOGLE_CLOUD_PROJECT/locations/global/cachedContents"` 應回傳 `{}`。
 
 ```bash
 cd backend

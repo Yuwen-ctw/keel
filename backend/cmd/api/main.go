@@ -159,6 +159,8 @@ func main() {
 	cancelRoot()
 	// 停止接受新的背景工作並等進行中的標題與摘要；期限到時取消它們，之後才關閉資料庫連線池。
 	ag.Shutdown(sctx)
+	// 這個實例建立的顯式快取只記在記憶體，其他實例用不到：關機時刪除，剩下的期限到了就照 TTL 到期。
+	models.Release(sctx)
 	if err := closeBlob(); err != nil {
 		log.Printf("關閉附件儲存: %v", err)
 	}
