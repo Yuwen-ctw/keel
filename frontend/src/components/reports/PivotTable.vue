@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import Icon from '../Icon.vue'
 import { computed, reactive, ref, watch } from 'vue'
-import { useCatalog } from '../../lib/catalog'
 import { formatMoney } from '../../lib/money'
 import { clampToToday, monthColumns, monthRange, yearRangeOf } from '../../lib/reportPeriods'
 import { FX_MISSING, SEP, UNSPECIFIED, queryPivot, slashDate, type PanelTarget, type Pivot } from './types'
@@ -21,12 +20,8 @@ type Sub = { state: 'loading' } | { state: 'error' } | { state: 'ok'; data: Pivo
 const expanded = reactive<Record<string, Sub>>({})
 let seq = 0
 
-const catalog = useCatalog()
-const active = computed(() => (catalog.expense.data.value ?? []).filter((c) => c.merged_into === null))
-const topIdByName = computed(() => new Map(active.value.filter((c) => c.parent_id === null).map((c) => [c.name, c.id])))
-function subId(parentId: string, name: string): string | undefined {
-  return active.value.find((c) => c.parent_id === parentId && c.name === name)?.id
-}
+// 列對應的分類 ID 與是否有子分類取自後端的 row_meta，不依賴前端分類快取
+const metaOf = (r: string) => pivot.value?.row_meta?.[r]
 
 // 今年的資料只取到今天，讓合計與看得到的欄位一致
 function range(mode: 'month' | 'year', year: number): { from: string; to: string } {
@@ -84,7 +79,7 @@ async function toggle(name: string) {
     delete expanded[name]
     return
   }
-  const id = topIdByName.value.get(name)
+  const id = metaOf(name)?.id
   if (!id) return
   expanded[name] = { state: 'loading' }
   const mine = seq
@@ -107,10 +102,12 @@ function retrySub(name: string) {
 
 // 點儲存格：parent 為大類名稱，sub 為小類名稱（大類列為 null）
 function open(parent: string, sub: string | null, col: string, value: string) {
-  const parentId = topIdByName.value.get(parent)
+  const parentId = metaOf(parent)?.id
   if (!parentId) return
   const direct = sub === UNSPECIFIED
-  const id = sub === null || direct ? parentId : subId(parentId, sub)
+  const subData = sub === null ? undefined : expanded[parent]
+  const subMeta = subData?.state === 'ok' && sub !== null ? subData.data.row_meta?.[sub] : undefined
+  const id = sub === null || direct ? parentId : subMeta?.id
   if (!id) return
   const name = sub === null ? parent : direct ? `${parent} ${UNSPECIFIED}` : sub
   const month = shownMode.value === 'month'
@@ -150,17 +147,17 @@ function open(parent: string, sub: string | null, col: string, value: string) {
               <tr>
                 <th scope="row" class="c1">
                   <button
-                    v-if="topIdByName.has(r)"
+                    v-if="metaOf(r)?.has_children"
                     type="button"
                     class="rowbtn tap"
                     :aria-expanded="!!expanded[r]"
                     @click="toggle(r)"
                   ><Icon name="forward" size="sm" class="caret" :class="{ on: expanded[r] }" /><span class="rowtext">{{ r }}</span></button>
-                  <span v-else class="rowname">{{ r }}</span>
+                  <span v-else class="rowbtn"><span class="caret-space" aria-hidden="true" /><span class="rowtext">{{ r }}</span></span>
                 </th>
                 <td v-for="c in colKeys" :key="c">
                   <button
-                    v-if="mainCells.has(r + KEYSEP + c) && topIdByName.has(r)"
+                    v-if="mainCells.has(r + KEYSEP + c) && metaOf(r)"
                     type="button"
                     class="cell"
                     :data-cell="`${r}|${c}`"
@@ -229,6 +226,8 @@ function open(parent: string, sub: string | null, col: string, value: string) {
 .rowtext { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .caret { color: var(--text-muted); transition: transform 0.15s; }
 .caret.on { transform: rotate(90deg); }
+/* 沒有子分類的大類：與箭頭同寬的空白，讓文字與可展開的列對齊 */
+.caret-space { flex: none; width: var(--icon-sm); height: var(--icon-sm); }
 .rowname { padding: 0 4px; }
 .indent { padding-left: 20px; color: var(--text-muted); }
 .sub td, .sub th { color: var(--text-muted); }

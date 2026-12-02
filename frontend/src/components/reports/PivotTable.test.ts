@@ -22,6 +22,7 @@ const monthPivot = {
   col_totals: { '2026-10': '3000', '2026-11': '2500' },
   total: '5500',
   excluded: { draft_count: 1, draft_amount: '100' },
+  row_meta: { 餐飲: { id: 'c1', has_children: true }, 交通: { id: 'c2', has_children: true } },
 }
 const subPivot = {
   cells: [
@@ -29,6 +30,7 @@ const subPivot = {
     { row: ['(未細分)'], col: ['2026-11'], value: '800' },
   ],
   row_totals: { 外食: '1200', '(未細分)': '800' },
+  row_meta: { 外食: { id: 'c1a', has_children: false }, '(未細分)': { id: 'c1', has_children: false } },
   col_totals: { '2026-11': '2000' },
   total: '2000',
   excluded: { draft_count: 0, draft_amount: '0' },
@@ -39,6 +41,7 @@ const yearPivot = {
     { row: ['餐飲'], col: ['2026'], value: '5000' },
   ],
   row_totals: { 餐飲: '14000' },
+  row_meta: { 餐飲: { id: 'c1', has_children: true } },
   col_totals: { '2025': '9000', '2026': '5000' },
   total: '14000',
   excluded: { draft_count: 0, draft_amount: '0' },
@@ -226,6 +229,7 @@ describe('PivotTable 合計欄與多個展開', () => {
   const metroPivot = {
     cells: [{ row: ['捷運'], col: ['2026-11'], value: '300' }],
     row_totals: { 捷運: '300' },
+    row_meta: { 捷運: { id: 'c2a', has_children: false } },
     col_totals: { '2026-11': '300' },
     total: '300',
     excluded: { draft_count: 0, draft_amount: '0' },
@@ -271,5 +275,62 @@ describe('PivotTable 合計欄與多個展開', () => {
     const [a, b] = opened(w)
     expect(a).toMatchObject({ title: '外食 · 2026/11', amount: '1200', categoryIds: ['c1a'] })
     expect(b).toMatchObject({ title: '捷運 · 2026/11', amount: '300', categoryIds: ['c2a'] })
+  })
+})
+
+describe('PivotTable 依 row_meta 決定展開與點擊', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+
+  const withSolo = {
+    ...monthPivot,
+    row_meta: { 餐飲: { id: 'c1', has_children: true }, 交通: { id: 'c2', has_children: false } },
+  }
+  const rowTh = (w: ReturnType<typeof mount>, name: string) => w.findAll('tbody tr > th').find((t) => t.text() === name)!
+
+  it('沒有子分類的大類不顯示展開按鈕，但保留對齊空白且儲存格可點', async () => {
+    setup({ pivotFn: (b) => (b.rows[0] === 'subcategory' ? subPivot : withSolo) })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    expect(rowTh(w, '交通').find('button[aria-expanded]').exists()).toBe(false)
+    expect(rowTh(w, '交通').find('.caret-space').exists()).toBe(true)
+    expect(rowTh(w, '餐飲').find('button[aria-expanded]').exists()).toBe(true)
+    await w.get('[data-cell="交通|2026-11"]').trigger('click')
+    expect(opened(w)[0]).toMatchObject({ title: '交通 · 2026/11', categoryIds: ['c2'], direct: false })
+  })
+
+  it('分類快取沒有該大類時仍依 row_meta 運作', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string, body?: PivotBody) => {
+      if (path.startsWith('/v1/categories')) return { items: [] }
+      if (path === '/v1/reports/pivot') return body!.rows[0] === 'subcategory' ? subPivot : monthPivot
+      throw new Error('unexpected ' + path)
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await rowTh(w, '餐飲').get('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    await w.get('[data-cell="餐飲/外食|2026-11"]').trigger('click')
+    expect(opened(w)[0]).toMatchObject({ categoryIds: ['c1a'] })
+  })
+
+  it('沒有 row_meta 的列當成沒有子分類且不可點', async () => {
+    const { row_meta: _omit, ...bare } = monthPivot
+    setup({ pivotFn: () => bare })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    expect(w.findAll('button[aria-expanded]')).toHaveLength(0)
+    expect(w.findAll('.cell')).toHaveLength(0)
+  })
+
+  it('子查詢的未指定列以大類 ID 開啟並帶 direct', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await rowTh(w, '餐飲').get('button[aria-expanded]').trigger('click')
+    await flushPromises()
+    await w.get('[data-cell="餐飲/(未細分)|2026-11"]').trigger('click')
+    expect(opened(w)[0]).toMatchObject({ categoryIds: ['c1'], direct: true })
   })
 })
