@@ -607,19 +607,33 @@ type FoodPage struct {
 // 第 2 層內名稱開頭符合的排在其他之前（與 mine 範圍一致）。
 // q 為空則依名稱列出全部。scope 為 mine（預設，我的食品與組合）、all（含衛福部）或 tfda（只查衛福部）。
 func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int, scope string) ([]Food, error) {
-	p, err := s.SearchPage(ctx, uid, q, limit, 0, scope)
+	p, err := s.SearchPage(ctx, uid, q, limit, 0, scope, "")
 	return p.Foods, err
 }
 
-// SearchPage 同 Search，從第 offset 筆起取一頁。
-func (s *FoodService) SearchPage(ctx context.Context, uid uuid.UUID, q string, limit, offset int, scope string) (FoodPage, error) {
+// foodTags 是食品列表的來源標籤；web 為網路查詢（official、database），recipe 為組合，其他對應 source。
+var foodTags = map[string]bool{"web": true, "label": true, "estimate": true, "user": true, "tfda": true, "recipe": true}
+
+// SearchPage 同 Search，從第 offset 筆起取一頁。tag 為來源標籤（空字串不篩選）：
+// tfda 等同 scope=tfda；其他標籤只查我的食品（忽略 scope），recipe 只比對組合，其餘只比對 kind=food。
+func (s *FoodService) SearchPage(ctx context.Context, uid uuid.UUID, q string, limit, offset int, scope, tag string) (FoodPage, error) {
 	if scope == "" {
 		scope = "mine"
 	}
 	if !searchScopes[scope] {
 		return FoodPage{Foods: []Food{}}, apperr.Invalid("scope", "scope 必須是 mine、all 或 tfda")
 	}
-	return s.search(ctx, uid, "active", scope, q, limit, offset)
+	if tag != "" && !foodTags[tag] {
+		return FoodPage{Foods: []Food{}}, apperr.Invalid("tag", "tag 必須是 web、label、estimate、user、tfda 或 recipe")
+	}
+	switch tag {
+	case "":
+	case "tfda":
+		scope, tag = "tfda", ""
+	default:
+		scope = "mine"
+	}
+	return s.search(ctx, uid, "active", scope, tag, q, limit, offset)
 }
 
 // ListArchived 同 Search（範圍 mine），但只列已封存的食物。
@@ -630,10 +644,10 @@ func (s *FoodService) ListArchived(ctx context.Context, uid uuid.UUID, q string,
 
 // ListArchivedPage 同 ListArchived，從第 offset 筆起取一頁。
 func (s *FoodService) ListArchivedPage(ctx context.Context, uid uuid.UUID, q string, limit, offset int) (FoodPage, error) {
-	return s.search(ctx, uid, "archived", "mine", q, limit, offset)
+	return s.search(ctx, uid, "archived", "mine", "", q, limit, offset)
 }
 
-func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, q string, limit, offset int) (FoodPage, error) {
+func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, tag, q string, limit, offset int) (FoodPage, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -647,6 +661,9 @@ func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, 
 		rows, err := tx.Query(ctx, `SELECT id FROM diet.foods
 			WHERE status = $3
 			  AND CASE $4 WHEN 'mine' THEN user_id IS NOT NULL WHEN 'tfda' THEN user_id IS NULL ELSE true END
+			  AND ($6 = '' OR ($6 = 'recipe' AND kind = 'recipe')
+			       OR ($6 = 'web' AND kind = 'food' AND source IN ('official', 'database'))
+			       OR (kind = 'food' AND source = $6))
 			  AND ($1 = '' OR strpos(lower(name), lower($1)) > 0 OR strpos(lower(brand), lower($1)) > 0
 			       OR strpos(lower($1), lower(name)) > 0
 			       OR ($4 <> 'mine' AND strpos(lower(aliases), lower($1)) > 0))
@@ -657,7 +674,7 @@ func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, 
 			  user_id IS NULL,
 			  CASE WHEN $1 = '' THEN 0 ELSE abs(length(name) - length($1)) END,
 			  name LIKE '%平均值' DESC, name, id
-			LIMIT $2 + 1 OFFSET $5`, q, limit, status, scope, offset)
+			LIMIT $2 + 1 OFFSET $5`, q, limit, status, scope, offset, tag)
 		if err != nil {
 			return err
 		}

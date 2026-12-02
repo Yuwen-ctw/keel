@@ -2,6 +2,7 @@ package diet_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,4 +82,46 @@ func TestListMealsNoUpcomingKeyByDefault(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	testdb.Require(t, rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), `"upcoming"`), "default = %d %s", rec.Code, rec.Body)
+}
+
+func foodsTagHandler(t *testing.T) func(method, path, body string) *httptest.ResponseRecorder {
+	pool := testdb.New(t)
+	h := server.New(pool, authtest.Verifier{})
+	return func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer test:alice")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+}
+
+func createFoodHTTP(t *testing.T, do func(method, path, body string) *httptest.ResponseRecorder, name, source string) string {
+	t.Helper()
+	rec := do("POST", "/v1/diet/foods", `{"kind":"food","name":"`+name+`","base_amount":"1","base_unit":"份","nutrients":{"energy":"100"},"source":"`+source+`"}`)
+	testdb.Require(t, rec.Code == http.StatusCreated, "create %s = %d %s", name, rec.Code, rec.Body)
+	var f struct{ ID string }
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &f) == nil, "decode")
+	return f.ID
+}
+
+func TestHandler_FoodsTag(t *testing.T) {
+	do := foodsTagHandler(t)
+	createFoodHTTP(t, do, "官網拿鐵", "official")
+	createFoodHTTP(t, do, "標示餅乾", "label")
+	rec := do("GET", "/v1/diet/foods?tag=web", "")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "官網拿鐵") && !strings.Contains(rec.Body.String(), "標示餅乾"),
+		"tag=web = %d %s", rec.Code, rec.Body)
+	rec = do("GET", "/v1/diet/foods?tag=foo", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"tag"`), "tag=foo = %d %s", rec.Code, rec.Body)
+}
+
+func TestHandler_FoodsTagIgnoredForArchived(t *testing.T) {
+	do := foodsTagHandler(t)
+	id := createFoodHTTP(t, do, "舊標示", "label")
+	rec := do("POST", "/v1/diet/foods/"+id+"/archive", "")
+	testdb.Require(t, rec.Code < 300, "archive = %d %s", rec.Code, rec.Body)
+	rec = do("GET", "/v1/diet/foods?archived=1&tag=web", "")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "舊標示"), "archived = %d %s", rec.Code, rec.Body)
 }
