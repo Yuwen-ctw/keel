@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 
@@ -358,4 +359,111 @@ func TestPivot_DayDimension(t *testing.T) {
 	_, err := f.rep.Pivot(f.ctx, f.uid, pivot.PivotQuery{From: "2026-11-01", To: "2026-11-30", Cols: []pivot.Dim{pivot.DimDay, pivot.DimDay}})
 	var ae *apperr.Error
 	testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Message == "維度「day」不得重複", "dup day: %v", err)
+}
+
+func catRows() pivot.PivotQuery {
+	return pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimCategory}, Cols: []pivot.Dim{pivot.DimYear}}
+}
+
+// 列維度為單一 category 時附上分類 ID 與是否有子分類。
+func TestPivot_RowMetaCategory(t *testing.T) {
+	f := setup(t)
+	f.seed()
+	solo := f.category(categories.KindExpense, "接案成本", nil)
+	f.spend("2026-06-01", solo, "30")
+	res := f.pivot(catRows())
+	wantMeta(t, res, "生活", true, f.life)
+	wantMeta(t, res, "接案成本", false, solo)
+}
+
+// 列維度為單一 subcategory 時附上子分類 ID；未指定列為上層大類的 ID。
+func TestPivot_RowMetaSubcategory(t *testing.T) {
+	f := setup(t)
+	f.seed()
+	f.spend("2026-06-01", f.life, "10")
+	res := f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}, CategoryIDs: []uuid.UUID{f.life}})
+	wantMeta(t, res, "伙食", false, f.food)
+	wantMeta(t, res, "醫療", false, f.med)
+	wantMeta(t, res, pivot.UnspecifiedSub, false, f.life)
+	for k, m := range res.RowMeta {
+		testdb.Require(t, !m.HasChildren, "%s has_children", k)
+	}
+}
+
+func TestPivot_RowMetaOmittedForOtherShapes(t *testing.T) {
+	f := setup(t)
+	f.seed()
+	testdb.Require(t, f.pivot(yearCat()).RowMeta == nil, "year rows")
+	two := pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimCategory, pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}}
+	testdb.Require(t, f.pivot(two).RowMeta == nil, "two row dims")
+}
+
+// 合併過的大類：列名與 ID 都是合併目標。
+func TestPivot_RowMetaFollowsMerge(t *testing.T) {
+	f := setup(t)
+	x := f.category(categories.KindExpense, "雜支", nil)
+	f.spend("2026-01-10", x, "40")
+	f.spend("2026-01-11", f.food, "60")
+	_, err := f.cat.Merge(f.ctx, f.uid, x, f.life)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	res := f.pivot(catRows())
+	testdb.Require(t, len(res.RowMeta) == 1, "meta %+v", res.RowMeta)
+	wantMeta(t, res, "生活", true, f.life)
+}
+
+// 子分類掛在已合併的上層下：合併目標視為有子分類。
+func TestPivot_RowMetaChildOfMergedParent(t *testing.T) {
+	f := setup(t)
+	daily := f.category(categories.KindExpense, "日常", nil)
+	f.spend("2026-01-10", f.food, "100")
+	_, err := f.cat.Merge(f.ctx, f.uid, f.life, daily)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	res := f.pivot(catRows())
+	wantMeta(t, res, "日常", true, daily)
+}
+
+// 子分類全部合併到其他分類後，視為沒有子分類。
+func TestPivot_RowMetaAllChildrenMerged(t *testing.T) {
+	f := setup(t)
+	other := f.category(categories.KindExpense, "其他", nil)
+	f.spend("2026-01-10", f.life, "100")
+	for _, c := range []uuid.UUID{f.food, f.med} {
+		_, err := f.cat.Merge(f.ctx, f.uid, c, other)
+		testdb.Require(t, err == nil, "merge: %v", err)
+	}
+	res := f.pivot(catRows())
+	wantMeta(t, res, "生活", false, f.life)
+}
+
+// wantMeta 檢查一列的 row_meta：IDs 依字串排序後比對。
+func wantMeta(t *testing.T, res pivot.PivotResult, row string, hasChildren bool, ids ...uuid.UUID) {
+	t.Helper()
+	m, ok := res.RowMeta[row]
+	want := make([]string, len(ids))
+	for i, id := range ids {
+		want[i] = id.String()
+	}
+	sort.Strings(want)
+	got := make([]string, len(m.IDs))
+	for i, id := range m.IDs {
+		got[i] = id.String()
+	}
+	testdb.Require(t, ok && m.HasChildren == hasChildren && strings.Join(got, ",") == strings.Join(want, ","),
+		"row %s want ids %v has_children %v, got %+v (found=%v)", row, want, hasChildren, m, ok)
+}
+
+// 兩個大類各有同名子分類，合併後展開：同名子分類併成一列，row_meta 帶出兩個 ID，跨欄一致。
+func TestPivot_RowMetaSameNameSubsAfterMerge(t *testing.T) {
+	f := setup(t)
+	a := f.category(categories.KindExpense, "甲", nil)
+	b := f.category(categories.KindExpense, "乙", nil)
+	aOther := f.category(categories.KindExpense, "其他", &a)
+	bOther := f.category(categories.KindExpense, "其他", &b)
+	f.spend("2025-03-01", aOther, "10")
+	f.spend("2026-03-01", bOther, "20")
+	_, err := f.cat.Merge(f.ctx, f.uid, a, b)
+	testdb.Require(t, err == nil, "merge: %v", err)
+	res := f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}, CategoryIDs: []uuid.UUID{b}})
+	testdb.Require(t, len(res.RowMeta) == 1, "meta %+v", res.RowMeta)
+	wantMeta(t, res, "其他", false, aOther, bOther)
 }

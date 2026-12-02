@@ -19,6 +19,7 @@ const pivot = {
   col_totals: { '2026-11': '2000' },
   total: '2000',
   excluded: { draft_count: 0, draft_amount: '0' },
+  row_meta: { 餐飲: { ids: ['c1'], has_children: false } },
 }
 
 type Body = { rows: string[]; cols: string[]; category_ids?: string[]; from: string; to: string }

@@ -8,8 +8,9 @@ import { initAppUpdate, setBusySource } from './lib/appUpdate'
 import { anyReplying } from './lib/chatReplies'
 import { initComposerDrafts, uploadingAny } from './lib/composerDrafts'
 import { setSignOutHandler, setTokenProvider, setUnauthorizedHandler } from './lib/api'
-import { getIdToken, initAuth, signOutAll } from './lib/auth'
+import { currentUser, getIdToken, initAuth, signOutAll } from './lib/auth'
 import { applyFontSize } from './lib/fontSize'
+import { initCatalogRefresh } from './lib/catalog'
 
 // 掛載前套用裝置的字體大小，避免閃動
 applyFontSize()
@@ -25,6 +26,8 @@ void initAuth().catch(() => {})
 // 有對話在回覆或附件上傳中時，新版不接管（重新載入會中斷它們）
 setBusySource(() => anyReplying.value || uploadingAny.value)
 initComposerDrafts()
+// App 回到前景時讓分類快取跟上其他裝置或分頁的異動
+initCatalogRefresh(document, () => currentUser.value !== null)
 
 // 只在正式建置註冊 service worker（開發伺服器沒有 sw.js）。
 if (import.meta.env.PROD) initAppUpdate({ register: registerSW })

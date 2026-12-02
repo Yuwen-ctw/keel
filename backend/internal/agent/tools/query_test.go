@@ -367,3 +367,16 @@ func TestTools_PivotCellLimit(t *testing.T) {
 	_, err = f.tb.Pivot(f.ctx, args)
 	wantCode(t, err, "invalid")
 }
+
+// AI 的樞紐查詢不回傳 row_meta，避免增加 token。
+func TestPivot_ToolStripsRowMeta(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	f.record(f.uid, "2026-03-02", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s","tag_ids":[]}]}`, food), true)
+	direct, err := (&pivot.Service{Pool: f.pool}).Pivot(f.ctx, f.uid, pivot.PivotQuery{From: "2026-01-01", To: "2026-12-31",
+		Rows: []pivot.Dim{pivot.DimCategory}})
+	testdb.Require(t, err == nil && direct.RowMeta != nil, "direct pivot should have row_meta: %v", err)
+	got, err := f.tb.Pivot(f.ctx, tools.PivotArgs{From: "2026-01-01", To: "2026-12-31", Rows: []string{"category"}})
+	testdb.Require(t, err == nil, "tool pivot: %v", err)
+	testdb.Require(t, got.RowMeta == nil, "row_meta %+v", got.RowMeta)
+}

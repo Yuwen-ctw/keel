@@ -4,6 +4,7 @@ package pivot
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,8 +34,10 @@ const (
 	DimBudget      Dim = "budget"
 )
 
+// UnspecifiedSub 是 subcategory 維度中直接記在大類（沒有子分類）的列名。
+const UnspecifiedSub = "(未細分)"
+
 const (
-	unspecifiedSub    = "(未細分)"
 	unspecifiedBudget = "(未對應預算)"
 	keySep            = "\x1f"
 	maxKeyword        = 50
@@ -46,8 +49,16 @@ var dimSQL = map[Dim]string{
 	DimMonth:       `to_char(l.occurred_on, 'YYYY-MM')`,
 	DimDay:         `to_char(l.occurred_on, 'YYYY-MM-DD')`,
 	DimCategory:    `coalesce(p.name, c.name)`,
-	DimSubcategory: `CASE WHEN p.id IS NULL THEN '` + unspecifiedSub + `' ELSE c.name END`,
+	DimSubcategory: `CASE WHEN p.id IS NULL THEN '` + UnspecifiedSub + `' ELSE c.name END`,
 	DimBudget:      `coalesce(b.name, '` + unspecifiedBudget + `')`,
+}
+
+// dimIDSQL 是可附上分類 ID 的列維度：category 為（resolve 後的）大類，subcategory 為子分類；
+// 未細分列的 c 就是大類本身，因此 ID 為大類。同名的列可能對應多個分類（例如合併後兩個上層各有同名子分類），
+// 因此每列收集所有 ID。
+var dimIDSQL = map[Dim]string{
+	DimCategory:    `coalesce(p.id, c.id)`,
+	DimSubcategory: `c.id`,
 }
 
 // l 為支出明細的別名：fxJoin 查當天或之前最近的匯率、twdAmount 為換算成台幣的金額。
@@ -93,6 +104,15 @@ type PivotResult struct {
 	// Incomplete 表示有外幣明細因缺匯率而未計入；Missing 列出缺少的匯率代號（例如 USDTWD）。
 	Incomplete bool     `json:"incomplete"`
 	Missing    []string `json:"missing"`
+	// RowMeta 只在列維度恰為單一 category 或 subcategory 時提供，key 與 RowTotals 相同。
+	RowMeta map[string]RowMeta `json:"row_meta,omitempty"`
+}
+
+// RowMeta 是一列對應的分類：IDs 為這一列合計所含的分類 ID（同名合併時可能多個，依字串排序）；
+// HasChildren 表示其中任一大類底下有未合併的子分類（subcategory 維度一律 false）。
+type RowMeta struct {
+	IDs         []uuid.UUID `json:"ids"`
+	HasChildren bool        `json:"has_children"`
 }
 
 func validate(q PivotQuery) (PivotQuery, error) {
@@ -152,19 +172,25 @@ func idsOrEmpty(ids []uuid.UUID) []uuid.UUID {
 
 type group struct {
 	vals    []string
+	rowIDs  []string // withRowID 時第一個維度的分類 ID（同名可能多個）
 	amount  decimal.Decimal
 	count   int
 	missing []string // 缺匯率的代號
 }
 
 // aggregate 依指定維度對支出明細分組：posted 為已入帳（finance.posted_* view），否則為草稿事件的支出。
-func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims []Dim) ([]group, error) {
+// withRowID 為 true 時另取第一個維度的所有分類 ID（同名的列可能對應多個分類）。
+func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims []Dim, withRowID bool) ([]group, error) {
 	var sel, grp []string
 	for i, d := range dims {
 		sel = append(sel, fmt.Sprintf("%s AS d%d", dimSQL[d], i+1))
 		grp = append(grp, fmt.Sprintf("%d", i+1))
 	}
-	selSQL := strings.Join(append(sel, "coalesce(sum("+twdAmount+"), 0)", "count(*)", analytics.MissingPairsSQL("l")), ", ")
+	sel = append(sel, "coalesce(sum("+twdAmount+"), 0)", "count(*)", analytics.MissingPairsSQL("l"))
+	if withRowID {
+		sel = append(sel, "array_agg(DISTINCT ("+dimIDSQL[dims[0]]+")::text)")
+	}
+	selSQL := strings.Join(sel, ", ")
 	groupBy, orderBy := "", ""
 	if len(grp) > 0 {
 		groupBy = " GROUP BY " + strings.Join(grp, ", ")
@@ -219,6 +245,9 @@ WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SEL
 			dest = append(dest, &g.vals[i])
 		}
 		dest = append(dest, &g.amount, &g.count, &g.missing)
+		if withRowID {
+			dest = append(dest, &g.rowIDs)
+		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
@@ -244,7 +273,9 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 	dims := append(append([]Dim{}, q.Rows...), q.Cols...)
 	miss := analytics.Missing{}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		groups, err := aggregate(ctx, tx, q, true, dims)
+		withRowID := len(q.Rows) == 1 && dimIDSQL[q.Rows[0]] != ""
+		var rowIDs map[string]map[uuid.UUID]bool // 每列跨欄合併的分類 ID
+		groups, err := aggregate(ctx, tx, q, true, dims, withRowID)
 		if err != nil {
 			return err
 		}
@@ -263,8 +294,31 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 			if q.Measure == "sum" {
 				miss.Add(g.missing...)
 			}
+			if withRowID {
+				if rowIDs == nil {
+					rowIDs = map[string]map[uuid.UUID]bool{}
+				}
+				if rowIDs[rk] == nil {
+					rowIDs[rk] = map[uuid.UUID]bool{}
+				}
+				for _, s := range g.rowIDs {
+					id, err := uuid.Parse(s)
+					if err != nil {
+						return err
+					}
+					rowIDs[rk][id] = true
+				}
+			}
 		}
-		drafts, err := aggregate(ctx, tx, q, false, nil)
+		if rowIDs != nil {
+			res.RowMeta = buildRowMeta(rowIDs)
+			if q.Rows[0] == DimCategory {
+				if err := markChildren(ctx, tx, res.RowMeta); err != nil {
+					return err
+				}
+			}
+		}
+		drafts, err := aggregate(ctx, tx, q, false, nil, false)
 		if err != nil {
 			return err
 		}
@@ -278,4 +332,51 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 	res.Missing = miss.List()
 	res.Incomplete = len(res.Missing) > 0
 	return res, err
+}
+
+// buildRowMeta 把每列收集到的分類 ID 排序後轉成 RowMeta。
+func buildRowMeta(rowIDs map[string]map[uuid.UUID]bool) map[string]RowMeta {
+	out := make(map[string]RowMeta, len(rowIDs))
+	for k, set := range rowIDs {
+		ids := make([]uuid.UUID, 0, len(set))
+		for id := range set {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
+		out[k] = RowMeta{IDs: ids}
+	}
+	return out
+}
+
+// markChildren 把底下有未合併子分類的大類標為 HasChildren（列中任一分類有子分類即算）；子分類的上層若已合併，算在合併目標名下。
+func markChildren(ctx context.Context, tx pgx.Tx, meta map[string]RowMeta) error {
+	ids := make([]uuid.UUID, 0, len(meta))
+	for _, m := range meta {
+		ids = append(ids, m.IDs...)
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT finance.resolve_category(parent_id) FROM finance.categories
+		WHERE parent_id IS NOT NULL AND merged_into IS NULL AND finance.resolve_category(parent_id) = ANY($1)`, ids)
+	if err != nil {
+		return err
+	}
+	has := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		has[id] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for k, m := range meta {
+		for _, id := range m.IDs {
+			m.HasChildren = m.HasChildren || has[id]
+		}
+		meta[k] = m
+	}
+	return nil
 }
