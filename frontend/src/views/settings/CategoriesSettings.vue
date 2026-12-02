@@ -55,10 +55,15 @@ function setSubEl(id: string, el: unknown) {
 let sortables: Sortable[] = []
 const saving = ref(false)
 const orderError = ref('')
-
-function setDisabled(v: boolean) {
+// 儲存中或列表載入中（例如剛切換種類，畫面還是舊種類的列表）不能拖拉
+const locked = computed(() => saving.value || list.loading.value)
+watch(locked, (v) => {
   for (const s of sortables) s.option('disabled', v)
-}
+})
+// 拖拉進行中資料被換掉時（例如新增分類後重新載入），延到放開後才重建，並放棄這次拖拉
+let dragging = false
+let stale = false
+
 function rebuildSortables() {
   for (const s of sortables) s.destroy()
   sortables = []
@@ -68,14 +73,24 @@ function rebuildSortables() {
         handle: '.drag-handle',
         group,
         animation: 150,
-        disabled: saving.value,
+        disabled: locked.value,
+        onStart: () => (dragging = true),
         onEnd: (e) => void onDrop(e, parent),
       }),
     )
   if (topEl.value) make(topEl.value, 'cat-top', null)
   for (const [id, el] of subEls) if (el.isConnected) make(el, `cat-${id}`, id)
 }
-watch(tree, () => void nextTick(rebuildSortables), { flush: 'post' })
+watch(
+  tree,
+  () =>
+    void nextTick(() => {
+      if (dragging) stale = true
+      else rebuildSortables()
+    }),
+  { flush: 'post' },
+)
+watch(kind, () => (orderError.value = ''))
 onMounted(rebuildSortables)
 onBeforeUnmount(() => {
   for (const s of sortables) s.destroy()
@@ -83,11 +98,20 @@ onBeforeUnmount(() => {
 })
 
 async function onDrop(e: Sortable.SortableEvent, parent: string | null) {
+  dragging = false
   const { item, from, oldIndex, newIndex } = e
-  if (oldIndex === undefined || newIndex === undefined || oldIndex === newIndex) return
+  if (oldIndex === undefined || newIndex === undefined) return
   // 把 SortableJS 動過的 DOM 放回原位，畫面順序交給 Vue 依資料重新排列
-  from.removeChild(item)
-  from.insertBefore(item, from.children[oldIndex] ?? null)
+  if (oldIndex !== newIndex) {
+    from.removeChild(item)
+    from.insertBefore(item, from.children[oldIndex] ?? null)
+  }
+  if (stale) {
+    stale = false
+    rebuildSortables()
+    return
+  }
+  if (oldIndex === newIndex) return
   const level = parent === null ? tree.value.map((t) => t.c) : (tree.value.find((t) => t.c.id === parent)?.kids ?? [])
   const ids = moveId(level.map((c) => c.id), oldIndex, newIndex)
   const moved = new Set(ids)
@@ -95,7 +119,6 @@ async function onDrop(e: Sortable.SortableEvent, parent: string | null) {
   list.data.value = [...all.value.filter((c) => !moved.has(c.id)), ...ids.map((id) => byId.get(id)!)]
   orderError.value = ''
   saving.value = true
-  setDisabled(true)
   try {
     await api('PUT', '/v1/categories/order', { kind: kind.value, parent_id: parent, ids })
     reloadCatalog()
@@ -104,7 +127,6 @@ async function onDrop(e: Sortable.SortableEvent, parent: string | null) {
     await list.reload()
   } finally {
     saving.value = false
-    setDisabled(false)
   }
 }
 const canParent = computed(() => kind.value !== 'tag')

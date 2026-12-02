@@ -400,4 +400,51 @@ describe('CategoriesSettings 拖拉排序', () => {
     await drag('cat-top', 0, 2)
     expect(orderCalls()[0][2]).toEqual({ kind: 'expense', parent_id: null, ids: ['p2', 'p3', 'p1'] })
   })
+
+  it('切換種類、列表載入中時 Sortable 為 disabled，載入完成才恢復', async () => {
+    setup()
+    await flushPromises()
+    let finish: (v: unknown) => void = () => {}
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation((m: string, path: string, body?: unknown) =>
+      m === 'GET' && path.includes('kind=budget') ? new Promise((r) => (finish = r)) : base(m, path, body))
+    await w.findAll('.st-tab')[1].trigger('click')
+    await flushPromises()
+    expect(live().length).toBeGreaterThan(0)
+    for (const s of live()) expect(s.opts.disabled).toBe(true)
+    finish({ items: [] })
+    await flushPromises()
+    for (const s of live()) expect(s.opts.disabled).toBe(false)
+  })
+
+  it('切換種類時清除排序錯誤', async () => {
+    setup()
+    await flushPromises()
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, body?: unknown) => {
+      if (m === 'PUT') throw new ApiError(409, 'conflict', '分類已在其他地方變更，請重新整理')
+      return base(m, path, body)
+    })
+    await drag('cat-top', 2, 0)
+    expect(w.find('[role="alert"]').exists()).toBe(true)
+    await w.findAll('.st-tab')[1].trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('拖拉中列表資料更新時，等放開後才重建 Sortable', async () => {
+    setup()
+    await flushPromises()
+    const top = groupOf('cat-top')
+    ;(top.opts as SortableOpts & { onStart: () => void }).onStart()
+    expense.push(cat('p4', '購物', null))
+    await w.findAll('.st-tab')[1].trigger('click')
+    await w.findAll('.st-tab')[0].trigger('click')
+    await flushPromises()
+    expect(top.destroyed).toBe(false)
+    ;(top.opts as SortableOpts).onEnd({ item: top.el.children[0], from: top.el, to: top.el, oldIndex: 0, newIndex: 0 })
+    await flushPromises()
+    expect(top.destroyed).toBe(true)
+    expect(names()).toContain('購物')
+  })
 })
