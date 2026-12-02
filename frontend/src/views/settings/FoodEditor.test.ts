@@ -410,3 +410,18 @@ describe('FoodEditor 查詢日期與參考網址', () => {
     expect(w.find('[data-testid="source-urls"]').exists()).toBe(false)
   })
 })
+
+describe('FoodEditor 參考網址的協定', () => {
+  it('只把 http、https 網址渲染成連結，其他不顯示', async () => {
+    const bad = {
+      ...noodle, id: 'f-bad', source: 'database', looked_up_at: null,
+      source_urls: ['javascript:alert(1)', 'https://ok.example.com/a', 'data:text/html,x'],
+    }
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string) =>
+      m === 'GET' && path === '/v1/diet/foods/f-bad' ? bad : base(m, path))
+    await mountEditor('f-bad')
+    expect(w.findAll('[data-testid="source-url"]').map((a) => a.attributes('href'))).toEqual(['https://ok.example.com/a'])
+    expect(w.html()).not.toContain('javascript:')
+  })
+})

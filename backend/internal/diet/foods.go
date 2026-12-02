@@ -3,6 +3,7 @@ package diet
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -139,6 +140,12 @@ func validateFoodInput(in FoodInput) error {
 	}
 	if n := utf8.RuneCountInString(strings.TrimSpace(in.BaseUnit)); n < 1 || n > 20 {
 		return apperr.Invalid("base_unit", "基準單位需為 1 到 20 字")
+	}
+	for i, u := range in.SourceURLs {
+		// 參考網址會在食品頁渲染成連結，只接受 http、https
+		if p, err := url.Parse(u); err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" || len(u) > 2048 {
+			return apperr.Invalid("source_urls["+itoa(i)+"]", "參考網址必須是 http 或 https 網址")
+		}
 	}
 	seen := map[string]bool{}
 	for i, u := range in.Units {

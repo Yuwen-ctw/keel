@@ -809,3 +809,16 @@ func TestSearchPage_TagInvalid(t *testing.T) {
 	_, err := s.SearchPage(ctx, uid, "", 20, 0, "", "foo")
 	invalidField(t, err, "tag")
 }
+
+// 參考網址只接受 http、https（會在食品頁渲染成連結）。
+func TestFood_SourceURLsMustBeHTTP(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	in := sourced("拿鐵", "official")
+	for _, u := range []string{"javascript:alert(1)", "data:text/html,x", "ftp://example.com/a", "example.com/a"} {
+		in.SourceURLs = []string{"https://ok.example.com/", u}
+		_, err := s.Create(ctx, uid, in)
+		invalidField(t, err, "source_urls[1]")
+	}
+	in.SourceURLs = []string{"https://ok.example.com/a", "http://ok.example.com/b"}
+	mustCreate(t, s, ctx, uid, in)
+}
