@@ -239,6 +239,8 @@ func (tb *Toolbox) Pivot(ctx context.Context, args PivotArgs) (pivot.PivotResult
 		return pivot.PivotResult{}, apperr.Invalid("", fmt.Sprintf(
 			"結果共 %d 格，超過上限 %d 格，請縮短期間、改用較粗的維度或減少維度", len(res.Cells), maxPivotCells))
 	}
+	// row_meta 只供報表畫面使用，不回給模型以免增加 token。
+	res.RowMeta = nil
 	return res, nil
 }
 

@@ -33,8 +33,10 @@ const (
 	DimBudget      Dim = "budget"
 )
 
+// UnspecifiedSub 是 subcategory 維度中直接記在大類（沒有子分類）的列名。
+const UnspecifiedSub = "(未細分)"
+
 const (
-	unspecifiedSub    = "(未細分)"
 	unspecifiedBudget = "(未對應預算)"
 	keySep            = "\x1f"
 	maxKeyword        = 50
@@ -46,8 +48,15 @@ var dimSQL = map[Dim]string{
 	DimMonth:       `to_char(l.occurred_on, 'YYYY-MM')`,
 	DimDay:         `to_char(l.occurred_on, 'YYYY-MM-DD')`,
 	DimCategory:    `coalesce(p.name, c.name)`,
-	DimSubcategory: `CASE WHEN p.id IS NULL THEN '` + unspecifiedSub + `' ELSE c.name END`,
+	DimSubcategory: `CASE WHEN p.id IS NULL THEN '` + UnspecifiedSub + `' ELSE c.name END`,
 	DimBudget:      `coalesce(b.name, '` + unspecifiedBudget + `')`,
+}
+
+// dimIDSQL 是可附上分類 ID 的列維度：category 為（resolve 後的）大類，subcategory 為子分類；
+// 未細分列的 c 就是大類本身，因此 ID 為大類。
+var dimIDSQL = map[Dim]string{
+	DimCategory:    `coalesce(p.id, c.id)`,
+	DimSubcategory: `c.id`,
 }
 
 // l 為支出明細的別名：fxJoin 查當天或之前最近的匯率、twdAmount 為換算成台幣的金額。
@@ -93,6 +102,14 @@ type PivotResult struct {
 	// Incomplete 表示有外幣明細因缺匯率而未計入；Missing 列出缺少的匯率代號（例如 USDTWD）。
 	Incomplete bool     `json:"incomplete"`
 	Missing    []string `json:"missing"`
+	// RowMeta 只在列維度恰為單一 category 或 subcategory 時提供，key 與 RowTotals 相同。
+	RowMeta map[string]RowMeta `json:"row_meta,omitempty"`
+}
+
+// RowMeta 是一列對應的分類：ID 為分類 ID；HasChildren 表示大類底下有未合併的子分類（subcategory 維度一律 false）。
+type RowMeta struct {
+	ID          uuid.UUID `json:"id"`
+	HasChildren bool      `json:"has_children"`
 }
 
 func validate(q PivotQuery) (PivotQuery, error) {
@@ -152,19 +169,25 @@ func idsOrEmpty(ids []uuid.UUID) []uuid.UUID {
 
 type group struct {
 	vals    []string
+	rowID   *string // withRowID 時第一個維度的分類 ID
 	amount  decimal.Decimal
 	count   int
 	missing []string // 缺匯率的代號
 }
 
 // aggregate 依指定維度對支出明細分組：posted 為已入帳（finance.posted_* view），否則為草稿事件的支出。
-func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims []Dim) ([]group, error) {
+// withRowID 為 true 時另取第一個維度的分類 ID（同名一定同 ID，取 min 只為滿足 GROUP BY）。
+func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims []Dim, withRowID bool) ([]group, error) {
 	var sel, grp []string
 	for i, d := range dims {
 		sel = append(sel, fmt.Sprintf("%s AS d%d", dimSQL[d], i+1))
 		grp = append(grp, fmt.Sprintf("%d", i+1))
 	}
-	selSQL := strings.Join(append(sel, "coalesce(sum("+twdAmount+"), 0)", "count(*)", analytics.MissingPairsSQL("l")), ", ")
+	sel = append(sel, "coalesce(sum("+twdAmount+"), 0)", "count(*)", analytics.MissingPairsSQL("l"))
+	if withRowID {
+		sel = append(sel, "min(("+dimIDSQL[dims[0]]+")::text)")
+	}
+	selSQL := strings.Join(sel, ", ")
 	groupBy, orderBy := "", ""
 	if len(grp) > 0 {
 		groupBy = " GROUP BY " + strings.Join(grp, ", ")
@@ -219,6 +242,9 @@ WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SEL
 			dest = append(dest, &g.vals[i])
 		}
 		dest = append(dest, &g.amount, &g.count, &g.missing)
+		if withRowID {
+			dest = append(dest, &g.rowID)
+		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
@@ -244,7 +270,8 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 	dims := append(append([]Dim{}, q.Rows...), q.Cols...)
 	miss := analytics.Missing{}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		groups, err := aggregate(ctx, tx, q, true, dims)
+		withRowID := len(q.Rows) == 1 && dimIDSQL[q.Rows[0]] != ""
+		groups, err := aggregate(ctx, tx, q, true, dims, withRowID)
 		if err != nil {
 			return err
 		}
@@ -263,8 +290,23 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 			if q.Measure == "sum" {
 				miss.Add(g.missing...)
 			}
+			if withRowID && g.rowID != nil {
+				id, err := uuid.Parse(*g.rowID)
+				if err != nil {
+					return err
+				}
+				if res.RowMeta == nil {
+					res.RowMeta = map[string]RowMeta{}
+				}
+				res.RowMeta[rk] = RowMeta{ID: id}
+			}
 		}
-		drafts, err := aggregate(ctx, tx, q, false, nil)
+		if withRowID && q.Rows[0] == DimCategory && len(res.RowMeta) > 0 {
+			if err := markChildren(ctx, tx, res.RowMeta); err != nil {
+				return err
+			}
+		}
+		drafts, err := aggregate(ctx, tx, q, false, nil, false)
 		if err != nil {
 			return err
 		}
@@ -278,4 +320,35 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 	res.Missing = miss.List()
 	res.Incomplete = len(res.Missing) > 0
 	return res, err
+}
+
+// markChildren 把底下有未合併子分類的大類標為 HasChildren；子分類的上層若已合併，算在合併目標名下。
+func markChildren(ctx context.Context, tx pgx.Tx, meta map[string]RowMeta) error {
+	ids := make([]uuid.UUID, 0, len(meta))
+	for _, m := range meta {
+		ids = append(ids, m.ID)
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT finance.resolve_category(parent_id) FROM finance.categories
+		WHERE parent_id IS NOT NULL AND merged_into IS NULL AND finance.resolve_category(parent_id) = ANY($1)`, ids)
+	if err != nil {
+		return err
+	}
+	has := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		has[id] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for k, m := range meta {
+		m.HasChildren = has[m.ID]
+		meta[k] = m
+	}
+	return nil
 }
