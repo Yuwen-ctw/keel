@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 
-vi.mock('./api', () => ({ apiBlob: vi.fn() }))
+vi.mock('./api', async (orig) => ({ ...(await orig<typeof import('./api')>()), apiBlob: vi.fn() }))
 
 import { apiBlob } from './api'
 import { acquireAttachment, attachmentFailed, releaseAttachment } from './attachmentUrls'
