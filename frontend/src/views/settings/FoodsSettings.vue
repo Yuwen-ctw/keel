@@ -5,24 +5,34 @@ import { useResource } from '../../lib/useResource'
 import { useFoodSearch } from '../../lib/useFoodSearch'
 import Button from '../../components/Button.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { FOOD_KINDS, SOURCE_LABEL } from '../../lib/foodLabels'
+import { FOOD_KINDS, FOOD_TAGS, isFoodTag, SOURCE_LABEL, type FoodTag } from '../../lib/foodLabels'
 
 const route = useRoute()
 const router = useRouter()
 // 沒有關鍵字時只列我的食品，有關鍵字時含衛福部；每頁 20 筆，可載入更多
-// 關鍵字同步到網址 ?q=，從食品頁返回清單時保留搜尋結果
+// 來源標籤由後端決定範圍（衛福部只查衛福部，其他只查我的食品）
+// 關鍵字與標籤同步到網址 ?q=&tag=，從食品頁返回清單時保留；網址中不合法的標籤視為全部
+const tag = ref<FoodTag | undefined>(isFoodTag(route.query.tag) ? route.query.tag : undefined)
 const search = useFoodSearch({
   pageSize: 20,
   scope: () => (search.q.value.trim() ? 'all' : 'mine'),
+  tag: () => tag.value,
   emptyQuery: 'list',
   initialQuery: typeof route.query.q === 'string' ? route.query.q : '',
 })
 const { q } = search
 void search.reload()
-watch(q, (v) => {
-  const keyword = v.trim()
-  void router.replace({ query: keyword ? { q: keyword } : {} })
-})
+function syncUrl() {
+  const keyword = q.value.trim()
+  void router.replace({ query: { ...(keyword ? { q: keyword } : {}), ...(tag.value ? { tag: tag.value } : {}) } })
+}
+watch(q, syncUrl)
+// 再點已選的標籤回到全部
+function pickTag(t: FoodTag | undefined) {
+  tag.value = t === tag.value ? undefined : t
+  syncUrl()
+  void search.reload()
+}
 // 已封存的食物：展開時才載入
 // 展開狀態記在 sessionStorage，從編輯頁回來時保留（連續解除封存時不必重新展開）
 const ARCHIVED_KEY = 'foods.showArchived'
@@ -70,6 +80,18 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
     <div class="st-bar">
       <input v-model="q" class="fs-q" type="search" placeholder="搜尋食物" aria-label="搜尋食物" />
       <Button variant="primary" @click="router.push('/settings/foods/new')">新增</Button>
+    </div>
+    <div class="fs-tags" role="group" aria-label="來源">
+      <button type="button" class="st-tab" data-testid="food-tag" :aria-pressed="!tag" @click="pickTag(undefined)">全部</button>
+      <button
+        v-for="t in FOOD_TAGS"
+        :key="t.key"
+        type="button"
+        class="st-tab"
+        data-testid="food-tag"
+        :aria-pressed="tag === t.key"
+        @click="pickTag(t.key)"
+      >{{ t.label }}</button>
     </div>
 
     <p v-if="search.error.value" class="st-err" role="alert">
@@ -146,6 +168,18 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
   background: var(--bg);
   color: var(--text);
   font: inherit;
+}
+.fs-tags {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 calc(-1 * var(--gutter));
+  padding: 0 var(--gutter);
+}
+.fs-tags .st-tab {
+  flex: none;
+  white-space: nowrap;
 }
 .fs-group {
   display: flex;
