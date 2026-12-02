@@ -53,11 +53,19 @@ var dimSQL = map[Dim]string{
 	DimBudget:      `coalesce(b.name, '` + unspecifiedBudget + `')`,
 }
 
-// dimSortSQL 是分類維度的自訂順序（finance.categories.sort_order）；未細分、未對應預算排在最後。
-var dimSortSQL = map[Dim]string{
-	DimCategory:    `coalesce(p.sort_order, c.sort_order)`,
-	DimSubcategory: `CASE WHEN p.id IS NULL THEN 2147483647 ELSE c.sort_order END`,
-	DimBudget:      `coalesce(b.sort_order, 2147483647)`,
+// dimSortSQL 是分類維度的自訂順序（finance.categories.sort_order），依序比較，形成樹狀順序：
+// sort_order 只在同層內有意義，因此子分類、子預算先依上層順序，再依自身順序；未細分、未對應預算排在最後。
+var dimSortSQL = map[Dim][]string{
+	DimCategory: {`coalesce(p.sort_order, c.sort_order)`},
+	DimSubcategory: {
+		`CASE WHEN p.id IS NULL THEN 2147483647 ELSE p.sort_order END`,
+		`CASE WHEN p.id IS NULL THEN 2147483647 ELSE c.sort_order END`,
+	},
+	DimBudget: {
+		`coalesce(bp.sort_order, b.sort_order, 2147483647)`,
+		`CASE WHEN bp.id IS NULL THEN 0 ELSE 1 END`,
+		`coalesce(b.sort_order, 2147483647)`,
+	},
 }
 
 // dimIDSQL 是可附上分類 ID 的列維度：category 為（resolve 後的）大類，subcategory 為子分類；
@@ -193,7 +201,7 @@ func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims [
 		sel = append(sel, fmt.Sprintf("%s AS d%d", dimSQL[d], i+1))
 		grp = append(grp, fmt.Sprintf("%d", i+1))
 		// 分類維度先依自訂順序，同順序（或非分類維度）再依值排序
-		if s, ok := dimSortSQL[d]; ok {
+		for _, s := range dimSortSQL[d] {
 			ord = append(ord, "min("+s+")")
 		}
 		ord = append(ord, fmt.Sprintf("%d", i+1))
@@ -239,6 +247,7 @@ FROM l
 JOIN finance.categories c ON c.id = l.rc
 LEFT JOIN finance.categories p ON p.id = finance.resolve_category(c.parent_id)
 LEFT JOIN finance.categories b ON b.id = l.rb
+LEFT JOIN finance.categories bp ON bp.id = finance.resolve_category(b.parent_id)
 ` + fxJoin + `
 WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SELECT id FROM f))
   AND (cardinality($5::uuid[]) = 0 OR l.rb IN (SELECT id FROM fb))` +

@@ -537,3 +537,33 @@ func TestPivot_MultiDimOrder(t *testing.T) {
 	got := rowOrder(f.pivot(q))
 	testdb.Require(t, got == "生活/醫療,生活/伙食,乙/乙一", "order %s", got)
 }
+
+// 子預算排在它的上層之後，不與其他頂層預算依 sort_order 交錯。
+func TestPivot_BudgetTreeOrder(t *testing.T) {
+	f := setup(t)
+	other := f.category(categories.KindExpense, "交通", nil)
+	z := f.category(categories.KindBudget, "乙預算", nil)
+	z1 := f.category(categories.KindBudget, "乙一", &z)
+	for _, r := range [][2]uuid.UUID{{f.food, z1}, {f.med, f.bdgt}, {other, z}} {
+		_, err := f.rules.Create(f.ctx, f.uid, r[0], r[1], "2026-01-01")
+		testdb.Require(t, err == nil, "rule: %v", err)
+	}
+	f.spend("2026-01-10", other, "5")
+	f.spend("2026-01-11", f.food, "10")
+	f.spend("2026-01-12", f.med, "20")
+	got := rowOrder(f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimBudget}, Cols: []pivot.Dim{pivot.DimYear}}))
+	testdb.Require(t, got == "生活費,乙預算,乙一", "order %s", got)
+}
+
+// 不帶 category_ids 查子分類：依上層順序分組，再依子分類順序；未細分在最後。
+func TestPivot_SubcategoryCrossParentOrder(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindExpense, "乙", nil)
+	b1 := f.category(categories.KindExpense, "乙一", &b)
+	b2 := f.category(categories.KindExpense, "乙二", &b)
+	for i, id := range []uuid.UUID{f.life, f.food, f.med, b1, b2} {
+		f.spend(fmt.Sprintf("2026-01-%02d", 10+i), id, "10")
+	}
+	got := rowOrder(f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}}))
+	testdb.Require(t, got == "伙食,醫療,乙一,乙二,"+pivot.UnspecifiedSub, "order %s", got)
+}
