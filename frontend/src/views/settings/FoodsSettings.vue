@@ -27,6 +27,8 @@ function syncUrl() {
   void router.replace({ query: { ...(keyword ? { q: keyword } : {}), ...(tag.value ? { tag: tag.value } : {}) } })
 }
 watch(q, syncUrl)
+// 網址中不合法的標籤（手動改出來的）視為全部，並從網址移除
+if (route.query.tag !== undefined && !tag.value) syncUrl()
 // 再點已選的標籤回到全部
 function pickTag(t: FoodTag | undefined) {
   tag.value = t === tag.value ? undefined : t

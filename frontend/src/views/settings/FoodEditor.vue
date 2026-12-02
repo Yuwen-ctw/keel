@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { listBackTo } from '../../lib/listBack'
 import { NUTRIENTS, archiveFood, deleteFood, unarchiveFood, getFood, saveFood, type FoodInput, type NutrientKey } from '../../lib/diet'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
@@ -12,7 +13,8 @@ import { sourceText } from '../../lib/foodLabels'
 
 const props = defineProps<{ id?: string }>()
 const router = useRouter()
-const back = () => router.push('/settings/foods')
+// 回到食品列表；從列表進來時保留原本的關鍵字與標籤
+const back = () => router.push(listBackTo('/settings/foods'))
 
 const blank = (): FoodInput => ({
   kind: 'food',

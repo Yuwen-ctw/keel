@@ -425,3 +425,23 @@ describe('FoodEditor 參考網址的協定', () => {
     expect(w.html()).not.toContain('javascript:')
   })
 })
+
+describe('FoodEditor 回到列表保留篩選', () => {
+  afterEach(() => window.history.replaceState(null, ''))
+
+  it('上一頁是食品列表時，儲存後回到原本的關鍵字與標籤', async () => {
+    window.history.replaceState({ back: '/settings/foods?q=%E6%8B%BF%E9%90%B5&tag=web' }, '')
+    await mountEditor('f-r')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(push).toHaveBeenLastCalledWith('/settings/foods?q=%E6%8B%BF%E9%90%B5&tag=web')
+  })
+
+  it('上一頁不是食品列表時回到列表本身', async () => {
+    window.history.replaceState({ back: '/chat' }, '')
+    await mountEditor('f-r')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(push).toHaveBeenLastCalledWith('/settings/foods')
+  })
+})

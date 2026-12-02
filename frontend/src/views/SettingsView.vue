@@ -9,6 +9,7 @@ import { resetSession } from '../lib/session'
 import { showNotice } from '../lib/notice'
 import Button from '../components/Button.vue'
 import { FONT_SIZES, fontSize, setFontSize } from '../lib/fontSize'
+import { listBackTo } from '../lib/listBack'
 
 const route = useRoute()
 const router = useRouter()
@@ -49,9 +50,7 @@ const current = computed(() => items.find((i) => route.path === i.to || route.pa
 const back = computed(() => {
   const c = current.value
   if (!c || route.path === c.to) return { to: '/settings', label: '回到設定選單' }
-  const prev: unknown = window.history.state?.back
-  const to = typeof prev === 'string' && prev.split('?')[0] === c.to ? prev : c.to
-  return { to, label: `回到${c.label}` }
+  return { to: listBackTo(c.to), label: `回到${c.label}` }
 })
 
 // 當前版本是這個畫面建置時的版本，最新版本是伺服器的版本；兩者不同代表畫面是舊的。

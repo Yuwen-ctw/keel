@@ -340,3 +340,20 @@ describe('FoodsSettings 來源與查詢日期', () => {
     expect(sub).not.toMatch(/\d{4}\/\d{2}\/\d{2}/)
   })
 })
+
+describe('FoodsSettings 網址中不合法的標籤', () => {
+  afterEach(() => {
+    route.query = {}
+    routerReplace.mockClear()
+  })
+  it('掛載時把不合法的 tag 從網址移除，保留關鍵字', async () => {
+    route.query = { tag: 'foo', q: '湯' }
+    await mountPage()
+    expect(routerReplace).toHaveBeenCalledWith({ query: { q: '湯' } })
+  })
+  it('網址的 tag 合法時不改寫網址', async () => {
+    route.query = { tag: 'web' }
+    await mountPage()
+    expect(routerReplace).not.toHaveBeenCalled()
+  })
+})
