@@ -19,6 +19,7 @@ const PATHS = {
   overview: ['M4 20V10M10 20V4M16 20v-7M22 20H2'],
   records: ['M5 4h14v16H5zM9 9h6M9 13h6M9 17h3'],
   reports: ['M4 4h16v16H4zM4 10h16M10 4v16'],
+  drag: ['M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01'],
   settings: ['M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2'],
 } satisfies Record<string, string[]>
 
