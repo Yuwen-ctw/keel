@@ -496,7 +496,7 @@ describe('MealForm', () => {
 describe('MealForm 新增模式', () => {
   const food = (over: Partial<Food> = {}): Food => ({
     id: 'food1', kind: 'food', owner: 'tfda', name: '白飯', aliases: '', category: '', description: '', brand: '',
-    base_amount: '100', base_unit: 'g', nutrients: nut('130'), source: 'tfda', source_urls: [], looked_up_at: null,
+    base_amount: '100', base_unit: 'g', nutrients: nut('130'), source: 'tfda', looked_up_at: null,
     status: 'active', units: [{ name: '碗', amount: '200' }], ingredients: [], ...over,
   })
   const mountNew = (manual = useManualCreate<MealSnapshot>()) => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { listBackTo } from '../../lib/listBack'
 import { NUTRIENTS, archiveFood, deleteFood, unarchiveFood, getFood, saveFood, type FoodInput, type NutrientKey } from '../../lib/diet'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
@@ -8,11 +9,12 @@ import Button from '../../components/Button.vue'
 import FoodForm from '../../components/FoodForm.vue'
 import { requestReapply } from '../../lib/reapplyQueue'
 import Sheet from '../../components/Sheet.vue'
-import { SOURCE_LABEL } from '../../lib/foodLabels'
+import { sourceText } from '../../lib/foodLabels'
 
 const props = defineProps<{ id?: string }>()
 const router = useRouter()
-const back = () => router.push('/settings/foods')
+// 回到食品列表；從列表進來時保留原本的關鍵字與標籤
+const back = () => router.push(listBackTo('/settings/foods'))
 
 const blank = (): FoodInput => ({
   kind: 'food',
@@ -22,7 +24,6 @@ const blank = (): FoodInput => ({
   base_unit: 'g',
   nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Record<NutrientKey, string>,
   source: 'user',
-  source_urls: [],
   looked_up_at: null,
   units: [],
 })
@@ -41,7 +42,6 @@ const initial = computed((): FoodInput => {
     base_unit: f.base_unit,
     nutrients: { ...f.nutrients },
     source: f.source,
-    source_urls: f.source_urls,
     looked_up_at: f.looked_up_at,
     units: f.units.map((u) => ({ ...u })),
     ingredients: f.ingredients.map((i) => ({ food_id: i.food_id, quantity: i.quantity, unit: i.unit })),
@@ -124,7 +124,7 @@ async function unarchive() {
     >
       <template #meta>
         <p v-if="isArchived" class="st-muted" data-testid="archived-badge">已封存</p>
-        <p v-if="props.id" class="st-sub">{{ SOURCE_LABEL[initial.source] ?? initial.source }}</p>
+        <p v-if="props.id && initial.kind !== 'recipe'" class="st-sub" data-testid="food-source">{{ sourceText(initial) }}</p>
       </template>
       <template #actions>
         <Button v-if="isArchived" type="button" variant="secondary" block :disabled="fe.busy.value" @click="unarchive">解除封存</Button>

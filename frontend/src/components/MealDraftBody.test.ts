@@ -44,8 +44,8 @@ describe('MealDraftBody', () => {
     expect(rows[0].text()).toContain('牛肉麵')
     expect(rows[0].text()).toContain('1.5 碗')
     expect(rows[0].text()).toContain('650')
-    expect(rows[0].text()).toContain('估算')
-    expect(rows[1].text()).not.toContain('估算')
+    expect(rows[0].text()).toContain('模型估算')
+    expect(rows[1].text()).not.toContain('模型估算')
   })
 
   it('點列展開九項營養素', async () => {

@@ -29,7 +29,7 @@ var (
 	itemBeef   = tools.LookupItem{Query: "牛肉麵", Kind: "dish"}
 )
 
-// 回覆中第一個 JSON 陣列逐項解析成食物；數字也接受；來源網址取自 grounding（最多 5 個）；用量交回呼叫端。
+// 回覆中第一個 JSON 陣列逐項解析成食物；數字也接受；不儲存參考網址（grounding 只有轉址連結）；用量交回呼叫端。
 func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 	text := "查到了：\n```json\n" + `[{"found": true, "kind": "dish", "name": "肉燥麵", "brand": "統一", "base_amount": "100", "base_unit": "g",
 "nutrients": {"energy": 470, "protein": "9.6", "sodium": "1850"}, "units": [{"name": "包", "amount": "85"}], "source": "official", "extra": "x"}]` +
@@ -41,11 +41,10 @@ func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 	testdb.Require(t, len(res.Results) == 1 && res.Results[0].Found && res.Results[0].Food != nil, "res %+v", res)
 	fd := res.Results[0].Food
 	// kind 一律為 food（不信任模型給的 dish）。
-	testdb.Require(t, fd.Kind == "food" && fd.Name == "肉燥麵" && fd.Brand == "統一" && fd.BaseAmount.String() == "100" && fd.BaseUnit == "g" && fd.Source == "official",
+	testdb.Require(t, fd.Kind == "food" && fd.Name == "肉燥麵" && fd.Brand == "統一" && fd.BaseAmount.String() == "100" && fd.BaseUnit == "g" && fd.Source == "web",
 		"food %+v", fd)
 	testdb.Require(t, fd.Nutrients.Energy.String() == "470" && fd.Nutrients.Protein.String() == "9.6" && fd.Nutrients.Sodium.String() == "1850", "nutrients %+v", fd.Nutrients)
 	testdb.Require(t, len(fd.Units) == 1 && fd.Units[0].Name == "包" && fd.Units[0].Amount.String() == "85", "units %+v", fd.Units)
-	testdb.Require(t, len(fd.SourceURLs) == 5 && fd.SourceURLs[0] == "https://example.com/1" && fd.SourceURLs[4] == "https://example.com/5", "urls %v", fd.SourceURLs)
 	testdb.Require(t, fd.LookedUpAt != nil && fd.LookedUpAt.Equal(fixedNow), "looked up at %v", fd.LookedUpAt)
 
 	// 只帶 Google 搜尋工具，以預設模型呼叫。
@@ -58,7 +57,7 @@ func TestLookup_ParsesJSONAndGrounding(t *testing.T) {
 	testdb.Require(t, len(f.usage(f.conv.ID)) == 0, "usage %+v", f.usage(f.conv.ID))
 }
 
-// 多個品項一次查：只呼叫模型一次，請求列出各品項與種類；料理的來源一律 estimate。
+// 多個品項一次查：只呼叫模型一次，請求列出各品項與種類；查到的來源一律 web（包含店家品項，不採用模型給的來源）。
 func TestLookup_BatchParsesArray(t *testing.T) {
 	text := `[{"index": 1, "found": true, "name": "肉燥麵", "brand": "統一", "base_amount": "100", "base_unit": "g", "nutrients": {"energy": "470"}, "source": "official"},
 {"index": 2, "found": true, "name": "牛肉麵", "base_amount": "1", "base_unit": "碗", "nutrients": {"energy": "650"}, "source": "database"}]`
@@ -67,10 +66,8 @@ func TestLookup_BatchParsesArray(t *testing.T) {
 	res, _, err := l.Lookup(f.ctx, f.uid, f.conv.ID, []tools.LookupItem{itemNoodle, itemBeef})
 	testdb.Require(t, err == nil && len(res.Results) == 2, "res %+v %v", res, err)
 	a, b := res.Results[0], res.Results[1]
-	testdb.Require(t, a.Found && a.Food.Kind == "food" && a.Food.Source == "official", "a %+v", a.Food)
-	testdb.Require(t, b.Found && b.Food.Kind == "food" && b.Food.Source == "estimate" && b.Food.BaseUnit == "碗", "b %+v", b.Food)
-	// 多個品項時無法確定 grounding 網址屬於哪一項，都不附。
-	testdb.Require(t, len(a.Food.SourceURLs) == 0 && len(b.Food.SourceURLs) == 0, "urls %v %v", a.Food.SourceURLs, b.Food.SourceURLs)
+	testdb.Require(t, a.Found && a.Food.Kind == "food" && a.Food.Source == "web", "a %+v", a.Food)
+	testdb.Require(t, b.Found && b.Food.Kind == "food" && b.Food.Source == "web" && b.Food.BaseUnit == "碗", "b %+v", b.Food)
 	testdb.Require(t, len(f.model.Requests) == 1, "model calls %d", len(f.model.Requests))
 	q := textOf(f.model.Requests[0].Contents[0])
 	testdb.Require(t, strings.Contains(q, "1. [packaged] 統一肉燥麵") && strings.Contains(q, "2. [dish] 牛肉麵"), "query %q", q)

@@ -33,7 +33,7 @@
 
 | 方法與路徑 | 說明 |
 | --- | --- |
-| `GET /api/v1/diet/foods?q=&limit=&offset=&scope=` | 搜尋食品資料庫：自己的食品名稱含關鍵字時排在衛福部前，名稱開頭符合的優先；`scope` 為 `mine`（預設）、`all`、`tfda`；`offset` 為起始筆數，回傳 `has_more` 表示還有下一頁 |
+| `GET /api/v1/diet/foods?q=&limit=&offset=&scope=&tag=&archived=` | 搜尋食品資料庫：自己的食品名稱含關鍵字時排在衛福部前，名稱開頭符合的優先；`scope` 為 `mine`（預設）、`all`、`tfda`；`tag` 依來源篩選：`web`（網路查詢）、`label`、`estimate`、`user`、`recipe`（只比對自訂組合，其他標籤只比對單一食品）、`tfda`（等同 `scope=tfda`），除 `tfda` 外只查自己的食品並忽略 `scope`，不合法回 400 `invalid`；`archived=1` 列出已封存的食品，忽略 `tag`；`offset` 為起始筆數，回傳 `has_more` 表示還有下一頁。食品的 `source` 為 `label`、`web`（網路查詢）、`estimate`、`user`、`tfda`；舊值 `official`、`database` 寫入時視為 `web`。食品不再有 `source_urls` 欄位，請求帶了會被忽略 |
 | `POST /api/v1/diet/foods` | 新增食物 |
 | `GET /api/v1/diet/foods/{id}` | 取得單筆食物 |
 | `PUT /api/v1/diet/foods/{id}` | 更新食物 |

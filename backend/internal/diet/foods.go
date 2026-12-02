@@ -2,6 +2,7 @@ package diet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -55,10 +56,11 @@ type FoodInput struct {
 	BaseUnit    string          `json:"base_unit"`
 	Nutrients   Nutrients       `json:"nutrients"`
 	Source      string          `json:"source"`
-	SourceURLs  []string        `json:"source_urls"`
 	LookedUpAt  *time.Time      `json:"looked_up_at"`
 	Units       []Unit          `json:"units"`
 	Ingredients []Ingredient    `json:"ingredients,omitempty"`
+	// LegacySourceURLs 只為了讓帶有 source_urls 的舊草稿與請求仍能解碼，內容一律忽略、不儲存。
+	LegacySourceURLs json.RawMessage `json:"source_urls,omitempty"`
 }
 
 // Food 是食品資料庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
@@ -72,7 +74,6 @@ type Food struct {
 	BaseUnit    string           `json:"base_unit"`
 	Nutrients   Nutrients        `json:"nutrients"`
 	Source      string           `json:"source"`
-	SourceURLs  []string         `json:"source_urls"`
 	LookedUpAt  *time.Time       `json:"looked_up_at"`
 	Status      string           `json:"status"`
 	Owner       string           `json:"owner"`
@@ -110,8 +111,16 @@ func NutrientsFor(f Food, qty decimal.Decimal, unit string) (Nutrients, error) {
 
 var (
 	foodKinds   = map[string]bool{"food": true, "recipe": true}
-	foodSources = map[string]bool{"label": true, "official": true, "database": true, "estimate": true, "user": true}
+	foodSources = map[string]bool{"label": true, "web": true, "estimate": true, "user": true}
 )
+
+// normalizeSource 把舊的網路來源（official 品牌官網、database 其他網站）轉成 web，其餘原樣回傳。
+func normalizeSource(s string) string {
+	if s == "official" || s == "database" {
+		return "web"
+	}
+	return s
+}
 
 // normalizeKind 把舊的種類（packaged 包裝食品、dish 外食）轉成 food，其餘原樣回傳。
 func normalizeKind(k string) string {
@@ -184,10 +193,10 @@ func loadFood(ctx context.Context, tx pgx.Tx, id uuid.UUID, path map[uuid.UUID]b
 	n := &f.Nutrients
 	dst := append([]any{&f.Kind, &f.Name, &f.Brand, &f.BaseAmount, &f.BaseUnit}, nutrientDests(n)...)
 	var shared bool
-	dst = append(dst, &f.Source, &f.SourceURLs, &f.LookedUpAt, &f.Status, &shared, &f.Aliases, &f.Category, &f.Description)
+	dst = append(dst, &f.Source, &f.LookedUpAt, &f.Status, &shared, &f.Aliases, &f.Category, &f.Description)
 	err := tx.QueryRow(ctx, `SELECT kind, name, brand, base_amount, base_unit,
 		energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber,
-		source, source_urls, looked_up_at, status, user_id IS NULL, aliases, category, description
+		source, looked_up_at, status, user_id IS NULL, aliases, category, description
 		FROM diet.foods WHERE id = $1`, id).Scan(dst...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Food{}, apperr.NotFound("找不到這個食物")
@@ -369,16 +378,9 @@ func foodNutrients(in FoodInput) Nutrients {
 	return in.Nutrients
 }
 
-func urls(in FoodInput) []string {
-	if in.SourceURLs == nil {
-		return []string{}
-	}
-	return in.SourceURLs
-}
-
 // CreateFoodTx 在交易內新增食物並回傳 id。
 func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (uuid.UUID, error) {
-	in.Kind = normalizeKind(in.Kind)
+	in.Kind, in.Source = normalizeKind(in.Kind), normalizeSource(in.Source)
 	if err := validateFoodInput(in); err != nil {
 		return uuid.Nil, err
 	}
@@ -387,12 +389,12 @@ func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (
 	}
 	n := foodNutrients(in)
 	args := append([]any{uid, in.Kind, strings.TrimSpace(in.Name), strings.TrimSpace(in.Brand), in.BaseAmount, strings.TrimSpace(in.BaseUnit)}, nutrientValues(n)...)
-	args = append(args, in.Source, urls(in), in.LookedUpAt)
+	args = append(args, in.Source, in.LookedUpAt)
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `INSERT INTO diet.foods (user_id, kind, name, brand, base_amount, base_unit,
 		energy, protein, fat, saturated_fat, trans_fat, carbohydrate, sugar, sodium, fiber,
-		source, source_urls, looked_up_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`, args...).Scan(&id)
+		source, looked_up_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`, args...).Scan(&id)
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -417,7 +419,7 @@ func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInpu
 	if !fromLookup {
 		in.Source = "user"
 	}
-	in.Kind = normalizeKind(in.Kind)
+	in.Kind, in.Source = normalizeKind(in.Kind), normalizeSource(in.Source)
 	if err := validateFoodInput(in); err != nil {
 		return Food{}, err
 	}
@@ -445,10 +447,10 @@ func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInpu
 	}
 	n := foodNutrients(in)
 	args := append([]any{id, in.Kind, strings.TrimSpace(in.Name), strings.TrimSpace(in.Brand), in.BaseAmount, strings.TrimSpace(in.BaseUnit)}, nutrientValues(n)...)
-	args = append(args, in.Source, urls(in), in.LookedUpAt)
+	args = append(args, in.Source, in.LookedUpAt)
 	if _, err := tx.Exec(ctx, `UPDATE diet.foods SET kind=$2, name=$3, brand=$4, base_amount=$5, base_unit=$6,
 		energy=$7, protein=$8, fat=$9, saturated_fat=$10, trans_fat=$11, carbohydrate=$12, sugar=$13, sodium=$14, fiber=$15,
-		source=$16, source_urls=$17, looked_up_at=$18, updated_at=now() WHERE id=$1`, args...); err != nil {
+		source=$16, looked_up_at=$17, updated_at=now() WHERE id=$1`, args...); err != nil {
 		return Food{}, err
 	}
 	if err := insertChildren(ctx, tx, uid, id, in); err != nil {
@@ -607,19 +609,33 @@ type FoodPage struct {
 // 第 2 層內名稱開頭符合的排在其他之前（與 mine 範圍一致）。
 // q 為空則依名稱列出全部。scope 為 mine（預設，我的食品與組合）、all（含衛福部）或 tfda（只查衛福部）。
 func (s *FoodService) Search(ctx context.Context, uid uuid.UUID, q string, limit int, scope string) ([]Food, error) {
-	p, err := s.SearchPage(ctx, uid, q, limit, 0, scope)
+	p, err := s.SearchPage(ctx, uid, q, limit, 0, scope, "")
 	return p.Foods, err
 }
 
-// SearchPage 同 Search，從第 offset 筆起取一頁。
-func (s *FoodService) SearchPage(ctx context.Context, uid uuid.UUID, q string, limit, offset int, scope string) (FoodPage, error) {
+// foodTags 是食品列表的來源標籤；recipe 為自訂組合，其他對應 source。
+var foodTags = map[string]bool{"web": true, "label": true, "estimate": true, "user": true, "tfda": true, "recipe": true}
+
+// SearchPage 同 Search，從第 offset 筆起取一頁。tag 為來源標籤（空字串不篩選）：
+// tfda 等同 scope=tfda；其他標籤只查我的食品（忽略 scope），recipe 只比對組合，其餘只比對 kind=food。
+func (s *FoodService) SearchPage(ctx context.Context, uid uuid.UUID, q string, limit, offset int, scope, tag string) (FoodPage, error) {
 	if scope == "" {
 		scope = "mine"
 	}
 	if !searchScopes[scope] {
 		return FoodPage{Foods: []Food{}}, apperr.Invalid("scope", "scope 必須是 mine、all 或 tfda")
 	}
-	return s.search(ctx, uid, "active", scope, q, limit, offset)
+	if tag != "" && !foodTags[tag] {
+		return FoodPage{Foods: []Food{}}, apperr.Invalid("tag", "tag 必須是 web、label、estimate、user、tfda 或 recipe")
+	}
+	switch tag {
+	case "":
+	case "tfda":
+		scope, tag = "tfda", ""
+	default:
+		scope = "mine"
+	}
+	return s.search(ctx, uid, "active", scope, tag, q, limit, offset)
 }
 
 // ListArchived 同 Search（範圍 mine），但只列已封存的食物。
@@ -630,10 +646,10 @@ func (s *FoodService) ListArchived(ctx context.Context, uid uuid.UUID, q string,
 
 // ListArchivedPage 同 ListArchived，從第 offset 筆起取一頁。
 func (s *FoodService) ListArchivedPage(ctx context.Context, uid uuid.UUID, q string, limit, offset int) (FoodPage, error) {
-	return s.search(ctx, uid, "archived", "mine", q, limit, offset)
+	return s.search(ctx, uid, "archived", "mine", "", q, limit, offset)
 }
 
-func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, q string, limit, offset int) (FoodPage, error) {
+func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, tag, q string, limit, offset int) (FoodPage, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -647,6 +663,7 @@ func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, 
 		rows, err := tx.Query(ctx, `SELECT id FROM diet.foods
 			WHERE status = $3
 			  AND CASE $4 WHEN 'mine' THEN user_id IS NOT NULL WHEN 'tfda' THEN user_id IS NULL ELSE true END
+			  AND ($6 = '' OR ($6 = 'recipe' AND kind = 'recipe') OR (kind = 'food' AND source = $6))
 			  AND ($1 = '' OR strpos(lower(name), lower($1)) > 0 OR strpos(lower(brand), lower($1)) > 0
 			       OR strpos(lower($1), lower(name)) > 0
 			       OR ($4 <> 'mine' AND strpos(lower(aliases), lower($1)) > 0))
@@ -657,7 +674,7 @@ func (s *FoodService) search(ctx context.Context, uid uuid.UUID, status, scope, 
 			  user_id IS NULL,
 			  CASE WHEN $1 = '' THEN 0 ELSE abs(length(name) - length($1)) END,
 			  name LIKE '%平均值' DESC, name, id
-			LIMIT $2 + 1 OFFSET $5`, q, limit, status, scope, offset)
+			LIMIT $2 + 1 OFFSET $5`, q, limit, status, scope, offset, tag)
 		if err != nil {
 			return err
 		}

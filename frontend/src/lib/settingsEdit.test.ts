@@ -50,7 +50,7 @@ describe('toFoodInput', () => {
     expect(f.brand).toBe('')
     expect(f.units).toEqual([])
     expect(f.source).toBe('user')
-    expect(f.source_urls).toEqual([])
+    expect(f).not.toHaveProperty('source_urls')
     expect(f.looked_up_at).toBeNull()
     for (const n of NUTRIENTS) expect(f.nutrients[n.key]).toBe('0')
     expect('ingredients' in f).toBe(false)
@@ -97,12 +97,12 @@ describe('markEdited', () => {
     expect('from_lookup' in r).toBe(false)
     expect(r.food?.name).toBe('b')
   })
-  it('food_create 的 source 改為 user 並保留 source_urls', () => {
-    const op: SettingsOp = { op: 'food_create', ref: 'r', food: { kind: 'food', name: 'a', source: 'web' } }
-    const food = { ...toFoodInput({ kind: 'food', name: 'a', source: 'web' }), source_urls: ['https://x'] }
-    const r = markEdited(op, food)
+  it('food_create 的 source 改為 user；舊草稿的 source_urls 不帶出', () => {
+    const old = { kind: 'food', name: 'a', source: 'web', source_urls: ['https://x'] }
+    const op: SettingsOp = { op: 'food_create', ref: 'r', food: old }
+    const r = markEdited(op, toFoodInput(old))
     expect(r.food?.source).toBe('user')
-    expect(r.food?.source_urls).toEqual(['https://x'])
+    expect(r.food).not.toHaveProperty('source_urls')
   })
 })
 

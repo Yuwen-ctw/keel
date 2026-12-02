@@ -420,6 +420,8 @@ func TestADKTools_Descriptions(t *testing.T) {
 	testdb.Require(t, strings.Contains(desc["unallocated"], "incomplete"), "unallocated: %s", desc["unallocated"])
 	testdb.Require(t, !strings.Contains(desc["lookup_food_nutrition"], "save: true"), "lookup: %s", desc["lookup_food_nutrition"])
 	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "dish"), "lookup: %s", desc["lookup_food_nutrition"])
+	testdb.Require(t, strings.Contains(desc["search_foods"], "連鎖店、品牌或包裝食品取得營養前先查"), "search_foods: %s", desc["search_foods"])
+	testdb.Require(t, strings.Contains(desc["create_meal_draft"], "looked_up_at"), "create_meal_draft: %s", desc["create_meal_draft"])
 }
 
 // tfdaSeed 插入衛福部食品（不屬於任何使用者），回傳 id。

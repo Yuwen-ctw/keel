@@ -29,7 +29,6 @@ export interface SettingsFood {
   nutrients?: Partial<FoodInput['nutrients']>
   source?: string
   units?: { name: string; amount: string }[] | null
-  source_urls?: string[]
   looked_up_at?: string | null
   ingredients?: { food_id: string; quantity: string; unit: string }[] | null
 }

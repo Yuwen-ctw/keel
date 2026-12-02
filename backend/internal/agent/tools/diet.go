@@ -31,7 +31,7 @@ type NutritionLookup interface {
 }
 
 // LookupResult 是一個品項的查詢結果；Found 為 false 時 Food 為 nil，由模型改以推估。
-// 包裝食品的 Food.Source 為 official 或 database，店家品項（dish）一律為 estimate。
+// Food.Source 一律為 web（網路查詢）。
 type LookupResult struct {
 	Found bool            `json:"found"`
 	Food  *diet.FoodInput `json:"food,omitempty"`
@@ -40,10 +40,10 @@ type LookupResult struct {
 
 // mealShape 是飲食草稿內容的格式說明，create_meal_draft 與 replace_draft 共用。
 const mealShape = "entries 每筆：eaten_at（如 2026-11-26T12:30:00+08:00，省略為現在）、meal_tag=breakfast|lunch|dinner|snack、name、" +
-	"food_id 或 food_ref=ref:<new_foods 的 ref>（引用時須給 quantity、unit，營養由程式換算）、否則直接給 nutrients、source=label|official|database|estimate|user、note。" +
-	"components 每項只有兩種寫法：(1) 引用食品：food_id（UUID，我的或衛福部食品，衛福部用 g）+ quantity + unit，不要再給 name、nutrients、source；(2) 獨立食材：name + quantity + unit + nutrients + source（estimate|label|official|database|user，一般估算填 estimate；tfda 只限引用衛福部食品）。" +
+	"food_id 或 food_ref=ref:<new_foods 的 ref>（引用時須給 quantity、unit，營養由程式換算）、否則直接給 nutrients、source=label|web|estimate|user、note。" +
+	"components 每項只有兩種寫法：(1) 引用食品：food_id（UUID，我的或衛福部食品，衛福部用 g）+ quantity + unit，不要再給 name、nutrients、source；(2) 獨立食材：name + quantity + unit + nutrients + source（estimate|label|web|user，一般估算填 estimate；tfda 只限引用衛福部食品）。" +
 	"沒有 food_id 就一定要給 nutrients（9 個鍵的字串數值）與 name。有 components 時該筆不給 food_id、food_ref、nutrients、source（程式設為 breakdown），quantity、unit 仍可給，表示幾份（例如 1 盤），可省略。" +
-	"new_foods 每項：ref、save、food（kind=food、name、brand、base_amount、base_unit、nutrients、source、source_urls、units=[{name, amount（等於多少 base_unit）}]）。" +
+	"new_foods 每項：ref、save、food（kind=food、name、brand、base_amount、base_unit、nutrients、source、looked_up_at（照抄查詢結果）、units=[{name, amount（等於多少 base_unit）}]）。" +
 	"nutrients 鍵：energy（kcal）、protein、fat、saturated_fat、trans_fat、carbohydrate、sugar、sodium（mg）、fiber，未知為 0。數值一律字串。"
 
 // SearchFoodsArgs 是 search_foods 的參數。

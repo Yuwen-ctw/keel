@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { searchFoods, type Food, type FoodScope } from './diet'
+import type { FoodTag } from './foodLabels'
 import { errorMessage } from './notice'
 
 export interface FoodSearch {
@@ -21,6 +22,7 @@ export interface FoodSearch {
 export function useFoodSearch(opts: {
   pageSize: number
   scope: () => FoodScope
+  tag?: () => FoodTag | undefined
   emptyQuery: 'none' | 'list'
   initialQuery?: string
 }): FoodSearch {
@@ -62,7 +64,7 @@ export function useFoodSearch(opts: {
     error.value = ''
     loadMoreError.value = ''
     try {
-      const r = await searchFoods(keyword, { limit: opts.pageSize, scope: opts.scope() })
+      const r = await searchFoods(keyword, { limit: opts.pageSize, scope: opts.scope(), tag: opts.tag?.() })
       if (mine !== seq) return
       items.value = r.foods
       served = r.foods.length
@@ -88,6 +90,7 @@ export function useFoodSearch(opts: {
         limit: opts.pageSize,
         scope: opts.scope(),
         offset: served,
+        tag: opts.tag?.(),
       })
       if (mine !== seq) return
       served += r.foods.length

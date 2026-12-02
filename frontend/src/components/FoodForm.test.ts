@@ -17,11 +17,11 @@ const nut = (over: Record<string, string> = {}) => ({
 })
 const oil = {
   id: 'oil', kind: 'food', owner: 'me', name: '油', aliases: '', category: '', description: '', brand: '', base_amount: '100', base_unit: 'g',
-  nutrients: nut({ fat: '100' }), source: 'user', source_urls: [], looked_up_at: null, status: 'active', units: [], ingredients: [],
+  nutrients: nut({ fat: '100' }), source: 'user', looked_up_at: null, status: 'active', units: [], ingredients: [],
 }
 const food = (over: Partial<FoodInput> = {}): FoodInput => ({
   kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut({ energy: '40' }),
-  source: 'label', source_urls: ['https://example.com'], looked_up_at: '2026-11-01T00:00:00Z', units: [], ...over,
+  source: 'label', looked_up_at: '2026-11-01T00:00:00Z', units: [], ...over,
 })
 const recipe = (ingredients: FoodInput['ingredients']): FoodInput =>
   food({ kind: 'recipe', name: '炒菜', base_amount: '1', base_unit: '份', nutrients: nut(), ingredients })
@@ -57,7 +57,6 @@ describe('FoodForm', () => {
     expect(first.ingredients).toBeUndefined()
     expect(first.nutrients.energy).toBe('40')
     expect(first.source).toBe('label')
-    expect(first.source_urls).toEqual(['https://example.com'])
     expect(first.looked_up_at).toBe('2026-11-01T00:00:00Z')
 
     await w.find('select').setValue('recipe')

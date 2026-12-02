@@ -2,6 +2,7 @@ import { api } from './api'
 import { group, MINUS } from './money'
 import type { DietEntry, EventDoc } from './events'
 import { rangeParams, type RangePlan } from './recordRange'
+import type { FoodTag } from './foodLabels'
 
 export type NutrientKey =
   | 'energy'
@@ -26,7 +27,7 @@ export const NUTRIENTS: { key: NutrientKey; label: string; unit: 'kcal' | 'g' | 
   { key: 'fiber', label: '膳食纖維', unit: 'g' },
 ]
 
-export const FOOD_KIND_TEXT: Record<string, string> = { food: '食品', packaged: '食品', dish: '食品', recipe: '組合' }
+export const FOOD_KIND_TEXT: Record<string, string> = { food: '食品', packaged: '食品', dish: '食品', recipe: '自訂組合' }
 
 export const MEAL_TAG_LABEL: Record<string, string> = {
   breakfast: '早餐',
@@ -61,7 +62,6 @@ export interface Food {
   base_unit: string
   nutrients: Nutrients
   source: string
-  source_urls: string[]
   looked_up_at: string | null
   status: string
   units: FoodUnit[]
@@ -75,7 +75,6 @@ export interface FoodInput {
   base_unit: string
   nutrients: Nutrients
   source: string
-  source_urls: string[]
   looked_up_at: string | null
   units: FoodUnit[]
   ingredients?: { food_id: string; quantity: string; unit: string }[]
@@ -219,13 +218,14 @@ export type FoodScope = 'mine' | 'all' | 'tfda'
 // 分頁搜尋食品：offset 為起始筆數，hasMore 表示還有下一頁
 export async function searchFoods(
   q: string,
-  opts: { limit: number; scope: FoodScope; offset?: number },
+  opts: { limit: number; scope: FoodScope; offset?: number; tag?: FoodTag },
 ): Promise<{ foods: Food[]; hasMore: boolean }> {
   const query = qs({
     q,
     limit: String(opts.limit),
     offset: opts.offset ? String(opts.offset) : undefined,
     scope: opts.scope === 'mine' ? undefined : opts.scope,
+    tag: opts.tag,
   })
   const r = await api<{ foods: Food[]; has_more?: boolean }>('GET', `/v1/diet/foods${query}`)
   return { foods: r.foods, hasMore: r.has_more ?? false }

@@ -42,7 +42,7 @@ describe('describeOp 飲食', () => {
     expect(describeOp({ op: 'nutrient_target_set', nutrient: 'energy' }, fs)).toBe('清除熱量門檻')
   })
   it('food_create 料理列出食材，ref 解析為同草稿食物名稱', () => {
-    expect(describeOp(fs.ops[1], fs)).toBe('新增食物「肉醬麵」（組合：肉醬罐頭 0.5 罐、麵線 1 把）')
+    expect(describeOp(fs.ops[1], fs)).toBe('新增食物「肉醬麵」（自訂組合：肉醬罐頭 0.5 罐、麵線 1 把）')
   })
   it('food_create 的 packaged 描述為食品', () => {
     expect(describeOp(fs.ops[0], fs)).toBe('新增食物「麵線」（食品）')
@@ -101,7 +101,7 @@ describe('食品明細', () => {
   const nutrients = { energy: '350', protein: '', fat: '', saturated_fat: '', trans_fat: '', carbohydrate: '', sugar: '', sodium: '', fiber: '' }
   const input = {
     kind: 'food' as const, name: '餅乾', brand: '', base_amount: '100', base_unit: 'g', nutrients,
-    source: 'estimate', source_urls: [], looked_up_at: null, units: [{ name: '包', amount: '50' }],
+    source: 'estimate', looked_up_at: null, units: [{ name: '包', amount: '50' }],
   }
   it('foodCreateDetail 列出基準量、營養素、換算單位與來源', () => {
     const lines = foodCreateDetail(input)
@@ -109,7 +109,7 @@ describe('食品明細', () => {
     expect(lines).toContainEqual({ label: '熱量', value: '350 kcal' })
     expect(lines).toContainEqual({ label: '鈉', value: '0 mg' })
     expect(lines).toContainEqual({ label: '換算單位', value: '1 包 = 50 g' })
-    expect(lines).toContainEqual({ label: '來源', value: '估算' })
+    expect(lines).toContainEqual({ label: '來源', value: '模型估算' })
   })
   const current = { ...input, id: 'f1', owner: 'me' as const, aliases: '', category: '', description: '', status: 'active', ingredients: [] }
   const withUser = { ...current, source: 'user' }
@@ -140,10 +140,10 @@ describe('食品明細', () => {
     expect(lines).toContainEqual({ label: '蛋白質', value: '0 g → 5 g' })
     expect(lines).toContainEqual({ label: '換算單位', value: '1 包 = 50 g → —' })
   })
-  it('來源一律改為使用者修正，重新查詢時保留輸入的來源', () => {
-    expect(foodUpdateDiff(current, input)).toEqual([{ label: '來源', value: '估算 → 使用者修正' }])
+  it('來源一律改為自訂食品，重新查詢時保留輸入的來源', () => {
+    expect(foodUpdateDiff(current, input)).toEqual([{ label: '來源', value: '模型估算 → 自訂食品' }])
     expect(foodUpdateDiff(current, input, true)).toEqual([])
-    expect(foodUpdateDiff(current, { ...input, source: 'label' }, true)).toEqual([{ label: '來源', value: '估算 → 營養標示' }])
+    expect(foodUpdateDiff(current, { ...input, source: 'label' }, true)).toEqual([{ label: '來源', value: '模型估算 → 營養標示' }])
   })
   const recipe = {
     kind: 'recipe' as const, name: '蛋炒飯', brand: '', base_amount: '1', base_unit: '份',

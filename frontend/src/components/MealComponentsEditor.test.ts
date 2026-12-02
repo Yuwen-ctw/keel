@@ -20,7 +20,7 @@ const comps = (): MealComponent[] => [
 ]
 const tfdaFood = (over: Partial<Food> = {}): Food => ({
   id: 't9', kind: 'food', owner: 'tfda', name: '洋蔥', aliases: '', category: '蔬菜類', description: '', brand: '',
-  base_amount: '100', base_unit: 'g', nutrients: nut('42', '1'), source: 'tfda', source_urls: [], looked_up_at: null,
+  base_amount: '100', base_unit: 'g', nutrients: nut('42', '1'), source: 'tfda', looked_up_at: null,
   status: 'active', units: [], ingredients: [], ...over,
 })
 
@@ -50,7 +50,7 @@ describe('MealComponentsEditor', () => {
     expect((rows(w)[0].find('input').element as HTMLInputElement).value).toBe('150')
     expect(rows(w)[0].text()).toContain('g')
     expect(rows(w)[0].text()).toContain('衛福部')
-    expect(rows(w)[2].text()).toContain('估算')
+    expect(rows(w)[2].text()).toContain('模型估算')
     expect(cell(total(w), 'energy')).toBe('130.7')
   })
 
@@ -161,7 +161,7 @@ describe('MealComponentsEditor', () => {
     const added = lastModel(w)[3]
     expect(added).toMatchObject({ name: '醬油', food_id: null, quantity: '5', unit: 'ml', source: 'user' })
     expect(added.nutrients).toEqual({ ...nut('3', '0'), sodium: '280' })
-    expect(rows(w)[3].text()).toContain('使用者')
+    expect(rows(w)[3].text()).toContain('自訂食品')
     expect(cell(total(w), 'energy')).toBe('133.7')
   })
 

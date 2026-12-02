@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -252,10 +253,10 @@ func TestFood_UpdateMarksUserSource(t *testing.T) {
 	if got.Source != "user" || !got.Nutrients.Energy.Equal(dec("200")) || len(got.Units) != 1 || got.Units[0].Name != "盒" {
 		t.Fatalf("got %+v", got)
 	}
-	in.Source = "official"
+	in.Source = "web"
 	got, err = s.UpdateFromLookup(ctx, uid, f.ID, in)
 	testdb.Require(t, err == nil, "lookup: %v", err)
-	if got.Source != "official" {
+	if got.Source != "web" {
 		t.Fatalf("source %s", got.Source)
 	}
 	_, err = s.Update(ctx, uid, uuid.New(), in)
@@ -719,7 +720,7 @@ func TestFood_SearchPage(t *testing.T) {
 	}
 	page := func(limit, offset int) (string, bool) {
 		t.Helper()
-		p, err := s.SearchPage(ctx, uid, "麵", limit, offset, "mine")
+		p, err := s.SearchPage(ctx, uid, "麵", limit, offset, "mine", "")
 		testdb.Require(t, err == nil, "page %d/%d: %v", limit, offset, err)
 		names := []string{}
 		for _, f := range p.Foods {
@@ -749,4 +750,79 @@ func TestFood_SearchOwnPrefixBeforeLength(t *testing.T) {
 		got := searchNames(t, s, ctx, uid, "蝦", scope)
 		testdb.Require(t, strings.Join(got, ",") == "蝦米炒飯,明蝦", "%s: got %v", scope, got)
 	}
+}
+
+func tagNames(t *testing.T, s *diet.FoodService, ctx context.Context, uid uuid.UUID, q, scope, tag string) string {
+	t.Helper()
+	p, err := s.SearchPage(ctx, uid, q, 20, 0, scope, tag)
+	testdb.Require(t, err == nil, "tag %s: %v", tag, err)
+	names := []string{}
+	for _, f := range p.Foods {
+		names = append(names, f.Name)
+	}
+	return strings.Join(names, ",")
+}
+
+func sourced(name, source string) diet.FoodInput {
+	return diet.FoodInput{Kind: "food", Name: name, BaseAmount: dec("1"), BaseUnit: "份",
+		Nutrients: diet.Nutrients{Energy: dec("100")}, Source: source}
+}
+
+func TestSearchPage_Tag(t *testing.T) {
+	s, uid, ctx, pool := newFoodEnv(t)
+	for _, src := range []string{"web", "label", "estimate", "user"} {
+		mustCreate(t, s, ctx, uid, sourced("食品_"+src, src))
+	}
+	mustCreate(t, s, ctx, uid, sourced("估算湯", "estimate"))
+	ing := mustCreate(t, s, ctx, uid, sourced("配料", "label"))
+	mustCreate(t, s, ctx, uid, recipeIn("組合湯", "1", diet.Ingredient{FoodID: ing.ID, Quantity: dec("1"), Unit: "份"}))
+	tfdaFood(t, pool, "食品_衛福部", "", "50")
+
+	check := func(q, scope, tag, want string) {
+		t.Helper()
+		got := tagNames(t, s, ctx, uid, q, scope, tag)
+		testdb.Require(t, got == want, "q=%q scope=%q tag=%q: got %q want %q", q, scope, tag, got, want)
+	}
+	check("", "", "web", "食品_web")
+	check("", "", "user", "食品_user")
+	check("", "", "recipe", "組合湯")
+	check("", "mine", "tfda", "食品_衛福部")
+	check("", "all", "label", "配料,食品_label")
+	check("湯", "", "estimate", "估算湯")
+	check("食品", "all", "web", "食品_web")
+}
+
+func TestSearchPage_TagPaging(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	for i := 0; i < 25; i++ {
+		mustCreate(t, s, ctx, uid, sourced(fmt.Sprintf("網路%02d", i), "web"))
+	}
+	mustCreate(t, s, ctx, uid, sourced("標示", "label"))
+	p, err := s.SearchPage(ctx, uid, "", 20, 0, "", "web")
+	testdb.Require(t, err == nil && len(p.Foods) == 20 && p.HasMore, "page1 %d %v %v", len(p.Foods), p.HasMore, err)
+	p, err = s.SearchPage(ctx, uid, "", 20, 20, "", "web")
+	testdb.Require(t, err == nil && len(p.Foods) == 5 && !p.HasMore, "page2 %d %v %v", len(p.Foods), p.HasMore, err)
+}
+
+func TestSearchPage_TagInvalid(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	_, err := s.SearchPage(ctx, uid, "", 20, 0, "", "foo")
+	invalidField(t, err, "tag")
+}
+
+// 舊的網路來源（official、database）一律存成 web；舊草稿或請求帶 source_urls 時忽略，回應也沒有這個欄位。
+func TestFood_LegacyWebSource(t *testing.T) {
+	s, uid, ctx, _ := newFoodEnv(t)
+	for _, src := range []string{"official", "database"} {
+		in, err := diet.DecodeFoodInput([]byte(`{"kind":"food","name":"拿鐵`+src+`","base_amount":"1","base_unit":"杯","nutrients":{"energy":"100"},"source":"`+src+`","source_urls":["https://example.com/"]}`), "food")
+		testdb.Require(t, err == nil, "decode %s: %v", src, err)
+		f := mustCreate(t, s, ctx, uid, in)
+		testdb.Require(t, f.Source == "web", "%s stored as %s", src, f.Source)
+		raw, _ := json.Marshal(f)
+		testdb.Require(t, !strings.Contains(string(raw), "source_urls"), "response %s", raw)
+	}
+	_, err := s.Create(ctx, uid, sourced("x", "official"))
+	testdb.Require(t, err == nil, "official via struct: %v", err)
+	_, err = s.Create(ctx, uid, sourced("y", "bogus"))
+	invalidField(t, err, "source")
 }

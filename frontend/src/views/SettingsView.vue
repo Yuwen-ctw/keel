@@ -9,6 +9,7 @@ import { resetSession } from '../lib/session'
 import { showNotice } from '../lib/notice'
 import Button from '../components/Button.vue'
 import { FONT_SIZES, fontSize, setFontSize } from '../lib/fontSize'
+import { listBackTo } from '../lib/listBack'
 
 const route = useRoute()
 const router = useRouter()
@@ -41,7 +42,7 @@ const items = [
   { to: '/settings/prices', label: '價格與匯率', hint: '持有標的價格與美元匯率' },
   { to: '/settings/recurring', label: '週期性範本', hint: '房租、訂閱、薪資' },
   { to: '/settings/nutrient-targets', label: '營養素門檻', hint: '熱量上限、蛋白質下限' },
-  { to: '/settings/foods', label: '食品資料庫', hint: '食品、組合' },
+  { to: '/settings/foods', label: '食品資料庫', hint: '食品、自訂組合' },
   { to: '/settings/instructions', label: '分析指示', hint: 'AI 分析時遵守的規則' },
 ]
 const current = computed(() => items.find((i) => route.path === i.to || route.path.startsWith(i.to + '/')))
@@ -49,9 +50,7 @@ const current = computed(() => items.find((i) => route.path === i.to || route.pa
 const back = computed(() => {
   const c = current.value
   if (!c || route.path === c.to) return { to: '/settings', label: '回到設定選單' }
-  const prev: unknown = window.history.state?.back
-  const to = typeof prev === 'string' && prev.split('?')[0] === c.to ? prev : c.to
-  return { to, label: `回到${c.label}` }
+  return { to: listBackTo(c.to), label: `回到${c.label}` }
 })
 
 // 當前版本是這個畫面建置時的版本，最新版本是伺服器的版本；兩者不同代表畫面是舊的。

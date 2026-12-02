@@ -132,3 +132,61 @@ func TestPrompt_NoUnperformedWriteClaims(t *testing.T) {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 }
+
+// 連鎖店、店家品項與包裝食品：先查自己的食品資料庫，沒有才上網查；查到的預設存入。
+func TestPrompt_LookupOrder(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"先用 search_foods 查自己的食品資料庫",
+		"以 food_id 引用，不上網查",
+		"查到（found=true）的品項放進 new_foods",
+		"looked_up_at",
+		"查到同名同品牌的食品時，查詢結果仍放進 new_foods 但 save=false",
+		"更新資料庫的那筆",
+		"網路也查不到（found=false）：估算，source=estimate",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}
+
+// 舊規則（說出品牌但資料庫沒有就估算、new_foods 一律不存）不能與新順序並存。
+func TestPrompt_NoContradictoryBrandRule(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, old := range []string{"資料庫沒有同品項時改為估算", "new_foods 的 save 一律 false"} {
+		testdb.Require(t, !strings.Contains(sys, old), "old rule still present: %q", old)
+	}
+}
+
+// 審查修正：明確要求上網查時仍先查資料庫（判斷同名同品牌）、相符要同品牌、一般食物查到也存、營養標示優先。
+func TestPrompt_LookupOrderConsistent(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"有同品牌（或同店家）且品項相符的食品",
+		"品牌或店家不同、或資料庫的食品沒有品牌時，視為沒有相符",
+		"略過第 2 步：仍先用 search_foods 查，但不引用",
+		"lookup_food_nutrition 查到（found=true）的品項一律 save=true",
+		"有營養標示時依營養標示的規則，不走這個順序",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+	testdb.Require(t, !strings.Contains(sys, "略過第 1、2 步"), "old skip rule still present")
+	testdb.Require(t, !strings.Contains(sys, "查到的品項依上方的取得順序"), "save rule still tied to order")
+}
+
+// 不再儲存參考網址，提示詞不要求照抄 source_urls。
+func TestPrompt_NoSourceURLs(t *testing.T) {
+	sys := replySystemPrompt(t)
+	testdb.Require(t, !strings.Contains(sys, "source_urls"), "system prompt still mentions source_urls")
+}
+
+// 最終審查：說出品牌的引用也要同品牌；要求上網查一般食物時同樣先查資料庫，已有同名食品不重複存入。
+func TestPrompt_BrandAndGenericDuplicates(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"連鎖店、店家品項與包裝食品另須同品牌（或同店家）才算相符",
+		"一般食物上網查之前同樣先用 search_foods 查自己的食品資料庫",
+		"例外是自己的食品資料庫已有同名（同品牌）的食品時為 false",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}

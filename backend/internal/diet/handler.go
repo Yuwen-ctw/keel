@@ -99,7 +99,7 @@ func (h *Handler) ListFoods(w http.ResponseWriter, r *http.Request) {
 	var page FoodPage
 	switch q.Get("archived") {
 	case "", "0":
-		page, err = h.Foods.SearchPage(r.Context(), u, q.Get("q"), limit, offset, scope)
+		page, err = h.Foods.SearchPage(r.Context(), u, q.Get("q"), limit, offset, scope, q.Get("tag"))
 	case "1":
 		// 已封存的只有我的食品可管理，範圍只能是 mine。
 		if scope != "" && scope != "mine" {

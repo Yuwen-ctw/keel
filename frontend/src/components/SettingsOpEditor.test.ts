@@ -320,7 +320,7 @@ describe('SettingsOpEditor 食品', () => {
   const nut = { energy: '100', protein: '5', fat: '1', saturated_fat: '0', trans_fat: '0', carbohydrate: '20', sugar: '1', sodium: '50', fiber: '1' }
   const food = (over: Record<string, unknown> = {}) => ({
     kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut,
-    source: 'web', source_urls: ['https://example.com'], looked_up_at: '2026-11-29T00:00:00Z', units: [], ...over,
+    source: 'web', looked_up_at: '2026-11-29T00:00:00Z', units: [], ...over,
   })
 
   it('food_update（重新查詢）改蛋白質後儲存：去掉 from_lookup、蛋白質為新值', async () => {
@@ -331,7 +331,7 @@ describe('SettingsOpEditor 食品', () => {
     expect(op).not.toHaveProperty('from_lookup')
     expect(op.id).toBe('f1')
     expect(op.food!.nutrients!.protein).toBe('8')
-    expect(op.food!.source_urls).toEqual(['https://example.com'])
+    expect(op.food!.looked_up_at).toBe('2026-11-29T00:00:00Z')
   })
 
   it('food_create 未變動直接儲存：只 emit cancel', async () => {
