@@ -132,3 +132,27 @@ func TestPrompt_NoUnperformedWriteClaims(t *testing.T) {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 }
+
+// 連鎖店、店家品項與包裝食品：先查自己的食品資料庫，沒有才上網查；查到的預設存入。
+func TestPrompt_LookupOrder(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"先用 search_foods 查自己的食品資料庫",
+		"有相符的食品：以 food_id 引用，不上網查",
+		"查到（found=true）的品項放進 new_foods，save=true",
+		"looked_up_at",
+		"已有同名同品牌的食品時，查詢結果仍放進 new_foods 但 save=false",
+		"更新資料庫的那筆",
+		"網路也查不到（found=false）：估算，source=estimate",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}
+
+// 舊規則（說出品牌但資料庫沒有就估算、new_foods 一律不存）不能與新順序並存。
+func TestPrompt_NoContradictoryBrandRule(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, old := range []string{"資料庫沒有同品項時改為估算", "new_foods 的 save 一律 false"} {
+		testdb.Require(t, !strings.Contains(sys, old), "old rule still present: %q", old)
+	}
+}
