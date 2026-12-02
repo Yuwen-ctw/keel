@@ -237,3 +237,24 @@ func TestBudgetBalances_Currency(t *testing.T) {
 	testdb.Require(t, got.Excluded.DraftCount == 1 && len(got.Excluded.DraftAmounts) == 1 &&
 		got.Excluded.DraftAmounts[0].Currency == "USD" && got.Excluded.DraftAmounts[0].Amount.Equal(decimal.NewFromInt(-50)), "excluded %+v", got.Excluded)
 }
+
+// 預算總覽依分類自訂順序排列，不依名稱。
+func TestBudgetBalances_OrderBySortOrder(t *testing.T) {
+	f := setup(t)
+	z := f.category(categories.KindBudget, "乙", nil)
+	a := f.category(categories.KindBudget, "甲", nil)
+	f.category(categories.KindBudget, "乙一", &z)
+	names := func() string {
+		got, err := f.rep.BudgetBalances(f.ctx, f.uid, "2026-11-30")
+		testdb.Require(t, err == nil, "budgets: %v", err)
+		out := []string{}
+		for _, b := range got.Budgets {
+			out = append(out, b.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	testdb.Require(t, names() == "生活費,乙,乙一,甲", "got %s", names())
+	err := f.cat.Reorder(f.ctx, f.uid, categories.KindBudget, nil, []uuid.UUID{a, f.bdgt, z})
+	testdb.Require(t, err == nil, "reorder: %v", err)
+	testdb.Require(t, names() == "甲,生活費,乙,乙一", "got %s", names())
+}
