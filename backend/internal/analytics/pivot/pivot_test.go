@@ -567,3 +567,20 @@ func TestPivot_SubcategoryCrossParentOrder(t *testing.T) {
 	got := rowOrder(f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}}))
 	testdb.Require(t, got == "伙食,醫療,乙一,乙二,"+pivot.UnspecifiedSub, "order %s", got)
 }
+
+// 兩個上層的 sort_order 相同（並行新增）時，依上層建立時間決定先後，子分類不會跨上層交錯。
+func TestPivot_SubcategoryParentTieKeepsGroups(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindExpense, "乙", nil)
+	b1 := f.category(categories.KindExpense, "乙一", &b)
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		_, err := tx.Exec(f.ctx, `UPDATE finance.categories SET sort_order = 1 WHERE id = ANY($1)`, []uuid.UUID{f.life, b})
+		return err
+	})
+	testdb.Require(t, err == nil, "tie: %v", err)
+	for i, id := range []uuid.UUID{f.food, f.med, b1} {
+		f.spend(fmt.Sprintf("2026-01-%02d", 10+i), id, "10")
+	}
+	got := rowOrder(f.pivot(pivot.PivotQuery{Rows: []pivot.Dim{pivot.DimSubcategory}, Cols: []pivot.Dim{pivot.DimYear}}))
+	testdb.Require(t, got == "伙食,醫療,乙一", "order %s", got)
+}

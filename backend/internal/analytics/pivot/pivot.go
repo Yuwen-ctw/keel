@@ -54,15 +54,24 @@ var dimSQL = map[Dim]string{
 }
 
 // dimSortSQL 是分類維度的自訂順序（finance.categories.sort_order），依序比較，形成樹狀順序：
-// sort_order 只在同層內有意義，因此子分類、子預算先依上層順序，再依自身順序；未細分、未對應預算排在最後。
+// sort_order 只在同層內有意義，因此子分類、子預算先依上層順序（同順序時依上層建立時間、ID，與預算總覽相同），
+// 再依自身順序；未細分、未對應預算排在最後（NULL 在遞增排序中排最後）。
 var dimSortSQL = map[Dim][]string{
-	DimCategory: {`coalesce(p.sort_order, c.sort_order)`},
+	DimCategory: {
+		`coalesce(p.sort_order, c.sort_order)`,
+		`coalesce(p.created_at, c.created_at)`,
+		`coalesce(p.id, c.id)::text`,
+	},
 	DimSubcategory: {
 		`CASE WHEN p.id IS NULL THEN 2147483647 ELSE p.sort_order END`,
+		`p.created_at`,
+		`p.id::text`,
 		`CASE WHEN p.id IS NULL THEN 2147483647 ELSE c.sort_order END`,
 	},
 	DimBudget: {
 		`coalesce(bp.sort_order, b.sort_order, 2147483647)`,
+		`coalesce(bp.created_at, b.created_at)`,
+		`coalesce(bp.id, b.id)::text`,
 		`CASE WHEN bp.id IS NULL THEN 0 ELSE 1 END`,
 		`coalesce(b.sort_order, 2147483647)`,
 	},
