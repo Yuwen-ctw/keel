@@ -65,10 +65,11 @@ export function refreshCatalog(now: number = Date.now()): void {
   for (const r of [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts]) void r.reload()
 }
 
-// App 回到前景時重新載入分類快取；回傳移除監聽的函式
-export function initCatalogRefresh(doc: Document = document): () => void {
+// App 回到前景時重新載入分類快取；未登入（例如在登入頁）時略過，避免發出沒有權杖的請求。
+// 回傳移除監聽的函式。
+export function initCatalogRefresh(doc: Document = document, signedIn: () => boolean = () => true): () => void {
   const onVisible = () => {
-    if (doc.visibilityState === 'visible') refreshCatalog()
+    if (doc.visibilityState === 'visible' && signedIn()) refreshCatalog()
   }
   doc.addEventListener('visibilitychange', onVisible)
   return () => doc.removeEventListener('visibilitychange', onVisible)

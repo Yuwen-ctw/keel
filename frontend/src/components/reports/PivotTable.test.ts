@@ -22,7 +22,7 @@ const monthPivot = {
   col_totals: { '2026-10': '3000', '2026-11': '2500' },
   total: '5500',
   excluded: { draft_count: 1, draft_amount: '100' },
-  row_meta: { 餐飲: { id: 'c1', has_children: true }, 交通: { id: 'c2', has_children: true } },
+  row_meta: { 餐飲: { ids: ['c1'], has_children: true }, 交通: { ids: ['c2'], has_children: true } },
 }
 const subPivot = {
   cells: [
@@ -30,7 +30,7 @@ const subPivot = {
     { row: ['(未細分)'], col: ['2026-11'], value: '800' },
   ],
   row_totals: { 外食: '1200', '(未細分)': '800' },
-  row_meta: { 外食: { id: 'c1a', has_children: false }, '(未細分)': { id: 'c1', has_children: false } },
+  row_meta: { 外食: { ids: ['c1a'], has_children: false }, '(未細分)': { ids: ['c1'], has_children: false } },
   col_totals: { '2026-11': '2000' },
   total: '2000',
   excluded: { draft_count: 0, draft_amount: '0' },
@@ -41,7 +41,7 @@ const yearPivot = {
     { row: ['餐飲'], col: ['2026'], value: '5000' },
   ],
   row_totals: { 餐飲: '14000' },
-  row_meta: { 餐飲: { id: 'c1', has_children: true } },
+  row_meta: { 餐飲: { ids: ['c1'], has_children: true } },
   col_totals: { '2025': '9000', '2026': '5000' },
   total: '14000',
   excluded: { draft_count: 0, draft_amount: '0' },
@@ -229,7 +229,7 @@ describe('PivotTable 合計欄與多個展開', () => {
   const metroPivot = {
     cells: [{ row: ['捷運'], col: ['2026-11'], value: '300' }],
     row_totals: { 捷運: '300' },
-    row_meta: { 捷運: { id: 'c2a', has_children: false } },
+    row_meta: { 捷運: { ids: ['c2a'], has_children: false } },
     col_totals: { '2026-11': '300' },
     total: '300',
     excluded: { draft_count: 0, draft_amount: '0' },
@@ -286,7 +286,7 @@ describe('PivotTable 依 row_meta 決定展開與點擊', () => {
 
   const withSolo = {
     ...monthPivot,
-    row_meta: { 餐飲: { id: 'c1', has_children: true }, 交通: { id: 'c2', has_children: false } },
+    row_meta: { 餐飲: { ids: ['c1'], has_children: true }, 交通: { ids: ['c2'], has_children: false } },
   }
   const rowTh = (w: ReturnType<typeof mount>, name: string) => w.findAll('tbody tr > th').find((t) => t.text() === name)!
 
@@ -332,5 +332,40 @@ describe('PivotTable 依 row_meta 決定展開與點擊', () => {
     await flushPromises()
     await w.get('[data-cell="餐飲/(未細分)|2026-11"]').trigger('click')
     expect(opened(w)[0]).toMatchObject({ categoryIds: ['c1'], direct: true })
+  })
+})
+
+describe('PivotTable 同名多個分類與缺少 row_meta 的子列', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+
+  it('一列對應多個分類時，展開與開啟明細都帶全部 ID', async () => {
+    const merged = { ...monthPivot, row_meta: { 餐飲: { ids: ['c1', 'c9'], has_children: true }, 交通: { ids: ['c2'], has_children: true } } }
+    const subMerged = { ...subPivot, row_meta: { 外食: { ids: ['c1a', 'c9a'], has_children: false }, '(未細分)': { ids: ['c1', 'c9'], has_children: false } } }
+    setup({ pivotFn: (b) => (b.rows[0] === 'subcategory' ? subMerged : merged) })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2026-11"]').trigger('click')
+    await w.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
+    await flushPromises()
+    expect(pivotBodies().find((b) => b.rows[0] === 'subcategory')!.category_ids).toEqual(['c1', 'c9'])
+    await w.get('[data-cell="餐飲/外食|2026-11"]').trigger('click')
+    await w.get('[data-cell="餐飲/(未細分)|2026-11"]').trigger('click')
+    const [top, sub, direct] = opened(w)
+    expect(top).toMatchObject({ categoryIds: ['c1', 'c9'], view: { category: 'c1' } })
+    expect(sub).toMatchObject({ categoryIds: ['c1a', 'c9a'], direct: false })
+    expect(direct).toMatchObject({ categoryIds: ['c1', 'c9'], direct: true })
+  })
+
+  it('子列沒有 row_meta 時儲存格不是按鈕', async () => {
+    const { row_meta: _omit, ...bareSub } = subPivot
+    setup({ pivotFn: (b) => (b.rows[0] === 'subcategory' ? bareSub : monthPivot) })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
+    await flushPromises()
+    expect(w.find('[data-cell="餐飲/外食|2026-11"]').exists()).toBe(false)
   })
 })

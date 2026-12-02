@@ -9,7 +9,7 @@ export interface Pivot {
   incomplete?: boolean
   missing?: string[]
   // 列維度恰為單一 category 或 subcategory 時提供；key 與 row_totals 相同
-  row_meta?: Record<string, { id: string; has_children: boolean }>
+  row_meta?: Record<string, { ids: string[]; has_children: boolean }>
 }
 
 export interface PivotBody {

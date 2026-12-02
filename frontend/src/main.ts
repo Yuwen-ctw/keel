@@ -8,7 +8,7 @@ import { initAppUpdate, setBusySource } from './lib/appUpdate'
 import { anyReplying } from './lib/chatReplies'
 import { initComposerDrafts, uploadingAny } from './lib/composerDrafts'
 import { setSignOutHandler, setTokenProvider, setUnauthorizedHandler } from './lib/api'
-import { getIdToken, initAuth, signOutAll } from './lib/auth'
+import { currentUser, getIdToken, initAuth, signOutAll } from './lib/auth'
 import { applyFontSize } from './lib/fontSize'
 import { initCatalogRefresh } from './lib/catalog'
 
@@ -27,7 +27,7 @@ void initAuth().catch(() => {})
 setBusySource(() => anyReplying.value || uploadingAny.value)
 initComposerDrafts()
 // App 回到前景時讓分類快取跟上其他裝置或分頁的異動
-initCatalogRefresh()
+initCatalogRefresh(document, () => currentUser.value !== null)
 
 // 只在正式建置註冊 service worker（開發伺服器沒有 sw.js）。
 if (import.meta.env.PROD) initAppUpdate({ register: registerSW })

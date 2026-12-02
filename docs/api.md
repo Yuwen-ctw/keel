@@ -21,9 +21,9 @@
 
 ## 財務 API
 
-| 端點 | 說明 |
+| 方法與路徑 | 說明 |
 |------|------|
-| `POST /api/v1/reports/pivot` | 依列、欄維度彙總已入帳支出。`rows` 恰為單一維度 `category` 或 `subcategory` 時另回 `row_meta`（key 與 `row_totals` 相同）：`{"生活": {"id": "…", "has_children": true}}`；`id` 為合併後的分類 ID，`subcategory` 的「(未細分)」列為上層大類的 ID；`has_children` 表示大類底下有未合併的子分類，`subcategory` 維度一律 `false`。其他維度組合不回 `row_meta`；AI 的樞紐查詢也不回 |
+| `POST /api/v1/reports/pivot` | 依列、欄維度彙總已入帳支出。`rows` 恰為單一維度 `category` 或 `subcategory` 時另回 `row_meta`（key 與 `row_totals` 相同）：`{"生活": {"ids": ["…"], "has_children": true}}`；`ids` 為這一列合計所含的分類 ID（合併後的分類；不同上層的同名子分類在合併後會併成一列，此時有多個 ID），依字串排序；`subcategory` 的「(未細分)」列為直接記在大類的支出，`ids` 為這些大類（以 `category_ids` 指定單一大類時即為該大類）；`has_children` 表示其中任一大類底下有未合併的子分類，`subcategory` 維度一律 `false`。其他維度組合不回 `row_meta`；AI 的樞紐查詢也不回 |
 
 ## 飲食 API
 

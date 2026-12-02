@@ -87,3 +87,26 @@ describe('分類快取重新載入', () => {
     expect(expenseCalls()).toBe(1)
   })
 })
+
+describe('未登入時不重新載入', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    apiMock.mockResolvedValue({ items: [] })
+    resetCatalog()
+  })
+
+  it('signedIn 回傳 false 時切回前景不發請求', async () => {
+    let signed = false
+    const target = new EventTarget()
+    Object.defineProperty(target, 'visibilityState', { get: () => 'visible' })
+    const stop = initCatalogRefresh(target as unknown as Document, () => signed)
+    target.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(apiMock).not.toHaveBeenCalled()
+    signed = true
+    target.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(expenseCalls()).toBe(1)
+    stop()
+  })
+})

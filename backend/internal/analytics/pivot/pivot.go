@@ -4,6 +4,7 @@ package pivot
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -53,7 +54,8 @@ var dimSQL = map[Dim]string{
 }
 
 // dimIDSQL 是可附上分類 ID 的列維度：category 為（resolve 後的）大類，subcategory 為子分類；
-// 未細分列的 c 就是大類本身，因此 ID 為大類。
+// 未細分列的 c 就是大類本身，因此 ID 為大類。同名的列可能對應多個分類（例如合併後兩個上層各有同名子分類），
+// 因此每列收集所有 ID。
 var dimIDSQL = map[Dim]string{
 	DimCategory:    `coalesce(p.id, c.id)`,
 	DimSubcategory: `c.id`,
@@ -106,10 +108,11 @@ type PivotResult struct {
 	RowMeta map[string]RowMeta `json:"row_meta,omitempty"`
 }
 
-// RowMeta 是一列對應的分類：ID 為分類 ID；HasChildren 表示大類底下有未合併的子分類（subcategory 維度一律 false）。
+// RowMeta 是一列對應的分類：IDs 為這一列合計所含的分類 ID（同名合併時可能多個，依字串排序）；
+// HasChildren 表示其中任一大類底下有未合併的子分類（subcategory 維度一律 false）。
 type RowMeta struct {
-	ID          uuid.UUID `json:"id"`
-	HasChildren bool      `json:"has_children"`
+	IDs         []uuid.UUID `json:"ids"`
+	HasChildren bool        `json:"has_children"`
 }
 
 func validate(q PivotQuery) (PivotQuery, error) {
@@ -169,14 +172,14 @@ func idsOrEmpty(ids []uuid.UUID) []uuid.UUID {
 
 type group struct {
 	vals    []string
-	rowID   *string // withRowID 時第一個維度的分類 ID
+	rowIDs  []string // withRowID 時第一個維度的分類 ID（同名可能多個）
 	amount  decimal.Decimal
 	count   int
 	missing []string // 缺匯率的代號
 }
 
 // aggregate 依指定維度對支出明細分組：posted 為已入帳（finance.posted_* view），否則為草稿事件的支出。
-// withRowID 為 true 時另取第一個維度的分類 ID（同名一定同 ID，取 min 只為滿足 GROUP BY）。
+// withRowID 為 true 時另取第一個維度的所有分類 ID（同名的列可能對應多個分類）。
 func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims []Dim, withRowID bool) ([]group, error) {
 	var sel, grp []string
 	for i, d := range dims {
@@ -185,7 +188,7 @@ func aggregate(ctx context.Context, tx pgx.Tx, q PivotQuery, posted bool, dims [
 	}
 	sel = append(sel, "coalesce(sum("+twdAmount+"), 0)", "count(*)", analytics.MissingPairsSQL("l"))
 	if withRowID {
-		sel = append(sel, "min(("+dimIDSQL[dims[0]]+")::text)")
+		sel = append(sel, "array_agg(DISTINCT ("+dimIDSQL[dims[0]]+")::text)")
 	}
 	selSQL := strings.Join(sel, ", ")
 	groupBy, orderBy := "", ""
@@ -243,7 +246,7 @@ WHERE (cardinality($3::uuid[]) = 0 OR l.rc IN (SELECT id FROM f) OR p.id IN (SEL
 		}
 		dest = append(dest, &g.amount, &g.count, &g.missing)
 		if withRowID {
-			dest = append(dest, &g.rowID)
+			dest = append(dest, &g.rowIDs)
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
@@ -271,6 +274,7 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 	miss := analytics.Missing{}
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		withRowID := len(q.Rows) == 1 && dimIDSQL[q.Rows[0]] != ""
+		var rowIDs map[string]map[uuid.UUID]bool // 每列跨欄合併的分類 ID
 		groups, err := aggregate(ctx, tx, q, true, dims, withRowID)
 		if err != nil {
 			return err
@@ -290,20 +294,28 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 			if q.Measure == "sum" {
 				miss.Add(g.missing...)
 			}
-			if withRowID && g.rowID != nil {
-				id, err := uuid.Parse(*g.rowID)
-				if err != nil {
-					return err
+			if withRowID {
+				if rowIDs == nil {
+					rowIDs = map[string]map[uuid.UUID]bool{}
 				}
-				if res.RowMeta == nil {
-					res.RowMeta = map[string]RowMeta{}
+				if rowIDs[rk] == nil {
+					rowIDs[rk] = map[uuid.UUID]bool{}
 				}
-				res.RowMeta[rk] = RowMeta{ID: id}
+				for _, s := range g.rowIDs {
+					id, err := uuid.Parse(s)
+					if err != nil {
+						return err
+					}
+					rowIDs[rk][id] = true
+				}
 			}
 		}
-		if withRowID && q.Rows[0] == DimCategory && len(res.RowMeta) > 0 {
-			if err := markChildren(ctx, tx, res.RowMeta); err != nil {
-				return err
+		if rowIDs != nil {
+			res.RowMeta = buildRowMeta(rowIDs)
+			if q.Rows[0] == DimCategory {
+				if err := markChildren(ctx, tx, res.RowMeta); err != nil {
+					return err
+				}
 			}
 		}
 		drafts, err := aggregate(ctx, tx, q, false, nil, false)
@@ -322,11 +334,25 @@ func (s *Service) Pivot(ctx context.Context, uid uuid.UUID, q PivotQuery) (Pivot
 	return res, err
 }
 
-// markChildren 把底下有未合併子分類的大類標為 HasChildren；子分類的上層若已合併，算在合併目標名下。
+// buildRowMeta 把每列收集到的分類 ID 排序後轉成 RowMeta。
+func buildRowMeta(rowIDs map[string]map[uuid.UUID]bool) map[string]RowMeta {
+	out := make(map[string]RowMeta, len(rowIDs))
+	for k, set := range rowIDs {
+		ids := make([]uuid.UUID, 0, len(set))
+		for id := range set {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
+		out[k] = RowMeta{IDs: ids}
+	}
+	return out
+}
+
+// markChildren 把底下有未合併子分類的大類標為 HasChildren（列中任一分類有子分類即算）；子分類的上層若已合併，算在合併目標名下。
 func markChildren(ctx context.Context, tx pgx.Tx, meta map[string]RowMeta) error {
 	ids := make([]uuid.UUID, 0, len(meta))
 	for _, m := range meta {
-		ids = append(ids, m.ID)
+		ids = append(ids, m.IDs...)
 	}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT finance.resolve_category(parent_id) FROM finance.categories
 		WHERE parent_id IS NOT NULL AND merged_into IS NULL AND finance.resolve_category(parent_id) = ANY($1)`, ids)
@@ -347,7 +373,9 @@ func markChildren(ctx context.Context, tx pgx.Tx, meta map[string]RowMeta) error
 		return err
 	}
 	for k, m := range meta {
-		m.HasChildren = has[m.ID]
+		for _, id := range m.IDs {
+			m.HasChildren = m.HasChildren || has[id]
+		}
 		meta[k] = m
 	}
 	return nil
