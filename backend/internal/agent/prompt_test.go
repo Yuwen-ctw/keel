@@ -138,10 +138,10 @@ func TestPrompt_LookupOrder(t *testing.T) {
 	sys := replySystemPrompt(t)
 	for _, want := range []string{
 		"先用 search_foods 查自己的食品資料庫",
-		"有相符的食品：以 food_id 引用，不上網查",
-		"查到（found=true）的品項放進 new_foods，save=true",
+		"以 food_id 引用，不上網查",
+		"查到（found=true）的品項放進 new_foods",
 		"looked_up_at",
-		"已有同名同品牌的食品時，查詢結果仍放進 new_foods 但 save=false",
+		"查到同名同品牌的食品時，查詢結果仍放進 new_foods 但 save=false",
 		"更新資料庫的那筆",
 		"網路也查不到（found=false）：估算，source=estimate",
 	} {
@@ -155,4 +155,20 @@ func TestPrompt_NoContradictoryBrandRule(t *testing.T) {
 	for _, old := range []string{"資料庫沒有同品項時改為估算", "new_foods 的 save 一律 false"} {
 		testdb.Require(t, !strings.Contains(sys, old), "old rule still present: %q", old)
 	}
+}
+
+// 審查修正：明確要求上網查時仍先查資料庫（判斷同名同品牌）、相符要同品牌、一般食物查到也存、營養標示優先。
+func TestPrompt_LookupOrderConsistent(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"有同品牌（或同店家）且品項相符的食品",
+		"品牌或店家不同、或資料庫的食品沒有品牌時，視為沒有相符",
+		"略過第 2 步：仍先用 search_foods 查，但不引用",
+		"lookup_food_nutrition 查到（found=true）的品項一律 save=true",
+		"有營養標示時依營養標示的規則，不走這個順序",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+	testdb.Require(t, !strings.Contains(sys, "略過第 1、2 步"), "old skip rule still present")
+	testdb.Require(t, !strings.Contains(sys, "查到的品項依上方的取得順序"), "save rule still tied to order")
 }

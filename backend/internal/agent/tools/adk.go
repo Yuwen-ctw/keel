@@ -126,7 +126,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "note_images", "記錄這則訊息中圖片的文字描述（客觀列出品項、估計份量、參照物與容器的估計尺寸、看得到的文字與價格；看不到價格時寫明「沒有看得到的價格」，每張最多 1000 字）。使用者附圖時，第一步就與其他工具同一步呼叫；每張圖片只能記錄一次。", tb.NoteImages)
 	add(b, "view_images", "重看本對話中先前傳送的圖片（1～4 個附件 ID，見歷史中的「圖片 <id>」）；呼叫後下一步會附上圖片。只在使用者要求重新判斷、重看，或描述不足以回答時使用。", tb.ViewImages)
 	// 飲食工具
-	add(b, "search_foods", "依名稱或品牌搜尋食品資料庫，回傳每基準量的營養、換算單位 units 與組合的食材。比對方式：名稱或品牌包含關鍵字，或關鍵字包含名稱（查「清燉牛肉麵」會找到「牛肉麵」），名稱完全相同者優先、其次名稱長度與關鍵字接近者。使用者明確要引用，或要判斷泛稱是否有相符食品時使用；用完整說法查不到時，以核心品項（去掉口味、做法等修飾）重查一次。", tb.SearchFoods)
+	add(b, "search_foods", "依名稱或品牌搜尋食品資料庫，回傳每基準量的營養、換算單位 units 與組合的食材。比對方式：名稱或品牌包含關鍵字，或關鍵字包含名稱（查「清燉牛肉麵」會找到「牛肉麵」），名稱完全相同者優先、其次名稱長度與關鍵字接近者。使用者明確要引用、要判斷泛稱是否有相符食品，以及連鎖店、品牌或包裝食品取得營養前先查時使用；用完整說法查不到時，以核心品項（去掉口味、做法等修飾）重查一次。", tb.SearchFoods)
 	add(b, "search_ingredients", "查食材的營養：拆解料理後的食材一次查，最多 15 個；同時查你的食品（owner=me，最多 3 筆，用量以其 base_unit 或 units 的單位）與衛福部食品（owner=tfda，每 100 g，最多 5 筆，平均值優先）。以 food_id 加用量放進紀錄的 components。", tb.SearchIngredients)
 	add(b, "lookup_food_nutrition", "上網查連鎖店、品牌或包裝食品公布的營養（kind=packaged 包裝食品、kind=dish 店家品項）；一般料理（牛肉麵、肉醬麵、炒飯等）不要用本工具，一律拆成食材放進 components 並用 search_ingredients 查；只有使用者在這則訊息明確要求上網查（上網查、網路搜尋、查網路），或明確表示不要用衛福部資料時，一般食物才用 kind=generic 查。同一則訊息的多個品項一次查（最多 8 個）。results 與 items 同序；found=true 的 food 可放進 new_foods（save 依系統指示的存入規則），紀錄以 food_ref 加份量、單位引用；店家品項的來源為 estimate。found=false 的品項改以推估並標示 source=estimate；kind=generic 查不到時，告訴使用者網路上查不到可信的資料，並提議改用衛福部資料或估算，不要說成食品資料庫沒有。", tb.LookupFoodNutrition)
 	add(b, "create_meal_draft", "建立飲食草稿（不會入帳，使用者確認後才入帳）。"+mealShape, tb.CreateMealDraft)

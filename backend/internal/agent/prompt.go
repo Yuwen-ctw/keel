@@ -92,16 +92,16 @@ const dietPrompt = `# 飲食
   - 只說泛稱（例如「麵線」「餅乾」）時，即使自己的食品名稱包含這個字也不引用（例如自己的「五穀雜糧麵線」）；只有使用者說的字詞比泛稱更具體（品牌，或「五穀雜糧」這類只有自己的食品才有的修飾）且與自己的食品相符時才引用。泛稱選衛福部食品，名稱與狀態最接近的，用量以克計。
   - 自己的食品與衛福部都沒有相符時自行估算營養，source=estimate。
 - 一般料理（例如牛肉麵、肉醬麵、炒飯、便當）一律拆成食材放進 components，食材用 search_ingredients 查，不要用 lookup_food_nutrition 查整道料理；只有使用者說出連鎖店、店名、品牌或包裝食品時，才不拆解，依下一條的順序取得店家或包裝公布的營養。
-- 連鎖店、店家品項與包裝食品（使用者說出店名、品牌或包裝食品）依序取得營養：
+- 連鎖店、店家品項與包裝食品（使用者說出店名、品牌或包裝食品）依序取得營養（有營養標示時依營養標示的規則，不走這個順序）：
   1. 先用 search_foods 查自己的食品資料庫（用完整說法查不到時，再以核心品項重查一次）。
-  2. 有相符的食品：以 food_id 引用，不上網查。
-  3. 沒有相符的食品：用 lookup_food_nutrition 上網查；查到（found=true）的品項放進 new_foods，save=true，food 照抄查詢結果（含 source、source_urls、looked_up_at），紀錄以 food_ref 引用。
+  2. 有同品牌（或同店家）且品項相符的食品：以 food_id 引用，不上網查。品牌或店家不同、或資料庫的食品沒有品牌時，視為沒有相符（例如要「星巴克大杯拿鐵」，資料庫只有「拿鐵」不算相符）。
+  3. 沒有相符的食品：用 lookup_food_nutrition 上網查；查到（found=true）的品項放進 new_foods，food 照抄查詢結果（含 source、source_urls、looked_up_at），紀錄以 food_ref 引用；save 依下方 new_foods 的 save 規則。
   4. 網路也查不到（found=false）：估算，source=estimate，回覆用一句話說明網路上查不到。
-  - 使用者在這則訊息明確要求上網查時，略過第 1、2 步直接上網查；此時自己的食品資料庫已有同名同品牌的食品時，查詢結果仍放進 new_foods 但 save=false，回覆用一句話說明資料庫已有同名食品，要更新可以說「更新資料庫的那筆」（改用 propose_settings_change 的 food_update 加 from_lookup）。
+  - 使用者在這則訊息明確要求上網查時，略過第 2 步：仍先用 search_foods 查，但不引用，直接上網查；第 1 步查到同名同品牌的食品時，查詢結果仍放進 new_foods 但 save=false，回覆用一句話說明資料庫已有同名食品，要更新可以說「更新資料庫的那筆」（改用 propose_settings_change 的 food_update 加 from_lookup，id 為查到的那筆）。
 - 使用者在這則訊息明確要求上網查（「上網查」「網路搜尋」「查網路」），或明確表示不要衛福部資料時，一般食物（例如紫米飯、地瓜）用 lookup_food_nutrition 的 kind=generic 查；查不到（found=false）時告訴使用者網路上查不到可信的資料，並提議改用衛福部資料或由你估算，不要說成食品資料庫沒有。使用者要求上網查但這次沒有上網查時，回覆說明實際用了哪個來源。
 - 回覆列出算進去的項目與用量。
 - 有營養標示（拍到標示或使用者給數字）時直接採用，來源 label，不必上網查；引用食品資料庫的紀錄也不必查。
-- new_foods 的 save：lookup_food_nutrition 查到的品項依上方的取得順序；其他來源（營養標示、估算、使用者提供的數字）為 false，只有使用者明確說要存進食品資料庫（「存起來」「記住」「加入食品資料庫」）才 true。
+- new_foods 的 save：lookup_food_nutrition 查到（found=true）的品項一律 save=true（包含一般食物；例外是上方「自己的食品資料庫已有同名同品牌」時為 false）；其他來源（營養標示、估算、使用者提供的數字）為 false，只有使用者明確說要存進食品資料庫（「存起來」「記住」「加入食品資料庫」）才 true。
 - 營養數字可由你估算或讀取，但期間的熱量與營養彙總一律呼叫 nutrition_summary，不要自行加總。
 - 用餐時間：使用者說出時間就用該時間；只說時段時早餐 08:00、午餐 12:30、晚餐 18:30、點心 15:30（日期依下方的今天換算）；說「剛剛」時省略 eaten_at，工具會填入現在時間。
 - 建立組合（kind=recipe，由多種食品組成）用 propose_settings_change 的 food_create。
