@@ -124,7 +124,7 @@ async function unarchive() {
     >
       <template #meta>
         <p v-if="isArchived" class="st-muted" data-testid="archived-badge">已封存</p>
-        <p v-if="props.id" class="st-sub" data-testid="food-source">{{ sourceText(initial) }}</p>
+        <p v-if="props.id && initial.kind !== 'recipe'" class="st-sub" data-testid="food-source">{{ sourceText(initial) }}</p>
       </template>
       <template #actions>
         <Button v-if="isArchived" type="button" variant="secondary" block :disabled="fe.busy.value" @click="unarchive">解除封存</Button>

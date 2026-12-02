@@ -404,12 +404,17 @@ describe('FoodEditor 回到列表保留篩選', () => {
 describe('FoodEditor 查詢日期', () => {
   const web = {
     ...noodle, id: 'f-web', name: '大杯拿鐵', source: 'web', looked_up_at: '2026-12-01T17:00:00Z',
-    
+    source_urls: ['https://vertexaisearch.cloud.google.com/grounding-api-redirect/x'],
   }
   beforeEach(() => {
     const base = apiMock.getMockImplementation()!
     apiMock.mockImplementation(async (m: string, path: string) =>
       m === 'GET' && path === '/v1/diet/foods/f-web' ? web : base(m, path))
+  })
+
+  it('自訂組合不顯示來源行', async () => {
+    await mountEditor('f-r')
+    expect(w.find('[data-testid="food-source"]').exists()).toBe(false)
   })
 
   it('食品頁來源行顯示查詢日期，不顯示參考網址（即使舊資料有網址）', async () => {
