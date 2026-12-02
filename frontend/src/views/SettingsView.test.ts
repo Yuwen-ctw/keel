@@ -82,11 +82,11 @@ describe('SettingsView 帳號區塊', () => {
     expect(showNotice).toHaveBeenCalledWith('無法複製，請長按帳號 ID 手動複製')
   })
 
-  it('食品資料庫選項以「組合」稱呼自訂組合', () => {
+  it('食品資料庫選項的說明為「食品、自訂組合」', () => {
     const w = mount(SettingsView, {
       global: { stubs: { 'router-view': true, 'router-link': { template: '<a><slot /></a>' } } },
     })
-    expect(w.text()).toContain('食品、組合')
+    expect(w.text()).toContain('食品、自訂組合')
     expect(w.text()).not.toContain('料理')
   })
 

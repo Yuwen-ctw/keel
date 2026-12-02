@@ -42,7 +42,7 @@ var mealTags = map[string]bool{"breakfast": true, "lunch": true, "dinner": true,
 
 // entrySources 是沒有明細的紀錄可用的來源：食品的來源再加上衛福部（tfda 只限引用衛福部食品）；
 // breakdown 只由程式為有明細的紀錄設定。
-var entrySources = map[string]bool{"label": true, "official": true, "database": true, "estimate": true, "user": true, "tfda": true}
+var entrySources = map[string]bool{"label": true, "web": true, "estimate": true, "user": true, "tfda": true}
 
 // Module 把飲食紀錄掛進事件生命週期。
 type Module struct{}
@@ -292,6 +292,7 @@ func parseFood(raw json.RawMessage, field string) (FoodInput, error) {
 	if in.Ingredients != nil {
 		return FoodInput{}, apperr.Invalid(field, "食物定義格式錯誤")
 	}
+	in.Source = normalizeSource(in.Source)
 	if in.Kind = normalizeKind(in.Kind); in.Kind != "food" {
 		return FoodInput{}, apperr.Invalid(field+".kind", "草稿只能新增食品（food）")
 	}
@@ -299,9 +300,7 @@ func parseFood(raw json.RawMessage, field string) (FoodInput, error) {
 	for i := range in.Units {
 		in.Units[i].Name = strings.TrimSpace(in.Units[i].Name)
 	}
-	if in.SourceURLs == nil {
-		in.SourceURLs = []string{}
-	}
+	in.LegacySourceURLs = nil
 	if in.Units == nil {
 		in.Units = []Unit{}
 	}
@@ -443,14 +442,14 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 		if n := utf8.RuneCountInString(r.name); n < 1 || n > 100 {
 			return nil, apperr.Invalid(field+".name", "名稱需為 1 到 100 字")
 		}
-		r.source = e.Source
+		r.source = normalizeSource(e.Source)
 		if r.source == "" && food != nil {
 			r.source = food.Source
 		}
 		if len(r.components) > 0 {
 			r.source = "breakdown"
 		} else if !entrySources[r.source] {
-			return nil, apperr.Invalid(field+".source", "來源必須是 label、official、database、estimate、user 或 tfda")
+			return nil, apperr.Invalid(field+".source", "來源必須是 label、web、estimate、user 或 tfda")
 		} else if err := checkTFDASource(r.source, food, field+".source"); err != nil {
 			return nil, err
 		}
@@ -744,9 +743,9 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 // msgQuantityPositive 是份量不為正數時的訊息；模型常在無法估計時給 0，所以指示它改給最小合理用量。
 const msgQuantityPositive = "份量必須大於 0；無法估計時給最小合理用量（例如調味料 5 g）"
 
-// fillLookedUpAt 在網路查詢的食品（official、database）沒有查詢日期時補上 at（UTC，截到秒）。
+// fillLookedUpAt 在網路查詢的食品（web）沒有查詢日期時補上 at（UTC，截到秒）。
 func fillLookedUpAt(in *FoodInput, at time.Time) {
-	if (in.Source == "official" || in.Source == "database") && in.LookedUpAt == nil {
+	if in.Source == "web" && in.LookedUpAt == nil {
 		t := at.UTC().Truncate(time.Second)
 		in.LookedUpAt = &t
 	}

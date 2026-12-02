@@ -10,7 +10,7 @@ import TFDAFoodView from './TFDAFoodView.vue'
 
 const food = {
   id: 't1', kind: 'food', owner: 'tfda', name: '白米', aliases: '米飯,大米', category: '穀物類', description: '稻米去殼後的產品',
-  brand: '', base_amount: '100', base_unit: 'g', source: 'tfda', source_urls: [], looked_up_at: null, status: 'active', units: [], ingredients: [],
+  brand: '', base_amount: '100', base_unit: 'g', source: 'tfda', looked_up_at: null, status: 'active', units: [], ingredients: [],
   nutrients: { energy: '353', protein: '7.1', fat: '0.9', saturated_fat: '0.2', trans_fat: '0', carbohydrate: '77.5', sugar: '0.1', sodium: '3', fiber: '0.5' },
 }
 let w: VueWrapper

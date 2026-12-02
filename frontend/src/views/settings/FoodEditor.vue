@@ -24,7 +24,6 @@ const blank = (): FoodInput => ({
   base_unit: 'g',
   nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Record<NutrientKey, string>,
   source: 'user',
-  source_urls: [],
   looked_up_at: null,
   units: [],
 })
@@ -43,7 +42,6 @@ const initial = computed((): FoodInput => {
     base_unit: f.base_unit,
     nutrients: { ...f.nutrients },
     source: f.source,
-    source_urls: f.source_urls,
     looked_up_at: f.looked_up_at,
     units: f.units.map((u) => ({ ...u })),
     ingredients: f.ingredients.map((i) => ({ food_id: i.food_id, quantity: i.quantity, unit: i.unit })),

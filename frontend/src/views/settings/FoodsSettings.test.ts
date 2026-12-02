@@ -15,7 +15,7 @@ import FoodsSettings from './FoodsSettings.vue'
 const nut = { energy: '100', protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' }
 const food = (id: string, name: string, status = 'active') => ({
   id, kind: 'food', owner: 'me', aliases: '', category: '', description: '', name, brand: '', base_amount: '100', base_unit: 'g', nutrients: nut,
-  source: 'label', source_urls: [], looked_up_at: null, status, units: [], ingredients: [],
+  source: 'label', looked_up_at: null, status, units: [], ingredients: [],
 })
 
 let w: VueWrapper
@@ -233,27 +233,27 @@ describe('FoodsSettings 來源標籤', () => {
   const tagBtn = (label: string) => tags().find((b) => b.text() === label)!
   const pressed = () => tags().filter((b) => b.attributes('aria-pressed') === 'true').map((b) => b.text())
 
-  it('顯示標籤列：全部、網路搜尋、營養標示、模型估算、使用者修正、衛福部、組合，預設全部', async () => {
+  it('顯示標籤列：全部、網路查詢、營養標示、模型估算、自訂食品、衛福部、自訂組合，預設全部', async () => {
     await mountPage()
-    expect(tags().map((b) => b.text())).toEqual(['全部', '網路搜尋', '營養標示', '模型估算', '使用者修正', '衛福部', '組合'])
+    expect(tags().map((b) => b.text())).toEqual(['全部', '網路查詢', '營養標示', '模型估算', '自訂食品', '衛福部', '自訂組合'])
     expect(pressed()).toEqual(['全部'])
     expect(String(foodCalls()[0][1])).not.toContain('tag=')
   })
 
-  it('點「網路搜尋」以 tag=web 重查，網址加上 ?tag=web', async () => {
+  it('點「網路查詢」以 tag=web 重查，網址加上 ?tag=web', async () => {
     await mountPage()
-    await tagBtn('網路搜尋').trigger('click')
+    await tagBtn('網路查詢').trigger('click')
     await flushPromises()
     expect(String(foodCalls().at(-1)![1])).toContain('tag=web')
-    expect(pressed()).toEqual(['網路搜尋'])
+    expect(pressed()).toEqual(['網路查詢'])
     expect(routerReplace).toHaveBeenLastCalledWith({ query: { tag: 'web' } })
   })
 
   it('再點已選的標籤回到全部，網址移除 tag', async () => {
     await mountPage()
-    await tagBtn('組合').trigger('click')
+    await tagBtn('自訂組合').trigger('click')
     await flushPromises()
-    await tagBtn('組合').trigger('click')
+    await tagBtn('自訂組合').trigger('click')
     await flushPromises()
     expect(pressed()).toEqual(['全部'])
     expect(String(foodCalls().at(-1)![1])).not.toContain('tag=')
@@ -263,7 +263,7 @@ describe('FoodsSettings 來源標籤', () => {
   it('從網址 ?tag=recipe&q=湯 進入時，標籤與關鍵字都還原', async () => {
     route.query = { tag: 'recipe', q: '湯' }
     await mountPage()
-    expect(pressed()).toEqual(['組合'])
+    expect(pressed()).toEqual(['自訂組合'])
     expect((w.get('input[type="search"]').element as HTMLInputElement).value).toBe('湯')
     const first = String(foodCalls()[0][1])
     expect(first).toContain('tag=recipe')
@@ -322,12 +322,12 @@ describe('FoodsSettings 來源標籤', () => {
 })
 
 describe('FoodsSettings 來源與查詢日期', () => {
-  it('網路來源且有日期的食品副標為「品牌官網 2026/12/02」', async () => {
+  it('網路來源且有日期的食品副標為「網路查詢 2026/12/02」', async () => {
     apiMock.mockImplementation(async () => ({
-      foods: [{ ...food('f1', '大杯拿鐵'), source: 'official', looked_up_at: '2026-12-01T17:00:00Z' }],
+      foods: [{ ...food('f1', '大杯拿鐵'), source: 'web', looked_up_at: '2026-12-01T17:00:00Z' }],
     }))
     await mountPage()
-    expect(w.get('[data-testid="food-row"] .st-sub').text()).toContain('品牌官網 2026/12/02')
+    expect(w.get('[data-testid="food-row"] .st-sub').text()).toContain('網路查詢 2026/12/02')
   })
 
   it('模型估算的食品副標顯示「模型估算」且沒有日期', async () => {

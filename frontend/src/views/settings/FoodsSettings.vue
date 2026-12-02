@@ -83,7 +83,7 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
       <input v-model="q" class="fs-q" type="search" placeholder="搜尋食物" aria-label="搜尋食物" />
       <Button variant="primary" @click="router.push('/settings/foods/new')">新增</Button>
     </div>
-    <div class="fs-tags" role="group" aria-label="來源">
+    <div class="st-tabs" role="group" aria-label="來源">
       <button type="button" class="st-tab" data-testid="food-tag" :aria-pressed="!tag" @click="pickTag(undefined)">全部</button>
       <button
         v-for="t in FOOD_TAGS"
@@ -170,18 +170,6 @@ const foodLink = (f: Food) => (f.owner === 'tfda' ? `/settings/foods/tfda/${f.id
   background: var(--bg);
   color: var(--text);
   font: inherit;
-}
-.fs-tags {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  margin: 0 calc(-1 * var(--gutter));
-  padding: 0 var(--gutter);
-}
-.fs-tags .st-tab {
-  flex: none;
-  white-space: nowrap;
 }
 .fs-group {
   display: flex;

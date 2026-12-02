@@ -920,7 +920,7 @@ describe('DraftCard 設定變更的食品明細', () => {
   const n = (energy: string) => ({ energy, protein: '', fat: '', saturated_fat: '', trans_fat: '', carbohydrate: '', sugar: '', sodium: '', fiber: '' })
   const foodBody = (energy: string) => ({
     kind: 'food', name: '餅乾', brand: '', base_amount: '100', base_unit: 'g', nutrients: n(energy),
-    source: 'estimate', source_urls: [], looked_up_at: null, units: [],
+    source: 'estimate', looked_up_at: null, units: [],
   })
   const ev = (id: string, status: string, op: object) => ({
     id, kind: 'settings_change', status, occurred_on: '2026-11-28', note: '',
@@ -1286,7 +1286,7 @@ describe('DraftCard 設定變更逐項修改', () => {
       food: {
         kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml',
         nutrients: { energy: '40', protein: '3', fat: '1', saturated_fat: '0', trans_fat: '0', carbohydrate: '2', sugar: '1', sodium: '10', fiber: '0' },
-        source: 'web', source_urls: ['https://example.com'], looked_up_at: '2026-11-29T00:00:00Z', units: [],
+        source: 'web', looked_up_at: '2026-11-29T00:00:00Z', units: [],
       },
     }
     route({ '/v1/events/e5': (m) => (m === 'PUT' ? {} : settingsEv('draft', [createOp])) })
@@ -1299,7 +1299,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     expect(puts()).toHaveLength(1)
     const sent = (puts()[0][2] as { payload: { settings: { ops: { food: Record<string, unknown> }[] } } }).payload.settings.ops[0]
     expect(sent.food).toMatchObject({
-      name: '無糖豆漿', source: 'user', source_urls: ['https://example.com'], looked_up_at: '2026-11-29T00:00:00Z',
+      name: '無糖豆漿', source: 'user', looked_up_at: '2026-11-29T00:00:00Z',
     })
   })
 
@@ -1318,7 +1318,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     const nut = { energy: '100', protein: '5', fat: '1', saturated_fat: '0', trans_fat: '0', carbohydrate: '20', sugar: '1', sodium: '50', fiber: '1' }
     const foodOp = (protein: string, lookup: boolean) => ({
       op: 'food_update', id: 'f1', ...(lookup ? { from_lookup: true } : {}),
-      food: { kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: { ...nut, protein }, source: 'web', source_urls: [], looked_up_at: null, units: [] },
+      food: { kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: { ...nut, protein }, source: 'web', looked_up_at: null, units: [] },
     })
     let current = settingsEv('draft', [foodOp('5', true)])
     let put: { payload: { settings: { ops: Record<string, unknown>[] } } } | undefined
@@ -1360,12 +1360,12 @@ describe('DraftCard 設定變更逐項修改', () => {
     const foodOps = () => [
       {
         op: 'food_create', ref: 'a',
-        food: { kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut, source: 'user', source_urls: [], looked_up_at: null, units: [] },
+        food: { kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut, source: 'user', looked_up_at: null, units: [] },
       },
       {
         op: 'food_create', ref: 'b',
         food: {
-          kind: 'recipe', name: '早餐', brand: '', base_amount: '1', base_unit: '份', nutrients: nut, source: 'user', source_urls: [], looked_up_at: null, units: [],
+          kind: 'recipe', name: '早餐', brand: '', base_amount: '1', base_unit: '份', nutrients: nut, source: 'user', looked_up_at: null, units: [],
           ingredients: [{ food_id: 'ref:a', quantity: '100', unit: 'ml' }],
         },
       },

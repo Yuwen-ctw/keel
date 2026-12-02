@@ -253,10 +253,10 @@ func TestFood_UpdateMarksUserSource(t *testing.T) {
 	if got.Source != "user" || !got.Nutrients.Energy.Equal(dec("200")) || len(got.Units) != 1 || got.Units[0].Name != "盒" {
 		t.Fatalf("got %+v", got)
 	}
-	in.Source = "official"
+	in.Source = "web"
 	got, err = s.UpdateFromLookup(ctx, uid, f.ID, in)
 	testdb.Require(t, err == nil, "lookup: %v", err)
-	if got.Source != "official" {
+	if got.Source != "web" {
 		t.Fatalf("source %s", got.Source)
 	}
 	_, err = s.Update(ctx, uid, uuid.New(), in)
@@ -770,7 +770,7 @@ func sourced(name, source string) diet.FoodInput {
 
 func TestSearchPage_Tag(t *testing.T) {
 	s, uid, ctx, pool := newFoodEnv(t)
-	for _, src := range []string{"official", "database", "label", "estimate", "user"} {
+	for _, src := range []string{"web", "label", "estimate", "user"} {
 		mustCreate(t, s, ctx, uid, sourced("食品_"+src, src))
 	}
 	mustCreate(t, s, ctx, uid, sourced("估算湯", "estimate"))
@@ -783,19 +783,19 @@ func TestSearchPage_Tag(t *testing.T) {
 		got := tagNames(t, s, ctx, uid, q, scope, tag)
 		testdb.Require(t, got == want, "q=%q scope=%q tag=%q: got %q want %q", q, scope, tag, got, want)
 	}
-	check("", "", "web", "食品_database,食品_official")
+	check("", "", "web", "食品_web")
 	check("", "", "user", "食品_user")
 	check("", "", "recipe", "組合湯")
 	check("", "mine", "tfda", "食品_衛福部")
 	check("", "all", "label", "配料,食品_label")
 	check("湯", "", "estimate", "估算湯")
-	check("食品", "all", "web", "食品_database,食品_official")
+	check("食品", "all", "web", "食品_web")
 }
 
 func TestSearchPage_TagPaging(t *testing.T) {
 	s, uid, ctx, _ := newFoodEnv(t)
 	for i := 0; i < 25; i++ {
-		mustCreate(t, s, ctx, uid, sourced(fmt.Sprintf("網路%02d", i), "official"))
+		mustCreate(t, s, ctx, uid, sourced(fmt.Sprintf("網路%02d", i), "web"))
 	}
 	mustCreate(t, s, ctx, uid, sourced("標示", "label"))
 	p, err := s.SearchPage(ctx, uid, "", 20, 0, "", "web")
@@ -810,15 +810,19 @@ func TestSearchPage_TagInvalid(t *testing.T) {
 	invalidField(t, err, "tag")
 }
 
-// 參考網址只接受 http、https（會在食品頁渲染成連結）。
-func TestFood_SourceURLsMustBeHTTP(t *testing.T) {
+// 舊的網路來源（official、database）一律存成 web；舊草稿或請求帶 source_urls 時忽略，回應也沒有這個欄位。
+func TestFood_LegacyWebSource(t *testing.T) {
 	s, uid, ctx, _ := newFoodEnv(t)
-	in := sourced("拿鐵", "official")
-	for _, u := range []string{"javascript:alert(1)", "data:text/html,x", "ftp://example.com/a", "example.com/a"} {
-		in.SourceURLs = []string{"https://ok.example.com/", u}
-		_, err := s.Create(ctx, uid, in)
-		invalidField(t, err, "source_urls[1]")
+	for _, src := range []string{"official", "database"} {
+		in, err := diet.DecodeFoodInput([]byte(`{"kind":"food","name":"拿鐵`+src+`","base_amount":"1","base_unit":"杯","nutrients":{"energy":"100"},"source":"`+src+`","source_urls":["https://example.com/"]}`), "food")
+		testdb.Require(t, err == nil, "decode %s: %v", src, err)
+		f := mustCreate(t, s, ctx, uid, in)
+		testdb.Require(t, f.Source == "web", "%s stored as %s", src, f.Source)
+		raw, _ := json.Marshal(f)
+		testdb.Require(t, !strings.Contains(string(raw), "source_urls"), "response %s", raw)
 	}
-	in.SourceURLs = []string{"https://ok.example.com/a", "http://ok.example.com/b"}
-	mustCreate(t, s, ctx, uid, in)
+	_, err := s.Create(ctx, uid, sourced("x", "official"))
+	testdb.Require(t, err == nil, "official via struct: %v", err)
+	_, err = s.Create(ctx, uid, sourced("y", "bogus"))
+	invalidField(t, err, "source")
 }

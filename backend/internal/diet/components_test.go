@@ -225,7 +225,7 @@ func TestComponentErrorMessagesAreActionable(t *testing.T) {
 	invalidMsg(t, create(`{"name":"高麗菜","quantity":"200","unit":"g"}`), "entries[0].components[0].nutrients",
 		"沒有 food_id 的明細要給 nutrients 與 source（例如 estimate）；有 food_id 時只給 quantity、unit")
 	invalidMsg(t, create(`{"name":"醬油","quantity":"1","unit":"小匙","nutrients":{"energy":"5"}}`), "entries[0].components[0].source",
-		"來源必須是 label、official、database、estimate、user 或 tfda；沒有 food_id 的明細 source 通常填 estimate")
+		"來源必須是 label、web、estimate、user 或 tfda；沒有 food_id 的明細 source 通常填 estimate")
 	invalidMsg(t, create(`{"quantity":"1","unit":"小匙","nutrients":{"energy":"5"},"source":"estimate"}`), "entries[0].components[0].name",
 		"沒有 food_id 的明細要給 name（1 到 100 字）")
 }

@@ -199,7 +199,6 @@ function submit() {
     base_unit: form.base_unit.trim(),
     nutrients,
     source: init.source,
-    source_urls: init.source_urls,
     looked_up_at: init.looked_up_at,
     units: form.units.map((u) => ({ name: u.name.trim(), amount: u.amount.trim() })),
   }

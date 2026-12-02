@@ -27,7 +27,7 @@ export const NUTRIENTS: { key: NutrientKey; label: string; unit: 'kcal' | 'g' | 
   { key: 'fiber', label: '膳食纖維', unit: 'g' },
 ]
 
-export const FOOD_KIND_TEXT: Record<string, string> = { food: '食品', packaged: '食品', dish: '食品', recipe: '組合' }
+export const FOOD_KIND_TEXT: Record<string, string> = { food: '食品', packaged: '食品', dish: '食品', recipe: '自訂組合' }
 
 export const MEAL_TAG_LABEL: Record<string, string> = {
   breakfast: '早餐',
@@ -62,7 +62,6 @@ export interface Food {
   base_unit: string
   nutrients: Nutrients
   source: string
-  source_urls: string[]
   looked_up_at: string | null
   status: string
   units: FoodUnit[]
@@ -76,7 +75,6 @@ export interface FoodInput {
   base_unit: string
   nutrients: Nutrients
   source: string
-  source_urls: string[]
   looked_up_at: string | null
   units: FoodUnit[]
   ingredients?: { food_id: string; quantity: string; unit: string }[]

@@ -18,7 +18,7 @@ import (
 const maxComponents = 30
 
 // componentSources 是明細可用的來源：食品的來源再加上衛福部（tfda 只限引用衛福部食品）。
-var componentSources = map[string]bool{"label": true, "official": true, "database": true, "estimate": true, "user": true, "tfda": true}
+var componentSources = map[string]bool{"label": true, "web": true, "estimate": true, "user": true, "tfda": true}
 
 // checkTFDASource 確認來源為 tfda 時引用的是衛福部食品；food 為 nil 表示沒有引用食品。
 func checkTFDASource(source string, food *Food, field string) error {
@@ -165,12 +165,12 @@ func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field stri
 			}
 			return nil, total, apperr.Invalid(cf+".name", "名稱需為 1 到 100 字")
 		}
-		r.source = c.Source
+		r.source = normalizeSource(c.Source)
 		if r.source == "" && food != nil {
 			r.source = food.Source
 		}
 		if !componentSources[r.source] {
-			msg := "來源必須是 label、official、database、estimate、user 或 tfda"
+			msg := "來源必須是 label、web、estimate、user 或 tfda"
 			if food == nil {
 				msg += "；沒有 food_id 的明細 source 通常填 estimate"
 			}

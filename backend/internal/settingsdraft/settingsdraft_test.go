@@ -455,7 +455,7 @@ func TestSettings_FoodUpdateFromLookupKeepsSource(t *testing.T) {
 	testdb.Require(t, c.Names[nd.ID.String()] == "麵線", "draft names: %+v", c.Names)
 	f.mustConfirm(ev.ID)
 	got, _ := fs.Get(f.ctx, f.uid, nd.ID)
-	testdb.Require(t, got.Source == "official" && got.Nutrients.Energy.Equal(decimal.NewFromInt(350)), "lookup: %+v", got)
+	testdb.Require(t, got.Source == "web" && got.Nutrients.Energy.Equal(decimal.NewFromInt(350)), "lookup: %+v", got)
 
 	ev = f.mustPropose(fmt.Sprintf(`[{"op":"food_update","id":%q,"food":%s}]`, nd.ID, upd))
 	f.mustConfirm(ev.ID)

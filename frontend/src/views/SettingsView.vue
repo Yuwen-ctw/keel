@@ -42,7 +42,7 @@ const items = [
   { to: '/settings/prices', label: '價格與匯率', hint: '持有標的價格與美元匯率' },
   { to: '/settings/recurring', label: '週期性範本', hint: '房租、訂閱、薪資' },
   { to: '/settings/nutrient-targets', label: '營養素門檻', hint: '熱量上限、蛋白質下限' },
-  { to: '/settings/foods', label: '食品資料庫', hint: '食品、組合' },
+  { to: '/settings/foods', label: '食品資料庫', hint: '食品、自訂組合' },
   { to: '/settings/instructions', label: '分析指示', hint: 'AI 分析時遵守的規則' },
 ]
 const current = computed(() => items.find((i) => route.path === i.to || route.path.startsWith(i.to + '/')))

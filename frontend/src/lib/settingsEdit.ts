@@ -44,7 +44,6 @@ export function toFoodInput(f: SettingsFood): FoodInput {
     base_unit: f.base_unit ?? '',
     nutrients: Object.fromEntries(NUTRIENTS.map((n) => [n.key, nutrient(f.nutrients?.[n.key])])) as FoodInput['nutrients'],
     source: f.source ?? 'user',
-    source_urls: f.source_urls ?? [],
     looked_up_at: f.looked_up_at ?? null,
     units: (f.units ?? []).map((u) => ({ name: u.name, amount: u.amount })),
   }
@@ -62,7 +61,6 @@ function normalize(f: FoodInput) {
     f.base_unit,
     NUTRIENTS.map((n) => f.nutrients[n.key]),
     f.source,
-    f.source_urls,
     f.looked_up_at,
     f.units.map((u) => [u.name, u.amount]),
     f.kind === 'recipe' ? (f.ingredients ?? []).map((i) => [i.food_id, i.quantity, i.unit]) : [],

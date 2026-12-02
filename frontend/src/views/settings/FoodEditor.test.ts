@@ -18,11 +18,11 @@ import { ApiError } from '../../lib/api'
 const nut = (energy = '0') => ({ energy, protein: '0', fat: '0', saturated_fat: '0', trans_fat: '0', carbohydrate: '0', sugar: '0', sodium: '0', fiber: '0' })
 const noodle = {
   id: 'f-noodle', kind: 'food', name: '麵線', brand: '', base_amount: '100', base_unit: 'g', nutrients: nut('350'),
-  source: 'label', source_urls: [], looked_up_at: null, status: 'active', units: [{ name: '把', amount: '60' }], ingredients: [],
+  source: 'label', looked_up_at: null, status: 'active', units: [{ name: '把', amount: '60' }], ingredients: [],
 }
 const recipe = {
   id: 'f-r', kind: 'recipe', name: '肉醬麵', brand: '', base_amount: '1', base_unit: '份', nutrients: nut('210'),
-  source: 'user', source_urls: [], looked_up_at: null, status: 'active', units: [],
+  source: 'user', looked_up_at: null, status: 'active', units: [],
   ingredients: [{ food_id: 'f-noodle', name: '麵線', quantity: '1', unit: '把' }],
 }
 
@@ -100,7 +100,7 @@ describe('FoodEditor', () => {
   it('種類選項只有「食品」「組合」，新增預設食品', async () => {
     await mountEditor()
     const sel = w.find('select')
-    expect([...sel.findAll('option')].map((o) => o.text())).toEqual(['食品', '組合'])
+    expect([...sel.findAll('option')].map((o) => o.text())).toEqual(['食品', '自訂組合'])
     expect((sel.element as HTMLSelectElement).value).toBe('food')
   })
 
@@ -403,8 +403,8 @@ describe('FoodEditor 回到列表保留篩選', () => {
 
 describe('FoodEditor 查詢日期', () => {
   const web = {
-    ...noodle, id: 'f-web', name: '大杯拿鐵', source: 'official', looked_up_at: '2026-12-01T17:00:00Z',
-    source_urls: ['https://vertexaisearch.cloud.google.com/grounding-api-redirect/x'],
+    ...noodle, id: 'f-web', name: '大杯拿鐵', source: 'web', looked_up_at: '2026-12-01T17:00:00Z',
+    
   }
   beforeEach(() => {
     const base = apiMock.getMockImplementation()!
@@ -414,7 +414,7 @@ describe('FoodEditor 查詢日期', () => {
 
   it('食品頁來源行顯示查詢日期，不顯示參考網址（即使舊資料有網址）', async () => {
     await mountEditor('f-web')
-    expect(w.get('[data-testid="food-source"]').text()).toBe('品牌官網 2026/12/02')
+    expect(w.get('[data-testid="food-source"]').text()).toBe('網路查詢 2026/12/02')
     expect(w.find('a[href^="https://vertexaisearch"]').exists()).toBe(false)
   })
 
