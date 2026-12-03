@@ -397,8 +397,9 @@ func (s *Service) confirmTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) (
 			return Event{}, err
 		}
 	}
+	// 用 clock_timestamp 而非交易開始時間，讓後取得帳戶鎖的扣款確認時間排在後面。
 	if err := tx.QueryRow(ctx,
-		`UPDATE core.events SET status='confirmed', confirmed_at=now() WHERE id=$1 RETURNING status, confirmed_at`,
+		`UPDATE core.events SET status='confirmed', confirmed_at=clock_timestamp() WHERE id=$1 RETURNING status, confirmed_at`,
 		id).Scan(&ev.Status, &ev.ConfirmedAt); err != nil {
 		return Event{}, err
 	}

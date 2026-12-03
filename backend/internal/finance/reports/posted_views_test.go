@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"keel/internal/finance/accounts"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
@@ -81,4 +82,47 @@ func TestCategories_CurrencyCheck(t *testing.T) {
 	testdb.Require(t, insert("budget", nil) != nil, "預算分類無幣別應被擋")
 	testdb.Require(t, insert("budget", "JPY") != nil, "不支援的幣別應被擋")
 	testdb.Require(t, insert("budget", "USD") == nil, "預算分類帶 USD 應可建立")
+}
+
+func TestPostedBalanceSnapshots_BalanceOnOverridesEventDate(t *testing.T) {
+	f := setup(t)
+	acct := f.account("銀行", accounts.TypeCash)
+	f.snapshot("2026-11-01", acct, "100")
+	f.snapshot("2026-11-01", acct, "200")
+	su := testdb.Superuser(t, f.pool)
+	tag, err := su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET delta = -1, balance_on = '2026-11-20'
+		WHERE id = (SELECT id FROM finance.balance_snapshots WHERE amount = 100)`)
+	testdb.Require(t, err == nil && tag.RowsAffected() == 1, "update: %v", err)
+
+	got := map[string]string{}
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(f.ctx, `SELECT amount::text, occurred_on::text FROM finance.posted_balance_snapshots`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a, o string
+			if err := rows.Scan(&a, &o); err != nil {
+				return err
+			}
+			got[a] = o
+		}
+		return rows.Err()
+	})
+	testdb.Require(t, err == nil, "query: %v", err)
+	testdb.Require(t, got["100.0000"] == "2026-11-20" && got["200.0000"] == "2026-11-01", "got %v", got)
+}
+
+func TestBalanceSnapshots_Checks(t *testing.T) {
+	f := setup(t)
+	acct := f.account("銀行", accounts.TypeCash)
+	f.snapshot("2026-11-01", acct, "100")
+	su := testdb.Superuser(t, f.pool)
+	_, err := su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET delta = 0`)
+	testdb.Require(t, err != nil, "delta=0 應違反 CHECK")
+	_, err = su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET balance_on = '2026-11-20'`)
+	testdb.Require(t, err != nil, "delta 為 NULL 時設定 balance_on 應違反 CHECK")
+	_, err = su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET delta = -1, balance_on = '2026-11-20'`)
+	testdb.Require(t, err == nil, "合法組合: %v", err)
 }
