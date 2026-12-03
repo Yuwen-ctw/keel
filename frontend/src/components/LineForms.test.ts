@@ -29,6 +29,8 @@ const accounts = [
   acct('a3', '台幣二', 'TWD'),
   acct('a4', '證券戶', 'TWD', 'brokerage'),
   acct('a5', '舊帳戶', 'TWD', 'bank', 'closed'),
+  acct('a6', '現金', 'TWD', 'cash'),
+  acct('a7', '信用卡', 'TWD', 'credit_card'),
 ]
 
 async function submit(w: ReturnType<typeof mount>) {
@@ -226,6 +228,45 @@ describe('BalanceForm', () => {
     expect(w.find('select[name="account_id"]').attributes('disabled')).toBeDefined()
     await submit(w)
     expect(last(w).account_id).toBe('a1')
+  })
+
+  it('現金帳戶可切換設定餘額與增減，切換時清空另一欄', async () => {
+    const w = mountIt({ account_id: 'a6', amount: '1000', before: '900' })
+    const btn = (t: string) => w.findAll('.seg button').find((b) => b.text() === t)!
+    expect(w.find('input[name="amount"]').exists()).toBe(true)
+    await btn('增減').trigger('click')
+    expect(w.find('input[name="amount"]').exists()).toBe(false)
+    await w.find('input[name="delta"]').setValue('-2500')
+    await btn('設定餘額').trigger('click')
+    await btn('增減').trigger('click')
+    expect((w.find('input[name="delta"]').element as HTMLInputElement).value).toBe('')
+    await w.find('input[name="delta"]').setValue('-2500')
+    await submit(w)
+    expect(last(w)).toEqual({ account_id: 'a6', delta: '-2500' })
+  })
+
+  it('增減模式下換成非現金帳戶，回到金額欄且不送 delta', async () => {
+    const w = mountIt({ account_id: 'a6', amount: '', delta: '-100' })
+    expect(w.find('input[name="delta"]').exists()).toBe(true)
+    await w.find('select[name="account_id"]').setValue('a7')
+    expect(w.find('.seg').exists()).toBe(false)
+    expect(w.find('input[name="delta"]').exists()).toBe(false)
+    await w.find('input[name="amount"]').setValue('500')
+    await submit(w)
+    expect(last(w)).toEqual({ account_id: 'a7', amount: '500' })
+  })
+
+  it('非現金帳戶不顯示增減', () => {
+    const w = mountIt()
+    expect(w.find('.seg').exists()).toBe(false)
+  })
+
+  it('locked 含 delta 時不顯示增減切換', async () => {
+    const w = mountIt({ account_id: 'a6', amount: '1000', delta: '-100' }, { locked: ['account_id', 'delta'] })
+    expect(w.find('.seg').exists()).toBe(false)
+    await w.find('input[name="amount"]').setValue('900')
+    await submit(w)
+    expect(last(w)).toEqual({ account_id: 'a6', amount: '900', delta: '-100' })
   })
 })
 

@@ -1,5 +1,5 @@
 import type { ExpenseLine } from '../components/ExpenseForm.vue'
-import type { Currency } from './money'
+import { isZeroMoney, negateMoney, signedMoney, sumMoney, type Currency } from './money'
 
 export type LineKind = 'expenses' | 'incomes' | 'budget_entries' | 'transfers' | 'balances' | 'trades'
 
@@ -18,6 +18,10 @@ export interface IncomeLine {
 export interface BalanceLine {
   account_id: string
   amount: string
+  delta?: string | null
+  before?: string | null
+  prev_amount?: string | null
+  balance_on?: string | null
   [k: string]: unknown
 }
 
@@ -79,9 +83,44 @@ export function editableLines(f: Finance): LineRef[] {
   return out
 }
 
-// 有餘額或修正項目的草稿，不能轉成範本
+// 有修正項目或一般餘額快照（不帶 delta）的草稿，不能轉成範本
 export function hasFixedLines(f: Finance): boolean {
-  return (f.balances?.length ?? 0) > 0 || (f.amendments?.length ?? 0) > 0
+  return (f.amendments?.length ?? 0) > 0 || (f.balances ?? []).some((b) => b.delta == null)
+}
+
+// 可存成範本的扣款草稿：所有餘額都是扣款快照、至少有一筆支出、沒有修正項目
+export function isDeductionTemplate(f: Finance): boolean {
+  const balances = f.balances ?? []
+  return (
+    balances.length > 0 &&
+    balances.every((b) => b.delta != null) &&
+    (f.expenses?.length ?? 0) > 0 &&
+    (f.amendments?.length ?? 0) === 0
+  )
+}
+
+// 餘額列的顯示：原本值取 prev_amount（已確認）或 before（草稿）；扣款快照一律顯示原本 → 改為與差額
+export function balanceText(
+  x: BalanceLine,
+  money: (amount: string) => string,
+  opts: { deltaOnly?: boolean } = {},
+): { label: '餘額' | '扣款'; text: string; negative: boolean } {
+  // 範本沒有餘額基準：扣款只顯示差額，一般快照（理論上不會出現）只顯示金額
+  if (opts.deltaOnly) {
+    if (x.delta != null) return { label: '扣款', text: signedMoney(String(x.delta), money), negative: false }
+    return { label: '餘額', text: money(x.amount), negative: false }
+  }
+  const orig = x.prev_amount ?? x.before ?? null
+  const negative = x.amount.trim().startsWith('-') && !isZeroMoney(x.amount)
+  const diff = () => {
+    const d = orig == null ? String(x.delta) : sumMoney([x.amount, negateMoney(orig)])
+    return `（${signedMoney(d, money)}）`
+  }
+  if (x.delta != null) {
+    return { label: '扣款', text: `${orig == null ? '無' : money(orig)} → ${money(x.amount)}${diff()}`, negative }
+  }
+  if (orig != null) return { label: '餘額', text: `${money(orig)} → ${money(x.amount)}${diff()}`, negative }
+  return { label: '餘額', text: money(x.amount), negative }
 }
 
 export function canSaveAsTemplate(ev: {
@@ -98,6 +137,7 @@ export function canSaveAsTemplate(ev: {
   const finance = payload.finance as Finance | null | undefined
   if (!finance || typeof finance !== 'object') return false
   if (hasFixedLines(finance)) return false
+  if ((finance.balances?.length ?? 0) > 0 && !isDeductionTemplate(finance)) return false
   return editableLines(finance).length >= 1
 }
 
@@ -142,3 +182,10 @@ export function applyLocked<T extends object>(out: T, line: object, locked?: str
   }
   return result as T
 }
+
+// 手動新增送出的扣款：只帶 delta，由伺服器依當下餘額算出 amount
+export interface BalanceDeltaLine {
+  account_id: string
+  delta: string
+}
+export type ManualFinancePayload = Omit<Finance, 'balances'> & { balances?: BalanceDeltaLine[] }

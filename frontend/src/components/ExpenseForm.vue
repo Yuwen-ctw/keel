@@ -147,6 +147,7 @@ function submit() {
       </label>
       <span v-if="err('tag_ids')" class="err" role="alert">{{ err('tag_ids') }}</span>
     </fieldset>
+    <slot name="fields" :amount="form.amount" :currency="form.currency" />
     <FormActions :error="err('')" :saving="saving" @cancel="emit('cancel')">
       <template #extra><slot name="extra" /></template>
     </FormActions>

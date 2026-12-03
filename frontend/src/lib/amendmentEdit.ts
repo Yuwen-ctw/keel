@@ -32,7 +32,7 @@ export const AMEND_LOCKED: Record<AmendTarget, string[]> = {
   income_line: [],
   budget_entry: ['kind'],
   transfer: ['from_account_id', 'to_account_id'],
-  balance_snapshot: ['account_id'],
+  balance_snapshot: ['account_id', 'delta'],
   investment_trade: ['account_id', 'symbol'],
 }
 

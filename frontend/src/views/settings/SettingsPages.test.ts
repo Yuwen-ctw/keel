@@ -234,6 +234,22 @@ describe('RecurringSettings', () => {
     expect(document.body.textContent).not.toContain('找不到範本')
     expect(hasBtn('修改設定')).toBe(false)
   })
+  it('含扣款快照的範本可以修改內容', async () => {
+    const finance = { ...tpl.payload.finance, balances: [{ account_id: 'c1', amount: '0', delta: '-20000' }] }
+    setup([{ ...tpl, payload: { finance } }])
+    await openRow()
+    expect(hasBtn('修改內容')).toBe(true)
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('扣款')
+    expect(text).toContain('−20,000')
+    expect(text).not.toContain('無 →')
+  })
+  it('含一般快照的範本不能修改內容', async () => {
+    const finance = { ...tpl.payload.finance, balances: [{ account_id: 'c1', amount: '100' }] }
+    setup([{ ...tpl, payload: { finance } }])
+    await openRow()
+    expect(hasBtn('修改內容')).toBe(false)
+  })
   it('含餘額的範本：沒有修改內容，仍可暫停與刪除', async () => {
     setup([{ ...tpl, payload: { finance: { balances: [{ account_id: 'a1', amount: '100' }] } } }])
     await openRow()

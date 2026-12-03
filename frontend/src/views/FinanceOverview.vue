@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api } from '../lib/api'
+import { useCatalog } from '../lib/catalog'
 import { useResource } from '../lib/useResource'
 import { todayTaipei, formatDate, addDays, monthsAgo } from '../lib/dates'
 import { formatMoney, formatPercent, sumMoney, type Currency } from '../lib/money'
@@ -39,6 +40,14 @@ interface Summary {
 interface Budgets { budgets: { budget_id: string; name: string; currency?: Currency; balance: string; month_in: string; month_out: string }[]; excluded: { draft_count: number } }
 
 const today = todayTaipei()
+
+// 帳戶明細頁：非證券帳戶，或帳戶模式的證券帳戶才有（持股模式沒有餘額快照）
+const catalog = useCatalog()
+function accountLink(id: string): string | null {
+  const a = (catalog.accounts.data.value ?? []).find((x) => x.id === id)
+  if (!a) return null
+  return a.type !== 'brokerage' || a.basket_mode === 'account' ? `/accounts/${encodeURIComponent(id)}` : null
+}
 // 走勢區間：day 約 30 點、week 約 13 點、month 其餘；後端每點約 40ms，所以不要選太密的組合
 type RangeKey = '1m' | '3m' | '1y' | '3y' | 'all'
 const ranges: { key: RangeKey; label: string }[] = [
@@ -173,7 +182,7 @@ const equityText = computed(() => {
                 <div v-for="g in side.groups" :key="g.type" class="pgroup">
                   <div class="prow pgname"><span>{{ g.label }}</span><span>{{ formatMoney(g.subtotal) }}</span></div>
                   <div v-for="l in g.items" :key="l.account_id" class="prow pitem">
-                    <span>{{ l.name }}<span class="pdate">{{ l.as_of_date ? formatDate(l.as_of_date) : '尚未更新' }}</span></span>
+                    <span><RouterLink v-if="accountLink(l.account_id)" :to="accountLink(l.account_id)!" class="alink">{{ l.name }}</RouterLink><template v-else>{{ l.name }}</template><span class="pdate">{{ l.as_of_date ? formatDate(l.as_of_date) : '尚未更新' }}</span></span>
                     <span>{{ lineAmount(l) }}</span>
                   </div>
                 </div>
@@ -223,7 +232,7 @@ const equityText = computed(() => {
             </div>
             <ul class="updates">
               <li v-for="a in unallocated.data.value.accounts" :key="a.account_id">
-                {{ a.name }}{{ a.as_of_date ? `更新 ${formatDate(a.as_of_date)}` : '尚未更新' }}
+                <RouterLink v-if="accountLink(a.account_id)" :to="accountLink(a.account_id)!" class="alink">{{ a.name }}</RouterLink><template v-else>{{ a.name }}</template>{{ a.as_of_date ? `更新 ${formatDate(a.as_of_date)}` : '尚未更新' }}
               </li>
             </ul>
           </div>
@@ -353,6 +362,7 @@ const equityText = computed(() => {
 .budget { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; font-size: var(--fs-body-sm); color: inherit; text-decoration: none; }
 .sub { font-size: var(--fs-sm); color: var(--text-muted); }
 .how { margin-top: 8px; font-size: var(--fs-md); }
+.alink { color: inherit; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
 .parts { margin-top: 8px; font-size: var(--fs-md); display: flex; flex-direction: column; gap: 10px; }
 .prow { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
 .ptitle { font-weight: 600; border-bottom: 1px solid var(--border); padding-bottom: 2px; }

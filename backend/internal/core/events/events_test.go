@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -25,6 +26,8 @@ type fakeModule struct {
 	writeErr error
 	// validateErr 非 nil 時，Validate 回傳此錯誤。
 	validateErr error
+	// onConfirm 非 nil 時，OnConfirm 會呼叫它。
+	onConfirm func(ctx context.Context, tx pgx.Tx) error
 }
 
 func newFake() *fakeModule { return &fakeModule{drafts: map[uuid.UUID]json.RawMessage{}} }
@@ -53,7 +56,12 @@ func (f *fakeModule) Validate(context.Context, pgx.Tx, uuid.UUID, events.Event) 
 	defer f.mu.Unlock()
 	return f.validateErr
 }
-func (f *fakeModule) OnConfirm(context.Context, pgx.Tx, uuid.UUID, events.Event) error { return nil }
+func (f *fakeModule) OnConfirm(ctx context.Context, tx pgx.Tx, _ uuid.UUID, _ events.Event) error {
+	if f.onConfirm != nil {
+		return f.onConfirm(ctx, tx)
+	}
+	return nil
+}
 
 func setup(t *testing.T) (*events.Service, *fakeModule, uuid.UUID) {
 	t.Helper()
@@ -439,4 +447,22 @@ func TestCreateConfirmed_OtherUsersIDIsConflict(t *testing.T) {
 	wantApp(t, err, "conflict", "")
 	ev, err := s.Get(ctx, a, id)
 	testdb.Require(t, err == nil && ev.Status == "confirmed" && string(ev.Payload["fake"]) == `{"a":1}`, "a's event = %v %+v", err, ev)
+}
+
+func TestConfirm_ConfirmedAtIsClockTime(t *testing.T) {
+	s, f, uid := setup(t)
+	ctx := context.Background()
+	var txStart time.Time
+	f.onConfirm = func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&txStart); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `SELECT pg_sleep(0.05)`)
+		return err
+	}
+	ev, err := s.CreateDraft(ctx, uid, input("general", `{}`))
+	testdb.Require(t, err == nil, "create: %v", err)
+	got, err := s.Confirm(ctx, uid, ev.ID)
+	testdb.Require(t, err == nil && got.ConfirmedAt != nil, "confirm: %v", err)
+	testdb.Require(t, got.ConfirmedAt.After(txStart), "confirmed_at %v 應晚於交易開始時間 %v", got.ConfirmedAt, txStart)
 }

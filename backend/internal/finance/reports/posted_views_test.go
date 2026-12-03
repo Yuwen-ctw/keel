@@ -1,10 +1,13 @@
 package reports_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"keel/internal/finance/accounts"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
@@ -81,4 +84,55 @@ func TestCategories_CurrencyCheck(t *testing.T) {
 	testdb.Require(t, insert("budget", nil) != nil, "預算分類無幣別應被擋")
 	testdb.Require(t, insert("budget", "JPY") != nil, "不支援的幣別應被擋")
 	testdb.Require(t, insert("budget", "USD") == nil, "預算分類帶 USD 應可建立")
+}
+
+func TestPostedBalanceSnapshots_BalanceOnOverridesEventDate(t *testing.T) {
+	f := setup(t)
+	acct := f.account("銀行", accounts.TypeCash)
+	f.snapshot("2026-11-01", acct, "100")
+	f.snapshot("2026-11-01", acct, "200")
+	su := testdb.Superuser(t, f.pool)
+	tag, err := su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET delta = -1, balance_on = '2026-11-20'
+		WHERE id = (SELECT id FROM finance.balance_snapshots WHERE amount = 100)`)
+	testdb.Require(t, err == nil && tag.RowsAffected() == 1, "update: %v", err)
+
+	got := map[string]string{}
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(f.ctx, `SELECT amount::text, occurred_on::text FROM finance.posted_balance_snapshots`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a, o string
+			if err := rows.Scan(&a, &o); err != nil {
+				return err
+			}
+			got[a] = o
+		}
+		return rows.Err()
+	})
+	testdb.Require(t, err == nil, "query: %v", err)
+	testdb.Require(t, got["100.0000"] == "2026-11-20" && got["200.0000"] == "2026-11-01", "got %v", got)
+}
+
+func TestBalanceSnapshots_Checks(t *testing.T) {
+	f := setup(t)
+	acct := f.account("銀行", accounts.TypeCash)
+	f.snapshot("2026-11-01", acct, "100")
+	su := testdb.Superuser(t, f.pool)
+	_, err := su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET delta = 0`)
+	wantCheck(t, err, "balance_snapshots_delta_nonzero")
+	_, err = su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET balance_on = '2026-11-20'`)
+	wantCheck(t, err, "balance_snapshots_balance_on_needs_delta")
+	_, err = su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET delta = -1, balance_on = '2026-11-20'`)
+	testdb.Require(t, err == nil, "合法組合: %v", err)
+}
+
+// wantCheck 要求 err 是指定名稱的 CHECK 違反（23514）。
+func wantCheck(t *testing.T, err error, constraint string) {
+	t.Helper()
+	var pe *pgconn.PgError
+	testdb.Require(t, errors.As(err, &pe) && pe.Code == "23514" && pe.ConstraintName == constraint,
+		"want CHECK %s, got %v", constraint, err)
 }

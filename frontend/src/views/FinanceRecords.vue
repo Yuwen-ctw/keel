@@ -8,6 +8,7 @@ import { formatMoney, type Currency } from '../lib/money'
 import { planRange, rangeParams } from '../lib/recordRange'
 import { useManualCreate } from '../lib/manualCreate'
 import { showError, showNotice } from '../lib/notice'
+import { SOURCES } from '../lib/sourceLabels'
 import Button from '../components/Button.vue'
 import Card from '../components/Card.vue'
 import DraftCard from '../components/DraftCard.vue'
@@ -68,7 +69,6 @@ const PERIODS = [
 // 預排不設上限的期間
 const OPEN_ENDED = new Set(['this', '3m', 'year', 'all'])
 const SHORTCUTS = PERIODS.filter((p) => p.key === 'last' || p.key === '3m')
-const SOURCES: Record<string, string> = { chat: '對話', upload: '上傳', manual: '手動', import: '匯入', recurring: '週期性' }
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 
 const pad = (n: number) => String(n).padStart(2, '0')

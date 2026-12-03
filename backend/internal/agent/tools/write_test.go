@@ -589,3 +589,35 @@ func TestTools_DraftGuidanceMealPhoto(t *testing.T) {
 		t.Fatalf("draftCreateGuidance lacks meal-photo rule")
 	}
 }
+
+// finance.balances 接受 delta（扣款快照）：草稿建立成功，payload 保留 delta。
+func TestFinancePayload_AcceptsDelta(t *testing.T) {
+	f := setup(t)
+	acct, err := (&accounts.Service{Pool: f.pool}).Create(f.ctx, f.uid,
+		accounts.Account{Name: "中信活存", Type: accounts.TypeCash, Currency: "TWD"})
+	testdb.Require(t, err == nil, "create account: %v", err)
+	res, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: map[string]any{
+		"balances": []any{map[string]any{"account_id": acct.ID.String(), "delta": "-2500"}},
+	}})
+	testdb.Require(t, err == nil, "create draft: %v", err)
+	l := linesOf(t, res.Event)
+	testdb.Require(t, len(l.Balances) == 1 && l.Balances[0].Delta != nil && l.Balances[0].Delta.String() == "-2500", "lines %s", res.Event.Payload["finance"])
+}
+
+// 餘額快照的說明要同時出現在 create_draft 與 replace_draft；propose_amendment 說明扣款快照的修改方式。
+func TestTools_BalanceGuidanceInDescriptions(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	desc := map[string]string{}
+	for _, tl := range ts {
+		desc[tl.Name()] = tl.Description()
+	}
+	for _, n := range []string{"create_draft", "replace_draft"} {
+		testdb.Require(t, strings.Contains(desc[n], tools.BalanceGuidance()), "%s lacks balanceGuidance", n)
+	}
+	testdb.Require(t, strings.Contains(desc["propose_amendment"], "balance_snapshot（含扣款快照）只能改 amount 或作廢"), "propose_amendment: %s", desc["propose_amendment"])
+	for _, want := range []string{"amount 是扣款後的結果餘額", "get_event 讀出該快照的 prev_amount", "prev_amount 加上更正後的增減額", "原本 → 改為"} {
+		testdb.Require(t, strings.Contains(desc["propose_amendment"], want), "propose_amendment lacks %q", want)
+	}
+}

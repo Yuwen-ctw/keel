@@ -15,6 +15,7 @@ import (
 	"keel/internal/core/events"
 	"keel/internal/diet"
 	"keel/internal/finance"
+	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
@@ -111,5 +112,30 @@ func TestReply_HistoryDraftSummaryFinance(t *testing.T) {
 		"- " + d.ID.String() + "｜記帳｜待確認｜支出 便當店 120 TWD、支出 伙食 3.5 USD、收入 薪資 60000 TWD",
 		"- " + replaced.ID.String() + "｜記帳｜待確認｜支出 新的 80 TWD",
 	}
+	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
+}
+
+// 扣款快照的摘要帶帳戶名稱與差額；一般快照仍只列新餘額。
+func TestReply_HistoryDraftSummaryDeduction(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好"})
+	f.setTitle(f.conv.ID, "記帳")
+	acct, err := (&accounts.Service{Pool: f.pool}).Create(f.ctx, f.uid,
+		accounts.Account{Name: "中信活存", Type: accounts.TypeCash, Currency: "TWD"})
+	testdb.Require(t, err == nil, "create account: %v", err)
+	deduct, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-2500"}]}`, acct.ID))}})
+	testdb.Require(t, err == nil, "deduction draft: %v", err)
+	plain, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"52300"}]}`, acct.ID))}})
+	testdb.Require(t, err == nil, "plain draft: %v", err)
+	f.assistantWith(deduct.ID, plain.ID)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "好", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	want := []string{
+		"- " + deduct.ID.String() + "｜記帳｜待確認｜餘額 中信活存 -2500 TWD",
+		"- " + plain.ID.String() + "｜記帳｜待確認｜餘額 52300 TWD",
+	}
+	got := f.historyLines()
 	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
 }

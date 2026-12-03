@@ -81,10 +81,15 @@ type TransferInput struct {
 	Note          string           `json:"note"`
 }
 
+// BalanceInput 是一筆餘額快照。Delta 有值即為扣款快照（確認時才依當時餘額算出結果）。
 type BalanceInput struct {
-	ID        *uuid.UUID      `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
-	AccountID uuid.UUID       `json:"account_id"`
-	Amount    decimal.Decimal `json:"amount"` // 負債帳戶為未繳或剩餘本金，存正數
+	ID         *uuid.UUID       `json:"id,omitempty"` // 唯讀：讀回時提供（修改提案的 target_id），輸入時忽略
+	AccountID  uuid.UUID        `json:"account_id"`
+	Amount     decimal.Decimal  `json:"amount"`                // 一般快照的新餘額（負債帳戶為未繳或剩餘本金，存正數）；扣款快照為預覽或確認後的結果
+	Delta      *decimal.Decimal `json:"delta,omitempty"`       // 有值即為扣款快照
+	BalanceOn  *string          `json:"balance_on,omitempty"`  // 唯讀：已確認扣款快照的日期
+	PrevAmount *decimal.Decimal `json:"prev_amount,omitempty"` // 唯讀：已確認快照確認時的原本餘額
+	Before     *decimal.Decimal `json:"before,omitempty"`      // 唯讀：草稿的即時原本餘額
 }
 
 // TradeInput 是一筆投資交易；幣別為證券帳戶的幣別（TWD 或 USD）。
@@ -583,13 +588,33 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 		}
 	}
 
+	seenBalance := map[uuid.UUID]bool{}
 	for i, b := range l.Balances {
 		p := fmt.Sprintf("balances[%d].", i)
 		a, err := checkAccount(accts, p+"account_id", b.AccountID)
 		if err != nil {
 			return err
 		}
-		if has("amount") {
+		if seenBalance[b.AccountID] {
+			return apperr.Invalid(p+"account_id", "同一筆紀錄中，每個帳戶只能有一筆餘額")
+		}
+		seenBalance[b.AccountID] = true
+		if b.Delta != nil && has("delta") {
+			if a.typ != string(accounts.TypeCash) {
+				return apperr.Invalid(p+"delta", "增減只能用於現金帳戶")
+			}
+			if b.Delta.IsZero() || !places(*b.Delta, acctPlaces) || !inRange(*b.Delta) {
+				return apperr.Invalid(p+"delta", "增減不可為 0 且須小於 100 兆，最多 4 位小數")
+			}
+			// 有支出時，扣款帳戶要與其中一筆支出同幣別（純增減沒有支出，不受限）。
+			if len(l.Expenses) > 0 {
+				if err := checkDeductionCurrency(l.Expenses, a.currency, p+"account_id"); err != nil {
+					return err
+				}
+			}
+		}
+		// 扣款快照的 amount 由系統算出，草稿與確認不檢查；修改提案只改 amount 時照一般快照檢查。
+		if has("amount") && (b.Delta == nil || !has("delta")) {
 			if !places(b.Amount, acctPlaces) {
 				return apperr.Invalid(p+"amount", "金額最多 4 位小數")
 			}
@@ -598,6 +623,9 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 			}
 			if accounts.Type(a.typ).IsLiability() && b.Amount.IsNegative() {
 				return apperr.Invalid(p+"amount", "負債帳戶請以正數表示未繳或剩餘本金")
+			}
+			if a.typ == string(accounts.TypeCash) && b.Amount.IsNegative() {
+				return apperr.Invalid(p+"amount", "現金帳戶的餘額不可為負數")
 			}
 		}
 	}
@@ -608,6 +636,22 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 		}
 	}
 	return nil
+}
+
+// checkDeductionCurrency 要求扣款帳戶幣別等於至少一筆支出的幣別（未指定視為 TWD）。
+func checkDeductionCurrency(exps []ExpenseInput, acctCur, field string) error {
+	var cur []string
+	for _, e := range exps {
+		c := e.Currency
+		if c == "" {
+			c = "TWD"
+		}
+		if c == acctCur {
+			return nil
+		}
+		cur = append(cur, c)
+	}
+	return apperr.Invalid(field, fmt.Sprintf("扣款帳戶幣別 %s 與支出幣別 %s 不同", acctCur, strings.Join(cur, "、")))
 }
 
 // validateTrade 檢查一筆投資交易：帳戶必須是使用中的證券帳戶，標的使用中且幣別與帳戶相同。
@@ -716,9 +760,24 @@ func (l Lines) insert(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) er
 		}
 	}
 	for i, b := range l.Balances {
+		amount := b.Amount
+		if b.Delta != nil {
+			// 扣款快照先寫入預覽結果；確認時才依當時餘額重算。
+			before, err := latestBalance(ctx, tx, b.AccountID, "")
+			if err != nil {
+				return err
+			}
+			amount = b.Delta.Copy()
+			if before != nil {
+				amount = before.Add(*b.Delta)
+			}
+			if !inRange(amount) {
+				return apperr.Invalid(fmt.Sprintf("balances[%d].delta", i), msgTooLarge)
+			}
+		}
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO finance.balance_snapshots (user_id, event_id, position, account_id, amount) VALUES ($1,$2,$3,$4,$5)`,
-			uid, eventID, i, b.AccountID, b.Amount); err != nil {
+			`INSERT INTO finance.balance_snapshots (user_id, event_id, position, account_id, amount, delta) VALUES ($1,$2,$3,$4,$5,$6)`,
+			uid, eventID, i, b.AccountID, amount, b.Delta); err != nil {
 			return err
 		}
 	}
@@ -823,11 +882,11 @@ func readLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (Lines, error)
 		return l, err
 	}
 	if l.Balances, err = collect(ctx, tx,
-		`SELECT id, account_id, amount FROM finance.balance_snapshots
+		`SELECT id, account_id, amount, delta, to_char(balance_on, 'YYYY-MM-DD'), prev_amount FROM finance.balance_snapshots
 		 WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, eventID,
 		func(r pgx.Rows) (BalanceInput, error) {
 			var x BalanceInput
-			return x, r.Scan(&x.ID, &x.AccountID, &x.Amount)
+			return x, r.Scan(&x.ID, &x.AccountID, &x.Amount, &x.Delta, &x.BalanceOn, &x.PrevAmount)
 		}); err != nil {
 		return l, err
 	}

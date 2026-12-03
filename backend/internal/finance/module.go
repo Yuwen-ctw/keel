@@ -43,8 +43,11 @@ func (Module) CheckManual(kind string, payload json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if len(l.Transfers) > 0 || len(l.Balances) > 0 || len(l.Amendments) > 0 {
+	if len(l.Transfers) > 0 || len(l.Amendments) > 0 {
 		return apperr.Invalid("payload", "手動新增不支援轉移、餘額或修改提案")
+	}
+	if len(l.Balances) > 0 {
+		return checkManualDeduction(l)
 	}
 	kinds := 0
 	for _, n := range []int{len(l.Expenses), len(l.Incomes), len(l.BudgetEntries), len(l.Trades)} {
@@ -76,6 +79,23 @@ func (Module) CheckManual(kind string, payload json.RawMessage) error {
 	return nil
 }
 
+// checkManualDeduction 檢查手動新增的支出加扣款：只允許一筆支出搭配一筆扣款快照，
+// 且扣款增減必須等於支出金額的相反數（退款為正數）。帳戶種類、幣別與餘額由驗證與確認負責。
+func checkManualDeduction(l Lines) error {
+	bad := apperr.Invalid("payload", "手動新增的餘額只能是一筆支出搭配一筆扣款")
+	if len(l.Expenses) != 1 || len(l.Balances) != 1 || len(l.Incomes) > 0 || len(l.BudgetEntries) > 0 || len(l.Trades) > 0 {
+		return bad
+	}
+	b := l.Balances[0]
+	if b.Delta == nil {
+		return apperr.Invalid("balances[0].delta", "手動新增的餘額只能是扣款（增減）")
+	}
+	if !b.Delta.Equal(l.Expenses[0].Amount.Neg()) {
+		return apperr.Invalid("balances[0].delta", "扣款金額必須等於支出金額")
+	}
+	return nil
+}
+
 // WriteDraft 驗證明細後整份替換該草稿的明細。amendment 事件只能有修改項目，其他事件不能有。
 func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, kind string, payload json.RawMessage) error {
 	l, err := DecodeLines(payload)
@@ -84,6 +104,9 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	}
 	if err := checkKind(kind, l, false); err != nil {
 		return err
+	}
+	for i := range l.Balances {
+		clearBalanceReadOnly(&l.Balances[i])
 	}
 	// 草稿目前引用的分類與帳戶：已封存或已關閉也可以保留，只擋新引用。
 	cur, err := readLines(ctx, tx, eventID)
@@ -100,11 +123,16 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err := l.Validate(ctx, tx, uid, existing); err != nil {
 		return err
 	}
-	if len(l.Expenses) > 0 {
-		var occurredOn string
+	var occurredOn string
+	if len(l.Expenses) > 0 || len(l.Balances) > 0 {
 		if err := tx.QueryRow(ctx, `SELECT to_char(occurred_on, 'YYYY-MM-DD') FROM core.events WHERE id=$1`, eventID).Scan(&occurredOn); err != nil {
 			return err
 		}
+		if err := checkSnapshotDate(l.Balances, occurredOn); err != nil {
+			return err
+		}
+	}
+	if len(l.Expenses) > 0 {
 		for i, e := range l.Expenses {
 			if err := checkExpenseBudgetCurrency(ctx, tx, e, occurredOn, fmt.Sprintf("expenses[%d].currency", i)); err != nil {
 				return err
@@ -121,6 +149,9 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json.RawMessage, error) {
 	l, err := readLines(ctx, tx, eventID)
 	if err != nil {
+		return nil, err
+	}
+	if err := fillBalancePreview(ctx, tx, eventID, l.Balances); err != nil {
 		return nil, err
 	}
 	return json.Marshal(l)
@@ -152,6 +183,12 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.
 		return err
 	}
 	if err := checkKind(ev.Kind, l, true); err != nil {
+		return err
+	}
+	for i := range l.Balances {
+		clearBalanceReadOnly(&l.Balances[i])
+	}
+	if err := checkSnapshotDate(l.Balances, ev.OccurredOn); err != nil {
 		return err
 	}
 	if err := l.validateLines(ctx, tx, allFields, l.refIDs()); err != nil {
@@ -273,7 +310,8 @@ func amountWithCurrency(d decimal.Decimal, cur string) string {
 	return formatAmount(d) + " " + cur
 }
 
-// OnConfirm 為事件中每一筆未作廢的支出產生預算自動扣款，並依序套用修改提案的修改項目。
+// OnConfirm 為事件中每一筆未作廢的支出產生預算自動扣款，計算餘額快照的扣款結果與原本餘額，
+// 再依序套用修改提案的修改項目。
 func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
 	rows, err := tx.Query(ctx,
 		`SELECT id FROM finance.expense_lines WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, ev.ID)
@@ -288,6 +326,9 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 		if err := applyAutoDeduction(ctx, tx, uid, id, ev.OccurredOn); err != nil {
 			return err
 		}
+	}
+	if err := confirmBalances(ctx, tx, ev); err != nil {
+		return err
 	}
 	l, err := DecodeLines(ev.Payload[ModuleName])
 	if err != nil {

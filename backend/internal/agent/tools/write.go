@@ -32,7 +32,7 @@ import (
 
 const financeShape = "財務明細（物件），只能包含這些陣列欄位：expenses（支出：amount、currency（TWD 或 USD，預設 TWD；須與扣款預算同幣別）、merchant、item、note、category_id、tag_ids、budget_override_id）、" +
 	"incomes（收入：amount、currency（TWD 或 USD，預設為帳戶幣別，須與帳戶同幣別；配息收入一律台幣）、category_id、account_id、note、basket_account_id）、budget_entries（預算異動：budget_id、amount、kind=allocation|withdrawal|move、note；跨幣別移轉時台幣與美元兩邊金額都要明確給：移出的幣別各筆全為負數、移入的幣別各筆全為正數）、" +
-	"transfers（轉移：from_account_id、to_account_id、amount_from、amount_to、fx_rate、note）、balances（餘額：account_id、amount）、" +
+	"transfers（轉移：from_account_id、to_account_id、amount_from、amount_to、fx_rate、note）、balances（餘額：account_id，以及 amount（新餘額）或 delta（增減，正數為增加、負數為減少；只限現金帳戶）擇一）、" +
 	"trades（投資交易：account_id、symbol、asset_class、name、quantity、price、fee、tax、note；symbol 為代號，市場依證券帳戶幣別決定；asset_class=equity|bond 一律填寫（新代號必填；已入帳過的標的沿用原類別），name 選填）。金額請用十進位字串（例如 \"350\"），ID 為 UUID 字串；不得有其他欄位"
 
 // DraftArgs 是 create_draft 的參數。
@@ -524,6 +524,12 @@ const investmentTradeGuidance = "投資交易以代號記帳，並一律自行�
 const snapshotRevisionGuidance = "使用者認為某個月底淨值快照不對（例如月底前漏更新餘額、交易晚確認、價格有誤）時才使用。先用 net_worth 查該日：只有 source=computed 的快照可以修正，source=import（Excel 匯入）的沒有明細，不能修正。" +
 	"缺的資料要先補登：先建立餘額或交易草稿，請使用者確認入帳後，再產生快照修正。" +
 	"數字一律以工具回傳為準，不要自行計算。依回傳的 before、after、change、diff 說明淨值與各帳戶的變化，並請使用者在卡片上按「確認更新」；使用者在對話中回覆「OK」不代表快照已更新。"
+
+// balanceGuidance 是餘額快照的共用說明，create_draft 與 replace_draft 共用。
+const balanceGuidance = "使用者說某帳戶「增加」「減少」「扣」多少錢時，用 delta（增加為正、減少為負），不要自己算新餘額；說「餘額是 X」時用 amount。" +
+	"從帳戶直接付款的支出，同一份草稿放支出，並放一筆該帳戶 delta 等於負的支出金額的快照。" +
+	"一般餘額快照（amount）的 occurred_on 不可晚於今天，扣款快照（delta）不受此限。" +
+	"要作廢或修改扣款時，對快照用 propose_amendment 提出修改提案，不是對支出；修改提案的 amount 是扣款後的結果餘額，更正扣款金額時要先用 get_event 讀出 prev_amount，自己算出 amount = prev_amount + 更正後的增減額。"
 
 // currencyGuidance 是外幣記帳的共用說明，create_draft 與 replace_draft 共用。
 const currencyGuidance = "外幣付款但從台幣來源扣錢時，記成台幣支出並把外幣原價寫在備註；使用者沒給台幣金額時，以 fx_rate 換算並在回覆中說明用的匯率與日期，金額寫進草稿讓使用者確認。" +

@@ -10,11 +10,13 @@ vi.mock('../lib/api', async (orig) => ({
 import { createMemoryHistory, createRouter } from 'vue-router'
 import OverviewView from './OverviewView.vue'
 import { ApiError } from '../lib/api'
+import { resetCatalog } from '../lib/catalog'
 
 const router = createRouter({
   history: createMemoryHistory(),
   routes: [
     { path: '/budgets/:id', component: { template: '<i/>' } },
+    { path: '/accounts/:id', component: { template: '<i/>' } },
     { path: '/:p(.*)*', component: { template: '<i/>' } },
   ],
 })
@@ -67,8 +69,9 @@ const basket = {
 }
 
 type Obj = Record<string, unknown>
-function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj; budgets?: Obj; series?: Obj } = {}) {
+function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj; budgets?: Obj; series?: Obj; accounts?: Obj[] } = {}) {
   apiMock.mockImplementation(async (_m: string, path: string) => {
+    if (path === '/v1/accounts') return { items: o.accounts ?? [] }
     if (path.startsWith('/v1/reports/net-worth/series')) {
       if (o.seriesFail) throw new ApiError(500, 'internal', 'x')
       return {
@@ -121,6 +124,7 @@ function setup(o: { unalloc?: Obj; seriesFail?: boolean; nw?: Obj; summary?: Obj
 
 describe('OverviewView', () => {
   beforeEach(() => {
+    resetCatalog()
     apiMock.mockReset()
   })
 
@@ -398,6 +402,33 @@ describe('OverviewView', () => {
     for (const want of ['現金存款', '384,882', 'Richart(美金)', 'US$2,400', '78,794', '估值資產', '投資型保單', '292,520', '11/01', '貸款', '台新信貸', '1,259,231']) {
       expect(t).toContain(want)
     }
+  })
+
+  it('帳戶列連到明細頁，持股模式證券帳戶不連結', async () => {
+    const acct = (id: string, type: string, basket_mode: string | null = null) => ({ id, name: id, type, currency: 'TWD', status: 'active', basket_mode })
+    setup({
+      accounts: [acct('cash1', 'cash'), acct('acctbk', 'brokerage', 'account'), acct('holdbk', 'brokerage', 'holdings'), acct('a', 'cash')],
+      nw: {
+        live: live({
+          assets: [
+            line('cash1', 'cash', 'TWD', '100', '100'),
+            line('acctbk', 'brokerage', 'TWD', '200', '200'),
+            line('holdbk', 'brokerage', 'TWD', '300', '300'),
+          ],
+        }),
+      },
+    })
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-testid="nw-parts-toggle"]').trigger('click')
+    const links = w.get('[data-testid="nw-parts"]').findAll('a').map((a) => [a.text(), a.attributes('href')])
+    expect(links).toEqual([
+      ['cash1', '/accounts/cash1'],
+      ['acctbk', '/accounts/acctbk'],
+    ])
+    expect(w.get('[data-testid="nw-parts"]').text()).toContain('holdbk')
+    // 未分配清單的帳戶名稱同樣連到明細頁
+    expect(w.findAll('.updates a').map((a) => a.attributes('href'))).toEqual(['/accounts/a'])
   })
 
   it('組成：缺價格的帳戶顯示「—」並註明', async () => {

@@ -3,9 +3,9 @@ import { computed } from 'vue'
 import { categoryLabel, useCatalog } from '../lib/catalog'
 import { formatMoney } from '../lib/money'
 import { tradeSymbol, useFinanceDisplay } from '../lib/financeDisplay'
-import type { Finance } from '../lib/financeLines'
+import { balanceText, type Finance } from '../lib/financeLines'
 
-const props = defineProps<{ finance: Finance }>()
+const props = defineProps<{ finance: Finance; deltaOnly?: boolean }>()
 
 const catalog = useCatalog()
 const expenseCats = computed(() => catalog.expense.data.value ?? [])
@@ -19,18 +19,26 @@ function tagName(id: string): string {
 
 const expenses = computed(() => props.finance.expenses ?? [])
 
-const otherLines = computed<string[]>(() => {
+interface OtherLine {
+  text: string
+  neg?: boolean
+}
+
+const otherLines = computed<OtherLine[]>(() => {
   const f = props.finance
-  const out: string[] = []
-  for (const x of f.incomes ?? []) out.push(`收入 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}`)
-  for (const x of f.budget_entries ?? []) out.push(`預算異動 ${formatMoney(x.amount, { currency: budgetCurrency(x) })}${x.note ? ' · ' + x.note : ''}`)
+  const out: OtherLine[] = []
+  for (const x of f.incomes ?? []) out.push({ text: `收入 ${formatMoney(x.amount, { currency: x.currency })}${x.note ? ' · ' + x.note : ''}` })
+  for (const x of f.budget_entries ?? []) out.push({ text: `預算異動 ${formatMoney(x.amount, { currency: budgetCurrency(x) })}${x.note ? ' · ' + x.note : ''}` })
   for (const x of f.transfers ?? [])
-    out.push(`轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}`)
-  for (const x of f.balances ?? []) out.push(`餘額 ${accountName(x.account_id)} ${acctMoney(x.amount, x.account_id)}`)
+    out.push({ text: `轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}` })
+  for (const x of f.balances ?? []) {
+    const b = balanceText(x, (m) => acctMoney(m, x.account_id), { deltaOnly: props.deltaOnly })
+    out.push({ text: `${b.label} ${accountName(x.account_id)} ${b.text}`, neg: b.negative })
+  }
   for (const x of f.trades ?? [])
-    out.push(
-      `投資交易 ${tradeSymbol(x)}${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.fee ? ' · 手續費 ' + acctPrice(x.fee, x.account_id) : ''}${x.tax ? ' · 稅 ' + acctPrice(x.tax, x.account_id) : ''}${x.note ? ' · ' + x.note : ''}`,
-    )
+    out.push({
+      text: `投資交易 ${tradeSymbol(x)}${x.quantity} × ${acctPrice(x.price, x.account_id)}${x.fee ? ' · 手續費 ' + acctPrice(x.fee, x.account_id) : ''}${x.tax ? ' · 稅 ' + acctPrice(x.tax, x.account_id) : ''}${x.note ? ' · ' + x.note : ''}`,
+    })
   return out
 })
 </script>
@@ -48,7 +56,7 @@ const otherLines = computed<string[]>(() => {
     </div>
     <p v-if="x.note" class="note">{{ x.note }}</p>
   </div>
-  <p v-for="(line, i) in otherLines" :key="'o' + i" class="line">{{ line }}</p>
+  <p v-for="(line, i) in otherLines" :key="'o' + i" class="line" :class="{ neg: line.neg }">{{ line.text }}</p>
 </template>
 
 <style scoped>
@@ -91,5 +99,8 @@ const otherLines = computed<string[]>(() => {
   font-size: var(--fs-body-sm);
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+.line.neg {
+  color: var(--danger);
 }
 </style>

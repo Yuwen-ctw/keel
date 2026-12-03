@@ -16,6 +16,7 @@ export interface Account {
   currency: string
   status: string
   type: string
+  basket_mode?: string | null
 }
 
 // App 層快取：第一次使用時才載入，之後共用同一份
