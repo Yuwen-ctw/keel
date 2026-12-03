@@ -29,9 +29,13 @@ const form = reactive({
 })
 const localErrors = ref<Record<string, string>>({})
 
-const fromOptions = computed(() =>
-  props.accounts.filter((a) => a.status !== 'closed' || a.id === form.from_account_id),
-)
+const fromOptions = computed(() => {
+  if (!props.sameCurrency)
+    return props.accounts.filter((a) => a.status !== 'closed' || a.id === form.from_account_id)
+  // 同幣別限定時只列有同幣別夥伴的帳戶，避免選了之後轉入選單是空的
+  const open = props.accounts.filter((a) => a.status !== 'closed')
+  return open.filter((a) => open.some((b) => b.id !== a.id && b.currency === a.currency))
+})
 const toOptions = computed(() => {
   const open = props.accounts.filter((a) => a.status !== 'closed' || a.id === form.to_account_id)
   if (!props.sameCurrency) return open
@@ -47,13 +51,14 @@ const crossCurrency = computed(
   () => !!fromCurrency.value && !!toCurrency.value && fromCurrency.value !== toCurrency.value,
 )
 
-// 同幣別限定時，轉出帳戶改變後原本的轉入帳戶不再可選，就換成第一個可選的帳戶
+// 同幣別限定時，轉入帳戶不在可選清單（轉出帳戶改變，或還原的帳戶已關閉）就換成第一個可選的帳戶
 watch(
   () => form.from_account_id,
   () => {
     if (props.sameCurrency && !toOptions.value.some((a) => a.id === form.to_account_id))
       form.to_account_id = toOptions.value[0]?.id ?? ''
   },
+  { immediate: true },
 )
 
 // 由同幣別改為跨幣別時，清掉沿用的轉入金額與匯率
@@ -72,6 +77,7 @@ function err(name: string): string | undefined {
 
 function submit() {
   localErrors.value = {}
+  if (!lk('to_account_id') && form.to_account_id === '') localErrors.value.to_account_id = '請選擇轉入帳戶'
   if (!lk('amount_from') && form.amount_from.trim() === '') localErrors.value.amount_from = '請輸入金額'
   if (crossCurrency.value && !lk('amount_to') && form.amount_to.trim() === '') localErrors.value.amount_to = '請輸入轉入金額'
   if (Object.keys(localErrors.value).length) return

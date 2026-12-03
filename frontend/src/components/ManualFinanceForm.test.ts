@@ -676,6 +676,29 @@ describe('ManualFinanceForm', () => {
       expect(fieldText(w, 'input[name="note"]')).toContain('帳戶已關閉')
     })
 
+    it('唯一幣別的現金帳戶不出現在轉出選單', async () => {
+      const { w } = await openTransfer({ accounts: [cash, cash2, cashUsd] })
+      expect(opts(w, 'from_account_id')).toEqual(['中信活存', '薪轉'])
+    })
+
+    it('送出結果不明後重開，還原轉移內容', async () => {
+      const first = await openTransfer({ accounts: [cash, cash2], post: () => { throw new ApiError(0, 'internal', '連線失敗') } })
+      await sel(first.w, 'from_account_id').setValue('c4')
+      await sel(first.w, 'to_account_id').setValue('c1')
+      await first.w.find('input[name="amount_from"]').setValue('300')
+      await first.w.find('input[name="note"]').setValue('信用卡款')
+      await submit(first.w)
+      expect(first.manual.restore.value).toMatchObject({ kind: 'transfer' })
+
+      const w = mount(ManualFinanceForm, { props: { initialKind: 'expense', manual: first.manual } })
+      await flushPromises()
+      expect(tab(w, '轉移').attributes('aria-pressed')).toBe('true')
+      expect((sel(w, 'from_account_id').element as HTMLSelectElement).value).toBe('c4')
+      expect((sel(w, 'to_account_id').element as HTMLSelectElement).value).toBe('c1')
+      expect((w.find('input[name="amount_from"]').element as HTMLInputElement).value).toBe('300')
+      expect((w.find('input[name="note"]').element as HTMLInputElement).value).toBe('信用卡款')
+    })
+
     it('送出中種類分頁與帳戶選單停用', async () => {
       let release!: () => void
       const { w } = await openTransfer({

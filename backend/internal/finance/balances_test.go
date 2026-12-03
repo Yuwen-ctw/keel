@@ -579,8 +579,13 @@ func TestCreateConfirmed_TransferInsufficientRejected(t *testing.T) {
 	wantApp(t, err, "invalid", "balances[0].delta")
 	testdb.Require(t, f.latestOf(cash).Amount.String() == "52300", "轉出不變 %s", f.latestOf(cash).Amount)
 	var n int
-	err = testdb.Superuser(t, f.ev.Pool).QueryRow(context.Background(), `SELECT count(*) FROM finance.balance_snapshots WHERE account_id = $1`, other).Scan(&n)
+	su := testdb.Superuser(t, f.ev.Pool)
+	err = su.QueryRow(context.Background(), `SELECT count(*) FROM finance.balance_snapshots WHERE account_id = $1`, other).Scan(&n)
 	testdb.Require(t, err == nil && n == 0, "轉入帳戶不應有快照，實際 %d %v", n, err)
+	err = su.QueryRow(context.Background(), `SELECT count(*) FROM finance.transfers WHERE event_id = $1`, id).Scan(&n)
+	testdb.Require(t, err == nil && n == 0, "不應有轉移，實際 %d %v", n, err)
+	err = su.QueryRow(context.Background(), `SELECT count(*) FROM core.events WHERE id = $1`, id).Scan(&n)
+	testdb.Require(t, err == nil && n == 0, "不應有事件，實際 %d %v", n, err)
 }
 
 func TestCreateConfirmed_TransferCrossCurrencyRejected(t *testing.T) {
