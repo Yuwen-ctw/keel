@@ -103,7 +103,7 @@ describe('FinanceLineEditor', () => {
     }
     const one = (): Finance => ({
       expenses: [{ amount: '180', currency: 'TWD', merchant: '', item: '', note: '', category_id: 'cat1', tag_ids: [] }],
-      balances: [{ account_id: 'c1', delta: '-180' }] as Finance['balances'],
+      balances: [{ account_id: 'c1', amount: '0', delta: '-180' }],
     })
     const submitted = (w: Awaited<ReturnType<typeof mountEditor>>) =>
       (w.emitted('submit')![0][0] as { finance: Finance }).finance
@@ -131,6 +131,16 @@ describe('FinanceLineEditor', () => {
       f.expenses!.push({ ...f.expenses![0] })
       const w = await mountEditor({ finance: f, deduction: true })
       expect(w.find('select[name="deduct_account"]').exists()).toBe(false)
+    })
+
+    it('範本扣款快照的選單標籤顯示帶號差額', async () => {
+      cashRoute()
+      const f = one()
+      f.expenses!.push({ ...f.expenses![0] })
+      const w = await mountEditor({ finance: f, deduction: true })
+      const labels = w.findAll('select[aria-label="要修改的明細"] option').map((o) => o.text())
+      expect(labels[2]).toContain('−180')
+      expect(labels[2]).not.toMatch(/ 0$/)
     })
 
     it('沒有 deduction 時不顯示扣款帳戶', async () => {

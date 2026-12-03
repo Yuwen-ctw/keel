@@ -40,6 +40,7 @@ const current = computed(() => refs.value[pick.value] ?? refs.value[0])
 
 // 只有恰好一筆支出時才能設定扣款帳戶；初值為唯一一筆扣款快照的帳戶
 const showDeduct = computed(() => !!props.deduction && props.finance.expenses?.length === 1)
+// 編輯器每次開啟才掛載（RecurringSettings 以 mode 切換），finance 不會在掛載期間改變，初值只讀一次
 const deductAccount = ref<string | null>(props.finance.balances?.find((b) => b.delta != null)?.account_id ?? null)
 const deductOnCurrent = computed(() => showDeduct.value && current.value?.kind === 'expenses')
 

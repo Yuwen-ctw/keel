@@ -103,10 +103,12 @@ export function isDeductionTemplate(f: Finance): boolean {
 export function balanceText(
   x: BalanceLine,
   money: (amount: string) => string,
+  opts: { template?: boolean } = {},
 ): { label: '餘額' | '扣款'; text: string; negative: boolean } {
-  // 週期性範本的扣款快照只有差額，沒有改為後的金額
-  if (x.delta != null && x.amount == null) {
-    return { label: '扣款', text: signedMoney(String(x.delta), money), negative: String(x.delta).trim().startsWith('-') }
+  // 範本沒有餘額基準：扣款只顯示差額，一般快照（理論上不會出現）只顯示金額
+  if (opts.template) {
+    if (x.delta != null) return { label: '扣款', text: signedMoney(String(x.delta), money), negative: String(x.delta).trim().startsWith('-') }
+    return { label: '餘額', text: money(x.amount), negative: false }
   }
   const orig = x.prev_amount ?? x.before ?? null
   const negative = x.amount.trim().startsWith('-') && !isZeroMoney(x.amount)

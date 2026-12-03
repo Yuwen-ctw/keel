@@ -182,7 +182,7 @@ async function confirmDelete() {
         <template v-if="mode === 'view'">
           <p v-if="actionError" class="st-err" role="alert">{{ actionError }}</p>
           <p class="st-sub">{{ cycleText(selected) }}　下次 {{ selected.next_on }}　{{ statusText(selected) }}</p>
-          <FinanceLinesBody :finance="finance" />
+          <FinanceLinesBody :finance="finance" template />
           <div class="st-actions">
             <Button v-if="canEditContent" variant="secondary" :disabled="toggling" @click="openContent">修改內容</Button>
             <Button variant="secondary" :disabled="toggling" @click="openSettings">修改設定</Button>
