@@ -209,8 +209,7 @@ onBeforeUnmount(() => {
     <Card v-if="notFound">
       <p class="muted" data-testid="ad-notfound">找不到帳戶</p>
     </Card>
-    <template v-else>
-      <Card>
+    <Card v-if="!notFound">
         <p v-if="failed && !loaded" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="load()">重試</button>
         </p>
@@ -228,12 +227,13 @@ onBeforeUnmount(() => {
           </ul>
         </template>
         <p v-else class="muted">載入中…</p>
-      </Card>
-      <div v-if="next" class="more">
-        <Button variant="secondary" :disabled="loading" @click="load(true)">載入更多</Button>
-      </div>
+    </Card>
+    <div v-if="next && !notFound" class="more">
+      <Button variant="secondary" :disabled="loading" @click="load(true)">載入更多</Button>
+    </div>
+    <div ref="sentinel" class="sentinel" />
 
-      <template v-if="hasTransfers">
+    <template v-if="hasTransfers && !notFound">
         <h2 class="sub">轉移</h2>
         <Card>
           <p v-if="transfers.length === 0 && !transfersLoading" class="muted">沒有轉移紀錄</p>
@@ -249,10 +249,7 @@ onBeforeUnmount(() => {
         <div v-if="transfersNext" class="more">
           <Button variant="secondary" :disabled="transfersLoading" @click="loadTransfers(true)">載入更多</Button>
         </div>
-      </template>
     </template>
-
-    <div ref="sentinel" class="sentinel" />
     <div ref="tSentinel" class="sentinel" />
 
     <Sheet v-model="showDetail" title="修改餘額">

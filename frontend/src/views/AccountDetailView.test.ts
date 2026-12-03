@@ -268,6 +268,18 @@ describe('AccountDetailView', () => {
     expect(w.findAll('[data-testid="ad-transfer"]')).toHaveLength(2)
   })
 
+  it('快照的哨兵在轉移區塊之前，轉移的哨兵在其後', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) =>
+      path.startsWith('/v1/accounts/a1/snapshots') ? brokerSnap('a1') : path.includes('/transfers') ? { transfers: [tr('t1', 'x')], next: null } : {})
+    const w = await mountView()
+    const html = w.html()
+    const sentinels = [...html.matchAll(/class="sentinel"/g)].map((m) => m.index!)
+    const transfers = html.indexOf('轉移</h2>')
+    expect(sentinels).toHaveLength(2)
+    expect(sentinels[0]).toBeLessThan(transfers)
+    expect(sentinels[1]).toBeGreaterThan(transfers)
+  })
+
   it('非證券帳戶不載入轉移', async () => {
     const w = await mountView()
     expect(w.find('[data-testid="ad-transfer"]').exists()).toBe(false)
