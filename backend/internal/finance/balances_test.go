@@ -124,18 +124,19 @@ func TestDraft_GeneralSnapshotFutureDateRejected(t *testing.T) {
 	f := setup(t)
 	cash := f.account("現金", "TWD", accounts.TypeCash)
 	lines := fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"100"}]}`, cash)
-	in := events.CreateInput{Kind: "general", OccurredOn: tomorrowTaipei(), Source: events.Source{Type: "manual"},
-		Payload: map[string]json.RawMessage{"finance": json.RawMessage(lines)}}
-	_, err := f.ev.CreateDraft(context.Background(), f.uid, in)
+	input := func(finance string) events.CreateInput {
+		return events.CreateInput{Kind: "general", OccurredOn: tomorrowTaipei(), Source: events.Source{Type: "manual"},
+			Payload: map[string]json.RawMessage{"finance": json.RawMessage(finance)}}
+	}
+	_, err := f.ev.CreateDraft(context.Background(), f.uid, input(lines))
 	wantApp(t, err, "invalid", "occurred_on")
 
 	ok := f.draftOn("general", "2026-11-01", lines)
-	_, err = f.ev.ReplaceDraft(context.Background(), f.uid, ok.ID, in)
+	_, err = f.ev.ReplaceDraft(context.Background(), f.uid, ok.ID, input(lines))
 	wantApp(t, err, "invalid", "occurred_on")
 
 	mixed := fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-100"}]}`, f.food, cash)
-	in.Payload = map[string]json.RawMessage{"finance": json.RawMessage(mixed)}
-	_, err = f.ev.CreateDraft(context.Background(), f.uid, in)
+	_, err = f.ev.CreateDraft(context.Background(), f.uid, input(mixed))
 	testdb.Require(t, err == nil, "deduction + expense on future date: %v", err)
 }
 
@@ -147,4 +148,12 @@ func TestConfirm_GeneralSnapshotFutureDateRejected(t *testing.T) {
 	testdb.Require(t, err == nil, "update: %v", err)
 	_, err = f.ev.Confirm(context.Background(), f.uid, ev.ID)
 	wantApp(t, err, "invalid", "occurred_on")
+}
+
+func TestDraft_DeductionPreviewOutOfRange(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	f.confirmed("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"99999999999999"}]}`, cash))
+	_, err := f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"99999999999999"}]}`, cash))
+	wantApp(t, err, "invalid", "balances[0].delta")
 }

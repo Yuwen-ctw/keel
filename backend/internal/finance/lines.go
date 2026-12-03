@@ -599,16 +599,16 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 			return apperr.Invalid(p+"account_id", "同一筆紀錄中，每個帳戶只能有一筆餘額")
 		}
 		seenBalance[b.AccountID] = true
-		if b.Delta != nil {
+		if b.Delta != nil && has("delta") {
 			if a.typ != string(accounts.TypeCash) {
 				return apperr.Invalid(p+"delta", "增減只能用於現金帳戶")
 			}
 			if b.Delta.IsZero() || !places(*b.Delta, acctPlaces) || !inRange(*b.Delta) {
 				return apperr.Invalid(p+"delta", "增減不可為 0 且須小於 100 兆，最多 4 位小數")
 			}
-			continue
 		}
-		if has("amount") {
+		// 扣款快照的 amount 由系統算出，草稿與確認不檢查；修改提案只改 amount 時照一般快照檢查。
+		if has("amount") && (b.Delta == nil || !has("delta")) {
 			if !places(b.Amount, acctPlaces) {
 				return apperr.Invalid(p+"amount", "金額最多 4 位小數")
 			}
@@ -748,6 +748,9 @@ func (l Lines) insert(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID) er
 			amount = b.Delta.Copy()
 			if before != nil {
 				amount = before.Add(*b.Delta)
+			}
+			if !inRange(amount) {
+				return apperr.Invalid(fmt.Sprintf("balances[%d].delta", i), msgTooLarge)
 			}
 		}
 		if _, err := tx.Exec(ctx,
