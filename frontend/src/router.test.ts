@@ -85,6 +85,15 @@ describe('router 守衛', () => {
     expect(router.currentRoute.value.path).toBe('/chat')
   })
 
+  it('/accounts/:id 對應帳戶明細頁', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    const r = router.resolve('/accounts/a1')
+    expect(r.matched).toHaveLength(1)
+    expect(r.params.id).toBe('a1')
+    await router.push('/accounts/a1')
+    expect(router.currentRoute.value.path).toBe('/accounts/a1')
+  })
+
   it('authReady 失敗時視為未登入，仍可到登入頁', async () => {
     h.ready = () => Promise.reject(new Error('x'))
     await router.push('/chat')

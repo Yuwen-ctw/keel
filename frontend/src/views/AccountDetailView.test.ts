@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+const apiMock = vi.fn()
+vi.mock('../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+vi.mock('../lib/dates', async (orig) => ({
+  ...(await orig<typeof import('../lib/dates')>()),
+  todayTaipei: () => '2026-11-25',
+}))
+
+import AccountDetailView from './AccountDetailView.vue'
+import { ApiError } from '../lib/api'
+import { resetCatalog } from '../lib/catalog'
+
+const account = (over: Record<string, unknown> = {}) => ({
+  id: 'a1', name: '國泰銀行', type: 'cash', currency: 'TWD', balance: '52000', as_of: '2026-11-22', ...over,
+})
+const snap = (over: Record<string, unknown> = {}) => ({
+  id: 's2', event_id: 'e2', date: '2026-11-22', amount: '52000', delta: null, change: '-300', source: 'manual', note: '', expense: null, ...over,
+})
+const first = {
+  account: account(),
+  snapshots: [
+    snap(),
+    snap({ id: 's1', event_id: 'e1', date: '2026-11-20', amount: '52300', change: null, source: 'chat' }),
+  ],
+  next: null as string | null,
+}
+
+let ioCallback: ((e: { isIntersecting: boolean }[]) => void) | null = null
+
+async function mountView(id = 'a1') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/accounts/:id', component: AccountDetailView },
+      { path: '/overview', component: { template: '<i/>' } },
+    ],
+  })
+  await router.push(`/accounts/${id}`)
+  await router.isReady()
+  const w = mount(AccountDetailView, { global: { plugins: [router] }, attachTo: document.body })
+  await flushPromises()
+  return w
+}
+
+const dialog = () => document.body.querySelector('[role="dialog"]') as HTMLElement | null
+async function clickText(text: string) {
+  const b = [...document.body.querySelectorAll('button')].filter((x) => x.textContent?.trim() === text).at(-1)!
+  b.click()
+  await flushPromises()
+}
+
+beforeEach(() => {
+  resetCatalog()
+  apiMock.mockReset()
+  ioCallback = null
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(cb: (e: { isIntersecting: boolean }[]) => void) {
+        ioCallback = cb
+      }
+      observe() {}
+      disconnect() {}
+    },
+  )
+  apiMock.mockImplementation(async (method: string, path: string) => {
+    if (path.startsWith('/v1/accounts/a1/snapshots')) return first
+    if (path === '/v1/accounts') return { items: [{ id: 'a1', name: '國泰銀行', type: 'cash', currency: 'TWD', status: 'active' }] }
+    if (path.startsWith('/v1/categories')) return { items: [] }
+    if (method === 'POST' && path === '/v1/events') return { id: 'am1' }
+    return {}
+  })
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
+
+describe('AccountDetailView', () => {
+  it('頁首顯示帳戶名稱、目前餘額與日期', async () => {
+    const w = await mountView()
+    expect(w.get('[data-testid="ad-name"]').text()).toBe('國泰銀行')
+    expect(w.get('[data-testid="ad-balance"]').text()).toBe('52,000')
+    expect(w.get('[data-testid="ad-asof"]').text()).toContain('11/22')
+  })
+
+  it('列出日期、餘額、差額與來源，扣款快照的來源為支出摘要', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) =>
+      path.startsWith('/v1/accounts/a1/snapshots')
+        ? {
+            ...first,
+            snapshots: [
+              snap({ source: 'chat', expense: { merchant: '全聯', item: '雜貨', occurred_on: '2026-11-20' } }),
+              snap({ id: 's1', date: '2026-11-18', amount: '52300', change: '1200', source: 'upload' }),
+            ],
+          }
+        : {})
+    const w = await mountView()
+    const rows = w.findAll('[data-testid="ad-row"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('11/22')
+    expect(rows[0].text()).toContain('52,000')
+    expect(rows[0].text()).toContain('−300')
+    expect(rows[0].find('.chg').classes()).toContain('neg')
+    expect(rows[0].text()).toContain('全聯 11/20')
+    expect(rows[1].text()).toContain('+1,200')
+    expect(rows[1].find('.chg').classes()).not.toContain('neg')
+    expect(rows[1].text()).toContain('上傳')
+  })
+
+  it('扣款快照沒有店家時以品項為摘要', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) =>
+      path.startsWith('/v1/accounts/a1/snapshots')
+        ? { ...first, snapshots: [snap({ expense: { merchant: '', item: '午餐', occurred_on: '2026-11-21' } })] }
+        : {})
+    const w = await mountView()
+    expect(w.get('[data-testid="ad-row"]').text()).toContain('午餐 11/21')
+  })
+
+  it('最舊一筆沒有差額', async () => {
+    const w = await mountView()
+    const rows = w.findAll('[data-testid="ad-row"]')
+    expect(rows[1].find('.chg').text()).toBe('')
+    expect(rows[1].text()).not.toMatch(/[+−]/)
+  })
+
+  it('載入中顯示骨架，不顯示 0', async () => {
+    apiMock.mockImplementation(() => new Promise(() => {}))
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/accounts/:id', component: AccountDetailView }] })
+    await router.push('/accounts/a1')
+    await router.isReady()
+    const w = mount(AccountDetailView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(w.text()).toContain('載入中…')
+    expect(w.find('[data-testid="ad-balance"]').exists()).toBe(false)
+    expect(w.text()).not.toMatch(/\b0\b/)
+  })
+
+  it('捲到底載入下一頁，帶 before 為上一頁最後一筆 id', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/accounts/a1/snapshots') && path.includes('before=s1'))
+        return { ...first, snapshots: [snap({ id: 's0', date: '2026-11-01', amount: '50000', change: null })], next: null }
+      if (path.startsWith('/v1/accounts/a1/snapshots')) return { ...first, next: 's1' }
+      return {}
+    })
+    const w = await mountView()
+    expect(w.findAll('[data-testid="ad-row"]')).toHaveLength(2)
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    expect(apiMock).toHaveBeenLastCalledWith('GET', '/v1/accounts/a1/snapshots?limit=50&before=s1')
+    expect(w.findAll('[data-testid="ad-row"]')).toHaveLength(3)
+  })
+
+  it('點一列開啟快照，修改金額送出 balance_snapshot 修改', async () => {
+    const w = await mountView()
+    await w.findAll('[data-testid="ad-row"]')[0].trigger('click')
+    await flushPromises()
+    expect(dialog()!.textContent).toContain('修改餘額')
+    // 只有金額欄位，帳戶鎖定
+    expect(dialog()!.querySelector('[name="delta"]')).toBeNull()
+    const amount = dialog()!.querySelector('[name="amount"]') as HTMLInputElement
+    expect(amount.value).toBe('52000')
+    amount.value = '51000'
+    amount.dispatchEvent(new Event('input'))
+    await flushPromises()
+    dialog()!.querySelector('form')!.dispatchEvent(new Event('submit'))
+    await flushPromises()
+    const post = apiMock.mock.calls.find((c) => c[0] === 'POST' && c[1] === '/v1/events')!
+    expect(post[2].payload).toEqual({
+      finance: { amendments: [{ target: 'balance_snapshot', target_id: 's2', action: 'update', set: { amount: '51000' } }] },
+    })
+    // 儲存後重新載入列表
+    const loads = apiMock.mock.calls.filter((c) => String(c[1]).startsWith('/v1/accounts/a1/snapshots'))
+    expect(loads.length).toBe(2)
+    expect(dialog()).toBeNull()
+  })
+
+  it('作廢需確認，送出 void', async () => {
+    const w = await mountView()
+    await w.findAll('[data-testid="ad-row"]')[0].trigger('click')
+    await flushPromises()
+    await clickText('作廢')
+    expect(document.body.textContent).toContain('確認作廢')
+    await clickText('確認作廢')
+    const post = apiMock.mock.calls.find((c) => c[0] === 'POST' && c[1] === '/v1/events')!
+    expect(post[2].payload).toEqual({
+      finance: { amendments: [{ target: 'balance_snapshot', target_id: 's2', action: 'void' }] },
+    })
+  })
+
+  it('帳戶模式證券帳戶另列轉移區塊，投入為正、提出為負', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/accounts/a1/snapshots'))
+        return { ...first, account: account({ type: 'brokerage', name: '台股證券' }) }
+      if (path.startsWith('/v1/accounts/a1/transfers'))
+        return {
+          transfers: [
+            { id: 't2', event_id: 'e5', date: '2026-11-21', amount: '-3000', counterparty_name: '國泰銀行', note: '' },
+            { id: 't1', event_id: 'e4', date: '2026-11-10', amount: '5000', counterparty_name: '國泰銀行', note: '加碼' },
+          ],
+          next: null,
+        }
+      return {}
+    })
+    const w = await mountView()
+    const rows = w.findAll('[data-testid="ad-transfer"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('−3,000')
+    expect(rows[0].find('.chg').classes()).toContain('neg')
+    expect(rows[1].text()).toContain('+5,000')
+    expect(rows[1].text()).toContain('國泰銀行')
+    expect(rows[1].text()).toContain('加碼')
+    expect(apiMock).toHaveBeenCalledWith('GET', '/v1/accounts/a1/transfers?limit=50')
+  })
+
+  it('非證券帳戶不載入轉移', async () => {
+    const w = await mountView()
+    expect(w.find('[data-testid="ad-transfer"]').exists()).toBe(false)
+    expect(apiMock.mock.calls.some((c) => String(c[1]).includes('/transfers'))).toBe(false)
+  })
+
+  it('API 回 404 時顯示找不到帳戶', async () => {
+    apiMock.mockImplementation(async () => {
+      throw new ApiError(404, 'not_found', '找不到')
+    })
+    const w = await mountView('zzz')
+    expect(w.get('[data-testid="ad-notfound"]').text()).toContain('找不到帳戶')
+  })
+})
