@@ -84,3 +84,32 @@ func TestTemplatePayload_RejectsEmpty(t *testing.T) {
 		requireInvalid(t, err, "payload.finance")
 	}
 }
+
+func TestTemplatePayload_DeductionAllowed(t *testing.T) {
+	cash := uuid.New()
+	raw := json.RawMessage(`{"expenses":[{"amount":"100","category_id":"` + uuid.New().String() + `"}],"balances":[{"account_id":"` + cash.String() + `","delta":"-100","amount":"9","before":"5","prev_amount":"4","balance_on":"2026-11-01"}]}`)
+	out, err := finance.Module{}.TemplatePayload(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := finance.DecodeLines(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := got.Balances[0]
+	if b.AccountID != cash || b.Delta == nil || b.Delta.String() != "-100" || !b.Amount.IsZero() || b.Before != nil || b.PrevAmount != nil || b.BalanceOn != nil {
+		t.Fatalf("扣款快照不正確：%+v", b)
+	}
+}
+
+func TestTemplatePayload_GeneralSnapshotRejected(t *testing.T) {
+	raw := json.RawMessage(`{"expenses":[{"amount":"100","category_id":"` + uuid.New().String() + `"}],"balances":[{"account_id":"` + uuid.New().String() + `","amount":"100"}]}`)
+	_, err := finance.Module{}.TemplatePayload(raw)
+	requireInvalid(t, err, "payload.finance.balances")
+}
+
+func TestTemplatePayload_DeductionWithoutExpenseRejected(t *testing.T) {
+	raw := json.RawMessage(`{"balances":[{"account_id":"` + uuid.New().String() + `","delta":"-100"}]}`)
+	_, err := finance.Module{}.TemplatePayload(raw)
+	requireInvalid(t, err, "payload.finance.balances")
+}

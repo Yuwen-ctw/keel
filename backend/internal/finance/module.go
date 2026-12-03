@@ -43,8 +43,11 @@ func (Module) CheckManual(kind string, payload json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if len(l.Transfers) > 0 || len(l.Balances) > 0 || len(l.Amendments) > 0 {
+	if len(l.Transfers) > 0 || len(l.Amendments) > 0 {
 		return apperr.Invalid("payload", "手動新增不支援轉移、餘額或修改提案")
+	}
+	if len(l.Balances) > 0 {
+		return checkManualDeduction(l)
 	}
 	kinds := 0
 	for _, n := range []int{len(l.Expenses), len(l.Incomes), len(l.BudgetEntries), len(l.Trades)} {
@@ -72,6 +75,23 @@ func (Module) CheckManual(kind string, payload json.RawMessage) error {
 		if !(n == 1 && moves == 0) && !(n == 2 && moves == 2) {
 			return one
 		}
+	}
+	return nil
+}
+
+// checkManualDeduction 檢查手動新增的支出加扣款：只允許一筆支出搭配一筆扣款快照，
+// 且扣款增減必須等於支出金額的相反數（退款為正數）。帳戶種類、幣別與餘額由驗證與確認負責。
+func checkManualDeduction(l Lines) error {
+	bad := apperr.Invalid("payload", "手動新增的餘額只能是一筆支出搭配一筆扣款")
+	if len(l.Expenses) != 1 || len(l.Balances) != 1 || len(l.Incomes) > 0 || len(l.BudgetEntries) > 0 || len(l.Trades) > 0 {
+		return bad
+	}
+	b := l.Balances[0]
+	if b.Delta == nil {
+		return bad
+	}
+	if !b.Delta.Equal(l.Expenses[0].Amount.Neg()) {
+		return apperr.Invalid("balances[0].delta", "扣款金額必須等於支出金額")
 	}
 	return nil
 }

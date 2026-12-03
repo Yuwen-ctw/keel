@@ -3,6 +3,7 @@ package finance_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/core/events"
+	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/reports"
+	"keel/internal/platform/apperr"
 	"keel/internal/platform/clock"
 	"keel/internal/platform/testdb"
 )
@@ -375,4 +378,50 @@ func TestConfirm_DeductionIndependentOfExpense(t *testing.T) {
 	amt, voided := f.expenseAmount(exp2)
 	testdb.Require(t, !voided && amt.String() == "300", "expense %s voided %v", amt, voided)
 	testdb.Require(t, f.latestOf(cash).Amount.String() == "49800", "latest after voiding snapshot %+v", f.latestOf(cash))
+}
+
+func manualPayload(f *fixture, amount, cash, delta string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":%q,"category_id":"%s"}],"balances":[{"account_id":"%s","delta":%q}]}`,
+		amount, f.food, cash, delta))
+}
+
+func TestCheckManual_ExpenseWithDeduction(t *testing.T) {
+	f := setup(t)
+	cash := uuid.New()
+	m := finance.Module{}
+	testdb.Require(t, m.CheckManual("general", manualPayload(f, "2500", cash.String(), "-2500")) == nil, "支出加扣款應通過")
+	testdb.Require(t, m.CheckManual("general", manualPayload(f, "-300", cash.String(), "300")) == nil, "退款加扣款應通過")
+	wantApp(t, m.CheckManual("general", manualPayload(f, "2500", cash.String(), "-2400")), "invalid", "balances[0].delta")
+	general := json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","amount":"100"}]}`, f.food, cash))
+	wantApp(t, m.CheckManual("general", general), "invalid", "payload")
+	two := json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-1"},{"account_id":"%s","delta":"-2"}]}`, f.food, cash, uuid.New()))
+	wantApp(t, m.CheckManual("general", two), "invalid", "payload")
+	only := json.RawMessage(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-1"}]}`, cash))
+	wantApp(t, m.CheckManual("general", only), "invalid", "payload")
+	withIncome := json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"1","category_id":"%s"}],"incomes":[{"amount":"1","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-1"}]}`, f.food, f.pay, cash))
+	wantApp(t, m.CheckManual("general", withIncome), "invalid", "payload")
+}
+
+func TestCreateConfirmed_ExpenseWithDeduction(t *testing.T) {
+	f, cash := cashWithBase(t)
+	id := uuid.New()
+	in := events.CreateInput{Kind: "general", OccurredOn: "2026-11-02",
+		Payload: map[string]json.RawMessage{"finance": manualPayload(f, "2500", cash.String(), "-2500")}}
+	ev, created, err := f.ev.CreateConfirmed(context.Background(), f.uid, id, in)
+	testdb.Require(t, err == nil && created && ev.Status == "confirmed", "create: %v %v", created, err)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "49800", "balance %s", f.latestOf(cash).Amount)
+	_, created, err = f.ev.CreateConfirmed(context.Background(), f.uid, id, in)
+	testdb.Require(t, err == nil && !created, "resend: %v %v", created, err)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "49800", "balance after resend %s", f.latestOf(cash).Amount)
+}
+
+func TestDraft_DeductionCurrencyMustMatchExpense(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	_, err := f.draft(fmt.Sprintf(`{"expenses":[{"amount":"10","currency":"USD","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-10"}]}`, f.food, cash))
+	wantApp(t, err, "invalid", "balances[0].account_id")
+	var ae *apperr.Error
+	testdb.Require(t, errors.As(err, &ae) && strings.Contains(ae.Message, "TWD") && strings.Contains(ae.Message, "USD"), "msg %v", err)
+	_, err = f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-10"}]}`, cash))
+	testdb.Require(t, err == nil, "pure deduction: %v", err)
 }

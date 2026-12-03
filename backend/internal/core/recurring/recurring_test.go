@@ -1083,3 +1083,33 @@ func TestUpdate_NotFoundBeforeNextOnCheck(t *testing.T) {
 	_, err = f.svc.Update(context.Background(), a, tpl.ID, old)
 	wantApp(t, err, "invalid", "next_on")
 }
+
+func TestGenerate_DeductionConfirmedLater(t *testing.T) {
+	f := setup(t)
+	u := testdb.NewUser(t, f.pool)
+	cat := f.expenseCategory(u)
+	cash, err := (&accounts.Service{Pool: f.pool}).Create(context.Background(), u,
+		accounts.Account{Name: "現金", Type: accounts.TypeCash, Currency: "TWD"})
+	testdb.Require(t, err == nil, "create cash: %v", err)
+	base := f.draft(u, "general", map[string]json.RawMessage{"finance": json.RawMessage(
+		fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"50000"}]}`, cash.ID))})
+	_, err = f.ev.Confirm(context.Background(), u, base)
+	testdb.Require(t, err == nil, "confirm base: %v", err)
+
+	tpl := rent(cat, "2026-11-05")
+	tpl.Payload = map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(
+		`{"expenses":[{"amount":"11000","category_id":%q}],"balances":[{"account_id":"%s","delta":"-11000"}]}`, cat, cash.ID))}
+	f.create(u, tpl)
+	f.generate("2026-11-05")
+	ds := f.drafts(u)
+	testdb.Require(t, len(ds) == 1, "drafts = %d", len(ds))
+	full, err := f.ev.Get(context.Background(), u, ds[0].ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	var l finance.Lines
+	testdb.Require(t, json.Unmarshal(full.Payload["finance"], &l) == nil && len(l.Balances) == 1, "payload %s", full.Payload["finance"])
+	b := l.Balances[0]
+	testdb.Require(t, b.Delta != nil && b.Delta.String() == "-11000" && b.Before != nil && b.Before.String() == "50000", "balance %+v", b)
+	conf, err := f.ev.Confirm(context.Background(), u, ds[0].ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	testdb.Require(t, conf.Status == "confirmed", "status %s", conf.Status)
+}

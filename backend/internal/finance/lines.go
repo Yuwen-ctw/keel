@@ -606,6 +606,12 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 			if b.Delta.IsZero() || !places(*b.Delta, acctPlaces) || !inRange(*b.Delta) {
 				return apperr.Invalid(p+"delta", "增減不可為 0 且須小於 100 兆，最多 4 位小數")
 			}
+			// 有支出時，扣款帳戶要與其中一筆支出同幣別（純增減沒有支出，不受限）。
+			if len(l.Expenses) > 0 {
+				if err := checkDeductionCurrency(l.Expenses, a.currency, p+"account_id"); err != nil {
+					return err
+				}
+			}
 		}
 		// 扣款快照的 amount 由系統算出，草稿與確認不檢查；修改提案只改 amount 時照一般快照檢查。
 		if has("amount") && (b.Delta == nil || !has("delta")) {
@@ -630,6 +636,22 @@ func (l Lines) validateLines(ctx context.Context, tx pgx.Tx, has func(string) bo
 		}
 	}
 	return nil
+}
+
+// checkDeductionCurrency 要求扣款帳戶幣別等於至少一筆支出的幣別（未指定視為 TWD）。
+func checkDeductionCurrency(exps []ExpenseInput, acctCur, field string) error {
+	var cur []string
+	for _, e := range exps {
+		c := e.Currency
+		if c == "" {
+			c = "TWD"
+		}
+		if c == acctCur {
+			return nil
+		}
+		cur = append(cur, c)
+	}
+	return apperr.Invalid(field, fmt.Sprintf("扣款帳戶幣別 %s 與支出幣別 %s 不同", acctCur, strings.Join(cur, "、")))
 }
 
 // validateTrade 檢查一筆投資交易：帳戶必須是使用中的證券帳戶，標的使用中且幣別與帳戶相同。
