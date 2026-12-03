@@ -336,3 +336,22 @@ func TestCategoryDelete_API(t *testing.T) {
 	rec = a.do("alice", "GET", "/v1/categories/"+id, "")
 	testdb.Require(t, rec.Code == http.StatusNotFound, "after delete = %d", rec.Code)
 }
+
+// 帳戶歷史端點與 GET /v1/accounts/{id} 共用路徑前綴，兩者都要能被路由到。
+func TestAccountHistory_RoutesAndErrors(t *testing.T) {
+	a := newAPI(t)
+	acct := a.create("alice", "/v1/accounts", `{"name":"銀行","type":"cash","currency":"TWD"}`)
+	rec := a.do("alice", "GET", "/v1/accounts/"+acct, "")
+	testdb.Require(t, rec.Code == http.StatusOK, "account = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/accounts/"+acct+"/snapshots?limit=1", "")
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"snapshots":[]`) &&
+		strings.Contains(rec.Body.String(), `"balance":null`), "snapshots = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/accounts/"+acct+"/snapshots?limit=abc", "")
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), "invalid limit"), "limit = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/accounts/"+acct+"/transfers", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "transfers cash = %d %s", rec.Code, rec.Body)
+	rec = a.do("alice", "GET", "/v1/accounts/not-a-uuid/snapshots", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "bad id = %d %s", rec.Code, rec.Body)
+	rec = a.do("bob", "GET", "/v1/accounts/"+acct+"/snapshots", "")
+	testdb.Require(t, rec.Code == http.StatusNotFound, "other user = %d %s", rec.Code, rec.Body)
+}
