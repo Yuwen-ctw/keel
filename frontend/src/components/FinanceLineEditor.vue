@@ -4,7 +4,9 @@ import type { ApiError } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { useFinanceDisplay } from '../lib/financeDisplay'
 import { editableLines, type Finance, type LineKind } from '../lib/financeLines'
-import ExpenseForm from './ExpenseForm.vue'
+import { negateMoney } from '../lib/money'
+import DeductAccountField from './DeductAccountField.vue'
+import ExpenseForm, { type ExpenseLine } from './ExpenseForm.vue'
 import IncomeForm from './IncomeForm.vue'
 import BudgetEntryForm from './BudgetEntryForm.vue'
 import TransferForm from './TransferForm.vue'
@@ -16,6 +18,8 @@ const props = defineProps<{
   occurredOn: string | null
   saving: boolean
   error: ApiError | null
+  // 週期性範本：唯一一筆支出可設定扣款帳戶
+  deduction?: boolean
 }>()
 const emit = defineEmits<{
   submit: [value: { finance: Finance; occurred_on: string | null }]
@@ -34,6 +38,11 @@ const refs = computed(() => editableLines(props.finance))
 const pick = ref(0)
 const current = computed(() => refs.value[pick.value] ?? refs.value[0])
 
+// 只有恰好一筆支出時才能設定扣款帳戶；初值為唯一一筆扣款快照的帳戶
+const showDeduct = computed(() => !!props.deduction && props.finance.expenses?.length === 1)
+const deductAccount = ref<string | null>(props.finance.balances?.find((b) => b.delta != null)?.account_id ?? null)
+const deductOnCurrent = computed(() => showDeduct.value && current.value?.kind === 'expenses')
+
 const date = ref(props.occurredOn ?? '')
 const dateLocalError = ref('')
 
@@ -43,6 +52,7 @@ const formErrors = computed<Record<string, string>>(() => {
   const e = props.error
   const m = e ? LINE_ERROR.exec(e.field ?? '') : null
   if (!e || !m || !current.value) return {}
+  if (deductOnCurrent.value && m[1] === 'balances' && m[2] === '0') return { deduct_account: e.message }
   return m[1] === current.value.kind && Number(m[2]) === current.value.index ? { [m[3]]: e.message } : {}
 })
 const dateError = computed(() => dateLocalError.value || (props.error?.field === 'occurred_on' ? props.error.message : ''))
@@ -50,6 +60,7 @@ const generalError = computed(() => {
   const e = props.error
   if (!e || e.field === 'occurred_on') return ''
   const m = LINE_ERROR.exec(e.field ?? '')
+  if (m && deductOnCurrent.value && m[1] === 'balances' && m[2] === '0') return ''
   if (m && current.value && m[1] === current.value.kind && Number(m[2]) === current.value.index) return ''
   return e.message
 })
@@ -64,6 +75,15 @@ function submit(line: unknown) {
   dateLocalError.value = ''
   if (props.occurredOn !== null && date.value.trim() === '') {
     dateLocalError.value = '請選擇日期'
+    return
+  }
+  if (deductOnCurrent.value) {
+    const id = deductAccount.value
+    const balances = id ? [{ account_id: id, delta: negateMoney((line as ExpenseLine).amount) }] : []
+    emit('submit', {
+      finance: { ...props.finance, expenses: [line as ExpenseLine], balances } as Finance,
+      occurred_on: props.occurredOn === null ? null : date.value,
+    })
     return
   }
   const list = (props.finance[cur.kind] as unknown[]).map((x, i) => (i === cur.index ? line : x))
@@ -100,7 +120,19 @@ function submit(line: unknown) {
       :errors="formErrors"
       @submit="submit"
       @cancel="emit('cancel')"
-    />
+    >
+      <template v-if="showDeduct" #fields="{ amount, currency }">
+        <DeductAccountField
+          v-model="deductAccount"
+          :accounts="accounts"
+          :currency="currency"
+          :amount="amount"
+          :balances="null"
+          :disabled="saving"
+          :error="formErrors.deduct_account"
+        />
+      </template>
+    </ExpenseForm>
     <IncomeForm
       v-else-if="current.kind === 'incomes'"
       :key="`${current.kind}:${current.index}`"

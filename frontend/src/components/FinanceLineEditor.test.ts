@@ -92,6 +92,62 @@ describe('FinanceLineEditor', () => {
     expect(w.find('[role="alert"]').text()).toBe('草稿已變更')
   })
 
+  describe('deduction 模式', () => {
+    const cashRoute = () => {
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation(async (m: string, path: string) =>
+        path.startsWith('/v1/accounts')
+          ? { items: [{ id: 'c1', name: '現金', currency: 'TWD', status: 'active', type: 'cash' }] }
+          : base(m, path),
+      )
+    }
+    const one = (): Finance => ({
+      expenses: [{ amount: '180', currency: 'TWD', merchant: '', item: '', note: '', category_id: 'cat1', tag_ids: [] }],
+      balances: [{ account_id: 'c1', delta: '-180' }] as Finance['balances'],
+    })
+    const submitted = (w: Awaited<ReturnType<typeof mountEditor>>) =>
+      (w.emitted('submit')![0][0] as { finance: Finance }).finance
+
+    it('支出可設定扣款帳戶，送出時重建扣款快照', async () => {
+      cashRoute()
+      const w = await mountEditor({ finance: one(), deduction: true })
+      expect((w.find('select[name="deduct_account"]').element as HTMLSelectElement).value).toBe('c1')
+      await w.find('input[name="amount"]').setValue('250')
+      await w.find('form').trigger('submit')
+      expect(submitted(w).balances).toEqual([{ account_id: 'c1', delta: '-250' }])
+    })
+
+    it('清除扣款帳戶時移除扣款快照', async () => {
+      cashRoute()
+      const w = await mountEditor({ finance: one(), deduction: true })
+      await w.find('select[name="deduct_account"]').setValue('')
+      await w.find('form').trigger('submit')
+      expect(submitted(w).balances).toEqual([])
+    })
+
+    it('多筆支出時不顯示扣款帳戶', async () => {
+      cashRoute()
+      const f = one()
+      f.expenses!.push({ ...f.expenses![0] })
+      const w = await mountEditor({ finance: f, deduction: true })
+      expect(w.find('select[name="deduct_account"]').exists()).toBe(false)
+    })
+
+    it('沒有 deduction 時不顯示扣款帳戶', async () => {
+      cashRoute()
+      const w = await mountEditor({ finance: one() })
+      expect(w.find('select[name="deduct_account"]').exists()).toBe(false)
+    })
+
+    it('balances[0].account_id 錯誤顯示在扣款帳戶欄', async () => {
+      cashRoute()
+      const w = await mountEditor({ finance: one(), deduction: true })
+      await w.setProps({ error: new ApiError(400, 'invalid', '帳戶已停用', 'balances[0].account_id') })
+      expect(w.find('select[name="deduct_account"]').attributes('aria-invalid')).toBe('true')
+      expect(w.text()).toContain('帳戶已停用')
+    })
+  })
+
   describe('餘額', () => {
     it('只有餘額時顯示 BalanceForm', async () => {
       const w = await mountEditor({ finance: { balances: [{ account_id: 'a1', amount: '10000' }] } })

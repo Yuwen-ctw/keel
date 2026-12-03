@@ -104,6 +104,10 @@ export function balanceText(
   x: BalanceLine,
   money: (amount: string) => string,
 ): { label: '餘額' | '扣款'; text: string; negative: boolean } {
+  // 週期性範本的扣款快照只有差額，沒有改為後的金額
+  if (x.delta != null && x.amount == null) {
+    return { label: '扣款', text: signedMoney(String(x.delta), money), negative: String(x.delta).trim().startsWith('-') }
+  }
   const orig = x.prev_amount ?? x.before ?? null
   const negative = x.amount.trim().startsWith('-') && !isZeroMoney(x.amount)
   const diff = () => {

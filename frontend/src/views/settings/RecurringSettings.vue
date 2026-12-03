@@ -194,6 +194,7 @@ async function confirmDelete() {
           v-else-if="mode === 'content'"
           :finance="finance"
           :occurred-on="null"
+          deduction
           :saving="saving"
           :error="contentError"
           @submit="submitContent"
