@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import FormActions from './FormActions.vue'
 import { applyLocked, isLocked } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
@@ -35,7 +35,12 @@ const lk = (name: string) => isLocked(props.locked, name)
 
 // 增減只限現金帳戶；修改提案鎖定 delta 時只改金額，delta 維持原值
 const canDelta = computed(() => account.value?.type === 'cash' && !lk('delta'))
-const deltaMode = computed(() => mode.value === 'delta' && !lk('delta'))
+const deltaMode = computed(() => mode.value === 'delta' && canDelta.value)
+
+// 換成非現金帳戶時回到設定餘額
+watch(canDelta, (ok) => {
+  if (!ok && mode.value === 'delta' && !lk('delta')) setMode('amount')
+})
 
 function setMode(m: 'amount' | 'delta') {
   mode.value = m
@@ -58,7 +63,6 @@ function submit() {
   delete out.before
   delete out.prev_amount
   delete out.balance_on
-  delete out.id
   if (deltaMode.value) {
     out.delta = form.delta.trim()
     delete (out as Partial<BalanceLine>).amount

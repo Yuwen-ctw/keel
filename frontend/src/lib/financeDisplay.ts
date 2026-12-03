@@ -1,6 +1,6 @@
 import { computed } from 'vue'
 import { useCatalog } from './catalog'
-import { formatMoney, formatPrice, isZeroMoney } from './money'
+import { formatMoney, formatPrice, signedMoney } from './money'
 import type { Finance, LineKind, LineRef, TradeLine } from './financeLines'
 
 export const LINE_KIND_LABEL: Record<LineKind, string> = {
@@ -79,7 +79,7 @@ export function useFinanceDisplay() {
       const x = f.balances![ref.index]
       amount =
         x.delta != null
-          ? (x.delta.startsWith('-') || isZeroMoney(x.delta) ? '' : '+') + acctMoney(x.delta, x.account_id)
+          ? signedMoney(x.delta, (m) => acctMoney(m, x.account_id))
           : acctMoney(x.amount, x.account_id)
     } else {
       const x = f.trades![ref.index]

@@ -1,5 +1,5 @@
 import type { ExpenseLine } from '../components/ExpenseForm.vue'
-import { isZeroMoney, negateMoney, sumMoney, type Currency } from './money'
+import { isZeroMoney, negateMoney, signedMoney, sumMoney, type Currency } from './money'
 
 export type LineKind = 'expenses' | 'incomes' | 'budget_entries' | 'transfers' | 'balances' | 'trades'
 
@@ -108,7 +108,7 @@ export function balanceText(
   const negative = x.amount.trim().startsWith('-') && !isZeroMoney(x.amount)
   const diff = () => {
     const d = orig == null ? String(x.delta) : sumMoney([x.amount, negateMoney(orig)])
-    return `（${isZeroMoney(d) || d.startsWith('-') ? '' : '+'}${money(d)}）`
+    return `（${signedMoney(d, money)}）`
   }
   if (x.delta != null) {
     return { label: '扣款', text: `${orig == null ? '無' : money(orig)} → ${money(x.amount)}${diff()}`, negative }

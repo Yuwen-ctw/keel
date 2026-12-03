@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatMoney, formatPercent, formatPrice, isZeroMoney, negateMoney, sumMoney } from './money'
+import { formatMoney, formatPercent, formatPrice, isZeroMoney, negateMoney, signedMoney, sumMoney } from './money'
 
 describe('formatMoney', () => {
   it('四捨五入到整數並加千分位，不帶前綴', () => {
@@ -78,5 +78,14 @@ describe('negateMoney', () => {
     expect(negateMoney('0')).toBe('0')
     expect(negateMoney('-0.00')).toBe('0')
     expect(negateMoney('1.50')).toBe('-1.5')
+  })
+})
+
+describe('signedMoney', () => {
+  const fmt = (s: string) => formatMoney(s)
+  it('正數補 +，負數與 0 不補', () => {
+    expect(signedMoney('50', fmt)).toBe('+50')
+    expect(signedMoney('-2500', fmt)).toBe('−2,500')
+    expect(signedMoney('0', fmt)).toBe('0')
   })
 })

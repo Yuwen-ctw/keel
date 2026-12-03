@@ -30,6 +30,7 @@ const accounts = [
   acct('a4', '證券戶', 'TWD', 'brokerage'),
   acct('a5', '舊帳戶', 'TWD', 'bank', 'closed'),
   acct('a6', '現金', 'TWD', 'cash'),
+  acct('a7', '信用卡', 'TWD', 'credit_card'),
 ]
 
 async function submit(w: ReturnType<typeof mount>) {
@@ -242,6 +243,17 @@ describe('BalanceForm', () => {
     await w.find('input[name="delta"]').setValue('-2500')
     await submit(w)
     expect(last(w)).toEqual({ account_id: 'a6', delta: '-2500' })
+  })
+
+  it('增減模式下換成非現金帳戶，回到金額欄且不送 delta', async () => {
+    const w = mountIt({ account_id: 'a6', amount: '', delta: '-100' })
+    expect(w.find('input[name="delta"]').exists()).toBe(true)
+    await w.find('select[name="account_id"]').setValue('a7')
+    expect(w.find('.seg').exists()).toBe(false)
+    expect(w.find('input[name="delta"]').exists()).toBe(false)
+    await w.find('input[name="amount"]').setValue('500')
+    await submit(w)
+    expect(last(w)).toEqual({ account_id: 'a7', amount: '500' })
   })
 
   it('非現金帳戶不顯示增減', () => {
