@@ -9,3 +9,6 @@ func SetMaxPivotCells(n int) (restore func()) {
 
 // DraftCreateGuidance 回傳 create_draft 的說明文字，供外部測試套件檢查。
 func DraftCreateGuidance() string { return draftCreateGuidance }
+
+// BalanceGuidance 回傳餘額快照的共用說明，供外部測試套件檢查。
+func BalanceGuidance() string { return balanceGuidance }
