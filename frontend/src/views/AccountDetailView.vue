@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, ApiError } from '../lib/api'
 import { formatDateY, todayTaipei } from '../lib/dates'
@@ -53,6 +53,7 @@ const loaded = ref(false)
 const failed = ref(false)
 const notFound = ref(false)
 let seq = 0
+let tSeq = 0
 
 const transfers = ref<Transfer[]>([])
 const transfersNext = ref('')
@@ -81,6 +82,7 @@ async function load(more = false): Promise<void> {
     failed.value = false
     notFound.value = false
     if (!more && res.account.type === 'brokerage') void loadTransfers()
+    void recheck()
   } catch (e) {
     if (mine !== seq) return
     if (e instanceof ApiError && e.status === 404) {
@@ -96,16 +98,19 @@ async function load(more = false): Promise<void> {
 
 async function loadTransfers(more = false): Promise<void> {
   if (more && (transfersLoading.value || !transfersNext.value)) return
+  const mine = ++tSeq
   transfersLoading.value = true
   try {
     const q = `limit=${LIMIT}${more ? `&before=${encodeURIComponent(transfersNext.value)}` : ''}`
     const res = await api<{ transfers: Transfer[]; next: string | null }>('GET', `${base()}/transfers?${q}`)
+    if (mine !== tSeq) return
     transfers.value = more ? [...transfers.value, ...res.transfers] : res.transfers
     transfersNext.value = res.next ?? ''
+    void recheck()
   } catch (e) {
-    showError(e)
+    if (mine === tSeq) showError(e)
   } finally {
-    transfersLoading.value = false
+    if (mine === tSeq) transfersLoading.value = false
   }
 }
 
@@ -118,6 +123,8 @@ function reset() {
   notFound.value = false
   transfers.value = []
   transfersNext.value = ''
+  tSeq++
+  transfersLoading.value = false
 }
 watch(accountId, () => {
   reset()
@@ -157,14 +164,29 @@ function refreshIfMounted() {
 
 // 捲到底自動載入更多
 const sentinel = ref<HTMLElement | null>(null)
+const tSentinel = ref<HTMLElement | null>(null)
 let observer: IntersectionObserver | undefined
 onMounted(() => {
   if (typeof IntersectionObserver === 'undefined' || !sentinel.value) return
   observer = new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) void load(true)
+    for (const e of entries) {
+      if (!e.isIntersecting) continue
+      if (e.target === tSentinel.value) void loadTransfers(true)
+      else void load(true)
+    }
   })
   observer.observe(sentinel.value)
+  if (tSentinel.value) observer.observe(tSentinel.value)
 })
+// 新一頁載入後哨兵若仍在畫面內，重新觀察以再觸發一次
+async function recheck() {
+  await nextTick()
+  for (const el of [sentinel.value, tSentinel.value]) {
+    if (!el || !observer) continue
+    observer.unobserve(el)
+    observer.observe(el)
+  }
+}
 onBeforeUnmount(() => {
   unmounted = true
   observer?.disconnect()
@@ -198,16 +220,15 @@ onBeforeUnmount(() => {
             <li v-for="s in snapshots" :key="s.id" class="item">
               <button type="button" class="row tap" data-testid="ad-row" @click="selected = s">
                 <span class="date">{{ formatDateY(s.date, today) }}</span>
-                <span class="src">{{ sourceText(s) }}</span>
-                <span class="chg" :class="{ neg: s.change !== null && isNeg(s.change) }">{{ s.change === null ? '' : signed(s.change) }}</span>
                 <span class="after">{{ formatMoney(s.amount, { currency: cur }) }}</span>
+                <span class="chg" :class="{ neg: s.change !== null && isNeg(s.change) }">{{ s.change === null ? '' : signed(s.change) }}</span>
+                <span class="src">{{ sourceText(s) }}</span>
               </button>
             </li>
           </ul>
         </template>
         <p v-else class="muted">載入中…</p>
       </Card>
-      <div ref="sentinel" class="sentinel" />
       <div v-if="next" class="more">
         <Button variant="secondary" :disabled="loading" @click="load(true)">載入更多</Button>
       </div>
@@ -230,6 +251,9 @@ onBeforeUnmount(() => {
         </div>
       </template>
     </template>
+
+    <div ref="sentinel" class="sentinel" />
+    <div ref="tSentinel" class="sentinel" />
 
     <Sheet v-model="showDetail" title="修改餘額">
       <PostedBalanceLine
@@ -259,12 +283,13 @@ onBeforeUnmount(() => {
 .list { list-style: none; margin: 0; padding: 0; }
 .item { border-bottom: 1px solid var(--border); }
 .item:last-child { border-bottom: 0; }
-.row { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: baseline; width: 100%; padding: 8px 0; border: 0; background: none; color: inherit; font: inherit; font-size: var(--fs-body-sm); text-align: left; cursor: pointer; }
+.row { display: grid; grid-template-columns: auto auto auto 1fr; gap: 8px; align-items: baseline; width: 100%; padding: 8px 0; border: 0; background: none; color: inherit; font: inherit; font-size: var(--fs-body-sm); text-align: left; cursor: pointer; }
 .trow { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; padding: 8px 0; font-size: var(--fs-body-sm); }
 .date { color: var(--text-muted); font-size: var(--fs-sm); min-width: 44px; white-space: nowrap; }
 .src { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-sm); }
 .chg, .after { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .after { min-width: 64px; font-weight: 600; }
+.row .src { text-align: right; }
 .neg { color: var(--danger); }
 .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
 .err { color: var(--danger); font-size: var(--fs-md); margin: 0; }

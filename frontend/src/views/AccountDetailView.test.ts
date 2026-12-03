@@ -66,6 +66,7 @@ beforeEach(() => {
         ioCallback = cb
       }
       observe() {}
+      unobserve() {}
       disconnect() {}
     },
   )
@@ -217,6 +218,54 @@ describe('AccountDetailView', () => {
     expect(rows[1].text()).toContain('國泰銀行')
     expect(rows[1].text()).toContain('加碼')
     expect(apiMock).toHaveBeenCalledWith('GET', '/v1/accounts/a1/transfers?limit=50')
+  })
+
+  const brokerSnap = (id: string) => ({ ...first, account: account({ id, type: 'brokerage', name: id }) })
+  const tr = (id: string, name: string) => ({ id, event_id: 'e' + id, date: '2026-11-21', amount: '100', counterparty_name: name, note: '' })
+
+  it('換到別的帳戶時，A 較晚回來的轉移不會寫進 B', async () => {
+    let releaseA!: (v: unknown) => void
+    apiMock.mockImplementation((_m: string, path: string) => {
+      if (path.startsWith('/v1/accounts/ba/snapshots')) return Promise.resolve(brokerSnap('ba'))
+      if (path.startsWith('/v1/accounts/bb/snapshots')) return Promise.resolve(brokerSnap('bb'))
+      if (path.startsWith('/v1/accounts/ba/transfers')) return new Promise((r) => (releaseA = r))
+      if (path.startsWith('/v1/accounts/bb/transfers')) return Promise.resolve({ transfers: [tr('tb', '對手B')], next: null })
+      return Promise.resolve({})
+    })
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/accounts/:id', component: AccountDetailView }] })
+    await router.push('/accounts/ba')
+    await router.isReady()
+    const w = mount(AccountDetailView, { global: { plugins: [router] }, attachTo: document.body })
+    await flushPromises()
+    await router.push('/accounts/bb')
+    await flushPromises()
+    releaseA({ transfers: [tr('ta', '對手A')], next: 'ta' })
+    await flushPromises()
+    const rows = w.findAll('[data-testid="ad-transfer"]').map((r) => r.text())
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toContain('對手B')
+    expect(w.text()).not.toContain('對手A')
+  })
+
+  it('轉移載入中時捲到底不重複載入，載入完成後捲到底載入下一頁', async () => {
+    let releaseFirst!: (v: unknown) => void
+    apiMock.mockImplementation((_m: string, path: string) => {
+      if (path.startsWith('/v1/accounts/a1/snapshots')) return Promise.resolve(brokerSnap('a1'))
+      if (path.includes('/transfers') && path.includes('before=t1')) return Promise.resolve({ transfers: [tr('t0', '更早')], next: null })
+      if (path.includes('/transfers')) return new Promise((r) => (releaseFirst = r))
+      return Promise.resolve({})
+    })
+    const w = await mountView()
+    const tEl = w.findAll('.sentinel')[1].element
+    ioCallback!([{ isIntersecting: true, target: tEl } as never])
+    await flushPromises()
+    expect(apiMock.mock.calls.filter((c) => String(c[1]).includes('/transfers'))).toHaveLength(1)
+    releaseFirst({ transfers: [tr('t1', '較新')], next: 't1' })
+    await flushPromises()
+    ioCallback!([{ isIntersecting: true, target: tEl } as never])
+    await flushPromises()
+    expect(apiMock).toHaveBeenLastCalledWith('GET', '/v1/accounts/a1/transfers?limit=50&before=t1')
+    expect(w.findAll('[data-testid="ad-transfer"]')).toHaveLength(2)
   })
 
   it('非證券帳戶不載入轉移', async () => {
