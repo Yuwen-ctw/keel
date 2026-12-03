@@ -50,10 +50,14 @@ func TestConfirmBalances_AfterInsertInSameTxNoDeadlock(t *testing.T) {
 		wg.Add(1)
 		go func(i int, ev events.Event) {
 			defer wg.Done()
+			// 每條路徑都恰好呼叫一次 Done：交易在 callback 之前就失敗時，另一個 goroutine 也不會永遠等待。
+			var once sync.Once
+			done := func() { once.Do(inserted.Done) }
+			defer done()
 			errs[i] = db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `INSERT INTO finance.balance_snapshots (user_id, event_id, position, account_id, amount, delta)
 					VALUES ($1,$2,1,$3,900,-100)`, uid, ev.ID, cash)
-				inserted.Done()
+				done()
 				if err != nil {
 					return err
 				}
