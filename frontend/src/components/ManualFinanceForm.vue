@@ -17,7 +17,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api, type ApiError } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { todayTaipei } from '../lib/dates'
-import type { BudgetEntryLine, Finance, IncomeLine, TradeLine } from '../lib/financeLines'
+import type { BudgetEntryLine, IncomeLine, ManualFinancePayload, TradeLine } from '../lib/financeLines'
 import { isFormError, STALE_MESSAGE, type useManualCreate } from '../lib/manualCreate'
 import { negateMoney } from '../lib/money'
 import { showError, showNotice } from '../lib/notice'
@@ -226,7 +226,7 @@ onBeforeUnmount(() => {
   unmounted = true
 })
 
-async function send(finance: Finance, line: unknown, deductAccountId?: string | null) {
+async function send(finance: ManualFinancePayload, line: unknown, deductAccountId?: string | null) {
   if (busy.value) return
   clearErrors()
   if (date.value.trim() === '') {
@@ -250,9 +250,8 @@ async function send(finance: Finance, line: unknown, deductAccountId?: string | 
 
 const onExpense = (line: ExpenseLine) => {
   const id = deductAccount.value
-  const finance: Finance = id
-    ? // 只送 delta，由伺服器依當下餘額算出 amount
-      ({ expenses: [line], balances: [{ account_id: id, delta: negateMoney(line.amount) }] } as unknown as Finance)
+  const finance: ManualFinancePayload = id
+    ? { expenses: [line], balances: [{ account_id: id, delta: negateMoney(line.amount) }] }
     : { expenses: [line] }
   return send(finance, line, id)
 }
