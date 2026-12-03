@@ -589,3 +589,17 @@ func TestTools_DraftGuidanceMealPhoto(t *testing.T) {
 		t.Fatalf("draftCreateGuidance lacks meal-photo rule")
 	}
 }
+
+// finance.balances 接受 delta（扣款快照）：草稿建立成功，payload 保留 delta。
+func TestFinancePayload_AcceptsDelta(t *testing.T) {
+	f := setup(t)
+	acct, err := (&accounts.Service{Pool: f.pool}).Create(f.ctx, f.uid,
+		accounts.Account{Name: "中信活存", Type: accounts.TypeCash, Currency: "TWD"})
+	testdb.Require(t, err == nil, "create account: %v", err)
+	res, err := f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: map[string]any{
+		"balances": []any{map[string]any{"account_id": acct.ID.String(), "delta": "-2500"}},
+	}})
+	testdb.Require(t, err == nil, "create draft: %v", err)
+	l := linesOf(t, res.Event)
+	testdb.Require(t, len(l.Balances) == 1 && l.Balances[0].Delta != nil && l.Balances[0].Delta.String() == "-2500", "lines %s", res.Event.Payload["finance"])
+}

@@ -92,7 +92,7 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 }
 
 // draftItemsSQL 依顯示順序列出記帳明細（類型、名稱、原幣金額、幣別）與飲食紀錄的品名，只取未作廢的明細。
-// 名稱依序取商家、分類名稱、標的代號；轉移與餘額沒有名稱。投資交易的金額為數量乘價格。
+// 名稱依序取商家、分類名稱、標的代號；轉移沒有名稱。餘額只有扣款快照（delta 有值）帶帳戶名稱，金額取增減（一般快照取新餘額）。投資交易的金額為數量乘價格。
 const draftItemsSQL = `
 SELECT event_id, typ, name, amount::text, currency FROM (
 	SELECT e.event_id, 1 AS ord, e.position, e.id, '支出' AS typ, coalesce(nullif(e.merchant, ''), c.name, '') AS name, e.amount, e.currency
@@ -111,7 +111,7 @@ SELECT event_id, typ, name, amount::text, currency FROM (
 	  FROM finance.transfers t LEFT JOIN finance.accounts a ON a.id = t.from_account_id
 	 WHERE t.event_id = ANY($1) AND t.voided_at IS NULL
 	UNION ALL
-	SELECT s.event_id, 5, s.position, s.id, '餘額', '', s.amount, coalesce(a.currency, '')
+	SELECT s.event_id, 5, s.position, s.id, '餘額', CASE WHEN s.delta IS NOT NULL THEN coalesce(a.name, '') ELSE '' END, coalesce(s.delta, s.amount), coalesce(a.currency, '')
 	  FROM finance.balance_snapshots s LEFT JOIN finance.accounts a ON a.id = s.account_id
 	 WHERE s.event_id = ANY($1) AND s.voided_at IS NULL
 	UNION ALL
