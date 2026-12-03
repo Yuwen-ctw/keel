@@ -178,5 +178,8 @@ export function applyLocked<T extends object>(out: T, line: object, locked?: str
 }
 
 // 手動新增送出的扣款：只帶 delta，由伺服器依當下餘額算出 amount
-export type BalanceDeltaLine = Omit<BalanceLine, 'amount'> & { amount?: string; delta: string }
+export interface BalanceDeltaLine {
+  account_id: string
+  delta: string
+}
 export type ManualFinancePayload = Omit<Finance, 'balances'> & { balances?: BalanceDeltaLine[] }
