@@ -590,4 +590,106 @@ describe('ManualFinanceForm', () => {
       expect((deduct(w).element as HTMLSelectElement).value).toBe('c1')
     })
   })
+
+  describe('轉移', () => {
+    const cash2 = { id: 'c4', name: '薪轉', currency: 'TWD', status: 'active', type: 'cash' }
+    const cashUsd2 = { id: 'c5', name: '美元定存', currency: 'USD', status: 'active', type: 'cash' }
+    const sel = (w: ReturnType<typeof mount>, name: string) => w.find(`select[name="${name}"]`)
+    const opts = (w: ReturnType<typeof mount>, name: string) => sel(w, name).findAll('option').map((o) => o.text())
+    const fieldText = (w: ReturnType<typeof mount>, selector: string) => w.find(selector).element.closest('.field')!.textContent
+    async function openTransfer(s: Setup) {
+      route(s)
+      const r = await mountForm()
+      await tab(r.w, '轉移').trigger('click')
+      await flushPromises()
+      return r
+    }
+
+    it('種類分頁「轉移」排在「預算」之後', async () => {
+      route({ accounts: [cash, cash2] })
+      const { w } = await mountForm()
+      expect(w.findAll('.tab').map((t) => t.text())).toEqual(['支出', '收入', '投資', '預算', '轉移'])
+    })
+
+    it('送出一筆轉移加轉出、轉入兩筆扣款', async () => {
+      const { w } = await openTransfer({ accounts: [cash, cash2, bank, cashClosed] })
+      expect(opts(w, 'from_account_id')).toEqual(['中信活存', '薪轉'])
+      expect(w.find('input[name="fx_rate"]').exists()).toBe(false)
+      expect(w.find('input[name="amount_to"]').exists()).toBe(false)
+      await sel(w, 'from_account_id').setValue('c1')
+      await sel(w, 'to_account_id').setValue('c4')
+      await w.find('input[name="amount_from"]').setValue('10000')
+      await submit(w)
+      expect(finance().transfers).toEqual([
+        expect.objectContaining({ from_account_id: 'c1', to_account_id: 'c4', amount_from: '10000', amount_to: '10000', fx_rate: null }),
+      ])
+      expect(finance().balances).toEqual([
+        { account_id: 'c1', delta: '-10000' },
+        { account_id: 'c4', delta: '10000' },
+      ])
+    })
+
+    it('轉入選單只列同幣別且不是轉出帳戶的現金帳戶', async () => {
+      const { w } = await openTransfer({ accounts: [cash, cash2, cashUsd, cashUsd2] })
+      await sel(w, 'from_account_id').setValue('c1')
+      expect(opts(w, 'to_account_id')).toEqual(['薪轉'])
+    })
+
+    it('改選不同幣別的轉出帳戶時轉入帳戶跟著換', async () => {
+      const { w } = await openTransfer({ accounts: [cash, cash2, cashUsd, cashUsd2] })
+      await sel(w, 'from_account_id').setValue('c1')
+      await sel(w, 'to_account_id').setValue('c4')
+      await sel(w, 'from_account_id').setValue('c2')
+      expect((sel(w, 'to_account_id').element as HTMLSelectElement).value).toBe('c5')
+      await w.find('input[name="amount_from"]').setValue('5')
+      await submit(w)
+      expect(finance().transfers).toEqual([expect.objectContaining({ from_account_id: 'c2', to_account_id: 'c5' })])
+    })
+
+    it('沒有兩個同幣別的現金帳戶時顯示空狀態', async () => {
+      const { w } = await openTransfer({ accounts: [cash, cashUsd, bank] })
+      expect(w.text()).toContain('沒有可轉移的帳戶')
+      expect(w.find('form').exists()).toBe(false)
+    })
+
+    it('餘額不足的錯誤顯示在轉出帳戶', async () => {
+      const { w } = await openTransfer({
+        accounts: [cash, cash2],
+        post: () => { throw new ApiError(400, 'invalid', '中信活存 扣款後餘額為 -100 TWD（原本 0 TWD），不可為負數', 'balances[0].delta') },
+      })
+      await w.find('input[name="amount_from"]').setValue('100')
+      await submit(w)
+      expect(fieldText(w, 'select[name="from_account_id"]')).toContain('不可為負數')
+    })
+
+    it('轉入帳戶的錯誤顯示在轉入帳戶，轉移欄位錯誤對到同名欄位', async () => {
+      let field = 'balances[1].account_id'
+      const { w } = await openTransfer({
+        accounts: [cash, cash2],
+        post: () => { throw new ApiError(400, 'invalid', '帳戶已關閉', field) },
+      })
+      await w.find('input[name="amount_from"]').setValue('100')
+      await submit(w)
+      expect(fieldText(w, 'select[name="to_account_id"]')).toContain('帳戶已關閉')
+      field = 'transfers[0].note'
+      await submit(w)
+      expect(fieldText(w, 'input[name="note"]')).toContain('帳戶已關閉')
+    })
+
+    it('送出中種類分頁與帳戶選單停用', async () => {
+      let release!: () => void
+      const { w } = await openTransfer({
+        accounts: [cash, cash2],
+        post: () => new Promise((r) => { release = () => r({ created: true, event: {} }) }),
+      })
+      await w.find('input[name="amount_from"]').setValue('100')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(tab(w, '轉移').attributes('disabled')).toBeDefined()
+      expect(sel(w, 'from_account_id').attributes('disabled')).toBeDefined()
+      expect(sel(w, 'to_account_id').attributes('disabled')).toBeDefined()
+      release()
+      await flushPromises()
+    })
+  })
 })
