@@ -1,9 +1,11 @@
 package reports_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"keel/internal/finance/accounts"
 	"keel/internal/platform/db"
@@ -120,9 +122,17 @@ func TestBalanceSnapshots_Checks(t *testing.T) {
 	f.snapshot("2026-11-01", acct, "100")
 	su := testdb.Superuser(t, f.pool)
 	_, err := su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET delta = 0`)
-	testdb.Require(t, err != nil, "delta=0 應違反 CHECK")
+	wantCheck(t, err, "balance_snapshots_delta_nonzero")
 	_, err = su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET balance_on = '2026-11-20'`)
-	testdb.Require(t, err != nil, "delta 為 NULL 時設定 balance_on 應違反 CHECK")
+	wantCheck(t, err, "balance_snapshots_balance_on_needs_delta")
 	_, err = su.Exec(f.ctx, `UPDATE finance.balance_snapshots SET delta = -1, balance_on = '2026-11-20'`)
 	testdb.Require(t, err == nil, "合法組合: %v", err)
+}
+
+// wantCheck 要求 err 是指定名稱的 CHECK 違反（23514）。
+func wantCheck(t *testing.T, err error, constraint string) {
+	t.Helper()
+	var pe *pgconn.PgError
+	testdb.Require(t, errors.As(err, &pe) && pe.Code == "23514" && pe.ConstraintName == constraint,
+		"want CHECK %s, got %v", constraint, err)
 }
