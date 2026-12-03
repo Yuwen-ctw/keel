@@ -76,6 +76,13 @@ export function formatPercent(s: string | null): string {
   return `${negative && !isZero ? MINUS : ''}${outInt}${outFrac ? '.' + outFrac : ''}%`
 }
 
+// 金額取負：不經過浮點數，0 維持 "0"
+export function negateMoney(s: string): string {
+  const { negative, int, frac } = parse(s)
+  if (int === '0' && frac === '') return '0'
+  return `${negative ? '' : '-'}${int}${frac ? '.' + frac : ''}`
+}
+
 // 以字串精確加總金額（BigInt，依最長的小數位數對齊），不經過浮點數；結果去掉尾端 0。
 export function sumMoney(values: string[]): string {
   const parts = values.map(parse)

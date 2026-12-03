@@ -56,3 +56,20 @@ select[aria-invalid='true'] {
   width: 20px;
   height: 20px;
 }
+.seg {
+  display: flex;
+  gap: 8px;
+}
+.seg button {
+  flex: 1;
+  min-height: var(--tap);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-input);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.seg button.on {
+  border-color: var(--text);
+  font-weight: 600;
+}

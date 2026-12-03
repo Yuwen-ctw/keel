@@ -80,3 +80,16 @@ describe('defaultTemplateName', () => {
     expect(Array.from(defaultTemplateName(long, f, labels))).toHaveLength(50)
   })
 })
+
+describe('扣款範本', () => {
+  const mk = (balances: unknown[]) => ({
+    kind: 'general',
+    status: 'draft',
+    payload: { finance: { expenses: [exp], balances } },
+  })
+  it('支出加扣款快照可以存成範本，一般快照不行', () => {
+    expect(canSaveAsTemplate(mk([{ account_id: 'a', amount: '0', delta: '-100' }]))).toBe(true)
+    expect(canSaveAsTemplate(mk([{ account_id: 'a', amount: '5' }]))).toBe(false)
+    expect(canSaveAsTemplate(mk([{ account_id: 'a', amount: '0', delta: '-1' }, { account_id: 'b', amount: '5' }]))).toBe(false)
+  })
+})

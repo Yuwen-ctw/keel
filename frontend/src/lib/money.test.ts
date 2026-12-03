@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatMoney, formatPercent, formatPrice, isZeroMoney, sumMoney } from './money'
+import { formatMoney, formatPercent, formatPrice, isZeroMoney, negateMoney, sumMoney } from './money'
 
 describe('formatMoney', () => {
   it('四捨五入到整數並加千分位，不帶前綴', () => {
@@ -68,5 +68,15 @@ describe('sumMoney', () => {
     expect(sumMoney(['-5', '2.5'])).toBe('-2.5')
     expect(sumMoney([])).toBe('0')
     expect(sumMoney(['9015027.5806903233', '1'])).toBe('9015028.5806903233')
+  })
+})
+
+describe('negateMoney', () => {
+  it('negateMoney', () => {
+    expect(negateMoney('2500')).toBe('-2500')
+    expect(negateMoney('-300')).toBe('300')
+    expect(negateMoney('0')).toBe('0')
+    expect(negateMoney('-0.00')).toBe('0')
+    expect(negateMoney('1.50')).toBe('-1.5')
   })
 })
