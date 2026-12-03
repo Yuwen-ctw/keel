@@ -8,6 +8,7 @@ export interface FinanceSnapshot {
   budgetKind: BudgetKind
   date: string
   line: unknown
+  deductAccountId?: string | null
 }
 </script>
 
@@ -18,11 +19,13 @@ import { useCatalog } from '../lib/catalog'
 import { todayTaipei } from '../lib/dates'
 import type { BudgetEntryLine, Finance, IncomeLine, TradeLine } from '../lib/financeLines'
 import { isFormError, STALE_MESSAGE, type useManualCreate } from '../lib/manualCreate'
+import { negateMoney } from '../lib/money'
 import { showError, showNotice } from '../lib/notice'
 import { useResource } from '../lib/useResource'
 import BudgetEntryForm from './BudgetEntryForm.vue'
 import BudgetMoveForm from './BudgetMoveForm.vue'
 import Button from './Button.vue'
+import DeductAccountField from './DeductAccountField.vue'
 import ExpenseForm, { type ExpenseLine } from './ExpenseForm.vue'
 import IncomeForm from './IncomeForm.vue'
 import TradeForm from './TradeForm.vue'
@@ -43,7 +46,7 @@ const KINDS: { value: FinanceKind; label: string }[] = [
   { value: 'budget', label: '預算' },
 ]
 const FINANCE_KEY = { expense: 'expenses', income: 'incomes', trade: 'trades', budget: 'budget_entries' } as const
-const LINE_ERROR = /^(expenses|incomes|budget_entries|trades)\[(\d+)\]\.(\w+)$/
+const LINE_ERROR = /^(expenses|incomes|budget_entries|trades|balances)\[(\d+)\]\.(\w+)$/
 // 表單上有欄位可顯示的錯誤鍵，其餘顯示在表單上方
 const FIELD_KEYS: Record<string, string[]> = {
   expense: ['amount', 'currency', 'merchant', 'item', 'note', 'category_id', 'budget_override_id', 'tag_ids'],
@@ -68,6 +71,17 @@ function ensureInstruments() {
       async () => (await api<{ items: { symbol: string; market: string }[] }>('GET', '/v1/instruments')).items,
     )
 }
+// 各帳戶最新餘額只在支出種類第一次用到時才載入
+type BalanceRow = { account_id: string; amount: string; as_of?: string }
+const balanceRes = shallowRef<ReturnType<typeof useResource<BalanceRow[]>> | null>(null)
+function ensureBalances() {
+  if (!balanceRes.value)
+    balanceRes.value = useResource(
+      async () => (await api<{ accounts: BalanceRow[] }>('GET', '/v1/reports/accounts')).accounts,
+    )
+}
+const balanceData = computed(() => balanceRes.value?.data.value ?? null)
+
 const instData = computed(() => instruments.value?.data.value ?? null)
 const instError = computed(() => instruments.value?.error.value ?? null)
 
@@ -84,7 +98,9 @@ const kind = ref<FinanceKind>(snap?.kind ?? props.initialKind)
 const budgetKind = ref<BudgetKind>(snap?.budgetKind ?? 'allocation')
 const date = ref(snap?.date ?? todayTaipei())
 const busy = computed(() => props.manual.busy.value)
+const deductAccount = ref<string | null>(snap?.deductAccountId ?? null)
 if (kind.value === 'trade') ensureInstruments()
+if (kind.value === 'expense') ensureBalances()
 
 // 目前這個種類表單的初始內容；換種類時重新產生，表單以 seedKey 重建
 const seed = shallowRef<unknown>(null)
@@ -165,6 +181,8 @@ function pickKind(k: FinanceKind) {
   if (busy.value || k === kind.value) return
   kind.value = k
   if (k === 'trade') ensureInstruments()
+  if (k === 'expense') ensureBalances()
+  deductAccount.value = null
   reseed()
 }
 function pickBudgetKind(e: Event) {
@@ -181,6 +199,10 @@ function mapError(e: ApiError) {
     return
   }
   const m = LINE_ERROR.exec(e.field ?? '')
+  if (m && m[1] === 'balances' && kind.value === 'expense' && m[2] === '0') {
+    lineErrors.value = { deduct_account: e.message }
+    return
+  }
   if (m && m[1] === FINANCE_KEY[kind.value]) {
     const idx = Number(m[2])
     const f = m[3]
@@ -204,7 +226,7 @@ onBeforeUnmount(() => {
   unmounted = true
 })
 
-async function send(finance: Finance, line: unknown) {
+async function send(finance: Finance, line: unknown, deductAccountId?: string | null) {
   if (busy.value) return
   clearErrors()
   if (date.value.trim() === '') {
@@ -215,7 +237,7 @@ async function send(finance: Finance, line: unknown) {
   try {
     const outcome = await props.manual.submit(
       { kind: 'general', occurred_on: date.value, note: '', payload: { finance } },
-      { kind: savedKind, budgetKind: budgetKind.value, date: date.value, line },
+      { kind: savedKind, budgetKind: budgetKind.value, date: date.value, line, deductAccountId },
     )
     if (outcome === 'stale') showNotice(STALE_MESSAGE)
     emit('saved', savedKind)
@@ -226,7 +248,14 @@ async function send(finance: Finance, line: unknown) {
   }
 }
 
-const onExpense = (line: ExpenseLine) => send({ expenses: [line] }, line)
+const onExpense = (line: ExpenseLine) => {
+  const id = deductAccount.value
+  const finance: Finance = id
+    ? // 只送 delta，由伺服器依當下餘額算出 amount
+      ({ expenses: [line], balances: [{ account_id: id, delta: negateMoney(line.amount) }] } as unknown as Finance)
+    : { expenses: [line] }
+  return send(finance, line, id)
+}
 const onIncome = (line: IncomeLine) => send({ incomes: [line] }, line)
 const onTrade = (line: TradeLine) => send({ trades: [line] }, line)
 const onBudget = (line: BudgetEntryLine) => send({ budget_entries: [line] }, line)
@@ -308,7 +337,19 @@ function isKnown(accountId: string, symbol: string): boolean {
         :errors="lineErrors"
         @submit="onExpense"
         @cancel="emit('cancel')"
-      />
+      >
+        <template #fields="{ amount, currency }">
+          <DeductAccountField
+            v-model="deductAccount"
+            :accounts="accounts"
+            :currency="currency"
+            :amount="amount"
+            :balances="balanceData"
+            :disabled="busy"
+            :error="lineErrors.deduct_account"
+          />
+        </template>
+      </ExpenseForm>
     </template>
     <template v-else-if="kind === 'income'">
       <IncomeForm

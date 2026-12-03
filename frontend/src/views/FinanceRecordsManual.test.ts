@@ -50,6 +50,7 @@ beforeEach(() => {
     if (path.startsWith('/v1/categories?kind=tag')) return { items: [] }
     if (path.startsWith('/v1/categories?kind=budget')) return { items: [cat('b1', 'budget', '生活', { currency: 'TWD' })] }
     if (path.startsWith('/v1/accounts')) return { items: [] }
+    if (path === '/v1/reports/accounts') return { accounts: [], excluded: {} }
     if (path === '/v1/instruments') return { items: [] }
     throw new Error('unexpected ' + path)
   })

@@ -21,9 +21,14 @@ interface Setup {
   budgets?: unknown[]
   instruments?: unknown[]
   post?: (body: Record<string, unknown>) => unknown
+  reports?: () => unknown
 }
 
 const bank = { id: 'a1', name: '玉山', currency: 'TWD', status: 'active', type: 'bank' }
+const cash = { id: 'c1', name: '中信活存', currency: 'TWD', status: 'active', type: 'cash' }
+const cashUsd = { id: 'c2', name: '美元活存', currency: 'USD', status: 'active', type: 'cash' }
+const cashClosed = { id: 'c3', name: '舊活存', currency: 'TWD', status: 'closed', type: 'cash' }
+const bal = (account_id: string, amount: string, as_of = '2026-12-01') => ({ account_id, amount, as_of })
 const twBroker = { id: 't1', name: '台股證券', currency: 'TWD', status: 'active', type: 'brokerage' }
 const usBroker = { id: 'u1', name: '美股證券', currency: 'USD', status: 'active', type: 'brokerage' }
 const cat = (id: string, kind: string, name: string, extra: object = {}) => ({
@@ -46,6 +51,7 @@ function route(s: Setup = {}) {
     if (path.startsWith('/v1/categories?kind=tag')) return { items: [] }
     if (path.startsWith('/v1/categories?kind=budget')) return { items: s.budgets ?? [budgetTwd1, budgetTwd2, budgetUsd] }
     if (path.startsWith('/v1/accounts')) return { items: s.accounts ?? [bank, twBroker, usBroker] }
+    if (path === '/v1/reports/accounts') return s.reports ? s.reports() : { accounts: [], excluded: {} }
     if (path === '/v1/instruments') return { items: s.instruments ?? [{ symbol: '0050', market: 'TW' }] }
     throw new Error('unexpected ' + path)
   })
@@ -455,6 +461,133 @@ describe('ManualFinanceForm', () => {
       expect((w.find('input[name="occurred_on"]').element as HTMLInputElement).value).toBe('2026-01-05')
       expect((w.find('select[name="budget_kind"]').element as HTMLSelectElement).value).toBe('move')
       expect((w.find('input[name="amount"]').element as HTMLInputElement).value).toBe('300')
+    })
+  })
+
+  describe('扣款帳戶', () => {
+    const accts = [bank, cash, cashUsd, cashClosed, twBroker]
+    const deduct = (w: ReturnType<typeof mount>) => w.find('select[name="deduct_account"]')
+    const reports = (...a: unknown[]) => () => ({ accounts: a, excluded: {} })
+
+    it('選了扣款帳戶時一併送出扣款快照', async () => {
+      route({ accounts: accts, reports: reports(bal('c1', '52300')) })
+      const { w } = await mountForm()
+      await w.find('input[name="amount"]').setValue('2500')
+      await deduct(w).setValue('c1')
+      await submit(w)
+      expect(finance()).toEqual({
+        expenses: [expect.objectContaining({ amount: '2500', currency: 'TWD' })],
+        balances: [{ account_id: 'c1', delta: '-2500' }],
+      })
+    })
+
+    it('不扣款時不送 balances', async () => {
+      route({ accounts: accts })
+      const { w } = await mountForm()
+      await w.find('input[name="amount"]').setValue('100')
+      await submit(w)
+      expect(Object.keys(finance())).toEqual(['expenses'])
+    })
+
+    it('只列啟用中、同幣別的現金帳戶', async () => {
+      route({ accounts: accts })
+      const { w } = await mountForm()
+      expect(deduct(w).findAll('option').map((o) => o.text())).toEqual(['不扣款', '中信活存'])
+    })
+
+    it('幣別改變時清空不符的扣款帳戶', async () => {
+      route({ accounts: accts })
+      const { w } = await mountForm()
+      await deduct(w).setValue('c1')
+      await w.find('select[name="currency"]').setValue('USD')
+      await flushPromises()
+      expect((deduct(w).element as HTMLSelectElement).value).toBe('')
+      expect(deduct(w).findAll('option').map((o) => o.text())).toEqual(['不扣款', '美元活存'])
+    })
+
+    it('顯示扣款預覽，餘額載入中時不顯示', async () => {
+      let resolve!: (v: unknown) => void
+      const gate = new Promise((r) => { resolve = r })
+      route({ accounts: accts, reports: () => gate })
+      const { w } = await mountForm()
+      await w.find('input[name="amount"]').setValue('2500')
+      await deduct(w).setValue('c1')
+      expect(w.find('.preview').exists()).toBe(false)
+      expect(w.text()).not.toContain('→')
+      resolve({ accounts: [bal('c1', '52300')], excluded: {} })
+      await flushPromises()
+      expect(w.find('.preview').text()).toBe('中信活存 52,300 → 49,800')
+    })
+
+    it('帳戶沒有餘額時原本顯示無', async () => {
+      route({ accounts: accts, reports: reports(bal('c1', '0', '')) })
+      const { w } = await mountForm()
+      await w.find('input[name="amount"]').setValue('2500')
+      await deduct(w).setValue('c1')
+      expect(w.find('.preview').text()).toBe('中信活存 無 → −2,500')
+      expect(w.find('.preview').classes()).toContain('neg')
+    })
+
+    it('扣款後為負數時預覽以警示色顯示', async () => {
+      route({ accounts: accts, reports: reports(bal('c1', '1000')) })
+      const { w } = await mountForm()
+      await w.find('input[name="amount"]').setValue('2500')
+      await deduct(w).setValue('c1')
+      expect(w.find('.preview').text()).toBe('中信活存 1,000 → −1,500')
+      expect(w.find('.preview').classes()).toContain('neg')
+      await w.find('input[name="amount"]').setValue('500')
+      expect(w.find('.preview').classes()).not.toContain('neg')
+    })
+
+    it('balances[0] 的錯誤顯示在扣款帳戶欄位', async () => {
+      route({
+        accounts: accts,
+        reports: reports(bal('c1', '1000')),
+        post: () => { throw new ApiError(400, 'invalid', '餘額不足', 'balances[0].delta') },
+      })
+      const { w } = await mountForm()
+      await w.find('input[name="amount"]').setValue('2500')
+      await deduct(w).setValue('c1')
+      await submit(w)
+      expect(deduct(w).element.parentElement!.textContent).toContain('餘額不足')
+      expect(w.emitted('saved')).toBeUndefined()
+    })
+
+    it('送出中停用扣款帳戶選單', async () => {
+      let release!: () => void
+      const gate = new Promise<void>((r) => { release = r })
+      route({ accounts: accts, post: async () => { await gate; return { created: true, event: {} } } })
+      const { w } = await mountForm()
+      await w.find('input[name="amount"]').setValue('100')
+      void w.find('form').trigger('submit')
+      await flushPromises()
+      expect(deduct(w).attributes('disabled')).toBeDefined()
+      release()
+      await flushPromises()
+    })
+
+    it('換種類時清空扣款帳戶', async () => {
+      route({ accounts: accts })
+      const { w } = await mountForm()
+      await deduct(w).setValue('c1')
+      await tab(w, '收入').trigger('click')
+      await tab(w, '支出').trigger('click')
+      await w.find('input[name="amount"]').setValue('100')
+      await submit(w)
+      expect(Object.keys(finance())).toEqual(['expenses'])
+    })
+
+    it('送出結果不明後重開，還原扣款帳戶', async () => {
+      route({ accounts: accts, post: () => { throw new ApiError(0, 'internal', '連線失敗') } })
+      const first = await mountForm()
+      await first.w.find('input[name="amount"]').setValue('300')
+      await deduct(first.w).setValue('c1')
+      await submit(first.w)
+      expect(first.manual.restore.value).toMatchObject({ deductAccountId: 'c1' })
+
+      const w = mount(ManualFinanceForm, { props: { initialKind: 'expense', manual: first.manual } })
+      await flushPromises()
+      expect((deduct(w).element as HTMLSelectElement).value).toBe('c1')
     })
   })
 })
