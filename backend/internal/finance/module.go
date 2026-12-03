@@ -85,6 +85,9 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err := checkKind(kind, l, false); err != nil {
 		return err
 	}
+	for i := range l.Balances {
+		clearBalanceReadOnly(&l.Balances[i])
+	}
 	// 草稿目前引用的分類與帳戶：已封存或已關閉也可以保留，只擋新引用。
 	cur, err := readLines(ctx, tx, eventID)
 	if err != nil {
@@ -100,11 +103,16 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err := l.Validate(ctx, tx, uid, existing); err != nil {
 		return err
 	}
-	if len(l.Expenses) > 0 {
-		var occurredOn string
+	var occurredOn string
+	if len(l.Expenses) > 0 || len(l.Balances) > 0 {
 		if err := tx.QueryRow(ctx, `SELECT to_char(occurred_on, 'YYYY-MM-DD') FROM core.events WHERE id=$1`, eventID).Scan(&occurredOn); err != nil {
 			return err
 		}
+		if err := checkSnapshotDate(l.Balances, occurredOn); err != nil {
+			return err
+		}
+	}
+	if len(l.Expenses) > 0 {
 		for i, e := range l.Expenses {
 			if err := checkExpenseBudgetCurrency(ctx, tx, e, occurredOn, fmt.Sprintf("expenses[%d].currency", i)); err != nil {
 				return err
@@ -121,6 +129,9 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 func (Module) ReadDraft(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (json.RawMessage, error) {
 	l, err := readLines(ctx, tx, eventID)
 	if err != nil {
+		return nil, err
+	}
+	if err := fillBalancePreview(ctx, tx, eventID, l.Balances); err != nil {
 		return nil, err
 	}
 	return json.Marshal(l)
@@ -152,6 +163,12 @@ func (Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.
 		return err
 	}
 	if err := checkKind(ev.Kind, l, true); err != nil {
+		return err
+	}
+	for i := range l.Balances {
+		clearBalanceReadOnly(&l.Balances[i])
+	}
+	if err := checkSnapshotDate(l.Balances, ev.OccurredOn); err != nil {
 		return err
 	}
 	if err := l.validateLines(ctx, tx, allFields, l.refIDs()); err != nil {

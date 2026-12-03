@@ -828,3 +828,11 @@ func TestAmend_ConfirmedVoidBefore(t *testing.T) {
 	b := readLines(t, got).Amendments[0].Before
 	testdb.Require(t, b["amount"] == "100" && b["merchant"] == "全聯" && b["category_id"] == f.food.String(), "before %v", b)
 }
+
+func TestAmend_CashBalanceNegativeRejected(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	ev := f.confirmed("2026-09-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1000"}]}`, cash))
+	_, err := f.amendDraft("2026-11-15", one("balance_snapshot", f.lineID("balance_snapshots", ev.ID, ""), "update", `{"amount":"-5"}`))
+	wantApp(t, err, "invalid", "amendments[0].set.amount")
+}
