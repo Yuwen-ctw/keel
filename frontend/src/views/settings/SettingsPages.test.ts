@@ -241,7 +241,7 @@ describe('RecurringSettings', () => {
     expect(hasBtn('修改內容')).toBe(true)
     const text = document.body.textContent ?? ''
     expect(text).toContain('扣款')
-    expect(text).toContain('20,000')
+    expect(text).toContain('−20,000')
     expect(text).not.toContain('無 →')
   })
   it('含一般快照的範本不能修改內容', async () => {

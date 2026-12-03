@@ -20,13 +20,26 @@ beforeEach(() => {
   })
 })
 
-async function render(balance: Record<string, unknown>) {
-  const w = mount(FinanceLinesBody, { props: { finance: { balances: [{ account_id: 'a1', ...balance }] } as never } })
+async function render(balance: Record<string, unknown>, template = false) {
+  const w = mount(FinanceLinesBody, { props: { finance: { balances: [{ account_id: 'a1', ...balance }] } as never, template } })
   await flushPromises()
   return w
 }
 
 describe('FinanceLinesBody 餘額列', () => {
+  it('範本的扣款快照只顯示帶號差額，無箭頭、不用警示色', async () => {
+    const w = await render({ amount: '0', delta: '-2500' }, true)
+    expect(w.find('.line').text()).toBe('扣款 中信活存 −2,500')
+    expect(w.find('.line').text()).not.toContain('→')
+    expect(w.find('.line').classes()).not.toContain('neg')
+  })
+
+  it('範本中的一般快照顯示為餘額與金額', async () => {
+    const w = await render({ amount: '1000' }, true)
+    expect(w.find('.line').text()).toBe('餘額 中信活存 1,000')
+  })
+
+
   it('草稿的扣款快照顯示原本 → 改為與差額', async () => {
     const w = await render({ before: '52300', amount: '49800', delta: '-2500' })
     expect(w.find('.line').text()).toBe('扣款 中信活存 52,300 → 49,800（−2,500）')

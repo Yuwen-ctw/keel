@@ -107,7 +107,7 @@ export function balanceText(
 ): { label: '餘額' | '扣款'; text: string; negative: boolean } {
   // 範本沒有餘額基準：扣款只顯示差額，一般快照（理論上不會出現）只顯示金額
   if (opts.template) {
-    if (x.delta != null) return { label: '扣款', text: signedMoney(String(x.delta), money), negative: String(x.delta).trim().startsWith('-') }
+    if (x.delta != null) return { label: '扣款', text: signedMoney(String(x.delta), money), negative: false }
     return { label: '餘額', text: money(x.amount), negative: false }
   }
   const orig = x.prev_amount ?? x.before ?? null
