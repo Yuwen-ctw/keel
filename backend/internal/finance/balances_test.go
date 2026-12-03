@@ -224,16 +224,19 @@ func TestConfirm_Deduction(t *testing.T) {
 	f, cash := cashWithBase(t)
 	ev := f.draftOn("general", "2026-11-20", fmt.Sprintf(
 		`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-2500"}]}`, f.food, cash))
+	// 確認前後各取一次今天，跨過台北午夜時兩者都算對。
+	before := clock.TodayTaipei(time.Now())
 	got, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
 	testdb.Require(t, err == nil, "confirm: %v", err)
-	today := clock.TodayTaipei(time.Now())
+	after := clock.TodayTaipei(time.Now())
+	isToday := func(d string) bool { return d == before || d == after }
 	b := readLines(t, got).Balances[0]
 	testdb.Require(t, b.Amount.String() == "49800", "amount %s", b.Amount)
 	testdb.Require(t, b.PrevAmount != nil && b.PrevAmount.String() == "52300", "prev %v", b.PrevAmount)
-	testdb.Require(t, b.BalanceOn != nil && *b.BalanceOn == today, "balance_on %v", b.BalanceOn)
+	testdb.Require(t, b.BalanceOn != nil && isToday(*b.BalanceOn), "balance_on %v", b.BalanceOn)
 	testdb.Require(t, b.Delta != nil && b.Delta.String() == "-2500" && b.Before == nil, "got %+v", b)
 	l := f.latestOf(cash)
-	testdb.Require(t, l.Amount.String() == "49800" && l.AsOf == today, "latest %+v", l)
+	testdb.Require(t, l.Amount.String() == "49800" && l.AsOf == *b.BalanceOn, "latest %+v", l)
 }
 
 func TestConfirm_DeductionNegativeRejected(t *testing.T) {

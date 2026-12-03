@@ -76,7 +76,8 @@ func fillBalancePreview(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, bs []
 }
 
 // confirmBalances 在確認時處理事件中未作廢的餘額快照（從資料庫讀，payload 的金額只是預覽）：
-//   - 扣款快照依帳戶 id 排序逐一鎖住帳戶列，同一帳戶的並行確認因此依序計算，鎖的順序一致也不會死結；
+//   - 扣款快照依帳戶 id 排序逐一以 FOR NO KEY UPDATE 鎖住帳戶列，同一帳戶的並行確認因此依序計算，鎖的順序一致也不會死結；
+//     不用 FOR UPDATE，因為它與外鍵檢查的 FOR KEY SHARE 衝突：同一交易先插入引用帳戶的明細再確認時，兩個並行交易會互相等待。
 //     鎖住後以當下最新的已入帳餘額為原本值，寫入 amount = 原本值 + delta、balance_on = 確認當天、prev_amount = 原本值。
 //   - 一般快照的 prev_amount 為事件日期（含）以前最新的金額。
 //
@@ -113,7 +114,7 @@ func confirmBalances(ctx context.Context, tx pgx.Tx, ev events.Event) error {
 		}
 		p := fmt.Sprintf("balances[%d].", s.position)
 		var typ, status, name, currency string
-		if err := tx.QueryRow(ctx, `SELECT type, status, name, currency FROM finance.accounts WHERE id=$1 FOR UPDATE`,
+		if err := tx.QueryRow(ctx, `SELECT type, status, name, currency FROM finance.accounts WHERE id=$1 FOR NO KEY UPDATE`,
 			s.accountID).Scan(&typ, &status, &name, &currency); err != nil {
 			return err
 		}
