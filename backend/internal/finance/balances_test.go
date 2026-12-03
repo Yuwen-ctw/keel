@@ -516,3 +516,83 @@ func TestAmend_DeductionAmountKeepsDeltaFields(t *testing.T) {
 		"orig %+v got %+v", orig, b)
 	testdb.Require(t, f.latestOf(cash).Amount.String() == "49000", "latest %+v", f.latestOf(cash))
 }
+
+func manualTransfer(from, to uuid.UUID, amount, dFrom, dTo string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":%q,"amount_to":%q}],"balances":[{"account_id":"%s","delta":%q},{"account_id":"%s","delta":%q}]}`,
+		from, to, amount, amount, from, dFrom, to, dTo))
+}
+
+func TestCheckManual_Transfer(t *testing.T) {
+	f := setup(t)
+	a, b := uuid.New(), uuid.New()
+	m := finance.Module{}
+	ok := m.CheckManual("general", manualTransfer(a, b, "10000", "-10000", "10000"))
+	testdb.Require(t, ok == nil, "轉移加兩筆扣款應通過: %v", ok)
+	// 快照順序相反也通過
+	rev := json.RawMessage(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"5","amount_to":"5"}],"balances":[{"account_id":"%s","delta":"5"},{"account_id":"%s","delta":"-5"}]}`, a, b, b, a))
+	testdb.Require(t, m.CheckManual("general", rev) == nil, "順序相反應通過")
+	tr := func(amtFrom, amtTo string) string {
+		return fmt.Sprintf(`"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":%q,"amount_to":%q}]`, a, b, amtFrom, amtTo)
+	}
+	bad := map[string]json.RawMessage{
+		"轉出金額不符":   manualTransfer(a, b, "10000", "-9000", "10000"),
+		"轉入金額不符":   manualTransfer(a, b, "10000", "-10000", "9000"),
+		"正負號相反":    manualTransfer(a, b, "10000", "10000", "-10000"),
+		"快照帳戶不是兩端": json.RawMessage(fmt.Sprintf(`{%s,"balances":[{"account_id":"%s","delta":"-1"},{"account_id":"%s","delta":"1"}]}`, tr("1", "1"), a, uuid.New())),
+		"少一筆快照":    json.RawMessage(fmt.Sprintf(`{%s,"balances":[{"account_id":"%s","delta":"-1"}]}`, tr("1", "1"), a)),
+		"轉出轉入金額不同": json.RawMessage(fmt.Sprintf(`{%s,"balances":[{"account_id":"%s","delta":"-1"},{"account_id":"%s","delta":"2"}]}`, tr("1", "2"), a, b)),
+		"一般快照":     json.RawMessage(fmt.Sprintf(`{%s,"balances":[{"account_id":"%s","amount":"0"},{"account_id":"%s","delta":"1"}]}`, tr("1", "1"), a, b)),
+		"帶支出":      json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"1","category_id":"%s"}],%s,"balances":[{"account_id":"%s","delta":"-1"},{"account_id":"%s","delta":"1"}]}`, f.food, tr("1", "1"), a, b)),
+		"只有轉移":     json.RawMessage(fmt.Sprintf(`{%s}`, tr("1", "1"))),
+		"兩筆轉移":     json.RawMessage(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"1","amount_to":"1"},{"from_account_id":"%s","to_account_id":"%s","amount_from":"1","amount_to":"1"}],"balances":[{"account_id":"%s","delta":"-1"},{"account_id":"%s","delta":"1"}]}`, a, b, a, b, a, b)),
+	}
+	for name, p := range bad {
+		err := m.CheckManual("general", p)
+		var ae *apperr.Error
+		testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Field == "payload", "%s: %v", name, err)
+	}
+}
+
+func TestCreateConfirmed_ManualTransfer(t *testing.T) {
+	f, cash := cashWithBase(t) // cash 基準 52300
+	other := f.account("薪轉", "TWD", accounts.TypeCash)
+	id := uuid.New()
+	in := events.CreateInput{Kind: "general", OccurredOn: "2026-11-02",
+		Payload: map[string]json.RawMessage{"finance": manualTransfer(cash, other, "10000", "-10000", "10000")}}
+	_, created, err := f.ev.CreateConfirmed(context.Background(), f.uid, id, in)
+	testdb.Require(t, err == nil && created, "create: %v %v", created, err)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "42300", "轉出 %s", f.latestOf(cash).Amount)
+	testdb.Require(t, f.latestOf(other).Amount.String() == "10000", "轉入 %s", f.latestOf(other).Amount)
+	_, created, err = f.ev.CreateConfirmed(context.Background(), f.uid, id, in)
+	testdb.Require(t, err == nil && !created, "resend: %v %v", created, err)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "42300", "重送後轉出 %s", f.latestOf(cash).Amount)
+	testdb.Require(t, f.latestOf(other).Amount.String() == "10000", "重送後轉入 %s", f.latestOf(other).Amount)
+}
+
+func TestCreateConfirmed_TransferInsufficientRejected(t *testing.T) {
+	f, cash := cashWithBase(t)
+	other := f.account("薪轉", "TWD", accounts.TypeCash)
+	id := uuid.New()
+	_, created, err := f.ev.CreateConfirmed(context.Background(), f.uid, id, events.CreateInput{Kind: "general", OccurredOn: "2026-11-02",
+		Payload: map[string]json.RawMessage{"finance": manualTransfer(cash, other, "60000", "-60000", "60000")}})
+	testdb.Require(t, !created, "不應建立")
+	wantApp(t, err, "invalid", "balances[0].delta")
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "52300", "轉出不變 %s", f.latestOf(cash).Amount)
+	var n int
+	su := testdb.Superuser(t, f.ev.Pool)
+	err = su.QueryRow(context.Background(), `SELECT count(*) FROM finance.balance_snapshots WHERE account_id = $1`, other).Scan(&n)
+	testdb.Require(t, err == nil && n == 0, "轉入帳戶不應有快照，實際 %d %v", n, err)
+	err = su.QueryRow(context.Background(), `SELECT count(*) FROM finance.transfers WHERE event_id = $1`, id).Scan(&n)
+	testdb.Require(t, err == nil && n == 0, "不應有轉移，實際 %d %v", n, err)
+	err = su.QueryRow(context.Background(), `SELECT count(*) FROM core.events WHERE id = $1`, id).Scan(&n)
+	testdb.Require(t, err == nil && n == 0, "不應有事件，實際 %d %v", n, err)
+}
+
+func TestCreateConfirmed_TransferCrossCurrencyRejected(t *testing.T) {
+	f, cash := cashWithBase(t)
+	usd := f.account("美元活存", "USD", accounts.TypeCash)
+	_, created, err := f.ev.CreateConfirmed(context.Background(), f.uid, uuid.New(), events.CreateInput{Kind: "general", OccurredOn: "2026-11-02",
+		Payload: map[string]json.RawMessage{"finance": manualTransfer(cash, usd, "100", "-100", "100")}})
+	testdb.Require(t, !created, "不應建立")
+	wantApp(t, err, "invalid", "transfers[0].fx_rate")
+}

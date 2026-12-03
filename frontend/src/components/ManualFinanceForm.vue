@@ -1,5 +1,5 @@
 <script lang="ts">
-export type FinanceKind = 'expense' | 'income' | 'trade' | 'budget'
+export type FinanceKind = 'expense' | 'income' | 'trade' | 'budget' | 'transfer'
 export type BudgetKind = 'allocation' | 'withdrawal' | 'move'
 
 // 送出結果不明時保留的表單內容，重開時還原；line 為該種類送出的那一行（移轉為兩行）
@@ -17,7 +17,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api, type ApiError } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { todayTaipei } from '../lib/dates'
-import type { BudgetEntryLine, IncomeLine, ManualFinancePayload, TradeLine } from '../lib/financeLines'
+import type { BudgetEntryLine, IncomeLine, ManualFinancePayload, TradeLine, TransferLine } from '../lib/financeLines'
 import { isFormError, STALE_MESSAGE, type useManualCreate } from '../lib/manualCreate'
 import { negateMoney } from '../lib/money'
 import { showError, showNotice } from '../lib/notice'
@@ -29,6 +29,7 @@ import DeductAccountField from './DeductAccountField.vue'
 import ExpenseForm, { type ExpenseLine } from './ExpenseForm.vue'
 import IncomeForm from './IncomeForm.vue'
 import TradeForm from './TradeForm.vue'
+import TransferForm from './TransferForm.vue'
 
 const props = defineProps<{
   initialKind: 'expense' | 'income'
@@ -44,15 +45,17 @@ const KINDS: { value: FinanceKind; label: string }[] = [
   { value: 'income', label: '收入' },
   { value: 'trade', label: '投資' },
   { value: 'budget', label: '預算' },
+  { value: 'transfer', label: '轉移' },
 ]
-const FINANCE_KEY = { expense: 'expenses', income: 'incomes', trade: 'trades', budget: 'budget_entries' } as const
-const LINE_ERROR = /^(expenses|incomes|budget_entries|trades|balances)\[(\d+)\]\.(\w+)$/
+const FINANCE_KEY = { expense: 'expenses', income: 'incomes', trade: 'trades', budget: 'budget_entries', transfer: 'transfers' } as const
+const LINE_ERROR = /^(expenses|incomes|budget_entries|trades|transfers|balances)\[(\d+)\]\.(\w+)$/
 // 表單上有欄位可顯示的錯誤鍵，其餘顯示在表單上方
 const FIELD_KEYS: Record<string, string[]> = {
   expense: ['amount', 'currency', 'merchant', 'item', 'note', 'category_id', 'budget_override_id', 'tag_ids'],
   income: ['amount', 'currency', 'category_id', 'account_id', 'note'],
   trade: ['account_id', 'symbol', 'name', 'asset_class', 'quantity', 'price', 'fee', 'tax', 'note'],
   budget: ['budget_id', 'amount', 'note'],
+  transfer: ['from_account_id', 'to_account_id', 'amount_from', 'note'],
 }
 
 const catalog = useCatalog()
@@ -91,6 +94,15 @@ const tagCats = computed(() => catalog.tag.data.value ?? [])
 const budgetCats = computed(() => catalog.budget.data.value ?? [])
 const accounts = computed(() => catalog.accounts.data.value ?? [])
 const brokerages = computed(() => accounts.value.filter((a) => a.type === 'brokerage' && a.status !== 'closed'))
+// 轉移只在啟用中的現金帳戶之間；transferPair 為第一個有兩個以上帳戶的幣別的前兩個帳戶
+const transferAccounts = computed(() => accounts.value.filter((a) => a.type === 'cash' && a.status === 'active'))
+const transferPair = computed(() => {
+  for (const a of transferAccounts.value) {
+    const b = transferAccounts.value.find((x) => x.currency === a.currency && x.id !== a.id)
+    if (b) return [a.id, b.id] as const
+  }
+  return null
+})
 const usableBudgets = computed(() => budgetCats.value.filter((b) => b.status === 'active' && !b.merged_into))
 
 const snap = props.manual.restore.value
@@ -138,6 +150,15 @@ function blankLine(): unknown {
         tax: '0',
         note: '',
       } satisfies TradeLine
+    case 'transfer':
+      return {
+        from_account_id: transferPair.value?.[0] ?? '',
+        to_account_id: transferPair.value?.[1] ?? '',
+        amount_from: '',
+        amount_to: '',
+        fx_rate: null,
+        note: '',
+      } satisfies TransferLine
     default:
       if (budgetKind.value === 'move') return undefined
       return {
@@ -203,6 +224,11 @@ function mapError(e: ApiError) {
     lineErrors.value = { deduct_account: e.message }
     return
   }
+  // 轉移的扣款依送出順序：balances[0] 為轉出帳戶、balances[1] 為轉入帳戶
+  if (m && m[1] === 'balances' && kind.value === 'transfer' && (m[2] === '0' || m[2] === '1')) {
+    lineErrors.value = { [m[2] === '0' ? 'from_account_id' : 'to_account_id']: e.message }
+    return
+  }
   if (m && m[1] === FINANCE_KEY[kind.value]) {
     const idx = Number(m[2])
     const f = m[3]
@@ -259,6 +285,17 @@ const onIncome = (line: IncomeLine) => send({ incomes: [line] }, line)
 const onTrade = (line: TradeLine) => send({ trades: [line] }, line)
 const onBudget = (line: BudgetEntryLine) => send({ budget_entries: [line] }, line)
 const onMove = (entries: BudgetEntryLine[]) => send({ budget_entries: entries }, entries)
+const onTransfer = (line: TransferLine) =>
+  send(
+    {
+      transfers: [line],
+      balances: [
+        { account_id: line.from_account_id, delta: negateMoney(line.amount_from) },
+        { account_id: line.to_account_id, delta: line.amount_from },
+      ],
+    },
+    line,
+  )
 
 // 代號在這個帳戶市場（台幣帳戶 TW、美元帳戶 US）是否已有標的
 const emptyText = computed(() => {
@@ -266,6 +303,7 @@ const emptyText = computed(() => {
   if (kind.value === 'income' && !incomeCats.value.some((c) => c.status !== 'archived')) return '沒有收入分類'
   if (kind.value === 'trade' && !brokerages.value.length) return '沒有證券帳戶'
   if (kind.value === 'budget' && !usableBudgets.value.length) return '沒有預算'
+  if (kind.value === 'transfer' && !transferPair.value) return '沒有可轉移的帳戶'
   return ''
 })
 
@@ -383,6 +421,17 @@ function isKnown(accountId: string, symbol: string): boolean {
         @cancel="emit('cancel')"
       />
     </template>
+    <TransferForm
+      v-else-if="kind === 'transfer'"
+      :key="seedKey"
+      :line="seed as TransferLine"
+      :accounts="transferAccounts"
+      same-currency
+      :saving="busy"
+      :errors="lineErrors"
+      @submit="onTransfer"
+      @cancel="emit('cancel')"
+    />
     <template v-else>
       <BudgetMoveForm
         v-if="budgetKind === 'move'"

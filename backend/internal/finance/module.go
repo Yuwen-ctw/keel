@@ -31,7 +31,8 @@ var (
 func (Module) Name() string { return ModuleName }
 
 // CheckManual 檢查手動新增的財務內容範圍：general 一次只能新增一種、一筆明細（預算移動為兩筆），
-// 不支援轉移、餘額與修改提案；meal 的內容交給 WriteDraft 的既有規則。
+// 餘額只能是「一筆支出 + 一筆扣款」或「一筆轉移 + 轉出與轉入各一筆扣款」，不支援修改提案；
+// meal 的內容交給 WriteDraft 的既有規則。
 func (Module) CheckManual(kind string, payload json.RawMessage) error {
 	if kind != "general" {
 		return nil
@@ -43,8 +44,11 @@ func (Module) CheckManual(kind string, payload json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if len(l.Transfers) > 0 || len(l.Amendments) > 0 {
-		return apperr.Invalid("payload", "手動新增不支援轉移、餘額或修改提案")
+	if len(l.Amendments) > 0 {
+		return apperr.Invalid("payload", "手動新增不支援修改提案")
+	}
+	if len(l.Transfers) > 0 {
+		return checkManualTransfer(l)
 	}
 	if len(l.Balances) > 0 {
 		return checkManualDeduction(l)
@@ -94,6 +98,30 @@ func checkManualDeduction(l Lines) error {
 		return apperr.Invalid("balances[0].delta", "扣款金額必須等於支出金額")
 	}
 	return nil
+}
+
+// checkManualTransfer 檢查手動新增的轉移：只允許一筆轉移搭配轉出與轉入帳戶各一筆扣款快照（順序不限），
+// 轉出扣款為 −amount_from、轉入為 +amount_to，且兩邊金額相同。帳戶種類、幣別與餘額由驗證與確認負責。
+func checkManualTransfer(l Lines) error {
+	bad := apperr.Invalid("payload", "手動新增的轉移必須搭配轉出與轉入帳戶的扣款")
+	if len(l.Transfers) != 1 || len(l.Balances) != 2 ||
+		len(l.Expenses) > 0 || len(l.Incomes) > 0 || len(l.BudgetEntries) > 0 || len(l.Trades) > 0 {
+		return bad
+	}
+	t := l.Transfers[0]
+	if !t.AmountFrom.Equal(t.AmountTo) {
+		return bad
+	}
+	matches := func(b BalanceInput, acct uuid.UUID, want decimal.Decimal) bool {
+		return b.Delta != nil && b.AccountID == acct && b.Delta.Equal(want)
+	}
+	b0, b1 := l.Balances[0], l.Balances[1]
+	from, to := t.AmountFrom.Neg(), t.AmountTo
+	if (matches(b0, t.FromAccountID, from) && matches(b1, t.ToAccountID, to)) ||
+		(matches(b1, t.FromAccountID, from) && matches(b0, t.ToAccountID, to)) {
+		return nil
+	}
+	return bad
 }
 
 // WriteDraft 驗證明細後整份替換該草稿的明細。amendment 事件只能有修改項目，其他事件不能有。

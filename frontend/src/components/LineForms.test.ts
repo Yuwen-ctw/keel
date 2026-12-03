@@ -113,6 +113,24 @@ describe('TransferForm', () => {
   const mountIt = (l: Record<string, unknown> = line, props: Record<string, unknown> = {}) =>
     mount(TransferForm, { props: { line: l as never, accounts, ...props } })
 
+  it('sameCurrency：轉出選單只列有同幣別夥伴的帳戶', () => {
+    const w = mountIt(line, { sameCurrency: true })
+    const from = w.find('select[name="from_account_id"]').findAll('option').map((o) => o.attributes('value'))
+    expect(from).toEqual(['a1', 'a3', 'a4', 'a6', 'a7']) // a2 是唯一的 USD 帳戶、a5 已關閉，都不列
+  })
+
+  it('sameCurrency：初始轉入帳戶已不可選時，掛載即換成第一個可選帳戶', () => {
+    const w = mountIt({ ...line, to_account_id: 'gone' }, { sameCurrency: true })
+    expect((w.find('select[name="to_account_id"]').element as HTMLSelectElement).value).toBe('a3')
+  })
+
+  it('沒有轉入帳戶時在本地提示，不送出', async () => {
+    const w = mountIt({ ...line, from_account_id: 'a2', to_account_id: '' }, { sameCurrency: true })
+    await submit(w)
+    expect(w.emitted('submit')).toBeUndefined()
+    expect(w.find('select[name="to_account_id"]').element.closest('.field')!.textContent).toContain('請選擇轉入帳戶')
+  })
+
   it('同幣別沒有轉入金額與匯率，送出 amount_to 等於 amount_from 且 fx_rate 為 null', async () => {
     const w = mountIt()
     expect(w.find('input[name="amount_to"]').exists()).toBe(false)
