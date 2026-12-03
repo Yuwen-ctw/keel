@@ -460,3 +460,35 @@ func TestCreateConfirmed_DeductionCurrencyMismatchRejected(t *testing.T) {
 	f, cash := cashWithBase(t)
 	manualRejected(t, f, cash, cash, "USD", "balances[0].account_id")
 }
+
+// 預排（未來日期）的支出加扣款：允許，扣款在確認當下發生，日期為今天而不是支出的日期。
+func TestConfirm_FutureExpenseDeductionAtConfirmTime(t *testing.T) {
+	f, cash := cashWithBase(t)
+	ev := f.draftOn("general", tomorrowTaipei(), fmt.Sprintf(
+		`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-2500"}]}`, f.food, cash))
+	before := clock.TodayTaipei(time.Now())
+	got, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	after := clock.TodayTaipei(time.Now())
+	b := readLines(t, got).Balances[0]
+	testdb.Require(t, b.Amount.String() == "49800" && b.BalanceOn != nil && (*b.BalanceOn == before || *b.BalanceOn == after),
+		"balance %+v", b)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "49800", "latest %+v", f.latestOf(cash))
+}
+
+// 扣款快照的修改提案只改金額：delta、balance_on、prev_amount 不變，最新餘額依新金額。
+func TestAmend_DeductionAmountKeepsDeltaFields(t *testing.T) {
+	f, cash := cashWithBase(t)
+	ev := f.confirmed("2026-11-20", fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-2500"}]}`, cash))
+	orig := readLines(t, ev).Balances[0]
+	am := f.mustAmendDraft("2026-11-21", one("balance_snapshot", f.lineID("balance_snapshots", ev.ID, ""), "update", `{"amount":"49000"}`))
+	_, err := f.ev.Confirm(context.Background(), f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm amendment: %v", err)
+	got, err := f.ev.Get(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	b := readLines(t, got).Balances[0]
+	testdb.Require(t, b.Amount.String() == "49000" && b.Delta != nil && b.Delta.Equal(*orig.Delta) &&
+		b.PrevAmount != nil && b.PrevAmount.Equal(*orig.PrevAmount) && b.BalanceOn != nil && *b.BalanceOn == *orig.BalanceOn,
+		"orig %+v got %+v", orig, b)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "49000", "latest %+v", f.latestOf(cash))
+}

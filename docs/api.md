@@ -9,7 +9,7 @@
   - `GET /api/v1/conversations/{id}/messages?before=&limit=`：依 seq 由新到舊；`before` 為 seq，`next` 為該頁最舊一筆的 seq。
   - 整頁剛好取滿時 `next` 仍會出現，下一頁可能是空的（`items` 為 `[]` 且沒有 `next`）。
 - **草稿摘要**：`GET /api/v1/events/summary?status=draft` 回傳 `{"count": 2, "expense_totals": [{"currency": "TWD", "amount": "250"}]}`，`expense_totals` 依幣別分列草稿中未作廢支出明細的有號合計（退款為負，台幣在前，不跨幣別相加）；目前只支援 `status=draft`，其他值回 `invalid`。
-- **手動新增**：`POST /api/v1/events/manual` 一次建立並確認一筆紀錄，不經草稿。請求 `{"id", "kind", "occurred_on", "note", "payload"}`：`id` 由前端產生的 UUID（非 UUID 回 `invalid`，`field` 為 `id`）；`kind` 只接受 `general`（財務）與 `meal`（飲食）；來源固定為 `manual`。內容範圍：財務一次只能新增一種、一筆明細（預算移動為兩筆，需同為 `move`），不支援轉移、餘額與修改提案；飲食一次一筆紀錄，不支援新食物與拆解明細；違反時回 `invalid`，`field` 為 `payload`；`kind` 不是這兩種回 `invalid`，`field` 為 `kind`。預算移動為兩筆 `move`，移出為負數、移入為正數，合計規則同草稿。回應 `{"created": true, "event": {...}}`：新建回 201；同 ID 已是自己的已確認事件（重送）回 200 與 `"created": false`，內容不更新；ID 已被其他事件或他人使用回 409「這個 ID 已被使用」。驗證與確認的錯誤 `field` 與建立、確認草稿相同（例如 `expenses[0].amount`、`entries[0].unit`），失敗時沒有任何寫入，可用同一個 ID 修正後重送。
+- **手動新增**：`POST /api/v1/events/manual` 一次建立並確認一筆紀錄，不經草稿。請求 `{"id", "kind", "occurred_on", "note", "payload"}`：`id` 由前端產生的 UUID（非 UUID 回 `invalid`，`field` 為 `id`）；`kind` 只接受 `general`（財務）與 `meal`（飲食）；來源固定為 `manual`。內容範圍：財務一次只能新增一種、一筆明細（預算移動為兩筆，需同為 `move`），不支援轉移與修改提案，餘額只允許「一筆支出 + 一筆扣款快照」（見「餘額快照」）；飲食一次一筆紀錄，不支援新食物與拆解明細；違反時回 `invalid`，`field` 為 `payload`；`kind` 不是這兩種回 `invalid`，`field` 為 `kind`。預算移動為兩筆 `move`，移出為負數、移入為正數，合計規則同草稿。回應 `{"created": true, "event": {...}}`：新建回 201；同 ID 已是自己的已確認事件（重送）回 200 與 `"created": false`，內容不更新；ID 已被其他事件或他人使用回 409「這個 ID 已被使用」。驗證與確認的錯誤 `field` 與建立、確認草稿相同（例如 `expenses[0].amount`、`entries[0].unit`），失敗時沒有任何寫入，可用同一個 ID 修正後重送。
 - **錯誤格式**：固定為 `{"error": {"code": "...", "message": "繁體中文訊息", "field": "..."}}`，`field` 只在欄位錯誤時出現；`code` 只會是 `invalid`、`not_found`、`conflict`、`unauthorized`、`rate_limited`、`internal`，對應 HTTP 400、404、409、401、429、500；`rate_limited` 會帶 `Retry-After` 標頭（秒）。
 - **速率限制**：服務內建限流（權杖桶，記憶體內、單一執行個體）：每個 IP 每分鐘 600 次；沒帶或驗證失敗的 token 每個 IP 每分鐘 30 次；每位使用者每分鐘 120 次；傳送訊息與上傳附件每位使用者每分鐘 10 次。超過時回 429 `rate_limited`。
 - **資源上限**：超過時回 `invalid`，訊息帶出上限數字。
@@ -26,6 +26,32 @@
 | `GET /api/v1/categories?kind=` | 列出該種類的全部分類（含已封存、已合併），依樹狀順序：頂層依 `sort_order`，每個上層的子分類緊接在它後面；同順序時依建立時間 |
 | `PUT /api/v1/categories/order` | 重新排列同一層的分類。body：`{"kind": "expense", "parent_id": null, "ids": ["…"]}`，`parent_id` 為 `null` 表示頂層，`ids` 必須恰好是這一層的全部分類（含已封存、已合併），成功回 204。清單與目前不一致（缺少、重複或不屬於這一層）時回 409 `conflict`。新分類排在同層最後；報表、預算總覽、草稿卡片與表單的分類選項都依這個順序 |
 | `POST /api/v1/reports/pivot` | 依列、欄維度彙總已入帳支出。`rows` 恰為單一維度 `category` 或 `subcategory` 時另回 `row_meta`（key 與 `row_totals` 相同）：`{"生活": {"ids": ["…"], "has_children": true}}`；`ids` 為這一列合計所含的分類 ID（合併後的分類；不同上層的同名子分類在合併後會併成一列，此時有多個 ID），依字串排序；`subcategory` 的「(未細分)」列為直接記在大類的支出，`ids` 為這些大類（以 `category_ids` 指定單一大類時即為該大類）；`has_children` 表示其中任一大類底下有未合併的子分類，`subcategory` 維度一律 `false`。其他維度組合不回 `row_meta`；AI 的樞紐查詢也不回 |
+
+## 餘額快照
+
+財務明細的 `balances` 每筆為 `{account_id, amount}` 或 `{account_id, delta}`：
+
+- **一般快照**（`amount`）：事件發生日的最終餘額，0 是合法餘額；現金帳戶不可為負數；事件發生日不可晚於今天（Asia/Taipei），草稿建立、替換與確認時檢查，違反回 `invalid`，`field` 為 `occurred_on`。
+- **扣款快照**（`delta`）：增減金額（最多 4 位小數、不為 0，正數為增加），只能用在現金帳戶；給了 `delta` 就忽略 `amount`。確認時以該帳戶最新的已入帳快照（不限日期，沒有時為 0）加上 `delta` 算出 `amount`，日期為確認當天；結果為負數或超出金額範圍時回 `invalid`，`field` 為 `balances[i].delta`；帳戶已封存回 `invalid`，`field` 為 `balances[i].account_id`。事件有支出時，扣款帳戶的幣別必須與其中一筆支出相同。扣款快照與同事件的支出彼此獨立，作廢或修改其中一個不影響另一個。
+- 同一事件中同一帳戶最多一筆快照。確認時依帳戶 ID 順序鎖定帳戶，同時確認兩份扣款時第二筆以第一筆的結果計算。
+- **唯讀欄位**（輸入時忽略）：草稿讀回時帶 `before`（目前的原本餘額，沒有快照時為 `null`；一般快照為事件發生日以前最新的快照）；已確認事件帶 `prev_amount`（確認時的原本餘額；舊資料為 `null`）與 `balance_on`（扣款快照的日期，一般快照為 `null`）；扣款快照另保留 `delta`。草稿中扣款快照的 `amount` 為即時預覽，確認時重算。
+- 已入帳的修改提案對快照只能改 `amount` 或作廢，`delta`、`balance_on`、`prev_amount` 不變。
+
+允許的組合：
+
+- 手動新增（`POST /api/v1/events/manual`）：恰好一筆支出加一筆扣款快照，快照帳戶為啟用中的現金帳戶、幣別與支出相同，且 `delta` 等於支出金額的相反數（退款時為正數）；其他含餘額的組合回 `invalid`。
+- 週期性範本：含餘額的草稿只有在所有餘額都是扣款快照、且至少有一筆支出時才能存成範本；含一般快照或沒有支出回 `invalid`，`field` 為 `payload.finance.balances`。範本保存 `delta`，排程產生草稿時照抄，扣款在使用者確認草稿時才計算；帳戶之後被封存或改成非現金帳戶時，該草稿確認被拒絕，錯誤指向該筆快照。
+
+### 帳戶明細
+
+| 方法與路徑 | 說明 |
+|------|------|
+| `GET /api/v1/accounts/{id}/snapshots?limit=&before=` | 帳戶的已入帳、未作廢快照，依日期、確認時間、建立時間由新到舊。回 `{"account": {id, name, type, currency, balance, as_of}, "snapshots": [...], "next": "<游標>"}`；`balance`、`as_of` 為最新一筆快照（沒有快照時為 `null`），沒有下一頁時 `next` 為 `null`。每筆快照含 `id`、`event_id`、`date`、`amount`、`delta`（一般快照為 `null`）、`change`（與前一筆較舊快照的差額，最舊一筆為 `null`；以整個帳戶的排序計算，分頁後仍正確）、`source`、`note`、`expense`（扣款快照才有，`{merchant, item, occurred_on}`，其他為 `null`） |
+| `GET /api/v1/accounts/{id}/transfers?limit=&before=` | 「帳戶模式」證券帳戶的已入帳、未作廢轉移，依事件日期、確認時間由新到舊。回 `{"transfers": [...], "next": "<游標>"}`，每筆含 `id`、`event_id`、`date`、`amount`（以此帳戶的角度，投入為正、提出為負）、`counterparty_name`、`note` |
+
+- `limit` 預設 50；不是整數、小於等於 0 或大於 200 回 `invalid`（`field` 為 `limit`），不會自動截成 200。
+- `before` 為上一頁最後一筆的 ID（即回應的 `next`）；格式錯誤，或該 ID 不屬於這個帳戶的列表，回 `invalid`（`field` 為 `before`）。
+- 回 `not_found`：帳戶不存在或屬於其他使用者、`{id}` 不是 UUID；`snapshots` 對「持股模式」證券帳戶也回 `not_found`；`transfers` 只適用「帳戶模式」證券帳戶，其他帳戶（含非證券帳戶）一律 `not_found`。
 
 ## 飲食 API
 
