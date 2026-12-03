@@ -3,12 +3,15 @@ package finance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
+	"keel/internal/core/events"
+	"keel/internal/finance/accounts"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/clock"
 )
@@ -67,6 +70,79 @@ func fillBalancePreview(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, bs []
 				base = *before
 			}
 			bs[i].Amount = base.Add(*bs[i].Delta)
+		}
+	}
+	return nil
+}
+
+// confirmBalances 在確認時處理事件中未作廢的餘額快照（從資料庫讀，payload 的金額只是預覽）：
+//   - 扣款快照依帳戶 id 排序逐一鎖住帳戶列，同一帳戶的並行確認因此依序計算，鎖的順序一致也不會死結；
+//     鎖住後以當下最新的已入帳餘額為原本值，寫入 amount = 原本值 + delta、balance_on = 確認當天、prev_amount = 原本值。
+//   - 一般快照的 prev_amount 為事件日期（含）以前最新的金額。
+//
+// 本事件自己的快照此時尚未入帳，不會被算進原本值。錯誤欄位的索引為快照原本的 position。
+func confirmBalances(ctx context.Context, tx pgx.Tx, ev events.Event) error {
+	type snapshot struct {
+		id, accountID uuid.UUID
+		position      int
+		delta         *decimal.Decimal
+	}
+	rows, err := tx.Query(ctx, `SELECT id, account_id, position, delta FROM finance.balance_snapshots
+		WHERE event_id=$1 AND voided_at IS NULL ORDER BY account_id, position`, ev.ID)
+	if err != nil {
+		return err
+	}
+	snaps, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (snapshot, error) {
+		var s snapshot
+		err := r.Scan(&s.id, &s.accountID, &s.position, &s.delta)
+		return s, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, s := range snaps {
+		if s.delta == nil {
+			prev, err := latestBalance(ctx, tx, s.accountID, ev.OccurredOn)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE finance.balance_snapshots SET prev_amount=$2 WHERE id=$1`, s.id, prev); err != nil {
+				return err
+			}
+			continue
+		}
+		p := fmt.Sprintf("balances[%d].", s.position)
+		var typ, status, name, currency string
+		if err := tx.QueryRow(ctx, `SELECT type, status, name, currency FROM finance.accounts WHERE id=$1 FOR UPDATE`,
+			s.accountID).Scan(&typ, &status, &name, &currency); err != nil {
+			return err
+		}
+		if typ != string(accounts.TypeCash) {
+			return apperr.Invalid(p+"delta", "增減只能用於現金帳戶")
+		}
+		if status != "active" {
+			return apperr.Invalid(p+"account_id", "帳戶已關閉")
+		}
+		prev, err := latestBalance(ctx, tx, s.accountID, "")
+		if err != nil {
+			return err
+		}
+		base := decimal.Zero // 沒有快照時以 0 為原本值，prev_amount 寫 NULL
+		if prev != nil {
+			base = *prev
+		}
+		amount := base.Add(*s.delta)
+		if amount.IsNegative() {
+			return apperr.Invalid(p+"delta", fmt.Sprintf("%s 扣款後餘額為 %s（原本 %s），不可為負數",
+				name, amountWithCurrency(amount, currency), amountWithCurrency(base, currency)))
+		}
+		if !inRange(amount) {
+			return apperr.Invalid(p+"delta", msgTooLarge)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE finance.balance_snapshots
+			SET amount=$2, balance_on=(clock_timestamp() AT TIME ZONE 'Asia/Taipei')::date, prev_amount=$3 WHERE id=$1`,
+			s.id, amount, prev); err != nil {
+			return err
 		}
 	}
 	return nil

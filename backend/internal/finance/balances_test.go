@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"keel/internal/core/events"
 	"keel/internal/finance/accounts"
+	"keel/internal/finance/reports"
 	"keel/internal/platform/clock"
 	"keel/internal/platform/testdb"
 )
@@ -156,4 +159,217 @@ func TestDraft_DeductionPreviewOutOfRange(t *testing.T) {
 	f.confirmed("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"99999999999999"}]}`, cash))
 	_, err := f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"99999999999999"}]}`, cash))
 	wantApp(t, err, "invalid", "balances[0].delta")
+}
+
+// latestOf 回傳報表中該帳戶的最新餘額與日期。
+func (f *fixture) latestOf(acct uuid.UUID) reports.AccountBalance {
+	f.t.Helper()
+	res, err := (&reports.Service{Pool: f.ev.Pool}).LatestAccountBalances(context.Background(), f.uid)
+	testdb.Require(f.t, err == nil, "latest balances: %v", err)
+	for _, b := range res.Accounts {
+		if b.AccountID == acct {
+			return b
+		}
+	}
+	f.t.Fatalf("account %s not in report", acct)
+	return reports.AccountBalance{}
+}
+
+// lockAccounts 以另一個交易鎖住帳戶列，回傳該交易（呼叫端 Commit 後放開）。
+func (f *fixture) lockAccounts(ids ...uuid.UUID) pgx.Tx {
+	f.t.Helper()
+	ctx := context.Background()
+	blocker, err := f.ev.Pool.Begin(ctx)
+	testdb.Require(f.t, err == nil, "begin blocker: %v", err)
+	f.t.Cleanup(func() { _ = blocker.Rollback(ctx) })
+	_, err = blocker.Exec(ctx, `SELECT set_config('app.user_id', $1, true)`, f.uid.String())
+	testdb.Require(f.t, err == nil, "set user: %v", err)
+	_, err = blocker.Exec(ctx, `SELECT 1 FROM finance.accounts WHERE id = ANY($1) FOR UPDATE`, ids)
+	testdb.Require(f.t, err == nil, "lock accounts: %v", err)
+	return blocker
+}
+
+// confirmAll 同時確認多份草稿：等全部卡在 blocker 的鎖上之後才放開，讓確認確實重疊。
+func (f *fixture) confirmAll(blocker pgx.Tx, ids ...uuid.UUID) ([]events.Event, []error) {
+	f.t.Helper()
+	ctx := context.Background()
+	evs, errs := make([]events.Event, len(ids)), make([]error, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id uuid.UUID) {
+			defer wg.Done()
+			evs[i], errs[i] = f.ev.Confirm(ctx, f.uid, id)
+		}(i, id)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		// pg_stat_activity 在同一交易內是固定快照，所以用另一條連線查詢。
+		err := f.ev.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		testdb.Require(f.t, err == nil, "count waiters: %v", err)
+		if waiting >= len(ids) {
+			break
+		}
+		testdb.Require(f.t, time.Now().Before(deadline), "confirms never blocked on the accounts (waiting=%d)", waiting)
+		time.Sleep(20 * time.Millisecond)
+	}
+	testdb.Require(f.t, blocker.Commit(ctx) == nil, "release blocker")
+	wg.Wait()
+	return evs, errs
+}
+
+func TestConfirm_Deduction(t *testing.T) {
+	f, cash := cashWithBase(t)
+	ev := f.draftOn("general", "2026-11-20", fmt.Sprintf(
+		`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-2500"}]}`, f.food, cash))
+	got, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	today := clock.TodayTaipei(time.Now())
+	b := readLines(t, got).Balances[0]
+	testdb.Require(t, b.Amount.String() == "49800", "amount %s", b.Amount)
+	testdb.Require(t, b.PrevAmount != nil && b.PrevAmount.String() == "52300", "prev %v", b.PrevAmount)
+	testdb.Require(t, b.BalanceOn != nil && *b.BalanceOn == today, "balance_on %v", b.BalanceOn)
+	testdb.Require(t, b.Delta != nil && b.Delta.String() == "-2500" && b.Before == nil, "got %+v", b)
+	l := f.latestOf(cash)
+	testdb.Require(t, l.Amount.String() == "49800" && l.AsOf == today, "latest %+v", l)
+}
+
+func TestConfirm_DeductionNegativeRejected(t *testing.T) {
+	f := setup(t)
+	cash := f.account("錢包", "TWD", accounts.TypeCash)
+	f.confirmed("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1000"}]}`, cash))
+	ev, err := f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-2500"}]}`, cash))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, err = f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	wantApp(t, err, "invalid", "balances[0].delta")
+	for _, s := range []string{"錢包", "1,000", "-1,500"} {
+		testdb.Require(t, strings.Contains(err.Error(), s), "msg %q missing %q", err, s)
+	}
+	got, err := f.ev.Get(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil && got.Status == "draft", "status %s err %v", got.Status, err)
+}
+
+func TestConfirm_DeductionNoSnapshotRejected(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	ev, err := f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-2500"}]}`, cash))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, err = f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	wantApp(t, err, "invalid", "balances[0].delta")
+
+	ev, err = f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"3000"}]}`, cash))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	got, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	b := readLines(t, got).Balances[0]
+	testdb.Require(t, b.Amount.String() == "3000" && b.PrevAmount == nil, "got %+v", b)
+}
+
+func TestConfirm_DeductionAfterSameDayGeneral(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	today := clock.TodayTaipei(time.Now())
+	f.confirmed(today, fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"70000"}]}`, cash))
+	ev := f.draftOn("general", today, fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-500"}]}`, cash))
+	got, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	b := readLines(t, got).Balances[0]
+	testdb.Require(t, b.PrevAmount != nil && b.PrevAmount.String() == "70000" && b.Amount.String() == "69500", "got %+v", b)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "69500", "latest %+v", f.latestOf(cash))
+}
+
+func TestConfirm_DeductionClosedAccountRejected(t *testing.T) {
+	f, cash := cashWithBase(t)
+	ev, err := f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-100"}]}`, cash))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	closed := "closed"
+	_, err = f.acc.Update(context.Background(), f.uid, cash, nil, nil, &closed)
+	testdb.Require(t, err == nil, "close account: %v", err)
+	_, err = f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	wantApp(t, err, "invalid", "balances[0].account_id")
+}
+
+func TestConfirm_DeductionResultOutOfRange(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	f.confirmed("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"0"}]}`, cash))
+	ev, err := f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"99999999999999"}]}`, cash))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	// 草稿建立後餘額變動，確認時算出的結果超出範圍。
+	f.confirmed(clock.TodayTaipei(time.Now()), fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1"}]}`, cash))
+	_, err = f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	wantApp(t, err, "invalid", "balances[0].delta")
+}
+
+func TestConfirm_TwoDeductionsConcurrently(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	f.confirmed("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"10000"}]}`, cash))
+	lines := fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-1000"}]}`, cash)
+	ids := []uuid.UUID{f.draftOn("general", "2026-11-20", lines).ID, f.draftOn("general", "2026-11-20", lines).ID}
+
+	evs, errs := f.confirmAll(f.lockAccounts(cash), ids...)
+	testdb.Require(t, errs[0] == nil && errs[1] == nil, "errs %v", errs)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "8000", "latest %+v", f.latestOf(cash))
+
+	first, second := evs[0], evs[1]
+	if second.ConfirmedAt.Before(*first.ConfirmedAt) {
+		first, second = second, first
+	}
+	p1, p2 := readLines(t, first).Balances[0], readLines(t, second).Balances[0]
+	testdb.Require(t, p1.PrevAmount != nil && p1.PrevAmount.String() == "10000" && p1.Amount.String() == "9000", "first %+v", p1)
+	testdb.Require(t, p2.PrevAmount != nil && p2.PrevAmount.String() == "9000" && p2.Amount.String() == "8000", "second %+v", p2)
+	testdb.Require(t, second.ConfirmedAt.After(*first.ConfirmedAt), "confirmed_at %v %v", first.ConfirmedAt, second.ConfirmedAt)
+}
+
+func TestConfirm_DeductionLocksInAccountOrder(t *testing.T) {
+	f := setup(t)
+	a := f.account("現金A", "TWD", accounts.TypeCash)
+	b := f.account("現金B", "TWD", accounts.TypeCash)
+	f.confirmed("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1000"},{"account_id":"%s","amount":"1000"}]}`, a, b))
+	pair := `{"balances":[{"account_id":"%s","delta":"-100"},{"account_id":"%s","delta":"-100"}]}`
+	ids := []uuid.UUID{
+		f.draftOn("general", "2026-11-20", fmt.Sprintf(pair, a, b)).ID,
+		f.draftOn("general", "2026-11-20", fmt.Sprintf(pair, b, a)).ID,
+	}
+	// 兩個帳戶都先被鎖住；若確認依明細順序上鎖，放開後兩者會互相等待而死結。
+	_, errs := f.confirmAll(f.lockAccounts(a, b), ids...)
+	testdb.Require(t, errs[0] == nil && errs[1] == nil, "errs %v", errs)
+	testdb.Require(t, f.latestOf(a).Amount.String() == "800" && f.latestOf(b).Amount.String() == "800",
+		"a %+v b %+v", f.latestOf(a), f.latestOf(b))
+}
+
+func TestConfirm_GeneralSnapshotRecordsPrev(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	f.confirmed("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"100"}]}`, cash))
+	f.confirmed("2026-11-20", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"200"}]}`, cash))
+	got := f.confirmed("2026-11-10", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"150"}]}`, cash))
+	b := readLines(t, got).Balances[0]
+	testdb.Require(t, b.PrevAmount != nil && b.PrevAmount.String() == "100" && b.Amount.String() == "150", "got %+v", b)
+	testdb.Require(t, b.BalanceOn == nil && b.Delta == nil, "got %+v", b)
+}
+
+func TestConfirm_DeductionIndependentOfExpense(t *testing.T) {
+	f, cash := cashWithBase(t)
+	ctx := context.Background()
+	ev := f.confirmed("2026-11-20", fmt.Sprintf(
+		`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-2500"}]}`, f.food, cash))
+	am := f.mustAmendDraft("2026-11-21", one("expense_line", f.lineID("expense_lines", ev.ID, ""), "void", ""))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "void expense: %v", err)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "49800", "latest after voiding expense %+v", f.latestOf(cash))
+
+	ev2 := f.confirmed("2026-11-20", fmt.Sprintf(
+		`{"expenses":[{"amount":"300","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-300"}]}`, f.food, cash))
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "49500", "latest %+v", f.latestOf(cash))
+	exp2 := f.lineID("expense_lines", ev2.ID, "")
+	am = f.mustAmendDraft("2026-11-21", one("balance_snapshot", f.lineID("balance_snapshots", ev2.ID, ""), "void", ""))
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "void snapshot: %v", err)
+	amt, voided := f.expenseAmount(exp2)
+	testdb.Require(t, !voided && amt.String() == "300", "expense %s voided %v", amt, voided)
+	testdb.Require(t, f.latestOf(cash).Amount.String() == "49800", "latest after voiding snapshot %+v", f.latestOf(cash))
 }

@@ -290,7 +290,8 @@ func amountWithCurrency(d decimal.Decimal, cur string) string {
 	return formatAmount(d) + " " + cur
 }
 
-// OnConfirm 為事件中每一筆未作廢的支出產生預算自動扣款，並依序套用修改提案的修改項目。
+// OnConfirm 為事件中每一筆未作廢的支出產生預算自動扣款，計算餘額快照的扣款結果與原本餘額，
+// 再依序套用修改提案的修改項目。
 func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events.Event) error {
 	rows, err := tx.Query(ctx,
 		`SELECT id FROM finance.expense_lines WHERE event_id=$1 AND voided_at IS NULL ORDER BY position, id`, ev.ID)
@@ -305,6 +306,9 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 		if err := applyAutoDeduction(ctx, tx, uid, id, ev.OccurredOn); err != nil {
 			return err
 		}
+	}
+	if err := confirmBalances(ctx, tx, ev); err != nil {
+		return err
 	}
 	l, err := DecodeLines(ev.Payload[ModuleName])
 	if err != nil {
