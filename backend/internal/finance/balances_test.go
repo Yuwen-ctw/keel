@@ -393,7 +393,7 @@ func TestCheckManual_ExpenseWithDeduction(t *testing.T) {
 	testdb.Require(t, m.CheckManual("general", manualPayload(f, "-300", cash.String(), "300")) == nil, "退款加扣款應通過")
 	wantApp(t, m.CheckManual("general", manualPayload(f, "2500", cash.String(), "-2400")), "invalid", "balances[0].delta")
 	general := json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","amount":"100"}]}`, f.food, cash))
-	wantApp(t, m.CheckManual("general", general), "invalid", "payload")
+	wantApp(t, m.CheckManual("general", general), "invalid", "balances[0].delta")
 	two := json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-1"},{"account_id":"%s","delta":"-2"}]}`, f.food, cash, uuid.New()))
 	wantApp(t, m.CheckManual("general", two), "invalid", "payload")
 	only := json.RawMessage(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-1"}]}`, cash))
@@ -424,4 +424,39 @@ func TestDraft_DeductionCurrencyMustMatchExpense(t *testing.T) {
 	testdb.Require(t, errors.As(err, &ae) && strings.Contains(ae.Message, "TWD") && strings.Contains(ae.Message, "USD"), "msg %v", err)
 	_, err = f.draft(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-10"}]}`, cash))
 	testdb.Require(t, err == nil, "pure deduction: %v", err)
+}
+
+// manualRejected 以手動新增送出支出加扣款，期望被拒絕，且事件未建立、現金餘額不變。
+func manualRejected(t *testing.T, f *fixture, cash, acct uuid.UUID, currency, field string) {
+	t.Helper()
+	id := uuid.New()
+	p := fmt.Sprintf(`{"expenses":[{"amount":"100","currency":%q,"category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-100"}]}`, currency, f.food, acct)
+	_, created, err := f.ev.CreateConfirmed(context.Background(), f.uid, id, events.CreateInput{Kind: "general", OccurredOn: "2026-11-02",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(p)}})
+	testdb.Require(t, !created, "不應建立")
+	wantApp(t, err, "invalid", field)
+	_, err = f.ev.Get(context.Background(), f.uid, id)
+	wantApp(t, err, "not_found", "")
+	var n int
+	err = testdb.Superuser(t, f.ev.Pool).QueryRow(context.Background(), `SELECT count(*) FROM finance.balance_snapshots WHERE account_id = $1`, cash).Scan(&n)
+	testdb.Require(t, err == nil && n == 1, "快照筆數 %d（應只有基準 1 筆）%v", n, err)
+}
+
+func TestCreateConfirmed_DeductionCreditCardRejected(t *testing.T) {
+	f, cash := cashWithBase(t)
+	card := f.account("信用卡", "TWD", accounts.TypeCreditCard)
+	manualRejected(t, f, cash, card, "TWD", "balances[0].delta")
+}
+
+func TestCreateConfirmed_DeductionClosedAccountRejected(t *testing.T) {
+	f, cash := cashWithBase(t)
+	closed := "closed"
+	_, err := f.acc.Update(context.Background(), f.uid, cash, nil, nil, &closed)
+	testdb.Require(t, err == nil, "close: %v", err)
+	manualRejected(t, f, cash, cash, "TWD", "balances[0].account_id")
+}
+
+func TestCreateConfirmed_DeductionCurrencyMismatchRejected(t *testing.T) {
+	f, cash := cashWithBase(t)
+	manualRejected(t, f, cash, cash, "USD", "balances[0].account_id")
 }

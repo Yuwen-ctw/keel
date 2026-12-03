@@ -88,7 +88,7 @@ func checkManualDeduction(l Lines) error {
 	}
 	b := l.Balances[0]
 	if b.Delta == nil {
-		return bad
+		return apperr.Invalid("balances[0].delta", "手動新增的餘額只能是扣款（增減）")
 	}
 	if !b.Delta.Equal(l.Expenses[0].Amount.Neg()) {
 		return apperr.Invalid("balances[0].delta", "扣款金額必須等於支出金額")
