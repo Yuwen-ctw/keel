@@ -193,3 +193,46 @@ func TestAccountTransfers_SignAndScope(t *testing.T) {
 	_, err = f.rep.AccountTransfers(f.ctx, f.uid, holdings, 0, "")
 	wantCode(t, err, "not_found")
 }
+
+func TestAccountTransfers_FxUsesOwnSideAmount(t *testing.T) {
+	f := setup(t)
+	broker := f.accountBasketBroker("券商")
+	usd, err := (&accounts.Service{Pool: f.ev.Pool}).Create(f.ctx, f.uid, accounts.Account{Name: "美元帳戶", Type: accounts.TypeCash, Currency: "USD"})
+	testdb.Require(t, err == nil, "create usd: %v", err)
+	// 美元帳戶 → 券商：投入 320（台幣），扣 10 美元
+	f.confirmLines("general", "2026-11-05", fmt.Sprintf(
+		`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"10","amount_to":"320","fx_rate":"32"}]}`, usd.ID, broker))
+	// 券商 → 美元帳戶：提出 640（台幣），入 20 美元
+	f.confirmLines("general", "2026-11-10", fmt.Sprintf(
+		`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"640","amount_to":"20","fx_rate":"32"}]}`, broker, usd.ID))
+	got, err := f.rep.AccountTransfers(f.ctx, f.uid, broker, 0, "")
+	testdb.Require(t, err == nil && len(got.Transfers) == 2, "got %+v err %v", got, err)
+	testdb.Require(t, got.Transfers[0].Amount.String() == "-640" && got.Transfers[0].CounterpartyName == "美元帳戶", "out %+v", got.Transfers[0])
+	testdb.Require(t, got.Transfers[1].Amount.String() == "320" && got.Transfers[1].CounterpartyName == "美元帳戶", "in %+v", got.Transfers[1])
+}
+
+func TestAccountTransfers_CursorOfOtherAccountInvalid(t *testing.T) {
+	f := setup(t)
+	bank := f.account("銀行", accounts.TypeCash)
+	b1 := f.accountBasketBroker("券商一")
+	b2 := f.accountBasketBroker("券商二")
+	f.confirmLines("general", "2026-11-05", fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"1","amount_to":"1"}]}`, bank, b1))
+	f.confirmLines("general", "2026-11-06", fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"2","amount_to":"2"}]}`, bank, b2))
+	other, err := f.rep.AccountTransfers(f.ctx, f.uid, b2, 0, "")
+	testdb.Require(t, err == nil && len(other.Transfers) == 1, "other %+v err %v", other, err)
+	_, err = f.rep.AccountTransfers(f.ctx, f.uid, b1, 0, other.Transfers[0].ID.String())
+	wantCode(t, err, "invalid")
+}
+
+func TestAccountSnapshots_ExpenseSummaryUsesFirstLine(t *testing.T) {
+	f := setup(t)
+	bank := f.account("銀行", accounts.TypeCash)
+	f.snapshot("2026-11-01", bank, "1000")
+	f.confirmLines("general", "2026-11-20", fmt.Sprintf(
+		`{"expenses":[{"amount":"100","merchant":"全聯","category_id":"%s"},{"amount":"200","merchant":"家樂福","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-300"}]}`,
+		f.food, f.food, bank))
+	got, err := f.rep.AccountSnapshots(f.ctx, f.uid, bank, 0, "")
+	testdb.Require(t, err == nil && len(got.Snapshots) == 2, "got %+v err %v", got, err)
+	e := got.Snapshots[0].Expense
+	testdb.Require(t, e != nil && e.Merchant == "全聯", "expense %+v", e)
+}
