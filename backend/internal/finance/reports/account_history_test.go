@@ -231,6 +231,12 @@ func TestAccountSnapshots_ExpenseSummaryUsesFirstLine(t *testing.T) {
 	f.confirmLines("general", "2026-11-20", fmt.Sprintf(
 		`{"expenses":[{"amount":"100","merchant":"全聯","category_id":"%s"},{"amount":"200","merchant":"家樂福","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-300"}]}`,
 		f.food, f.food, bank))
+	// 讓 position 最前的列擁有較大的 id，才能區分「依 position」與「依 id」排序
+	su := testdb.Superuser(t, f.pool)
+	_, err := su.Exec(f.ctx, `UPDATE finance.expense_lines SET id = CASE merchant
+		WHEN '全聯' THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid ELSE '00000000-0000-0000-0000-000000000001'::uuid END
+		WHERE merchant IN ('全聯', '家樂福')`)
+	testdb.Require(t, err == nil, "set ids: %v", err)
 	got, err := f.rep.AccountSnapshots(f.ctx, f.uid, bank, 0, "")
 	testdb.Require(t, err == nil && len(got.Snapshots) == 2, "got %+v err %v", got, err)
 	e := got.Snapshots[0].Expense
