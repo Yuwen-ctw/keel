@@ -330,6 +330,30 @@ func TestConfirm_TwoDeductionsConcurrently(t *testing.T) {
 	testdb.Require(t, second.ConfirmedAt.After(*first.ConfirmedAt), "confirmed_at %v %v", first.ConfirmedAt, second.ConfirmedAt)
 }
 
+func TestConfirm_GeneralSnapshotAndDeductionConcurrently(t *testing.T) {
+	f := setup(t)
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	today := clock.TodayTaipei(time.Now())
+	f.confirmed("2026-11-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"10000"}]}`, cash))
+	general := f.draftOn("general", today, fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"5000"}]}`, cash))
+	deduct := f.draftOn("general", today, fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-1000"}]}`, cash))
+
+	evs, errs := f.confirmAll(f.lockAccounts(cash), general.ID, deduct.ID)
+	testdb.Require(t, errs[0] == nil && errs[1] == nil, "errs %v", errs)
+	g, d := readLines(t, evs[0]).Balances[0], readLines(t, evs[1]).Balances[0]
+	if evs[0].ConfirmedAt.Before(*evs[1].ConfirmedAt) {
+		// 一般快照先確認：扣款以 5000 為原本值
+		testdb.Require(t, g.PrevAmount != nil && g.PrevAmount.String() == "10000" && g.Amount.String() == "5000", "general %+v", g)
+		testdb.Require(t, d.PrevAmount != nil && d.PrevAmount.String() == "5000" && d.Amount.String() == "4000", "deduct %+v", d)
+		testdb.Require(t, f.latestOf(cash).Amount.String() == "4000", "latest %+v", f.latestOf(cash))
+	} else {
+		// 扣款先確認：一般快照的原本值為扣款後的 9000
+		testdb.Require(t, d.PrevAmount != nil && d.PrevAmount.String() == "10000" && d.Amount.String() == "9000", "deduct %+v", d)
+		testdb.Require(t, g.PrevAmount != nil && g.PrevAmount.String() == "9000" && g.Amount.String() == "5000", "general %+v", g)
+		testdb.Require(t, f.latestOf(cash).Amount.String() == "5000", "latest %+v", f.latestOf(cash))
+	}
+}
+
 func TestConfirm_DeductionLocksInAccountOrder(t *testing.T) {
 	f := setup(t)
 	a := f.account("現金A", "TWD", accounts.TypeCash)

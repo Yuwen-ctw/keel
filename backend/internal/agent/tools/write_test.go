@@ -617,4 +617,7 @@ func TestTools_BalanceGuidanceInDescriptions(t *testing.T) {
 		testdb.Require(t, strings.Contains(desc[n], tools.BalanceGuidance()), "%s lacks balanceGuidance", n)
 	}
 	testdb.Require(t, strings.Contains(desc["propose_amendment"], "balance_snapshot（含扣款快照）只能改 amount 或作廢"), "propose_amendment: %s", desc["propose_amendment"])
+	for _, want := range []string{"amount 是扣款後的結果餘額", "get_event 讀出該快照的 prev_amount", "prev_amount 加上更正後的增減額", "原本 → 改為"} {
+		testdb.Require(t, strings.Contains(desc["propose_amendment"], want), "propose_amendment lacks %q", want)
+	}
 }

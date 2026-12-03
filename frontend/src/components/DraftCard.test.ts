@@ -206,6 +206,27 @@ describe('DraftCard', () => {
     expect(w.text()).toContain('投資交易 10 × US$98.5')
   })
 
+  it('已捨棄的扣款快照只顯示帶號差額，不顯示「無 →」', async () => {
+    route({
+      '/v1/events/e5': () => ({
+        ...generic('e5', { balances: [{ account_id: 'acc-twd', amount: '49800', delta: '-2500' }] }),
+        status: 'discarded',
+      }),
+    })
+    const w = await mountCard('e5')
+    expect(w.text()).toContain('扣款 玉山 −2,500')
+    expect(w.text()).not.toContain('無 →')
+    expect(w.text()).not.toContain('→ 49,800')
+  })
+
+  it('草稿的扣款快照在帳戶無先前快照時仍顯示「無 →」', async () => {
+    route({
+      '/v1/events/e5': () => generic('e5', { balances: [{ account_id: 'acc-twd', before: null, amount: '-2500', delta: '-2500' }] }),
+    })
+    const w = await mountCard('e5')
+    expect(w.text()).toContain('無 → −2,500')
+  })
+
   it('投資交易顯示代號與股債類別，新標的另外標示', async () => {
     route({
       '/v1/events/e5': () =>

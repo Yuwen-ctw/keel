@@ -529,7 +529,7 @@ const snapshotRevisionGuidance = "使用者認為某個月底淨值快照不對�
 const balanceGuidance = "使用者說某帳戶「增加」「減少」「扣」多少錢時，用 delta（增加為正、減少為負），不要自己算新餘額；說「餘額是 X」時用 amount。" +
 	"從帳戶直接付款的支出，同一份草稿放支出，並放一筆該帳戶 delta 等於負的支出金額的快照。" +
 	"一般餘額快照（amount）的 occurred_on 不可晚於今天，扣款快照（delta）不受此限。" +
-	"要作廢或修改扣款時，對快照用 propose_amendment 提出修改提案，不是對支出。"
+	"要作廢或修改扣款時，對快照用 propose_amendment 提出修改提案，不是對支出；修改提案的 amount 是扣款後的結果餘額，更正扣款金額時要先用 get_event 讀出 prev_amount，自己算出 amount = prev_amount + 更正後的增減額。"
 
 // currencyGuidance 是外幣記帳的共用說明，create_draft 與 replace_draft 共用。
 const currencyGuidance = "外幣付款但從台幣來源扣錢時，記成台幣支出並把外幣原價寫在備註；使用者沒給台幣金額時，以 fx_rate 換算並在回覆中說明用的匯率與日期，金額寫進草稿讓使用者確認。" +

@@ -5,7 +5,7 @@ import { formatMoney } from '../lib/money'
 import { tradeSymbol, useFinanceDisplay } from '../lib/financeDisplay'
 import { balanceText, type Finance } from '../lib/financeLines'
 
-const props = defineProps<{ finance: Finance; template?: boolean }>()
+const props = defineProps<{ finance: Finance; deltaOnly?: boolean }>()
 
 const catalog = useCatalog()
 const expenseCats = computed(() => catalog.expense.data.value ?? [])
@@ -32,7 +32,7 @@ const otherLines = computed<OtherLine[]>(() => {
   for (const x of f.transfers ?? [])
     out.push({ text: `轉移 ${accountName(x.from_account_id)} → ${accountName(x.to_account_id)} ${acctMoney(x.amount_from, x.from_account_id)}` })
   for (const x of f.balances ?? []) {
-    const b = balanceText(x, (m) => acctMoney(m, x.account_id), { template: props.template })
+    const b = balanceText(x, (m) => acctMoney(m, x.account_id), { deltaOnly: props.deltaOnly })
     out.push({ text: `${b.label} ${accountName(x.account_id)} ${b.text}`, neg: b.negative })
   }
   for (const x of f.trades ?? [])

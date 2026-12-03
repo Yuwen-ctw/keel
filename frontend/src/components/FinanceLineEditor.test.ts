@@ -133,6 +133,18 @@ describe('FinanceLineEditor', () => {
       expect(w.find('select[name="deduct_account"]').exists()).toBe(false)
     })
 
+    it('兩筆以上扣款快照時不顯示扣款帳戶，編輯支出不改動餘額列', async () => {
+      cashRoute()
+      const f = one()
+      f.balances!.push({ account_id: 'c1', amount: '0', delta: '-30' })
+      const w = await mountEditor({ finance: f, deduction: true })
+      expect(w.find('select[name="deduct_account"]').exists()).toBe(false)
+      await w.find('input[name="amount"]').setValue('250')
+      await w.find('form').trigger('submit')
+      expect(submitted(w).balances).toEqual(f.balances)
+      expect(submitted(w).expenses![0].amount).toBe('250')
+    })
+
     it('範本扣款快照的選單標籤顯示帶號差額', async () => {
       cashRoute()
       const f = one()

@@ -521,7 +521,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
       </template>
 
       <template v-else>
-        <FinanceLinesBody :finance="finance" />
+        <FinanceLinesBody :finance="finance" :delta-only="ev.status === 'discarded'" />
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
       </template>
 

@@ -20,8 +20,8 @@ beforeEach(() => {
   })
 })
 
-async function render(balance: Record<string, unknown>, template = false) {
-  const w = mount(FinanceLinesBody, { props: { finance: { balances: [{ account_id: 'a1', ...balance }] } as never, template } })
+async function render(balance: Record<string, unknown>, deltaOnly = false) {
+  const w = mount(FinanceLinesBody, { props: { finance: { balances: [{ account_id: 'a1', ...balance }] } as never, deltaOnly } })
   await flushPromises()
   return w
 }
