@@ -69,6 +69,9 @@ func (s *Service) BudgetBalancesPeriod(ctx context.Context, uid uuid.UUID, asOf,
 		from, to, err = yearRange(asOf, month, year)
 	} else {
 		from, to, err = monthRange(asOf, month)
+		if err == nil && from <= asOf && to > asOf {
+			to = asOf // 實際計入的末日不超過截止日
+		}
 	}
 	if err != nil {
 		return BudgetBalancesResult{}, err

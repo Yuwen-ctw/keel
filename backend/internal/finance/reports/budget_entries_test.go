@@ -243,8 +243,8 @@ func TestBudgets_YearInOut(t *testing.T) {
 	testdb.Require(t, got.PeriodOut.String() == "300", "month %+v", got)
 	res2, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-11-30", "2026-03", "")
 	testdb.Require(t, err == nil && res2.From == "2026-03-01" && res2.To == "2026-03-31", "month range %+v %v", res2, err)
-	res3, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-11-30", "", "")
-	testdb.Require(t, err == nil && res3.From == "2026-11-01" && res3.To == "2026-11-30", "default range %+v %v", res3, err)
+	res3, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-11-15", "", "")
+	testdb.Require(t, err == nil && res3.From == "2026-11-01" && res3.To == "2026-11-15", "default range %+v %v", res3, err)
 }
 
 func TestBudgets_YearStopsAtAsOf(t *testing.T) {
