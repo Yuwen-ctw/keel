@@ -21,6 +21,7 @@ interface Account {
   basket_mode?: string
 }
 
+// 新增表單的類型選項；與 GROUP_TITLES 只有 cash 不同（表單用「現金」、分組標題用「現金存款」），修改時兩邊一起檢查
 const TYPES: Record<string, string> = {
   cash: '現金',
   brokerage: '證券',
@@ -28,7 +29,7 @@ const TYPES: Record<string, string> = {
   loan: '貸款',
   credit_card: '信用卡',
 }
-// 設定頁分組標題；順序同後端回傳的類型順序
+// 設定頁分組標題；順序同後端回傳的類型順序。與 TYPES 只有 cash 不同（「現金存款」對「現金」），修改時兩邊一起檢查
 const GROUP_TITLES: Record<string, string> = {
   cash: '現金存款',
   brokerage: '證券',
