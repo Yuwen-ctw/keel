@@ -48,6 +48,8 @@ type Basket struct {
 	DividendReturn *decimal.Decimal `json:"dividend_return"`
 	PriceReturn    *decimal.Decimal `json:"price_return"`
 	MissingPrices  []string         `json:"missing_prices"`
+	// flows 為籃子的現金流（流入記負、流出記正，不含期末總值），供市場層級合併計算報酬與 XIRR；不序列化。
+	flows []CashFlow
 }
 
 const (
@@ -81,6 +83,7 @@ func (s *Service) Basket(ctx context.Context, tx pgx.Tx, accountID uuid.UUID, as
 	if err != nil {
 		return b, err
 	}
+	b.flows = flows
 	for _, f := range flows {
 		if f.Amount.IsNegative() {
 			b.Inflow = b.Inflow.Sub(f.Amount)

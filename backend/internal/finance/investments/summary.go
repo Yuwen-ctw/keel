@@ -45,47 +45,52 @@ func (s *Service) Summary(ctx context.Context, uid uuid.UUID, asOf string) (Summ
 		return out, apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
 	}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
+		return s.summaryTx(ctx, tx, asOf, &out)
+	})
+	return out, err
+}
+
+// summaryTx 在呼叫端的 RLS 交易內把投資總覽填入 out。
+func (s *Service) summaryTx(ctx context.Context, tx pgx.Tx, asOf string, out *Summary) error {
+	rows, err := tx.Query(ctx, `
 SELECT a.id FROM finance.accounts a
 WHERE a.type = 'brokerage' AND a.status = 'active'
   AND (EXISTS (SELECT 1 FROM finance.posted_investment_trades t WHERE t.account_id = a.id AND t.occurred_on <= $1)
     OR EXISTS (SELECT 1 FROM finance.posted_transfers x
                WHERE (x.from_account_id = a.id OR x.to_account_id = a.id) AND x.occurred_on <= $1))
 ORDER BY `+accounts.OrderSQL("a"), asOf)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		b, err := s.Basket(ctx, tx, id, asOf)
 		if err != nil {
 			return err
 		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		out.Baskets = append(out.Baskets, b)
+	}
+
+	var fx *decimal.Decimal
+	if slices.ContainsFunc(out.Baskets, func(b Basket) bool { return b.Currency == "USD" }) {
+		q, ok, err := prices.RateAsOf(ctx, tx, usdTWD, asOf)
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			b, err := s.Basket(ctx, tx, id, asOf)
-			if err != nil {
-				return err
-			}
-			out.Baskets = append(out.Baskets, b)
+		if ok {
+			out.Fx, fx = &q, &q.Value
+		} else {
+			out.MissingFx = true
 		}
+	}
+	aggregate(out, fx)
 
-		var fx *decimal.Decimal
-		if slices.ContainsFunc(out.Baskets, func(b Basket) bool { return b.Currency == "USD" }) {
-			q, ok, err := prices.RateAsOf(ctx, tx, usdTWD, asOf)
-			if err != nil {
-				return err
-			}
-			if ok {
-				out.Fx, fx = &q, &q.Value
-			} else {
-				out.MissingFx = true
-			}
-		}
-		aggregate(&out, fx)
-
-		return tx.QueryRow(ctx, `
+	return tx.QueryRow(ctx, `
 SELECT count(*) FROM finance.investment_trades t JOIN core.events e ON e.id = t.event_id
 WHERE t.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on <= $1`, asOf).Scan(&out.Excluded.DraftCount)
-	})
-	return out, err
 }
 
 // aggregate 以匯率 fx（USD 籃子才需要；nil 表示缺匯率）計算台幣合計與股債比，並彙整缺漏。

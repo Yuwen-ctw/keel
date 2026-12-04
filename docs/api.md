@@ -56,6 +56,12 @@
 - `before` 為上一頁最後一筆的 ID（即回應的 `next`）；格式錯誤，或該 ID 不屬於這個帳戶的列表，回 `invalid`（`field` 為 `before`）。
 - 回 `not_found`：帳戶不存在或屬於其他使用者、`{id}` 不是 UUID；`snapshots` 對「持股模式」證券帳戶也回 `not_found`；`transfers` 只適用「帳戶模式」證券帳戶，其他帳戶（含非證券帳戶）一律 `not_found`。
 
+## 投資 API
+
+| 方法與路徑 | 說明 |
+| --- | --- |
+| `GET /api/v1/investments/summary?as_of=` | 投資總覽（`as_of` 必填，`YYYY-MM-DD`）：`baskets`（各證券帳戶籃子）、台幣合計、股債比與缺價格、缺匯率標記，另含依市場分組的 `markets`。`markets` 依序為 `TW`（台幣籃子）、`US`（美元籃子），沒有該幣別的籃子就不列；每個市場有 `total_value`、`total_value_twd`（US 以 `fx` 換算，缺匯率為 `null`）、`return_rate`、`xirr`（把該市場各籃子的現金流與總值合併後依單一籃子相同公式計算）與 `items`。`items` 先列持股、後列帳戶：持股列跨籃子依標的合併（`kind=holding`，市值與成本相加，`return_rate = (市值 − 成本) / 成本`，成本為 0 時為 `null`，股數為 0 的持股不列），依代號排序；帳戶模式的籃子只佔一列（`kind=account`，`market_value` 為籃子總值、`return_rate` 為籃子報酬率），其持股不另列。任何持股缺價格時，該列與所屬市場的 `total_value`、`return_rate`、`xirr` 為 `null` |
+
 ## 飲食 API
 
 飲食與營養的端點皆需登入：

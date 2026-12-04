@@ -428,3 +428,12 @@ func TestSearchRecordsResult_JSONIsTabular(t *testing.T) {
 		t.Fatalf("空結果的 rows 應為 []：%s", b)
 	}
 }
+
+// AI 工具的投資總覽只回 Summary，不含投資頁專用的 markets。
+func TestTools_InvestmentsSummaryOmitsMarkets(t *testing.T) {
+	f := setup(t)
+	res, err := f.tb.InvestmentsSummary(f.ctx, tools.AsOfArgs{AsOf: "2026-11-18"})
+	testdb.Require(t, err == nil, "investments summary: %v", err)
+	out := jsonOf(t, res)
+	testdb.Require(t, strings.Contains(out, `"baskets"`) && !strings.Contains(out, `"markets"`), "output %s", out)
+}

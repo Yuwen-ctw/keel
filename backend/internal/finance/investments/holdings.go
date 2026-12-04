@@ -57,81 +57,91 @@ func (s *Service) holdings(ctx context.Context, uid uuid.UUID, asOf string, incl
 		return out, apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
 	}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
+		items, err := holdingsTx(ctx, tx, asOf, includeClosed)
+		if err == nil {
+			out.Items = items
+		}
+		return err
+	})
+	return out, err
+}
+
+// holdingsTx 在呼叫端的 RLS 交易內計算持股明細，規則同 Holdings。
+func holdingsTx(ctx context.Context, tx pgx.Tx, asOf string, includeClosed bool) ([]HoldingItem, error) {
+	out := []HoldingItem{}
+	rows, err := tx.Query(ctx, `
 SELECT t.account_id, a.name, i.id, i.symbol, i.name, i.market, i.currency, t.quantity, t.price, t.fee, t.tax
 FROM finance.posted_investment_trades t
 JOIN finance.accounts a ON a.id = t.account_id
 JOIN finance.instruments i ON i.id = t.instrument_id
 WHERE t.occurred_on <= $1
 ORDER BY a.name, a.id, i.symbol, i.market, i.id, t.occurred_on, t.confirmed_at, t.position, t.created_at`, asOf)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*HoldingItem
+	var cur *HoldingItem
+	for rows.Next() {
+		var accID, instID uuid.UUID
+		var accName, symbol, name, market, currency string
+		var qty, price, fee, tax decimal.Decimal
+		if err := rows.Scan(&accID, &accName, &instID, &symbol, &name, &market, &currency, &qty, &price, &fee, &tax); err != nil {
+			return nil, err
+		}
+		if cur == nil || cur.AccountID != accID || cur.InstrumentID != instID {
+			cur = &HoldingItem{AccountID: accID, AccountName: accName, InstrumentID: instID, Symbol: symbol,
+				Name: name, Market: market, Currency: currency}
+			items = append(items, cur)
+		}
+		if qty.IsPositive() {
+			cur.Cost = cur.Cost.Add(qty.Mul(price)).Add(fee).Add(tax)
+		} else if cur.Quantity.IsPositive() {
+			// 賣出超過持有股數時，最多沖銷全部成本。
+			sold := decimal.Min(qty.Abs(), cur.Quantity)
+			cur.Cost = cur.Cost.Sub(cur.Cost.Mul(sold).DivRound(cur.Quantity, 10))
+		} else {
+			cur.Cost = decimal.Zero
+		}
+		cur.Quantity = cur.Quantity.Add(qty)
+		if cur.Quantity.IsZero() {
+			cur.Cost = decimal.Zero
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for _, h := range items {
+		if h.Quantity.IsZero() {
+			if includeClosed {
+				out = append(out, *h)
+			}
+			continue
+		}
+		h.Cost = h.Cost.Round(4)
+		if h.Quantity.IsPositive() {
+			avg := h.Cost.DivRound(h.Quantity, 6)
+			h.AvgCost = &avg
+		}
+		q, ok, err := prices.PriceAsOf(ctx, tx, h.Market, h.Symbol, asOf)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer rows.Close()
-		var items []*HoldingItem
-		var cur *HoldingItem
-		for rows.Next() {
-			var accID, instID uuid.UUID
-			var accName, symbol, name, market, currency string
-			var qty, price, fee, tax decimal.Decimal
-			if err := rows.Scan(&accID, &accName, &instID, &symbol, &name, &market, &currency, &qty, &price, &fee, &tax); err != nil {
-				return err
-			}
-			if cur == nil || cur.AccountID != accID || cur.InstrumentID != instID {
-				cur = &HoldingItem{AccountID: accID, AccountName: accName, InstrumentID: instID, Symbol: symbol,
-					Name: name, Market: market, Currency: currency}
-				items = append(items, cur)
-			}
-			if qty.IsPositive() {
-				cur.Cost = cur.Cost.Add(qty.Mul(price)).Add(fee).Add(tax)
-			} else if cur.Quantity.IsPositive() {
-				// 賣出超過持有股數時，最多沖銷全部成本。
-				sold := decimal.Min(qty.Abs(), cur.Quantity)
-				cur.Cost = cur.Cost.Sub(cur.Cost.Mul(sold).DivRound(cur.Quantity, 10))
-			} else {
-				cur.Cost = decimal.Zero
-			}
-			cur.Quantity = cur.Quantity.Add(qty)
-			if cur.Quantity.IsZero() {
-				cur.Cost = decimal.Zero
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		rows.Close()
-		for _, h := range items {
-			if h.Quantity.IsZero() {
-				if includeClosed {
-					out.Items = append(out.Items, *h)
-				}
-				continue
-			}
-			h.Cost = h.Cost.Round(4)
+		if ok {
+			mv := h.Quantity.Mul(q.Value)
+			h.Price, h.PriceDate, h.PriceSource, h.MarketValue = &q.Value, q.Date, q.Source, &mv
 			if h.Quantity.IsPositive() {
-				avg := h.Cost.DivRound(h.Quantity, 6)
-				h.AvgCost = &avg
-			}
-			q, ok, err := prices.PriceAsOf(ctx, tx, h.Market, h.Symbol, asOf)
-			if err != nil {
-				return err
-			}
-			if ok {
-				mv := h.Quantity.Mul(q.Value)
-				h.Price, h.PriceDate, h.PriceSource, h.MarketValue = &q.Value, q.Date, q.Source, &mv
-				if h.Quantity.IsPositive() {
-					un := mv.Sub(h.Cost)
-					h.Unrealized = &un
-					if h.Cost.IsPositive() {
-						h.ReturnRate = round4(ratio(un, h.Cost))
-					}
+				un := mv.Sub(h.Cost)
+				h.Unrealized = &un
+				if h.Cost.IsPositive() {
+					h.ReturnRate = round4(ratio(un, h.Cost))
 				}
 			}
-			out.Items = append(out.Items, *h)
 		}
-		return nil
-	})
-	return out, err
+		out = append(out, *h)
+	}
+	return out, nil
 }
 
 // TradeItem 是單筆已入帳交易；Amount = 股數×價格＋手續費＋交易稅（賣出為負股數，故可能為負）。

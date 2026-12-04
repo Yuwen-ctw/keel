@@ -327,7 +327,8 @@ func TestSummary_Handler(t *testing.T) {
 	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &body) == nil, "decode %s", rec.Body)
 	_, hasBaskets := body["baskets"]
 	_, hasExcluded := body["excluded"]
-	testdb.Require(t, body["as_of"] == "2026-11-18" && hasBaskets && hasExcluded, "body %s", rec.Body)
+	_, hasMarkets := body["markets"]
+	testdb.Require(t, body["as_of"] == "2026-11-18" && hasBaskets && hasExcluded && hasMarkets, "body %s", rec.Body)
 }
 
 func TestSummary_HoldingsSellIsOutflow(t *testing.T) {

@@ -99,7 +99,7 @@ func (h *Handler) Summary(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	res, err := h.Svc.Summary(r.Context(), u, r.URL.Query().Get("as_of"))
+	res, err := h.Svc.SummaryWithMarkets(r.Context(), u, r.URL.Query().Get("as_of"))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return
