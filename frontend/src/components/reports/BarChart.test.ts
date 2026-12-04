@@ -36,10 +36,9 @@ describe('BarChart', () => {
     expect(w.findAll('rect.sel')).toHaveLength(0)
   })
 
-  it('整段時全部主色、沒有選取底色', () => {
+  it('整段時全部長條為主色', () => {
     const w = mountChart(bars, null)
     expect(w.findAll('rect.bar').map((r) => r.classes('on'))).toEqual([true, true, true])
-    expect(w.findAll('rect.sel')).toHaveLength(0)
   })
 
   it('選取的長條一定顯示 X 刻度並加粗', () => {

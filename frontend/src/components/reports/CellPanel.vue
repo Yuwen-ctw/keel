@@ -35,7 +35,8 @@ const items = ref<Expense[]>([])
 const next = ref('')
 const listLoading = ref(false)
 const listError = ref(false)
-const stale = ref(false) // 切換期間時保留的上一份明細，新明細回來才替換
+const stale = ref(false) // 切換期間時保留的上一份結果（含「沒有支出」），新明細回來才替換
+let loaded = false // 這個儲存格已有一份成功載入的明細結果
 let seq = 0 // 換儲存格時遞增，丟棄舊儲存格的回應
 let listSeq = 0 // 明細重新載入時遞增，丟棄舊期間的回應
 
@@ -132,7 +133,7 @@ async function loadList(reset: boolean) {
   if (reset) {
     listSeq++
     listLoading.value = false
-    stale.value = items.value.length > 0
+    stale.value = loaded
     next.value = ''
   } else if (listLoading.value || !next.value) return
   const mine = listSeq
@@ -142,11 +143,15 @@ async function loadList(reset: boolean) {
     const r = await api<ExpensePage>('GET', expensePath(t, reset ? '' : next.value))
     if (mine !== listSeq) return
     items.value = reset ? r.items : [...items.value, ...r.items]
+    loaded = true
     next.value = r.next
   } catch {
     if (mine !== listSeq) return
     listError.value = true
-    if (reset) items.value = []
+    if (reset) {
+      items.value = []
+      loaded = false
+    }
   } finally {
     if (mine === listSeq) {
       listLoading.value = false
@@ -164,6 +169,7 @@ watch(
     listLoading.value = false
     listError.value = false
     stale.value = false
+    loaded = false
     bars.value = null
     barsError.value = false
     barsIncomplete.value = false
@@ -270,7 +276,7 @@ function goView() {
             <span class="amt">{{ formatMoney(it.amount, { currency: it.currency }) }}</span>
           </li>
         </ul>
-        <p v-else-if="!listLoading && !listError" class="muted">沒有支出</p>
+        <p v-else-if="(!listLoading || stale) && !listError" class="muted">沒有支出</p>
         <p v-if="listError" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="loadList(items.length === 0)">重試</button>
         </p>

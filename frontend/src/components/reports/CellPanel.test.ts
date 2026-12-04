@@ -325,6 +325,57 @@ describe('CellPanel 狀態', () => {
     expect(w.get('.list').attributes('aria-busy')).toBe('false')
   })
 
+  it('從「沒有支出」切換：淡化保留「沒有支出」，不顯示「載入中」', async () => {
+    setup({
+      expenses: (q) => (q.get('from') === '2026-11-05' ? new Promise(() => {}) : page([])),
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    expect(w.text()).toContain('沒有支出')
+    await w.findAll('.hit')[4].trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('沒有支出')
+    expect(w.text()).not.toContain('載入中')
+    expect(w.get('.list').classes()).toContain('stale')
+  })
+
+  it('淡化期間連點兩次：一直淡化保留原明細，最後只顯示最後一次', async () => {
+    const pending: Record<string, (v: unknown) => void> = {}
+    setup({
+      expenses: (q) => (q.get('from') === '2026-11-06' ? page([item('day6', '999')]) : new Promise((r) => (pending[q.get('from')!] = r))),
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    await w.findAll('.hit')[4].trigger('click')
+    await w.findAll('.hit')[2].trigger('click')
+    await flushPromises()
+    pending['2026-11-05'](page([item('day5', '50')]))
+    await flushPromises()
+    expect(w.text()).toContain('店day6')
+    expect(w.text()).not.toContain('店day5')
+    expect(w.get('.list').classes()).toContain('stale')
+    pending['2026-11-03'](page([item('day3', '30')]))
+    await flushPromises()
+    expect(w.text()).toContain('店day3')
+    expect(w.text()).not.toContain('店day6')
+    expect(w.get('.list').classes()).not.toContain('stale')
+  })
+
+  it('淡化期間換儲存格：清掉淡化，新儲存格第一次載入顯示「載入中」', async () => {
+    setup({
+      expenses: (q) => (q.get('from') === '2026-11-06' ? page([item('day6', '999')]) : new Promise(() => {})),
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    await w.findAll('.hit')[4].trigger('click')
+    await flushPromises()
+    await w.setProps({ target: yearTarget })
+    await flushPromises()
+    expect(w.text()).not.toContain('店day6')
+    expect(w.get('.list').classes()).not.toContain('stale')
+    expect(w.text()).toContain('載入中')
+  })
+
   it('切換選取後新明細失敗：移除舊明細，顯示重試', async () => {
     setup({
       expenses: (q) => {
