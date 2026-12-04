@@ -67,14 +67,18 @@ func (s *Service) BudgetBalancesPeriod(ctx context.Context, uid uuid.UUID, asOf,
 	var err error
 	if year != "" {
 		from, to, err = yearRange(asOf, month, year)
+		if err != nil {
+			return BudgetBalancesResult{}, err
+		}
 	} else {
 		from, to, err = monthRange(asOf, month)
-		if err == nil && from <= asOf && to > asOf {
-			to = asOf // 實際計入的末日不超過截止日
+		if err != nil {
+			return BudgetBalancesResult{}, err
 		}
-	}
-	if err != nil {
-		return BudgetBalancesResult{}, err
+		// 實際計入的末日不超過截止日；月份晚於截止日時維持月底，避免 to 早於 from
+		if from <= asOf && to > asOf {
+			to = asOf
+		}
 	}
 	var out BudgetBalancesResult
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {

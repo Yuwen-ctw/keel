@@ -25,7 +25,7 @@
 |------|------|
 | `GET /api/v1/categories?kind=` | 列出該種類的全部分類（含已封存、已合併），依樹狀順序：頂層依 `sort_order`，每個上層的子分類緊接在它後面；同順序時依建立時間 |
 | `PUT /api/v1/categories/order` | 重新排列同一層的分類。body：`{"kind": "expense", "parent_id": null, "ids": ["…"]}`，`parent_id` 為 `null` 表示頂層，`ids` 必須恰好是這一層的全部分類（含已封存、已合併），成功回 204。清單與目前不一致（缺少、重複或不屬於這一層）時回 409 `conflict`。新分類排在同層最後；報表、預算總覽、草稿卡片與表單的分類選項都依這個順序 |
-| `GET /api/v1/reports/budgets?as_of=&month=&year=` | 各預算餘額與期間收支。`balance` 一律為 `as_of` 當天（含過去期間）；`period_in`（amount>0 合計）、`period_out`（amount<0 絕對值合計）為期間內已入帳的合計，期間以 `from`、`to` 回傳。`month`（`YYYY-MM`）為該月，`to` 為月底與 `as_of` 較早者；`year`（`YYYY`）為該年，今年的 `to` 為 `as_of`、過去年為 12 月 31 日（`to` 一律是實際計入的末日）；都不帶為 `as_of` 所在月。`year` 晚於 `as_of` 所在年、格式錯誤或與 `month` 同時指定回 400，`field` 為 `year` |
+| `GET /api/v1/reports/budgets?as_of=&month=&year=` | 各預算餘額與期間收支。`balance` 一律為 `as_of` 當天（含過去期間）；`period_in`（amount>0 合計）、`period_out`（amount<0 絕對值合計）為期間內已入帳的合計，期間以 `from`、`to` 回傳。`month`（`YYYY-MM`）為該月，`to` 為月底與 `as_of` 較早者（月份晚於 `as_of` 時為月底）；`year`（`YYYY`）為該年，今年的 `to` 為 `as_of`、過去年為 12 月 31 日（`to` 一律是實際計入的末日）；都不帶為 `as_of` 所在月。`year` 晚於 `as_of` 所在年、格式錯誤或與 `month` 同時指定回 400，`field` 為 `year` |
 | `POST /api/v1/reports/pivot` | 依列、欄維度彙總已入帳支出。`rows` 恰為單一維度 `category` 或 `subcategory` 時另回 `row_meta`（key 與 `row_totals` 相同）：`{"生活": {"ids": ["…"], "has_children": true}}`；`ids` 為這一列合計所含的分類 ID（合併後的分類；不同上層的同名子分類在合併後會併成一列，此時有多個 ID），依字串排序；`subcategory` 的「(未細分)」列為直接記在大類的支出，`ids` 為這些大類（以 `category_ids` 指定單一大類時即為該大類）；`has_children` 表示其中任一大類底下有未合併的子分類，`subcategory` 維度一律 `false`。其他維度組合不回 `row_meta`；AI 的樞紐查詢也不回 |
 
 ## 餘額快照

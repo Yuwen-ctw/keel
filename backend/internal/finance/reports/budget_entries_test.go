@@ -238,13 +238,24 @@ func TestBudgets_YearInOut(t *testing.T) {
 	res, row := f.budgetYear("2026-12-05", "2026", "投資儲蓄")
 	testdb.Require(t, res.From == "2026-01-01" && res.To == "2026-12-05", "range %s %s", res.From, res.To)
 	testdb.Require(t, row.PeriodIn.String() == "1000" && row.PeriodOut.String() == "300" && row.Balance.String() == "1100", "row %+v", row)
+}
 
-	got := f.budgetRow("2026-11-30", "2026-03", "投資儲蓄")
-	testdb.Require(t, got.PeriodOut.String() == "300", "month %+v", got)
-	res2, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-11-30", "2026-03", "")
-	testdb.Require(t, err == nil && res2.From == "2026-03-01" && res2.To == "2026-03-31", "month range %+v %v", res2, err)
-	res3, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-11-15", "", "")
-	testdb.Require(t, err == nil && res3.From == "2026-11-01" && res3.To == "2026-11-15", "default range %+v %v", res3, err)
+func TestBudgets_MonthRange(t *testing.T) {
+	f := setup(t)
+	rng := func(asOf, month string) (string, string) {
+		t.Helper()
+		res, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, asOf, month, "")
+		testdb.Require(t, err == nil, "range: %v", err)
+		return res.From, res.To
+	}
+	from, to := rng("2026-11-30", "2026-03")
+	testdb.Require(t, from == "2026-03-01" && to == "2026-03-31", "past month %s %s", from, to)
+	from, to = rng("2026-11-15", "")
+	testdb.Require(t, from == "2026-11-01" && to == "2026-11-15", "as_of month %s %s", from, to)
+	from, to = rng("2026-11-15", "2026-11")
+	testdb.Require(t, from == "2026-11-01" && to == "2026-11-15", "explicit as_of month %s %s", from, to)
+	from, to = rng("2026-11-15", "2026-12")
+	testdb.Require(t, from == "2026-12-01" && to == "2026-12-31", "future month %s %s", from, to)
 }
 
 func TestBudgets_YearStopsAtAsOf(t *testing.T) {
@@ -274,9 +285,11 @@ func TestBudgets_YearInvalid(t *testing.T) {
 		testdb.Require(t, ok && ae.Code == "invalid" && ae.Field == "year", "month=%q year=%q: %v", c.month, c.year, err)
 	}
 	h := server.New(f.pool, authtest.Verifier{})
-	req := httptest.NewRequest("GET", "/v1/reports/budgets?as_of=2026-12-05&year=2027", nil)
-	req.Header.Set("Authorization", "Bearer test:alice")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"year"`), "http = %d %s", rec.Code, rec.Body)
+	for _, q := range []string{"year=2027", "year=abc", "year=2026&month=2026-03"} {
+		req := httptest.NewRequest("GET", "/v1/reports/budgets?as_of=2026-12-05&"+q, nil)
+		req.Header.Set("Authorization", "Bearer test:alice")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"field":"year"`), "%s: http = %d %s", q, rec.Code, rec.Body)
+	}
 }
