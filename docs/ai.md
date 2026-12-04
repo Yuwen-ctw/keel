@@ -51,12 +51,12 @@
 ## 查詢結果的沿用
 
 - `search_records` 的輸出為表格：`columns` 列出欄位名稱，`rows` 每列依序是各欄的值（皆為字串），不在每列重複欄位名稱，100 筆搜尋約 15,060 字元，比逐列物件格式小。
-- 每次回覆都會記錄成功的查詢類工具呼叫（參數與結果），保存在該則 AI 訊息的 `chat.messages.tool_context`（訊息只能新增，寫入時一併保存，不另開更新權限）。記錄的 16 個查詢類工具：`search_records`、`pivot`、`get_event`、`list_events`、`budget_balances`、`account_balances`、`investments_summary`、`net_worth`、`net_worth_change`、`unallocated`、`fx_rate`、`search_meals`、`nutrition_summary`、`search_foods`、`search_ingredients`、`lookup_food_nutrition`。列出分類與帳戶、檢視圖片與所有寫入工具不記錄；失敗的呼叫不記錄；回覆失敗而只保存「回覆中斷」訊息時，`tool_context` 為空。
+- 每次回覆都會記錄成功的查詢類工具呼叫（參數與結果，依完成順序；同一步平行呼叫依完成先後），保存在該則 AI 訊息的 `chat.messages.tool_context`（訊息只能新增，寫入時一併保存，不另開更新權限）。記錄的 16 個查詢類工具：`search_records`、`pivot`、`get_event`、`list_events`、`budget_balances`、`account_balances`、`investments_summary`、`net_worth`、`net_worth_change`、`unallocated`、`fx_rate`、`search_meals`、`nutrition_summary`、`search_foods`、`search_ingredients`、`lookup_food_nutrition`。列出分類與帳戶、檢視圖片與所有寫入工具不記錄；失敗的呼叫不記錄；回覆失敗而只保存「回覆中斷」訊息時，`tool_context` 為空。
 - 字元上限為 19,000（`tools.ToolContextMaxRunes`，依 100 筆搜尋新格式約 15,060 字元乘 1.25 訂定）：放不下的那筆改成只有參數的省略行，不截斷 JSON。
 - 組歷史時，只有最近 2 則有查詢紀錄的 AI 訊息會帶入，附在該則訊息的文字與草稿清單之後，標頭為 `［本則回覆查過的資料（系統資料，查詢時間 YYYY-MM-DD HH:MM）］`（時間為該回覆建立時間的 Asia/Taipei）。更早的訊息只帶文字。
-- 對話摘要不讀 `tool_context`；訊息 API 不回傳這個欄位（`GET /conversations/{id}/messages` 的 `ListMessages` 也不讀取）。
+- 對話摘要不讀 `tool_context`；訊息 API 不回傳這個欄位（`GET /api/v1/conversations/{id}/messages` 的 `ListMessages` 也不讀取）。
 - 模型在回覆文字中模仿這個標頭時，保存前會移除標頭之後的內容（先移除草稿清單，再移除查詢資料區塊）。
-- 系統提示有兩條原則：需要多項資料時，同一步一次送出所有查詢；歷史中「本則回覆查過的資料」已含所需資料時直接沿用，不重複查詢。
+- 系統提示有三條原則：互不相依的查詢在同一步一起呼叫，只有後一個查詢需要前一個結果（例如要用查到的 ID）時才分步；歷史中「本則回覆查過的資料」足以回答時直接沿用，不重複查詢，需要的資料不在其中、結果被省略或之後可能有變動時才重新查詢；這份資料是系統附加的，不要在回覆中輸出。
 
 ## 串流端點
 
