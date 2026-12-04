@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useCachedResource } from '../../lib/useCachedResource'
 import { useCatalog } from '../../lib/catalog'
 import { todayTaipei, formatDate, addDays, monthsAgo } from '../../lib/dates'
@@ -61,16 +62,17 @@ const chartPoints = computed(() =>
   (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth, source: p.source })),
 )
 
-// 帳戶明細頁：非證券帳戶，或帳戶模式的證券帳戶才有；持股模式改切到投資組合分頁
+// 帳戶列的元素：持股模式證券帳戶是切到投資組合分頁的按鈕；其他帳戶連到帳戶明細頁；
+// 帳戶目錄尚未載入或找不到帳戶時不可點
 const catalog = useCatalog()
-function accountLink(id: string): string | null {
-  const a = (catalog.accounts.data.value ?? []).find((x) => x.id === id)
-  if (!a) return null
-  return a.type !== 'brokerage' || a.basket_mode === 'account' ? `/accounts/${encodeURIComponent(id)}` : null
-}
-function isHoldings(id: string): boolean {
-  const a = (catalog.accounts.data.value ?? []).find((x) => x.id === id)
-  return a?.type === 'brokerage' && a.basket_mode !== 'account'
+const accountsById = computed(() => new Map((catalog.accounts.data.value ?? []).map((a) => [a.id, a])))
+interface RowEl { is: 'button' | 'div' | typeof RouterLink; attrs: Record<string, unknown>; clickable: boolean }
+function rowEl(id: string): RowEl {
+  const a = accountsById.value.get(id)
+  if (!a) return { is: 'div', attrs: {}, clickable: false }
+  if (a.type === 'brokerage' && a.basket_mode !== 'account')
+    return { is: 'button', attrs: { type: 'button', onClick: () => goTab('inv') }, clickable: true }
+  return { is: RouterLink, attrs: { to: `/accounts/${encodeURIComponent(id)}` }, clickable: true }
 }
 
 // 依帳戶類型固定順序分組並小計（資產類型在前、負債類型在後）；同類型內沿用後端的自訂順序
@@ -79,7 +81,7 @@ const TYPE_ORDER = ['cash', 'brokerage', 'valued_asset', 'loan', 'credit_card']
 function groupLines(lines: NwLine[]) {
   return TYPE_ORDER.map((type) => {
     const items = lines.filter((l) => l.type === type)
-    return { type, label: TYPE_LABELS[type], items, subtotal: sumMoney(items.map((l) => l.amount_twd ?? '0')) }
+    return { type, label: TYPE_LABELS[type], items: items.map((l) => ({ ...l, el: rowEl(l.account_id) })), subtotal: sumMoney(items.map((l) => l.amount_twd ?? '0')) }
   }).filter((g) => g.items.length > 0)
 }
 const groups = computed(() => {
@@ -159,42 +161,22 @@ const hasList = computed(() => {
             <span class="gname">{{ g.label }}</span>
             <span class="num">{{ formatMoney(g.subtotal) }}</span>
           </div>
-          <template v-for="l in g.items" :key="l.account_id">
-            <button
-              v-if="isHoldings(l.account_id)"
-              type="button"
-              class="acc indent"
-              data-testid="account-row"
-              @click="goTab('inv')"
-            >
-              <span class="aname row-text">{{ l.name }}</span>
-              <span class="amt">
-                <span class="num row-text" data-testid="amount">{{ lineAmount(l) }}</span>
-                <span v-if="lineOrig(l)" class="orig num" data-testid="orig">{{ lineOrig(l) }}</span>
-              </span>
-              <Icon name="forward" size="sm" class="chev" />
-            </button>
-            <RouterLink
-              v-else-if="accountLink(l.account_id)"
-              :to="accountLink(l.account_id)!"
-              class="acc indent"
-              data-testid="account-row"
-            >
-              <span class="aname row-text">{{ l.name }}</span>
-              <span class="amt">
-                <span class="num row-text" data-testid="amount">{{ lineAmount(l) }}</span>
-                <span v-if="lineOrig(l)" class="orig num" data-testid="orig">{{ lineOrig(l) }}</span>
-              </span>
-              <Icon name="forward" size="sm" class="chev" />
-            </RouterLink>
-            <div v-else class="acc indent" data-testid="account-row">
-              <span class="aname row-text">{{ l.name }}</span>
-              <span class="amt">
-                <span class="num row-text" data-testid="amount">{{ lineAmount(l) }}</span>
-                <span v-if="lineOrig(l)" class="orig num" data-testid="orig">{{ lineOrig(l) }}</span>
-              </span>
-            </div>
-          </template>
+          <component
+            :is="l.el.is"
+            v-for="l in g.items"
+            :key="l.account_id"
+            v-bind="l.el.attrs"
+            class="acc indent"
+            :class="{ inert: !l.el.clickable }"
+            data-testid="account-row"
+          >
+            <span class="aname row-text">{{ l.name }}</span>
+            <span class="amt">
+              <span class="num row-text" data-testid="amount">{{ lineAmount(l) }}</span>
+              <span v-if="lineOrig(l)" class="orig num" data-testid="orig">{{ lineOrig(l) }}</span>
+            </span>
+            <Icon v-if="l.el.clickable" name="forward" size="sm" class="chev" />
+          </component>
         </div>
       </template>
       <template v-else-if="netWorth.data.value?.snapshot">
@@ -222,7 +204,7 @@ const hasList = computed(() => {
 .gtitle { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0 6px; font-weight: 600; border-bottom: 1px solid var(--border); }
 .acc { display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--tap); padding: 8px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
 .acc.static { justify-content: space-between; cursor: default; }
-div.acc { cursor: default; }
+.acc.inert { cursor: default; }
 .indent { padding-left: 12px; }
 .aname { flex: 1; min-width: 0; font-weight: 400; }
 .amt { display: flex; flex-direction: column; align-items: flex-end; }

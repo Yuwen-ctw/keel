@@ -204,6 +204,33 @@ describe('NetWorthPanel', () => {
     for (const r of w.findAll('[data-testid="account-row"]')) expect(r.get('svg').attributes('aria-hidden')).toBe('true')
   })
 
+  it('帳戶目錄尚未載入：帳戶列不可點、沒有箭頭；載入後變成連結與按鈕', async () => {
+    setup()
+    const ok = apiMock.getMockImplementation()!
+    let resolveAccounts!: (v: unknown) => void
+    apiMock.mockImplementation((m: string, path: string) =>
+      path === '/v1/accounts' ? new Promise((r) => { resolveAccounts = r }) : ok(m, path),
+    )
+    const w = mountPanel()
+    await flushPromises()
+    const rows = () => w.findAll('[data-testid="account-row"]')
+    expect(rows()).toHaveLength(7)
+    for (const r of rows()) {
+      expect(r.element.tagName).toBe('DIV')
+      expect(r.find('svg').exists()).toBe(false)
+    }
+    expect(w.get('[data-testid="nw-list"]').find('a').exists()).toBe(false)
+    expect(w.get('[data-testid="nw-list"]').find('button').exists()).toBe(false)
+
+    resolveAccounts({ items: ACCOUNTS })
+    await flushPromises()
+    expect(w.find('a[href="/accounts/c1"]').exists()).toBe(true)
+    const hold = rows().find((r) => r.text().includes('富邦證券'))!
+    expect(hold.element.tagName).toBe('BUTTON')
+    await hold.trigger('click')
+    expect(goTab).toHaveBeenCalledWith('inv')
+  })
+
   it('快照日：列出組成項目、不可點，並說明沒有各帳戶明細', async () => {
     setup({
       available: true, source: 'computed', net_worth: '3400000', incomplete: false, excluded: { draft_count: 0 },
