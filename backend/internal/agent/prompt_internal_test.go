@@ -135,6 +135,15 @@ func TestPrompt_IngredientChoice(t *testing.T) {
 	}
 }
 
+// 圖片描述加上看得到的做法與狀態，長度上限不變。
+func TestImageNotePrompt_CookingMethod(t *testing.T) {
+	for _, want := range []string{"做法與狀態", "最多 300 字"} {
+		if !strings.Contains(imageNotePrompt, want) {
+			t.Errorf("imageNotePrompt missing %q", want)
+		}
+	}
+}
+
 func TestBasePrompt_ImageRules(t *testing.T) {
 	for _, want := range []string{"## 圖片", "第一步呼叫 note_images", "view_images", "一般追問以描述回答", "依更正處理"} {
 		if !strings.Contains(basePrompt, want) {
