@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -150,9 +151,30 @@ type SearchRecordsArgs struct {
 
 type SearchRecordsResult struct {
 	Hits []reports.SearchHit `json:"hits"`
-	// Totals 是所有符合條件明細的合計（不受 limit 影響）；Truncated 表示 Hits 沒有列出全部。
+	// Totals 是所有符合條件明細的合計（不受 limit 影響）；Truncated 表示 rows 沒有列出全部。
 	Totals    []reports.SearchTotal `json:"totals"`
 	Truncated bool                  `json:"truncated"`
+}
+
+// searchColumns 是 search_records 表格輸出的欄位順序。
+var searchColumns = []string{"line_id", "event_id", "type", "occurred_on", "amount", "currency", "merchant", "item", "note", "category", "account", "status"}
+
+// MarshalJSON 把 Hits 輸出成 columns + rows 的表格形式，省去每列重複的欄位名稱；
+// 每列的值都是字串，順序同 columns。
+func (r SearchRecordsResult) MarshalJSON() ([]byte, error) {
+	rows := make([][]string, 0, len(r.Hits))
+	for _, h := range r.Hits {
+		rows = append(rows, []string{
+			h.LineID.String(), h.EventID.String(), h.Type, h.OccurredOn, h.Amount.String(), h.Currency,
+			h.Merchant, h.Item, h.Note, h.CategoryName, h.AccountName, h.Status,
+		})
+	}
+	return json.Marshal(struct {
+		Columns   []string              `json:"columns"`
+		Rows      [][]string            `json:"rows"`
+		Totals    []reports.SearchTotal `json:"totals"`
+		Truncated bool                  `json:"truncated"`
+	}{searchColumns, rows, r.Totals, r.Truncated})
 }
 
 func parseAmount(field, v string) (*decimal.Decimal, error) {

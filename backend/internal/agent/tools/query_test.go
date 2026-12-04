@@ -380,3 +380,50 @@ func TestPivot_ToolStripsRowMeta(t *testing.T) {
 	testdb.Require(t, err == nil, "tool pivot: %v", err)
 	testdb.Require(t, got.RowMeta == nil, "row_meta %+v", got.RowMeta)
 }
+
+func TestSearchRecordsResult_JSONIsTabular(t *testing.T) {
+	hit := reports.SearchHit{
+		EventID: uuid.New(), LineID: uuid.New(), Type: "expense", Status: "confirmed",
+		OccurredOn: "2026-03-05", Amount: decimal.RequireFromString("15400"), Currency: "TWD",
+		Merchant: "復健科", Item: "手腕 PRP", Note: "", CategoryName: "醫療", AccountName: "現金",
+	}
+	res := tools.SearchRecordsResult{Hits: []reports.SearchHit{hit}, Totals: []reports.SearchTotal{}, Truncated: true}
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["hits"]; ok {
+		t.Fatalf("不應有 hits 鍵：%s", b)
+	}
+	wantCols := []any{"line_id", "event_id", "type", "occurred_on", "amount", "currency", "merchant", "item", "note", "category", "account", "status"}
+	if !slices.Equal(m["columns"].([]any), wantCols) {
+		t.Fatalf("columns = %v", m["columns"])
+	}
+	rows := m["rows"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("rows 長度 = %d", len(rows))
+	}
+	row := rows[0].([]any)
+	if len(row) != 12 || row[0] != hit.LineID.String() || row[1] != hit.EventID.String() ||
+		row[4] != "15400" || row[8] != "" || row[9] != "醫療" || row[10] != "現金" || row[11] != "confirmed" {
+		t.Fatalf("row = %v", row)
+	}
+	if _, ok := m["totals"]; !ok {
+		t.Fatal("缺少 totals")
+	}
+	if m["truncated"] != true {
+		t.Fatalf("truncated = %v", m["truncated"])
+	}
+
+	b, err = json.Marshal(tools.SearchRecordsResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"rows":[]`) {
+		t.Fatalf("空結果的 rows 應為 []：%s", b)
+	}
+}
