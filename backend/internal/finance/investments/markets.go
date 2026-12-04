@@ -60,7 +60,14 @@ func (s *Service) SummaryWithMarkets(ctx context.Context, uid uuid.UUID, asOf st
 		if err := s.summaryTx(ctx, tx, asOf, &out.Summary); err != nil {
 			return err
 		}
-		items, err := holdingsTx(ctx, tx, asOf, false)
+		// 只有持股模式的籃子需要持股列；帳戶模式以籃子總值為一列。
+		ids := []uuid.UUID{}
+		for _, b := range out.Baskets {
+			if b.Mode == accounts.BasketHoldings {
+				ids = append(ids, b.AccountID)
+			}
+		}
+		items, err := holdingsTx(ctx, tx, asOf, false, ids)
 		if err != nil {
 			return err
 		}
@@ -104,14 +111,16 @@ func buildMarkets(sum Summary, held []HoldingItem) []Market {
 			continue
 		}
 		if totalOK {
-			m.TotalValue = &total
+			tv := total
+			m.TotalValue = &tv
 			if mc.currency == "USD" {
 				if sum.Fx != nil {
 					v := total.Mul(sum.Fx.Value)
 					m.TotalValueTWD = &v
 				}
 			} else {
-				m.TotalValueTWD = &total
+				v := total
+				m.TotalValueTWD = &v
 			}
 			if inflow.IsPositive() {
 				m.ReturnRate = round4(ratio(total.Add(outflow).Sub(inflow), inflow))

@@ -57,7 +57,7 @@ func (s *Service) holdings(ctx context.Context, uid uuid.UUID, asOf string, incl
 		return out, apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
 	}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		items, err := holdingsTx(ctx, tx, asOf, includeClosed)
+		items, err := holdingsTx(ctx, tx, asOf, includeClosed, nil)
 		if err == nil {
 			out.Items = items
 		}
@@ -66,16 +66,16 @@ func (s *Service) holdings(ctx context.Context, uid uuid.UUID, asOf string, incl
 	return out, err
 }
 
-// holdingsTx 在呼叫端的 RLS 交易內計算持股明細，規則同 Holdings。
-func holdingsTx(ctx context.Context, tx pgx.Tx, asOf string, includeClosed bool) ([]HoldingItem, error) {
+// holdingsTx 在呼叫端的 RLS 交易內計算持股明細，規則同 Holdings；accountIDs 非 nil 時只計算這些帳戶（避免替不需要的帳戶查價）。
+func holdingsTx(ctx context.Context, tx pgx.Tx, asOf string, includeClosed bool, accountIDs []uuid.UUID) ([]HoldingItem, error) {
 	out := []HoldingItem{}
 	rows, err := tx.Query(ctx, `
 SELECT t.account_id, a.name, i.id, i.symbol, i.name, i.market, i.currency, t.quantity, t.price, t.fee, t.tax
 FROM finance.posted_investment_trades t
 JOIN finance.accounts a ON a.id = t.account_id
 JOIN finance.instruments i ON i.id = t.instrument_id
-WHERE t.occurred_on <= $1
-ORDER BY a.name, a.id, i.symbol, i.market, i.id, t.occurred_on, t.confirmed_at, t.position, t.created_at`, asOf)
+WHERE t.occurred_on <= $1 AND ($2::uuid[] IS NULL OR t.account_id = ANY($2))
+ORDER BY a.name, a.id, i.symbol, i.market, i.id, t.occurred_on, t.confirmed_at, t.position, t.created_at`, asOf, accountIDs)
 	if err != nil {
 		return nil, err
 	}

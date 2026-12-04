@@ -166,3 +166,15 @@ func TestMarkets_ClosedHoldingOmitted(t *testing.T) {
 	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
 	testdb.Require(t, len(m.Items) == 1 && m.Items[0].Symbol == "006208", "items %+v", m.Items)
 }
+
+func TestMarkets_ZeroCostHoldingHasNoReturnRate(t *testing.T) {
+	f := newSfx(t)
+	h := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	e := f.inst("0050", "TW", "equity")
+	f.confirmed("2026-03-01", tradeJSON(h, e, "10", "0.000001", "0")) // 成本 0.00001 四捨五入後為 0
+	f.price("TW", "0050", "2026-11-18", "30")
+	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
+	testdb.Require(t, len(m.Items) == 1, "items %+v", m.Items)
+	eqp(t, "mv", m.Items[0].MarketValue, "300")
+	testdb.Require(t, m.Items[0].ReturnRate == nil, "return %v", m.Items[0].ReturnRate)
+}
