@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"keel/internal/agent/tools"
+	"keel/internal/finance/categories"
 	"keel/internal/platform/testdb"
 )
 
@@ -98,7 +99,8 @@ func TestADKTools_RecordsOnlySuccessfulQueries(t *testing.T) {
 	testdb.Require(t, run("search_records", map[string]any{"from": "2026-03-01", "to": "2026-03-31", "min_amount": "abc"}) != nil, "參數錯誤應失敗")
 	testdb.Require(t, f.tb.ToolContext() == before, "失敗的查詢不記錄")
 
-	_ = run("create_draft", map[string]any{})
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	testdb.Require(t, run("create_draft", map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": expenseLines(food, "350")}) == nil, "create_draft 應成功")
 	_ = run("list_categories", map[string]any{})
 	testdb.Require(t, f.tb.ToolContext() == before, "寫入與非查詢工具不記錄")
 }
