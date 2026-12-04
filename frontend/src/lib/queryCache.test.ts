@@ -60,7 +60,6 @@ describe('queryCache', () => {
     expect(peekCache('/v1/x')).toEqual({ n: 5 })
   })
 
-
   it('force 重新載入取代進行中的請求：舊請求晚到不覆蓋新資料', async () => {
     let resolve1!: (v: unknown) => void
     let resolve2!: (v: unknown) => void
