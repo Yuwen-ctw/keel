@@ -30,9 +30,11 @@ type Message struct {
 
 const msgCols = `id, conversation_id, seq, role, content, attachment_ids, event_ids, created_at`
 
-func scanMsg(row pgx.Row) (Message, error) {
+// scanMsg 讀 msgCols 的欄位；extra 接在後面，給多讀欄位的查詢（如 recentCols 的 tool_context）。
+func scanMsg(row pgx.Row, extra ...any) (Message, error) {
 	var m Message
-	err := row.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.Role, &m.Content, &m.AttachmentIDs, &m.EventIDs, &m.CreatedAt)
+	dest := append([]any{&m.ID, &m.ConversationID, &m.Seq, &m.Role, &m.Content, &m.AttachmentIDs, &m.EventIDs, &m.CreatedAt}, extra...)
+	err := row.Scan(dest...)
 	if m.AttachmentIDs == nil {
 		m.AttachmentIDs = []uuid.UUID{}
 	}
@@ -154,16 +156,12 @@ func RecentMessages(ctx context.Context, tx pgx.Tx, convID uuid.UUID, n int) ([]
 	defer rows.Close()
 	out := []Message{}
 	for rows.Next() {
-		var m Message
-		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.Role, &m.Content, &m.AttachmentIDs, &m.EventIDs, &m.CreatedAt, &m.ToolContext); err != nil {
+		var toolContext string
+		m, err := scanMsg(rows, &toolContext)
+		if err != nil {
 			return nil, err
 		}
-		if m.AttachmentIDs == nil {
-			m.AttachmentIDs = []uuid.UUID{}
-		}
-		if m.EventIDs == nil {
-			m.EventIDs = []uuid.UUID{}
-		}
+		m.ToolContext = toolContext
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
