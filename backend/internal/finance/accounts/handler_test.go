@@ -35,7 +35,11 @@ func TestHandler_Order(t *testing.T) {
 	rec := do("PUT", "/v1/accounts/order", fmt.Sprintf(`{"type":"cash","ids":["%s","%s"]}`, ids[1], ids[0]))
 	testdb.Require(t, rec.Code == http.StatusNoContent, "order = %d %s", rec.Code, rec.Body)
 	rec = do("GET", "/v1/accounts", "")
-	testdb.Require(t, strings.Index(rec.Body.String(), `"B"`) < strings.Index(rec.Body.String(), `"A"`), "list %s", rec.Body)
+	var list struct {
+		Items []struct{ ID, Name string } `json:"items"`
+	}
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &list) == nil, "decode list %s", rec.Body)
+	testdb.Require(t, len(list.Items) == 2 && list.Items[0].ID == ids[1] && list.Items[0].Name == "B" && list.Items[1].ID == ids[0] && list.Items[1].Name == "A", "list %s", rec.Body)
 
 	rec = do("PUT", "/v1/accounts/order", fmt.Sprintf(`{"type":"cash","ids":["%s"]}`, ids[0]))
 	testdb.Require(t, rec.Code == http.StatusConflict, "mismatch = %d %s", rec.Code, rec.Body)

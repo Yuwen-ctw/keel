@@ -200,17 +200,20 @@ func TestReorder_RejectsWrongSet(t *testing.T) {
 	c := mk(t, s, uid, "現金C", accounts.TypeCash)
 	card := mk(t, s, uid, "信用卡A", accounts.TypeCreditCard)
 	foreign := mk(t, s, other, "他人現金", accounts.TypeCash)
-	cases := map[string][]uuid.UUID{
-		"缺少":    {c.ID},
-		"重複":    {c.ID, c.ID},
-		"混入信用卡": {c.ID, b.ID, card.ID},
-		"混入他人":  {c.ID, b.ID, foreign.ID},
-		"換成他人":  {c.ID, foreign.ID},
+	cases := []struct {
+		name string
+		ids  []uuid.UUID
+	}{
+		{"缺少", []uuid.UUID{c.ID}},
+		{"重複", []uuid.UUID{c.ID, c.ID}},
+		{"混入信用卡", []uuid.UUID{c.ID, b.ID, card.ID}},
+		{"混入他人", []uuid.UUID{c.ID, b.ID, foreign.ID}},
+		{"換成他人", []uuid.UUID{c.ID, foreign.ID}},
 	}
-	for name, ids := range cases {
-		wantApp(t, s.Reorder(ctx, uid, accounts.TypeCash, ids), "conflict", "")
+	for _, tc := range cases {
+		wantApp(t, s.Reorder(ctx, uid, accounts.TypeCash, tc.ids), "conflict", "")
 		got := names(t, s, uid)
-		testdb.Require(t, got == "現金B,現金C,信用卡A", "%s 後順序變了：%s", name, got)
+		testdb.Require(t, got == "現金B,現金C,信用卡A", "%s 後順序變了：%s", tc.name, got)
 	}
 }
 
