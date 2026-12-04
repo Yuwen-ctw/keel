@@ -89,6 +89,9 @@ type liveCase struct {
 	ComponentRefFood string     `json:"component_ref_food,omitempty"`    // 飲食草稿至少一筆 component 以此名稱引用食品
 	NoComponentRef   string     `json:"no_component_ref_food,omitempty"` // 任何明細或 component 都不得引用此名稱
 
+	Instructions []string              `json:"instructions,omitempty"`  // 回覆前為使用者建立的自訂分析指示
+	ComponentQty map[string][2]float64 `json:"component_qty,omitempty"` // 名稱（或引用食品名）含此鍵的 component（或沒有拆解的紀錄）至少一筆用量（g）在 [min, max] 內
+
 	ArgsContain    map[string][]string `json:"args_contain,omitempty"`     // 工具 → 至少一次呼叫的參數（JSON）包含每個字串
 	ArgsNotContain map[string][]string `json:"args_not_contain,omitempty"` // 工具 → 任何一次呼叫的參數都不得包含這些字串
 }
@@ -546,6 +549,10 @@ func TestLiveEval(t *testing.T) {
 			uid := seedEvalUser(ctx, t, pool, ev, time.Now())
 			uids = append(uids, uid)
 			seedFoods(ctx, t, pool, uid, c.SeedFoods)
+			for _, text := range c.Instructions {
+				_, err := (&chat.Service{Pool: pool}).CreateInstruction(ctx, uid, text)
+				testdb.Require(t, err == nil, "建立自訂指示：%v", err)
+			}
 			seedExpenses(ctx, t, pool, ev, uid, time.Now(), c.SeedExpenses)
 			conv, err := svc.Chat.CreateConversation(ctx, uid, models.Default())
 			testdb.Require(t, err == nil, "conversation: %v", err)
@@ -1074,17 +1081,22 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 			why = append(why, "回覆不得包含 "+bad)
 		}
 	}
-	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" && c.MinEntries == 0 {
+	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" && c.MinEntries == 0 && len(c.ComponentQty) == 0 {
 		return why
 	}
 	type meal struct {
 		Entries []struct {
-			FoodID     *string `json:"food_id"`
-			FoodName   *string `json:"food_name"`
+			Name       string           `json:"name"`
+			FoodID     *string          `json:"food_id"`
+			FoodName   *string          `json:"food_name"`
+			Quantity   *decimal.Decimal `json:"quantity"`
+			Unit       *string          `json:"unit"`
 			Components []struct {
-				Name     string  `json:"name"`
-				FoodID   *string `json:"food_id"`
-				FoodName *string `json:"food_name"`
+				Name     string          `json:"name"`
+				FoodID   *string         `json:"food_id"`
+				FoodName *string         `json:"food_name"`
+				Quantity decimal.Decimal `json:"quantity"`
+				Unit     string          `json:"unit"`
 			} `json:"components"`
 		} `json:"entries"`
 		NewFoods []struct {
@@ -1107,14 +1119,32 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	refFound, anyRef, anySave, anyComponents, compRef, noRefHit := false, false, false, false, false, false
 	entries := 0
+	qtyOK := map[string]bool{}
+	qtySeen := map[string][]string{}
+	matchQty := func(name string, foodName *string, qty decimal.Decimal, unit string) {
+		for key, rng := range c.ComponentQty {
+			if !strings.Contains(name, key) && (foodName == nil || !strings.Contains(*foodName, key)) {
+				continue
+			}
+			q := qty.InexactFloat64()
+			qtySeen[key] = append(qtySeen[key], qty.String()+" "+unit)
+			if unit == "g" && q >= rng[0] && q <= rng[1] {
+				qtyOK[key] = true
+			}
+		}
+	}
 	for _, m := range meals {
 		entries += len(m.Entries)
 		for _, e := range m.Entries {
 			anyComponents = anyComponents || len(e.Components) > 0
+			if len(e.Components) == 0 && e.Quantity != nil && e.Unit != nil {
+				matchQty(e.Name, e.FoodName, *e.Quantity, *e.Unit)
+			}
 			if c.NoComponentRef != "" && e.FoodID != nil && e.FoodName != nil && *e.FoodName == c.NoComponentRef {
 				noRefHit = true
 			}
 			for _, cp := range e.Components {
+				matchQty(cp.Name, cp.FoodName, cp.Quantity, cp.Unit)
 				if cp.FoodName == nil {
 					continue
 				}
@@ -1154,6 +1184,11 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	if c.NoSave && anySave {
 		why = append(why, "new_foods 不該 save")
+	}
+	for key, rng := range c.ComponentQty {
+		if !qtyOK[key] {
+			why = append(why, fmt.Sprintf("%s 用量應在 %g–%g g，實際 %v", key, rng[0], rng[1], qtySeen[key]))
+		}
 	}
 	return why
 }
