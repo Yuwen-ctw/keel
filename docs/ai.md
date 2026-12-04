@@ -48,6 +48,16 @@
 - 系統提示直接帶入使用中的分類與帳戶（含 ID），模型記帳時不必先呼叫查詢工具；`create_draft` 會一併回傳 `possible_duplicates`（前後一天內、同類型且金額相同的紀錄），不必事先搜尋。一般記一筆支出只呼叫模型 2 次。
 - global 端點的隱式快取不會命中，所以帶工具的請求改走顯式快取（`cachedContents`）：系統提示與工具定義以雜湊為鍵，保留 10 分鐘。Vertex AI 要求至少 4,096 token 才能建立快取，不到門檻時照一般請求呼叫，同樣的內容 10 分鐘內不再嘗試。快取另外按儲存時間計費，所以用完會主動刪除：API 關機時（部署換版、實例縮減）刪除該實例建立且尚未到期的快取（在 8 秒的關機期限內，沒刪到的照 10 分鐘到期）；真模型評估每次執行結束、探測測試結束時也會刪除。刪除失敗只記 log `agent cache delete code=...`。
 
+## 查詢結果的沿用
+
+- `search_records` 的輸出為表格：`columns` 列出欄位名稱，`rows` 每列依序是各欄的值（皆為字串），不在每列重複欄位名稱，100 筆搜尋約 15,060 字元，比逐列物件格式小。
+- 每次回覆都會記錄成功的查詢類工具呼叫（參數與結果），保存在該則 AI 訊息的 `chat.messages.tool_context`（訊息只能新增，寫入時一併保存，不另開更新權限）。記錄的 16 個查詢類工具：`search_records`、`pivot`、`get_event`、`list_events`、`budget_balances`、`account_balances`、`investments_summary`、`net_worth`、`net_worth_change`、`unallocated`、`fx_rate`、`search_meals`、`nutrition_summary`、`search_foods`、`search_ingredients`、`lookup_food_nutrition`。列出分類與帳戶、檢視圖片與所有寫入工具不記錄；失敗的呼叫不記錄；回覆失敗而只保存「回覆中斷」訊息時，`tool_context` 為空。
+- 字元上限為 19,000（`tools.ToolContextMaxRunes`，依 100 筆搜尋新格式約 15,060 字元乘 1.25 訂定）：放不下的那筆改成只有參數的省略行，不截斷 JSON。
+- 組歷史時，只有最近 2 則有查詢紀錄的 AI 訊息會帶入，附在該則訊息的文字與草稿清單之後，標頭為 `［本則回覆查過的資料（系統資料，查詢時間 YYYY-MM-DD HH:MM）］`（時間為該回覆建立時間的 Asia/Taipei）。更早的訊息只帶文字。
+- 對話摘要不讀 `tool_context`；訊息 API 不回傳這個欄位（`GET /conversations/{id}/messages` 的 `ListMessages` 也不讀取）。
+- 模型在回覆文字中模仿這個標頭時，保存前會移除標頭之後的內容（先移除草稿清單，再移除查詢資料區塊）。
+- 系統提示有兩條原則：需要多項資料時，同一步一次送出所有查詢；歷史中「本則回覆查過的資料」已含所需資料時直接沿用，不重複查詢。
+
 ## 串流端點
 
 回應為 Server-Sent Events（`Content-Type: text/event-stream`），事件依序為：
