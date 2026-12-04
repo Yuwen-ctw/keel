@@ -25,4 +25,16 @@ describe('budgetUsage', () => {
   it('小數金額以整數單位計算並四捨五入', () => {
     expect(budgetUsage('33.3333', '66.6667')).toEqual({ pct: 33, width: 33, over: false })
   })
+
+  it('以整數運算四捨五入，0.5 進位（與 Math.round 相同）', () => {
+    expect(budgetUsage('1', '7').pct).toBe(13)
+    expect(budgetUsage('1', '1').pct).toBe(50)
+    expect(budgetUsage('-1', '9')).toEqual({ pct: -12, width: 0, over: false })
+  })
+
+  it('金額格式不符或超過 4 位小數時丟出錯誤，不當成 0', () => {
+    expect(() => budgetUsage('abc', '100')).toThrow()
+    expect(() => budgetUsage('', '100')).toThrow()
+    expect(() => budgetUsage('100', '1.23456')).toThrow()
+  })
 })

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 const apiMock = vi.fn()
@@ -43,6 +43,8 @@ const tabGroup = (w: ReturnType<typeof mountView>) => w.get('[role="group"][aria
 const tab = (w: ReturnType<typeof mountView>, label: string) => tabGroup(w).findAll('button').find((b) => b.text() === label)!
 const pressed = (w: ReturnType<typeof mountView>) =>
   tabGroup(w).findAll('button').map((b) => `${b.text()}:${b.attributes('aria-pressed')}`)
+
+enableAutoUnmount(afterEach)
 
 describe('OverviewView', () => {
   beforeEach(() => {
@@ -102,5 +104,33 @@ describe('OverviewView', () => {
     await flushPromises()
     expect(paths().length).toBeGreaterThan(0)
     expect(reportPaths()).toHaveLength(0)
+  })
+
+  it('分頁載入中切走再切回：不重複發送，回應到達後顯示資料', async () => {
+    const pending: ((v: unknown) => void)[] = []
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation((m: string, path: string) =>
+      path.startsWith('/v1/reports/budgets') || path.startsWith('/v1/reports/net-worth')
+        ? new Promise((r) => pending.push(() => r(base(m, path))))
+        : base(m, path),
+    )
+    const w = mountView()
+    await flushPromises()
+    await tab(w, '資產負債').trigger('click')
+    await flushPromises()
+    await tab(w, '預算執行').trigger('click')
+    await tab(w, '資產負債').trigger('click')
+    await tab(w, '預算執行').trigger('click')
+    await flushPromises()
+    expect(paths().filter((p) => p.startsWith('/v1/reports/budgets'))).toHaveLength(1)
+    expect(paths().filter((p) => /^\/v1\/reports\/net-worth\?/.test(p))).toHaveLength(1)
+    expect(paths().filter((p) => p.startsWith('/v1/reports/net-worth/series'))).toHaveLength(1)
+    expect(w.text()).toContain('載入中…')
+
+    pending.forEach((r) => r(undefined))
+    await flushPromises()
+    expect(w.text()).not.toContain('載入中…')
+    expect(w.text()).toContain('尚無預算')
+    expect(reportPaths()).toHaveLength(3)
   })
 })

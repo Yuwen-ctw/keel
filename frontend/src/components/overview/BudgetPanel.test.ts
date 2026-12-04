@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 const apiMock = vi.fn()
 vi.mock('../../lib/api', async (orig) => ({
@@ -36,6 +36,8 @@ function reply(budgets: Row[], draftCount = 0) {
 const calls = () => apiMock.mock.calls.map((c) => c[1] as string)
 const mountPanel = () => mount(BudgetPanel, { global: { plugins: [router] } })
 const chip = (w: ReturnType<typeof mountPanel>, label: string) => w.findAll('button').find((b) => b.text() === label)!
+
+enableAutoUnmount(afterEach)
 
 describe('BudgetPanel', () => {
   beforeEach(() => {
@@ -163,5 +165,26 @@ describe('BudgetPanel', () => {
     expect(apiMock).toHaveBeenCalledTimes(2)
     expect(w.find('[role="alert"]').exists()).toBe(false)
     expect(w.text()).toContain('生活伙食')
+  })
+
+  it('今年查詢進行中切回本月，今年的回應晚到也不覆蓋本月的資料', async () => {
+    let resolveYear!: (v: unknown) => void
+    apiMock.mockImplementation((_m: string, path: string) =>
+      path.includes('year=')
+        ? new Promise((r) => { resolveYear = r })
+        : Promise.resolve(reply([row({ period_out: '300' })])),
+    )
+    const w = mountPanel()
+    await flushPromises()
+    await chip(w, '今年').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('載入中…')
+    await chip(w, '本月').trigger('click')
+    await flushPromises()
+    resolveYear(reply([row({ period_in: '12000', period_out: '9000' })]))
+    await flushPromises()
+    expect(chip(w, '本月').attributes('aria-pressed')).toBe('true')
+    expect(w.get('[data-testid="sum-out"]').text()).toBe('300')
+    expect(w.get('[data-testid="flow"]').text()).toBe('支出 300 · 撥入 1,000')
   })
 })
