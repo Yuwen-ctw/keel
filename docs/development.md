@@ -199,6 +199,7 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
 案例檔（`live_cases.json`）除了 `require`、`forbid`，另有下列欄位：
 
 - `seed_foods`：回覆前為使用者建立的食品；寫字串是料理（1 碗、500 kcal），寫物件 `{name, brand, base_amount, base_unit}` 則用指定的品牌與基準（350 kcal）。
+- `instructions`：回覆前為使用者建立的自訂分析指示（例如生熟比例）。
 - `images`：`testdata` 內的圖片檔名，上傳後隨第一則訊息送出。
 - `turns`：第一則之後的後續輪次（`name`、`text`、`require`、`forbid`），各以 `<案例名>/<輪次名>` 另列一列結果。輪次另可設定：
   - `require_any`：至少呼叫其中一個工具。
@@ -206,12 +207,13 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
   - `args_contain`、`args_not_contain`：格式同案例層級（見下方），只檢查這一輪的工具參數。
   - `energy_decrease`：這一輪結束後，使用者仍是草稿的飲食草稿熱量合計要比送出前少。用來確認更正真的改了草稿，而不是原樣替換。
 
-  第一則與中間輪次只檢查各自的 `require`、`require_any`、`forbid` 與輪次的參數條件；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`reply_contains`、`reply_not_contains`、`no_tools`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step`、`min_entries` 與 `description_any`、`description_none` 仍檢查第一則（後續輪次可能合併或刪減紀錄，筆數要看第一次的辨識結果）；第一則失敗時其餘輪次直接記為失敗。
+  第一則與中間輪次只檢查各自的 `require`、`require_any`、`forbid` 與輪次的參數條件；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`component_qty`、`reply_contains`、`reply_not_contains`、`no_tools`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step`、`min_entries` 與 `description_any`、`description_none` 仍檢查第一則（後續輪次可能合併或刪減紀錄，筆數要看第一次的辨識結果）；第一則失敗時其餘輪次直接記為失敗。
 - `first_step`：第一則回覆的第一步必須呼叫的工具。
 - `no_tools`：這則回覆不得呼叫任何工具。
 - `reply_not_contains`：回覆文字不得包含任一字串。
 - `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
 - `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
+- `component_qty`：食材名稱對應 `[最小, 最大]` 克數，例如 `{"雞": [170, 230]}`。名稱或引用食品名含這個字的 component（或沒有拆解的紀錄）至少一筆單位是 `g` 且用量在範圍內；用來確認生熟換算。
 - `args_contain`、`args_not_contain`：工具名稱對應字串清單。這則回覆中該工具至少一次呼叫的參數（JSON）要包含每個字串；任何一次呼叫的參數都不得包含另一組字串。例如 `{"propose_settings_change": ["food_update"]}`。
 
 有圖片案例時，報表多印兩行：`note_images 第一步呼叫 x/y`，以及 `補漏 x/y`（附件有描述，但該輪模型沒呼叫 `note_images`，由背景補上）。
