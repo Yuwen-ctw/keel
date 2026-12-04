@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/chat"
+	"keel/internal/platform/clock"
 )
 
 // draftBrief 是歷史訊息引用的事件目前的種類、狀態與內容摘要（只有記帳與飲食草稿有摘要）。
@@ -17,17 +18,19 @@ type draftBrief struct{ Kind, Status, Summary string }
 
 // historyContext 是組裝歷史文字所需的資料，與訊息在同一個交易內讀取。
 type historyContext struct {
-	drafts map[uuid.UUID]draftBrief
-	owner  map[uuid.UUID]uuid.UUID // 事件 id → 最後引用它的訊息 id
-	descs  map[uuid.UUID]string    // 附件描述
+	drafts  map[uuid.UUID]draftBrief
+	owner   map[uuid.UUID]uuid.UUID // 事件 id → 最後引用它的訊息 id
+	descs   map[uuid.UUID]string    // 附件描述
+	toolCtx map[uuid.UUID]bool      // 要帶入查詢資料的 AI 訊息 id
 }
 
 // loadHistoryContext 以一次查詢取得歷史訊息引用的所有事件目前的種類與狀態。
 func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) (historyContext, error) {
 	hc := historyContext{
-		drafts: map[uuid.UUID]draftBrief{},
-		owner:  map[uuid.UUID]uuid.UUID{},
-		descs:  map[uuid.UUID]string{},
+		drafts:  map[uuid.UUID]draftBrief{},
+		owner:   map[uuid.UUID]uuid.UUID{},
+		descs:   map[uuid.UUID]string{},
+		toolCtx: toolContextIDs(history),
 	}
 	lastSeq := map[uuid.UUID]int64{}
 	var ids, attIDs []uuid.UUID
@@ -229,10 +232,13 @@ func historyText(m chat.Message, hc historyContext) string {
 		}
 		lines = append(lines, line)
 	}
-	if len(lines) == 0 {
-		return text
+	if len(lines) > 0 {
+		text += "\n" + draftListMarker + "\n" + strings.Join(lines, "\n")
 	}
-	return text + "\n" + draftListMarker + "\n" + strings.Join(lines, "\n")
+	if hc.toolCtx[m.ID] && m.ToolContext != "" {
+		text += "\n" + toolContextMarker + m.CreatedAt.In(clock.Taipei()).Format("2006-01-02 15:04") + "）］\n" + m.ToolContext
+	}
+	return text
 }
 
 // draftListMarker 是歷史中系統附加草稿清單的標頭。
@@ -301,4 +307,31 @@ func statusLabel(b draftBrief) string {
 		return "已捨棄"
 	}
 	return b.Status
+}
+
+const (
+	// toolContextMarker 是歷史中系統附加「本則回覆查過的資料」區塊的標頭前綴，後接 YYYY-MM-DD HH:MM）］。
+	toolContextMarker = "［本則回覆查過的資料（系統資料，查詢時間 "
+	// toolContextReplies 是歷史中最多帶入幾則 AI 回覆的查詢資料。
+	toolContextReplies = 2
+)
+
+// toolContextIDs 回傳歷史中最近 toolContextReplies 則有查詢資料的 AI 訊息 id；沒有查詢資料的 AI 訊息不佔名額。
+func toolContextIDs(history []chat.Message) map[uuid.UUID]bool {
+	out := map[uuid.UUID]bool{}
+	for i := len(history) - 1; i >= 0 && len(out) < toolContextReplies; i-- {
+		if m := history[i]; m.Role == "assistant" && m.ToolContext != "" {
+			out[m.ID] = true
+		}
+	}
+	return out
+}
+
+// stripToolContext 移除模型模仿系統附加的查詢資料區塊：從標頭行到文字結尾。
+func stripToolContext(s string) string {
+	i := strings.Index(s, toolContextMarker)
+	if i < 0 {
+		return s
+	}
+	return strings.TrimSpace(s[:i])
 }

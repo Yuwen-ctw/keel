@@ -12,3 +12,6 @@ func DraftCreateGuidance() string { return draftCreateGuidance }
 
 // BalanceGuidance 回傳餘額快照的共用說明，供外部測試套件檢查。
 func BalanceGuidance() string { return balanceGuidance }
+
+// RecordQuery 供測試直接記錄一筆查詢。
+func (tb *Toolbox) RecordQuery(name string, args, result any) { tb.recordQuery(name, args, result) }

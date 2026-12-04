@@ -44,7 +44,7 @@ func appendMsg(t *testing.T, s *chat.Service, uid, cid uuid.UUID, role, content 
 	var m chat.Message
 	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
-		m, err = chat.AppendMessage(context.Background(), tx, uid, cid, role, content, nil, nil)
+		m, err = chat.AppendMessage(context.Background(), tx, uid, cid, role, content, nil, nil, "")
 		return err
 	})
 	testdb.Require(t, err == nil, "append: %v", err)
@@ -103,7 +103,7 @@ func TestAppendMessage_ConcurrentSeqUnique(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
-				m, err := chat.AppendMessage(context.Background(), tx, uid, c.ID, "user", "x", nil, nil)
+				m, err := chat.AppendMessage(context.Background(), tx, uid, c.ID, "user", "x", nil, nil, "")
 				seqs[i] = m.Seq
 				return err
 			})
@@ -188,7 +188,7 @@ func TestChat_OtherUserNotFound(t *testing.T) {
 	_, err = s.UpdateInstruction(ctx, b, in.ID, &x, nil)
 	wantApp(t, err, "not_found", "")
 	err = db.WithUserTx(ctx, s.Pool, b, func(tx pgx.Tx) error {
-		_, err := chat.AppendMessage(ctx, tx, b, c.ID, "user", "x", nil, nil)
+		_, err := chat.AppendMessage(ctx, tx, b, c.ID, "user", "x", nil, nil, "")
 		return err
 	})
 	wantApp(t, err, "not_found", "")
@@ -376,7 +376,7 @@ func appendMsgWithEvents(t *testing.T, s *chat.Service, uid, cid uuid.UUID, even
 	var m chat.Message
 	err := db.WithUserTx(context.Background(), s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
-		m, err = chat.AppendMessage(context.Background(), tx, uid, cid, "assistant", "已記錄", nil, eventIDs)
+		m, err = chat.AppendMessage(context.Background(), tx, uid, cid, "assistant", "已記錄", nil, eventIDs, "")
 		return err
 	})
 	testdb.Require(t, err == nil, "append: %v", err)
@@ -562,4 +562,41 @@ func TestHandler_RegisterRejectsEmptyModels(t *testing.T) {
 			(&chat.Handler{ModelNames: fn}).Register(noop)
 		}()
 	}
+}
+
+// tool_context 只在 AI 訊息保存；RecentMessages 讀回，ListMessages 與 JSON 不含。
+func TestAppendMessage_ToolContext(t *testing.T) {
+	s, uid, _ := setup(t)
+	ctx := context.Background()
+	c, err := s.CreateConversation(ctx, uid, "scripted")
+	testdb.Require(t, err == nil, "create: %v", err)
+	const tc = "search_records {}\n→ {}"
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := chat.AppendMessage(ctx, tx, uid, c.ID, "assistant", "答", nil, nil, tc)
+		return err
+	})
+	testdb.Require(t, err == nil, "append: %v", err)
+
+	var recent []chat.Message
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		var err error
+		recent, err = chat.RecentMessages(ctx, tx, c.ID, 10)
+		return err
+	})
+	testdb.Require(t, err == nil && len(recent) == 1, "recent: %v %d", err, len(recent))
+	testdb.Require(t, recent[0].ToolContext == tc, "recent tool_context = %q", recent[0].ToolContext)
+
+	listed, err := s.ListMessages(ctx, uid, c.ID, 0, 10)
+	testdb.Require(t, err == nil && len(listed) == 1, "list: %v", err)
+	testdb.Require(t, listed[0].ToolContext == "", "list tool_context = %q", listed[0].ToolContext)
+
+	b, err := json.Marshal(recent[0])
+	testdb.Require(t, err == nil, "marshal: %v", err)
+	testdb.Require(t, !strings.Contains(string(b), "tool_context"), "json 含 tool_context：%s", b)
+
+	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		_, err := chat.AppendMessage(ctx, tx, uid, c.ID, "user", "問", nil, nil, tc)
+		return err
+	})
+	wantApp(t, err, "invalid", "tool_context")
 }

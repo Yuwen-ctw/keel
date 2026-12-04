@@ -64,7 +64,7 @@ func (f *fixture) toolbox(uid, convID uuid.UUID) *tools.Toolbox {
 	f.t.Helper()
 	var m chat.Message
 	err := db.WithUserTx(f.ctx, f.pool, uid, func(tx pgx.Tx) (err error) {
-		m, err = chat.AppendMessage(f.ctx, tx, uid, convID, "user", "記帳", nil, nil)
+		m, err = chat.AppendMessage(f.ctx, tx, uid, convID, "user", "記帳", nil, nil, "")
 		return err
 	})
 	testdb.Require(f.t, err == nil, "append message: %v", err)
@@ -379,4 +379,52 @@ func TestPivot_ToolStripsRowMeta(t *testing.T) {
 	got, err := f.tb.Pivot(f.ctx, tools.PivotArgs{From: "2026-01-01", To: "2026-12-31", Rows: []string{"category"}})
 	testdb.Require(t, err == nil, "tool pivot: %v", err)
 	testdb.Require(t, got.RowMeta == nil, "row_meta %+v", got.RowMeta)
+}
+
+func TestSearchRecordsResult_JSONIsTabular(t *testing.T) {
+	hit := reports.SearchHit{
+		EventID: uuid.New(), LineID: uuid.New(), Type: "expense", Status: "confirmed",
+		OccurredOn: "2026-03-05", Amount: decimal.RequireFromString("15400"), Currency: "TWD",
+		Merchant: "復健科", Item: "手腕 PRP", Note: "", CategoryName: "醫療", AccountName: "現金",
+	}
+	res := tools.SearchRecordsResult{Hits: []reports.SearchHit{hit}, Totals: []reports.SearchTotal{}, Truncated: true}
+	b, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["hits"]; ok {
+		t.Fatalf("不應有 hits 鍵：%s", b)
+	}
+	wantCols := []any{"line_id", "event_id", "type", "occurred_on", "amount", "currency", "merchant", "item", "note", "category", "account", "status"}
+	if !slices.Equal(m["columns"].([]any), wantCols) {
+		t.Fatalf("columns = %v", m["columns"])
+	}
+	rows := m["rows"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("rows 長度 = %d", len(rows))
+	}
+	row := rows[0].([]any)
+	wantRow := []any{hit.LineID.String(), hit.EventID.String(), "expense", "2026-03-05", "15400", "TWD",
+		"復健科", "手腕 PRP", "", "醫療", "現金", "confirmed"}
+	if !slices.Equal(row, wantRow) {
+		t.Fatalf("row = %v，應為 %v", row, wantRow)
+	}
+	if _, ok := m["totals"]; !ok {
+		t.Fatal("缺少 totals")
+	}
+	if m["truncated"] != true {
+		t.Fatalf("truncated = %v", m["truncated"])
+	}
+
+	b, err = json.Marshal(tools.SearchRecordsResult{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"rows":[]`) {
+		t.Fatalf("空結果的 rows 應為 []：%s", b)
+	}
 }

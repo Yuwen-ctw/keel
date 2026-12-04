@@ -190,3 +190,11 @@ func TestPrompt_BrandAndGenericDuplicates(t *testing.T) {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 }
+
+// 互不相依的查詢一起送出；本則回覆查過的資料沿用，不重查。
+func TestPrompt_ParallelAndReuseRules(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{"互不相依的查詢在同一步一起呼叫", "本則回覆查過的資料", "確認了草稿", "這份資料是系統附加的，不要在回覆中輸出"} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+}

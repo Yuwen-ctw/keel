@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,13 +24,17 @@ type Message struct {
 	CreatedAt      time.Time   `json:"created_at"`
 	// Usage 只有 AI 回覆才有：這一輪模型呼叫的用量摘要；沒有用量紀錄時為 nil。
 	Usage *MessageUsage `json:"usage,omitempty"`
+	// ToolContext 是這則 AI 回覆中查詢類工具的參數與結果，只供後續回合帶入歷史；不進訊息 API。
+	ToolContext string `json:"-"`
 }
 
 const msgCols = `id, conversation_id, seq, role, content, attachment_ids, event_ids, created_at`
 
-func scanMsg(row pgx.Row) (Message, error) {
+// scanMsg 讀 msgCols 的欄位；extra 接在後面，給多讀欄位的查詢（如 recentCols 的 tool_context）。
+func scanMsg(row pgx.Row, extra ...any) (Message, error) {
 	var m Message
-	err := row.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.Role, &m.Content, &m.AttachmentIDs, &m.EventIDs, &m.CreatedAt)
+	dest := append([]any{&m.ID, &m.ConversationID, &m.Seq, &m.Role, &m.Content, &m.AttachmentIDs, &m.EventIDs, &m.CreatedAt}, extra...)
+	err := row.Scan(dest...)
 	if m.AttachmentIDs == nil {
 		m.AttachmentIDs = []uuid.UUID{}
 	}
@@ -39,11 +44,17 @@ func scanMsg(row pgx.Row) (Message, error) {
 	return m, err
 }
 
+// recentCols 比 msgCols 多讀 tool_context，只給組歷史用的 RecentMessages。
+const recentCols = msgCols + `, tool_context`
+
 // AppendMessage 在呼叫端的交易中新增訊息：先鎖對話列，seq 為目前最大值 + 1，並更新 last_active_at。
-func AppendMessage(ctx context.Context, tx pgx.Tx, uid, convID uuid.UUID, role, content string, attachmentIDs, eventIDs []uuid.UUID) (Message, error) {
+func AppendMessage(ctx context.Context, tx pgx.Tx, uid, convID uuid.UUID, role, content string, attachmentIDs, eventIDs []uuid.UUID, toolContext string) (Message, error) {
 	var m Message
 	if role != "user" && role != "assistant" {
 		return m, apperr.Invalid("role", "角色不正確")
+	}
+	if role == "user" && toolContext != "" {
+		return m, apperr.Invalid("tool_context", "使用者訊息不能帶查詢資料")
 	}
 	if attachmentIDs == nil {
 		attachmentIDs = []uuid.UUID{}
@@ -63,9 +74,9 @@ func AppendMessage(ctx context.Context, tx pgx.Tx, uid, convID uuid.UUID, role, 
 		return m, err
 	}
 	m, err = scanMsg(tx.QueryRow(ctx,
-		`INSERT INTO chat.messages (user_id, conversation_id, seq, role, content, attachment_ids, event_ids)
-		 VALUES ($1, $2, (SELECT coalesce(max(seq), 0) + 1 FROM chat.messages WHERE conversation_id = $2), $3, $4, $5, $6)
-		 RETURNING `+msgCols, uid, convID, role, content, attachmentIDs, eventIDs))
+		`INSERT INTO chat.messages (user_id, conversation_id, seq, role, content, attachment_ids, event_ids, tool_context)
+		 VALUES ($1, $2, (SELECT coalesce(max(seq), 0) + 1 FROM chat.messages WHERE conversation_id = $2), $3, $4, $5, $6, $7)
+		 RETURNING `+msgCols, uid, convID, role, content, attachmentIDs, eventIDs, toolContext))
 	if err != nil {
 		return m, err
 	}
@@ -137,9 +148,27 @@ func (s *Service) ListMessages(ctx context.Context, uid, convID uuid.UUID, befor
 
 // RecentMessages 回傳最近 n 則，依 seq 由舊到新。
 func RecentMessages(ctx context.Context, tx pgx.Tx, convID uuid.UUID, n int) ([]Message, error) {
-	return queryMsgs(ctx, tx,
-		`SELECT `+msgCols+` FROM (SELECT `+msgCols+` FROM chat.messages WHERE conversation_id = $1 ORDER BY seq DESC LIMIT $2) r ORDER BY seq`,
-		convID, n)
+	rows, err := tx.Query(ctx,
+		`SELECT `+recentCols+` FROM chat.messages WHERE conversation_id = $1 ORDER BY seq DESC LIMIT $2`, convID, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Message{}
+	for rows.Next() {
+		var toolContext string
+		m, err := scanMsg(rows, &toolContext)
+		if err != nil {
+			return nil, err
+		}
+		m.ToolContext = toolContext
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.Reverse(out)
+	return out, nil
 }
 
 // MessageInConversation 回傳訊息 msgID 是否屬於對話 convID（在呼叫端的 RLS 交易內查詢，只看得到本人的訊息）。

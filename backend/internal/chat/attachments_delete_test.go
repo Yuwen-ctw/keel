@@ -82,7 +82,7 @@ func TestAppendMessage_DeletedAttachment(t *testing.T) {
 	conv, err := (&chat.Service{Pool: s.Pool}).CreateConversation(ctx, uid, "scripted")
 	testdb.Require(t, err == nil, "conversation: %v", err)
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		_, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{a.ID}, nil)
+		_, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{a.ID}, nil, "")
 		return err
 	})
 	wantApp(t, err, "not_found", "")
@@ -144,7 +144,7 @@ func TestDelete_WaitsForConcurrentSend(t *testing.T) {
 	sendDone := make(chan error, 1)
 	go func() {
 		sendDone <- db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-			if _, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{a.ID}, nil); err != nil {
+			if _, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{a.ID}, nil, ""); err != nil {
 				close(sent)
 				return err
 			}

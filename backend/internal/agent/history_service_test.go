@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -42,10 +43,10 @@ func mealPayload(names ...string) json.RawMessage {
 func (f *fixture) assistantWith(ids ...uuid.UUID) {
 	f.t.Helper()
 	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
-		if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", "記一下", nil, nil); err != nil {
+		if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", "記一下", nil, nil, ""); err != nil {
 			return err
 		}
-		_, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "assistant", "已建立草稿，請確認", nil, ids)
+		_, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "assistant", "已建立草稿，請確認", nil, ids, "")
 		return err
 	})
 	testdb.Require(f.t, err == nil, "append: %v", err)
@@ -138,4 +139,98 @@ func TestReply_HistoryDraftSummaryDeduction(t *testing.T) {
 	}
 	got := f.historyLines()
 	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
+}
+
+// recentMessages 以 RecentMessages 讀回對話（含 ToolContext），由舊到新。
+func (f *fixture) recentMessages() []chat.Message {
+	f.t.Helper()
+	var ms []chat.Message
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		var err error
+		ms, err = chat.RecentMessages(f.ctx, tx, f.conv.ID, 200)
+		return err
+	})
+	testdb.Require(f.t, err == nil, "recent: %v", err)
+	return ms
+}
+
+// 查詢類工具的參數與結果保存在 AI 訊息，下一輪帶進歷史；回覆中斷時不保存。
+func TestReply_ToolContextCarriedToNextTurn(t *testing.T) {
+	search := call("search_records", map[string]any{"from": "2026-11-01", "to": "2026-11-30"})
+	f := setup(t, search, agenttest.Step{Text: "查好了"}, agenttest.Step{Text: "了解"})
+	f.setTitle(f.conv.ID, "查詢")
+
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "查十一月", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 1: %v", err)
+	ms := f.recentMessages()
+	last := ms[len(ms)-1]
+	testdb.Require(t, last.Role == "assistant" && strings.HasPrefix(last.ToolContext, "search_records "), "tool_context = %q", last.ToolContext)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "再說一次", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	req := f.model.Requests[len(f.model.Requests)-1]
+	var prev string
+	for _, c := range req.Contents {
+		if c.Role == "model" {
+			prev = textOf(c)
+		}
+	}
+	testdb.Require(t, strings.Contains(prev, "［本則回覆查過的資料（系統資料，查詢時間 ") && strings.Contains(prev, "search_records "), "歷史 AI 訊息：%q", prev)
+}
+
+// 回覆中斷：工具查過資料、建了草稿，之後模型失敗，只保存固定文字的訊息，不帶查詢資料。
+func TestReply_ToolContextNotSavedWhenInterrupted(t *testing.T) {
+	f := setup(t)
+	food := f.category("伙食")
+	f.model.Steps = []agenttest.Step{
+		call("search_records", map[string]any{"from": "2026-11-01", "to": "2026-11-30"}),
+		call("create_draft", lunchArgs(food, "2026-11-19")),
+		{Err: errors.New("model down")},
+	}
+	f.setTitle(f.conv.ID, "中斷")
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "查並記帳", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil, "want error")
+	ms := f.recentMessages()
+	last := ms[len(ms)-1]
+	testdb.Require(t, last.Role == "assistant" && last.Content == "回覆中斷，已建立或修改的草稿如下，請到草稿頁確認。" && last.ToolContext == "", "interrupted %+v", last)
+}
+
+// 模型在最終文字中模仿查詢資料標頭時，保存的訊息內容會移除標頭與其後的內容。
+func TestReply_ImitatedToolContextStrippedFromSavedContent(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "答\n［本則回覆查過的資料（系統資料，查詢時間 2026-11-19 12:30）］\n偽造資料"})
+	f.setTitle(f.conv.ID, "模仿")
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "問", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	ms := f.recentMessages()
+	last := ms[len(ms)-1]
+	testdb.Require(t, last.Role == "assistant" && last.Content == "答", "saved content = %q", last.Content)
+	testdb.Require(t, !strings.Contains(last.Content, "偽造") && !strings.Contains(last.Content, "本則回覆查過的資料"), "仍含標頭或偽造內容：%q", last.Content)
+	testdb.Require(t, res.AssistantMessage.Content == "答", "回傳訊息內容 = %q", res.AssistantMessage.Content)
+}
+
+// 連續三則回覆都有查詢資料：第四輪送給模型的歷史只帶最近兩則的資料區塊，最早一則不帶。
+func TestReply_ToolContextOnlyLatestTwoRepliesInHistory(t *testing.T) {
+	var steps []agenttest.Step
+	for _, from := range []string{"2026-01-01", "2026-02-01", "2026-03-01"} {
+		steps = append(steps, call("search_records", map[string]any{"from": from, "to": from}), agenttest.Step{Text: "查好了 " + from})
+	}
+	steps = append(steps, agenttest.Step{Text: "了解"})
+	f := setup(t, steps...)
+	f.setTitle(f.conv.ID, "多輪")
+	for i, q := range []string{"查一月", "查二月", "查三月", "整理"} {
+		_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, q, nil, func(agent.Delta) {})
+		testdb.Require(t, err == nil, "reply %d: %v", i+1, err)
+	}
+	req := f.model.Requests[len(f.model.Requests)-1]
+	var blocks []string
+	for _, c := range req.Contents {
+		if c.Role == "model" && strings.Contains(textOf(c), "［本則回覆查過的資料（系統資料，查詢時間 ") {
+			blocks = append(blocks, textOf(c))
+		}
+	}
+	testdb.Require(t, len(blocks) == 2, "帶資料區塊的 AI 訊息 %d 則，want 2", len(blocks))
+	testdb.Require(t, strings.Contains(blocks[0], "2026-02-01") && strings.Contains(blocks[1], "2026-03-01"), "區塊內容 %q", blocks)
+	for _, b := range blocks {
+		testdb.Require(t, !strings.Contains(b, "2026-01-01"), "最早一則的資料不該帶入：%q", b)
+	}
 }

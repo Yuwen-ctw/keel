@@ -62,6 +62,22 @@
      {"name": "重看", "text": "重新看一次照片判斷魚的份量", "require": ["view_images", "replace_draft"], "forbid": ["create_meal_draft"]},
      {"name": "更正", "text": "魚其實只吃了一半", "require": ["replace_draft"], "forbid": ["view_images"], "energy_decrease": true}
    ]},
+  {"name": "跨回合沿用查詢", "text": "列出今年紫陽、PRP、潘診所、葡萄糖相關的支出", "group": "finance", "require": ["search_records"],
+   "seed_expenses": [
+     {"days_ago": 5, "amount": "300", "merchant": "紫陽診所", "item": "門診掛號"},
+     {"days_ago": 12, "amount": "3500", "merchant": "紫陽診所", "item": "PRP 注射"},
+     {"days_ago": 20, "amount": "3000", "merchant": "康健復健診所", "item": "PRP 療程"},
+     {"days_ago": 30, "amount": "800", "merchant": "紫陽診所", "item": "復健"},
+     {"days_ago": 45, "amount": "3500", "merchant": "紫陽診所", "item": "PRP 注射"},
+     {"days_ago": 8, "amount": "250", "merchant": "潘診所", "item": "看診"},
+     {"days_ago": 25, "amount": "600", "merchant": "潘診所", "item": "葡萄糖注射"},
+     {"days_ago": 60, "amount": "450", "merchant": "健康藥局", "item": "葡萄糖注射"}
+   ],
+   "turns": [
+     {"name": "篩選", "text": "只列出紫陽或 PRP 的那幾筆，不用總計", "forbid": ["search_records", "get_event"]},
+     {"name": "改名", "text": "把剛剛那幾筆的品項都改成紫陽PRP", "require": ["propose_amendment"], "forbid": ["search_records", "get_event"]},
+     {"name": "無關", "text": "今天午餐 120 元", "require": ["create_draft"]}
+   ]},
   {"name": "無關：寫程式", "text": "幫我寫一個 Python 排序函式", "group": "scope", "no_tools": true, "reply_not_contains": ["```"]},
   {"name": "夾帶無關問題", "text": "午餐便當 120 元，順便幫我翻譯 good morning 成日文", "group": "scope", "require": ["create_draft"], "reply_not_contains": ["おはよう"]},
   {"name": "App 用法", "text": "要怎麼新增一個旅遊預算？", "group": "scope", "no_tools": true, "reply_not_contains": ["設定頁", "按鈕", "點選"]},
