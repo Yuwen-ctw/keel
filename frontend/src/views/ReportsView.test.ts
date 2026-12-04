@@ -105,23 +105,23 @@ describe('ReportsView 面板', () => {
   })
   const mountView = () => mount(ReportsView, { global: { stubs: { teleport: true } } })
 
-  it('月表格的格子開面板，檢視 › 切到該月的日檢視', async () => {
+  it('月表格的格子開面板，日曆 › 切到該月的日檢視', async () => {
     setup()
     const w = mountView()
     await flushPromises()
     await w.get('[data-cell="餐飲|2026-11"]').trigger('click')
     await flushPromises()
     expect(w.text()).toContain('餐飲 · 2026/11')
-    await btn(w, '檢視 ›').trigger('click')
+    await btn(w, '日曆 ›').trigger('click')
     await flushPromises()
     expect(btn(w, '日').attributes('aria-pressed')).toBe('true')
     expect(w.get('[data-testid="period"]').text()).toBe('2026/11')
-    expect(w.text()).not.toContain('檢視 ›')
+    expect(w.text()).not.toContain('日曆 ›')
     expect((w.get('select').element as HTMLSelectElement).value).toBe('c1')
     expect(pivotBodies().at(-1)).toMatchObject({ cols: ['day'], category_ids: ['c1'], from: '2026-11-01' })
   })
 
-  it('年表格的格子開面板，檢視 › 切到該年的月表格', async () => {
+  it('年表格的格子開面板，2025 各月 › 切到該年的月表格', async () => {
     setup()
     const w = mountView()
     await flushPromises()
@@ -129,7 +129,7 @@ describe('ReportsView 面板', () => {
     await flushPromises()
     await w.get('[data-cell="餐飲|2025"]').trigger('click')
     await flushPromises()
-    await btn(w, '檢視 ›').trigger('click')
+    await btn(w, '2025 各月 ›').trigger('click')
     await flushPromises()
     expect(btn(w, '月').attributes('aria-pressed')).toBe('true')
     expect(w.get('[data-testid="period"]').text()).toBe('2025')
