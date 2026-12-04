@@ -43,6 +43,9 @@ func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R
 		start := time.Now()
 		r, err := fn(ctx, args)
 		tb.logCall(name, err, time.Since(start))
+		if err == nil && queryTools[name] {
+			tb.recordQuery(name, args, r)
+		}
 		return r, tb.limitRepeats(name, forModel(err))
 	})
 	if err != nil {
