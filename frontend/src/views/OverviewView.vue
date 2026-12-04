@@ -7,12 +7,12 @@ import DietOverview from './diet/DietOverview.vue'
 
 <template>
   <div>
-    <div class="switch"><ModuleSwitch /></div>
+    <div class="module-bar"><ModuleSwitch /></div>
     <DietOverview v-if="moduleTab === 'diet'" />
     <FinanceOverview v-else />
   </div>
 </template>
 
 <style scoped>
-.switch { padding: 12px var(--gutter) 0; max-width: var(--content-max); margin: 0 auto; }
+.module-bar { padding: 12px var(--gutter) 0; max-width: var(--content-max); margin: 0 auto; }
 </style>

@@ -8,7 +8,7 @@ const options: { key: ModuleTab; label: string }[] = [
 </script>
 
 <template>
-  <div class="switch" role="group" aria-label="模組">
+  <div class="module-switch" role="group" aria-label="模組">
     <button
       v-for="o in options"
       :key="o.key"
@@ -21,7 +21,7 @@ const options: { key: ModuleTab; label: string }[] = [
 </template>
 
 <style scoped>
-.switch { display: flex; gap: 8px; }
+.module-switch { display: flex; gap: 8px; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .chip {
   padding: 0 16px;
