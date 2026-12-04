@@ -242,6 +242,10 @@ func TestBudgets_YearInOut(t *testing.T) {
 
 func TestBudgets_MonthRange(t *testing.T) {
 	f := setup(t)
+	b := f.category(categories.KindBudget, "投資儲蓄", nil)
+	f.confirmLines("general", "2026-03-10", `{"budget_entries":[`+entry(b, "-300", "withdrawal")+`]}`)
+	got := f.budgetRow("2026-11-30", "2026-03", "投資儲蓄")
+	testdb.Require(t, got.PeriodOut.String() == "300", "month %+v", got)
 	rng := func(asOf, month string) (string, string) {
 		t.Helper()
 		res, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, asOf, month, "")
