@@ -70,13 +70,13 @@ func TestToolContext_StopsWhenOmitLineDoesNotFit(t *testing.T) {
 func TestToolContext_Concurrent(t *testing.T) {
 	tb := &tools.Toolbox{}
 	done := make(chan struct{})
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		go func() {
 			tb.RecordQuery("fx_rate", map[string]any{}, map[string]any{})
 			done <- struct{}{}
 		}()
 	}
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		<-done
 	}
 	testdb.Require(t, strings.Count(tb.ToolContext(), "fx_rate") == 20, "應記錄 20 筆")
