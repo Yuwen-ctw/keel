@@ -90,9 +90,9 @@ type liveCase struct {
 	ComponentRefFood   string     `json:"component_ref_food,omitempty"`    // 飲食草稿至少一筆 component 以此名稱引用食品
 	NoComponentRef     string     `json:"no_component_ref_food,omitempty"` // 任何明細或 component 都不得引用此名稱
 
-	Instructions []string              `json:"instructions,omitempty"`  // 回覆前為使用者建立的自訂分析指示
-	ComponentQty map[string][2]float64 `json:"component_qty,omitempty"` // 名稱（或引用食品名）含此鍵、帶用量的 component（或沒有拆解的紀錄）至少一筆用量（g）在 [min, max] 內；都沒有用量時略過並記錄
-	ProteinRange *[2]float64           `json:"protein_range,omitempty"` // 飲食草稿的蛋白質合計（g）在 [min, max] 內
+	Instructions []string             `json:"instructions,omitempty"`  // 回覆前為使用者建立的自訂分析指示
+	ComponentQty map[string][]float64 `json:"component_qty,omitempty"` // 名稱（或引用食品名）含此鍵、帶用量的 component（或沒有拆解的紀錄）至少一筆用量（g）在 [min, max] 內；都沒有用量時略過並記錄
+	ProteinRange []float64            `json:"protein_range,omitempty"` // 飲食草稿的蛋白質合計（g）在 [min, max] 內
 
 	ArgsContain    map[string][]string `json:"args_contain,omitempty"`     // 工具 → 至少一次呼叫的參數（JSON）包含每個字串
 	ArgsNotContain map[string][]string `json:"args_not_contain,omitempty"` // 工具 → 任何一次呼叫的參數都不得包含這些字串
@@ -1320,15 +1320,17 @@ func TestPassesAny(t *testing.T) {
 	testdb.Require(t, !passesAny([]string{"a", "b"}, []string{"x"}), "no hit")
 }
 
-// validateRanges 確認 component_qty 與 protein_range 都寫成 [最小, 最大]：少寫一個值時上限會是 0，案例必定失敗且看不出原因。
+// validateRanges 確認 component_qty 與 protein_range 都寫成 [最小, 最大]：值的個數不對或最小大於最大時，案例會誤判且看不出原因。
 func validateRanges(c liveCase) error {
 	for key, r := range c.ComponentQty {
-		if r[0] > r[1] || r[1] <= 0 {
+		if !validRange(r) {
 			return fmt.Errorf("component_qty %s 必須是 [最小, 最大]，實際 %v", key, r)
 		}
 	}
-	if r := c.ProteinRange; r != nil && (r[0] > r[1] || r[1] <= 0) {
-		return fmt.Errorf("protein_range 必須是 [最小, 最大]，實際 %v", *r)
+	if c.ProteinRange != nil && !validRange(c.ProteinRange) {
+		return fmt.Errorf("protein_range 必須是 [最小, 最大]，實際 %v", c.ProteinRange)
 	}
 	return nil
 }
+
+func validRange(r []float64) bool { return len(r) == 2 && r[0] <= r[1] && r[1] > 0 }
