@@ -64,7 +64,7 @@ func (f *fixture) toolbox(uid, convID uuid.UUID) *tools.Toolbox {
 	f.t.Helper()
 	var m chat.Message
 	err := db.WithUserTx(f.ctx, f.pool, uid, func(tx pgx.Tx) (err error) {
-		m, err = chat.AppendMessage(f.ctx, tx, uid, convID, "user", "記帳", nil, nil)
+		m, err = chat.AppendMessage(f.ctx, tx, uid, convID, "user", "記帳", nil, nil, "")
 		return err
 	})
 	testdb.Require(f.t, err == nil, "append message: %v", err)

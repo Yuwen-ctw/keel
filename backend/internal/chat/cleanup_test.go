@@ -232,7 +232,7 @@ func TestCleaner_WaitsForConcurrentSend(t *testing.T) {
 	sendDone := make(chan error, 1)
 	go func() {
 		sendDone <- db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-			_, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{a.ID}, nil)
+			_, err := chat.AppendMessage(ctx, tx, uid, conv.ID, "user", "看圖", []uuid.UUID{a.ID}, nil, "")
 			close(sent)
 			if err != nil {
 				return err

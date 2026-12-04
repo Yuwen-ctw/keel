@@ -364,7 +364,7 @@ func (f *fixture) seed(n int) {
 			if i%2 == 0 {
 				role = "assistant"
 			}
-			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, role, fmt.Sprintf("舊訊息%02d", i), nil, nil); err != nil {
+			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, role, fmt.Sprintf("舊訊息%02d", i), nil, nil, ""); err != nil {
 				return err
 			}
 		}
@@ -442,7 +442,7 @@ func TestReply_SummaryAfterFailedReply(t *testing.T) {
 	// 補足 8 則（seq 35..42），回覆後 latest=44：濃縮 seq 13..24（不含 25 以後），帶入先前摘要。
 	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
 		for i := 35; i <= 42; i++ {
-			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", fmt.Sprintf("新訊息%02d", i), nil, nil); err != nil {
+			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", fmt.Sprintf("新訊息%02d", i), nil, nil, ""); err != nil {
 				return err
 			}
 		}

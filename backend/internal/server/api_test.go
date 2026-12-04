@@ -271,7 +271,7 @@ func TestMessagesList_NextIsOldestSeqWhenFull(t *testing.T) {
 	convID := uuid.MustParse(conv)
 	err := db.WithUserTx(context.Background(), a.pool, uid, func(tx pgx.Tx) error {
 		for i := 0; i < 5; i++ {
-			if _, err := chat.AppendMessage(context.Background(), tx, uid, convID, "user", fmt.Sprintf("m%d", i), nil, nil); err != nil {
+			if _, err := chat.AppendMessage(context.Background(), tx, uid, convID, "user", fmt.Sprintf("m%d", i), nil, nil, ""); err != nil {
 				return err
 			}
 		}

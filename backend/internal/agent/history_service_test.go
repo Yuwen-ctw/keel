@@ -42,10 +42,10 @@ func mealPayload(names ...string) json.RawMessage {
 func (f *fixture) assistantWith(ids ...uuid.UUID) {
 	f.t.Helper()
 	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
-		if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", "記一下", nil, nil); err != nil {
+		if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", "記一下", nil, nil, ""); err != nil {
 			return err
 		}
-		_, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "assistant", "已建立草稿，請確認", nil, ids)
+		_, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "assistant", "已建立草稿，請確認", nil, ids, "")
 		return err
 	})
 	testdb.Require(f.t, err == nil, "append: %v", err)

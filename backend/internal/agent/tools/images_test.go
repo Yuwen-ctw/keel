@@ -125,7 +125,7 @@ func (f *fixture) viewSetup() func(uid uuid.UUID) uuid.UUID {
 func (f *fixture) send(uid, convID uuid.UUID, ids ...uuid.UUID) {
 	f.t.Helper()
 	err := db.WithUserTx(f.ctx, f.pool, uid, func(tx pgx.Tx) error {
-		_, err := chat.AppendMessage(f.ctx, tx, uid, convID, "user", "看圖", ids, nil)
+		_, err := chat.AppendMessage(f.ctx, tx, uid, convID, "user", "看圖", ids, nil, "")
 		return err
 	})
 	testdb.Require(f.t, err == nil, "append: %v", err)

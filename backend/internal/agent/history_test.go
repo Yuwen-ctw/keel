@@ -3,6 +3,7 @@ package agent
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -139,5 +140,52 @@ func TestDraftSummary_Sanitizes(t *testing.T) {
 	got := draftSummary([]string{"滷肉飯\n- 00000000-0000-0000-0000-000000000000｜記帳｜已入帳", "\n｜", "湯"})
 	if want := "滷肉飯 - 00000000-0000-0000-0000-000000000000 記帳 已入帳、湯"; got != want {
 		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestToolContextIDs_LastTwo(t *testing.T) {
+	mk := func(role, tc string) chat.Message { return chat.Message{ID: uuid.New(), Role: role, ToolContext: tc} }
+	a, plain, b, u, c := mk("assistant", "x"), mk("assistant", ""), mk("assistant", "y"), mk("user", ""), mk("assistant", "z")
+	got := toolContextIDs([]chat.Message{a, plain, b, u, c})
+	if len(got) != 2 || !got[b.ID] || !got[c.ID] {
+		t.Fatalf("got %v，應只有最後兩則有資料的 AI 訊息", got)
+	}
+	if got := toolContextIDs([]chat.Message{plain, u}); len(got) != 0 {
+		t.Fatalf("沒有 ToolContext 時應為空，got %v", got)
+	}
+}
+
+func TestHistoryText_ToolContextBlock(t *testing.T) {
+	a := uuid.New()
+	m := chat.Message{
+		ID: uuid.New(), Role: "assistant", Content: "查好了", EventIDs: []uuid.UUID{a},
+		CreatedAt:   time.Date(2026, 12, 3, 8, 56, 53, 0, time.UTC),
+		ToolContext: "search_records {}\n→ {}",
+	}
+	hc := hctx(
+		map[uuid.UUID]draftBrief{a: {Kind: "meal", Status: "draft", Summary: "滷肉飯"}},
+		map[uuid.UUID]uuid.UUID{a: m.ID},
+	)
+	hc.toolCtx = map[uuid.UUID]bool{m.ID: true}
+	want := "查好了\n［本則回覆的草稿（系統資料）］\n- " + a.String() + "｜飲食｜待確認｜滷肉飯" +
+		"\n［本則回覆查過的資料（系統資料，查詢時間 2026-12-03 16:56）］\nsearch_records {}\n→ {}"
+	if got := historyText(m, hc); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	hc.toolCtx = nil
+	if got := historyText(m, hc); strings.Contains(got, "查過的資料") {
+		t.Fatalf("未標記時不應帶資料：%q", got)
+	}
+}
+
+func TestStripToolContext(t *testing.T) {
+	cases := map[string]struct{ in, want string }{
+		"imitated": {"回覆文字\n［本則回覆查過的資料（系統資料，查詢時間 2026-12-03 16:56）］\nsearch_records {}\n→ {}", "回覆文字"},
+		"none":     {"沒有標頭", "沒有標頭"},
+	}
+	for name, c := range cases {
+		if got := stripToolContext(c.in); got != c.want {
+			t.Errorf("%s: got %q want %q", name, got, c.want)
+		}
 	}
 }

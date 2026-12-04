@@ -149,7 +149,7 @@ func TestAttachmentDescriptions_OtherUserHidden(t *testing.T) {
 func sendIn(t *testing.T, pool *pgxpool.Pool, uid, cid uuid.UUID, ids ...uuid.UUID) {
 	t.Helper()
 	err := db.WithUserTx(context.Background(), pool, uid, func(tx pgx.Tx) error {
-		_, err := chat.AppendMessage(context.Background(), tx, uid, cid, "user", "看圖", ids, nil)
+		_, err := chat.AppendMessage(context.Background(), tx, uid, cid, "user", "看圖", ids, nil, "")
 		return err
 	})
 	testdb.Require(t, err == nil, "append: %v", err)

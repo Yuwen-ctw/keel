@@ -167,7 +167,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		if insts, err = chat.ActiveInstructions(ctx, tx); err != nil {
 			return err
 		}
-		res.UserMessage, err = chat.AppendMessage(ctx, tx, uid, convID, "user", text, attachmentIDs, nil)
+		res.UserMessage, err = chat.AppendMessage(ctx, tx, uid, convID, "user", text, attachmentIDs, nil, "")
 		return err
 	})
 	if err != nil {
@@ -215,7 +215,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		if len(tb.Shown) > 0 {
 			serr := db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 				var err error
-				res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", interruptedText, nil, tb.Shown)
+				res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", interruptedText, nil, tb.Shown, "")
 				return err
 			})
 			if serr != nil {
@@ -244,7 +244,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	// 模型已完成：用戶端此時斷線也要保存 assistant 訊息與它建立的草稿 ID。
 	err = db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
-		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Shown)
+		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Shown, "")
 		return err
 	})
 	if err != nil {
