@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import Sortable from 'sortablejs'
 import { api } from '../../lib/api'
 import { reloadCatalog } from '../../lib/catalog'
+import { moveId } from '../../lib/reorder'
+import Icon from '../../components/Icon.vue'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
 import Button from '../../components/Button.vue'
@@ -25,6 +28,14 @@ const TYPES: Record<string, string> = {
   loan: '貸款',
   credit_card: '信用卡',
 }
+// 設定頁分組標題；順序同後端回傳的類型順序
+const GROUP_TITLES: Record<string, string> = {
+  cash: '現金存款',
+  brokerage: '證券',
+  valued_asset: '估值資產',
+  loan: '貸款',
+  credit_card: '信用卡',
+}
 const BASKETS: Record<string, string> = { holdings: '只算持股', account: '含帳戶現金' }
 
 const list = useResource(async () => (await api<{ items: Account[] }>('GET', '/v1/accounts')).items)
@@ -33,6 +44,102 @@ const items = computed(() => list.data.value ?? [])
 async function refresh() {
   await list.reload()
   reloadCatalog()
+}
+
+// 依類型分組，沒有帳戶的類型不顯示
+const groups = computed(() =>
+  Object.keys(GROUP_TITLES)
+    .map((type) => ({ type, title: GROUP_TITLES[type], rows: items.value.filter((a) => a.type === type) }))
+    .filter((g) => g.rows.length > 0),
+)
+
+// 拖曳排序：每個類型一個清單、一個 Sortable，group 名稱各不相同所以只能組內移動
+const listEls = new Map<string, HTMLElement>()
+function setListEl(type: string, el: unknown) {
+  if (el instanceof HTMLElement) listEls.set(type, el)
+  else listEls.delete(type)
+}
+let sortables: Sortable[] = []
+const saving = ref(false)
+const orderError = ref('')
+// 儲存中或列表載入中不能拖曳
+const locked = computed(() => saving.value || list.loading.value)
+watch(locked, (v) => {
+  for (const s of sortables) s.option('disabled', v)
+})
+// 拖曳進行中資料被換掉時（例如新增帳戶後重新載入），延到放開後才重建，並放棄這次拖曳
+let dragging = false
+let stale = false
+// 變更時 Vue 重新建立整個列表（拖曳中資料被換掉後用）
+const renderKey = ref(0)
+
+function rebuildSortables() {
+  for (const s of sortables) s.destroy()
+  sortables = []
+  for (const [type, el] of listEls) {
+    if (!el.isConnected) continue
+    sortables.push(
+      Sortable.create(el, {
+        handle: '.drag-handle',
+        group: `account-${type}`,
+        animation: 150,
+        disabled: locked.value,
+        onStart: () => (dragging = true),
+        onEnd: (e) => void onDrop(e, type),
+      }),
+    )
+  }
+}
+watch(
+  groups,
+  () =>
+    void nextTick(() => {
+      if (dragging) stale = true
+      else rebuildSortables()
+    }),
+  { flush: 'post' },
+)
+onMounted(rebuildSortables)
+onBeforeUnmount(() => {
+  for (const s of sortables) s.destroy()
+  sortables = []
+})
+
+async function onDrop(e: Sortable.SortableEvent, type: string) {
+  dragging = false
+  // 拖曳中資料已被換掉：DOM 與新資料的對應無法還原，整個列表重新建立，這次拖曳不存檔
+  if (stale) {
+    stale = false
+    renderKey.value++
+    await nextTick()
+    rebuildSortables()
+    return
+  }
+  const { item, from, oldIndex, newIndex } = e
+  if (oldIndex === undefined || newIndex === undefined || oldIndex === newIndex) return
+  // 把 SortableJS 動過的 DOM 放回原位，畫面順序交給 Vue 依資料重新排列
+  from.removeChild(item)
+  from.insertBefore(item, from.children[oldIndex] ?? null)
+  const group = groups.value.find((g) => g.type === type)
+  if (!group) return
+  const ids = moveId(group.rows.map((a) => a.id), oldIndex, newIndex)
+  const byId = new Map(items.value.map((a) => [a.id, a]))
+  list.data.value = items.value.flatMap((a, i, all) => {
+    if (a.type !== type) return [a]
+    // 該類型的帳戶在原位置連續排列，於第一個位置放入新順序
+    return all.findIndex((x) => x.type === type) === i ? ids.map((id) => byId.get(id)!) : []
+  })
+  orderError.value = ''
+  saving.value = true
+  try {
+    await api('PUT', '/v1/accounts/order', { type, ids })
+    reloadCatalog()
+  } catch (err) {
+    orderError.value = err instanceof Error ? err.message : '排序儲存失敗'
+    await list.reload()
+  } finally {
+    saving.value = false
+  }
 }
 
 // 新增
@@ -115,18 +222,25 @@ function submitEdit() {
     </p>
     <p v-else-if="!list.data.value" class="st-muted">載入中…</p>
     <p v-else-if="items.length === 0" class="st-muted">還沒有帳戶</p>
-    <ul v-else class="st-list">
-      <li v-for="a in items" :key="a.id" class="st-row" data-testid="account-row">
-        <div class="st-main">
-          <span class="name">{{ a.name }}</span>
-          <span class="st-sub">
-            {{ TYPES[a.type] ?? a.type }}　{{ a.currency }}<template v-if="a.basket_mode">　{{ BASKETS[a.basket_mode] }}</template>
-          </span>
-        </div>
-        <span class="st-badge" :class="{ off: a.status !== 'active' }">{{ a.status === 'active' ? '使用中' : '已關閉' }}</span>
-        <button type="button" class="st-link" data-testid="edit-account" :aria-label="`編輯 ${a.name}`" @click="openEdit(a)">編輯</button>
-      </li>
-    </ul>
+    <p v-if="orderError" class="st-err" role="alert">{{ orderError }}</p>
+    <div v-show="items.length > 0 && list.data.value && !list.error.value" :key="renderKey" class="groups">
+      <section v-for="g in groups" :key="g.type" class="group">
+        <h3 class="group-title" data-testid="account-group-title">{{ g.title }}</h3>
+        <ul :ref="(el) => setListEl(g.type, el)" class="st-list">
+          <li v-for="a in g.rows" :key="a.id" class="st-row" data-testid="account-row">
+            <span class="drag-handle" role="img" :aria-label="`拖曳排序 ${a.name}`"><Icon name="drag" /></span>
+            <div class="st-main">
+              <span class="name">{{ a.name }}</span>
+              <span class="st-sub">
+                {{ TYPES[a.type] ?? a.type }}　{{ a.currency }}<template v-if="a.basket_mode">　{{ BASKETS[a.basket_mode] }}</template>
+              </span>
+            </div>
+            <span class="st-badge" :class="{ off: a.status !== 'active' }">{{ a.status === 'active' ? '使用中' : '已關閉' }}</span>
+            <button type="button" class="st-link" data-testid="edit-account" :aria-label="`編輯 ${a.name}`" @click="openEdit(a)">編輯</button>
+          </li>
+        </ul>
+      </section>
+    </div>
 
     <Sheet v-model="showAdd" title="新增帳戶">
       <form class="st-form" novalidate @submit.prevent="submitAdd">
@@ -180,3 +294,22 @@ function submitEdit() {
     </Sheet>
   </div>
 </template>
+
+<style scoped>
+.groups { display: flex; flex-direction: column; gap: 16px; }
+.group { display: flex; flex-direction: column; gap: 8px; }
+.group-title { margin: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); }
+.drag-handle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  align-self: stretch;
+  margin: -8px 0 -8px -8px;
+  color: var(--text-muted);
+  cursor: grab;
+  touch-action: none;
+}
+.sortable-ghost { opacity: 0.4; }
+</style>
