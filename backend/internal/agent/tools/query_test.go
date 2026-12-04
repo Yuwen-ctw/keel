@@ -408,9 +408,10 @@ func TestSearchRecordsResult_JSONIsTabular(t *testing.T) {
 		t.Fatalf("rows 長度 = %d", len(rows))
 	}
 	row := rows[0].([]any)
-	if len(row) != 12 || row[0] != hit.LineID.String() || row[1] != hit.EventID.String() ||
-		row[4] != "15400" || row[8] != "" || row[9] != "醫療" || row[10] != "現金" || row[11] != "confirmed" {
-		t.Fatalf("row = %v", row)
+	wantRow := []any{hit.LineID.String(), hit.EventID.String(), "expense", "2026-03-05", "15400", "TWD",
+		"復健科", "手腕 PRP", "", "醫療", "現金", "confirmed"}
+	if !slices.Equal(row, wantRow) {
+		t.Fatalf("row = %v，應為 %v", row, wantRow)
 	}
 	if _, ok := m["totals"]; !ok {
 		t.Fatal("缺少 totals")

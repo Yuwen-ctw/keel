@@ -150,6 +150,7 @@ type SearchRecordsArgs struct {
 }
 
 type SearchRecordsResult struct {
+	// 給模型看的 JSON 由 MarshalJSON 產生（columns/rows），Hits 的 json tag 不會用到。
 	Hits []reports.SearchHit `json:"hits"`
 	// Totals 是所有符合條件明細的合計（不受 limit 影響）；Truncated 表示 rows 沒有列出全部。
 	Totals    []reports.SearchTotal `json:"totals"`
