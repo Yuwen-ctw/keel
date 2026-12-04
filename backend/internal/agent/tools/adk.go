@@ -107,7 +107,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 		"rows 最多 limit 筆，每列依 columns 的順序；line_id 可作為修改提案的 target_id，event_id 可給 get_event；totals 是所有符合條件明細的筆數與原幣金額合計（依類型、狀態、幣別分組，不受 limit 影響），truncated 為 true 表示 rows 沒有列出全部。"+
 		"回答筆數或總額時一律以 totals 為準，不要自己加總 rows，也不要為了補齊而分段重查。"+dateHint, tb.SearchRecords)
 	add(b, "pivot", "樞紐分析：依年、月、日（day）、分類、子分類、預算等維度彙總期間內已入帳的支出（退款為負數，外幣以當天匯率換算台幣）；可用 keyword 只計入店家、品項或備註符合的明細，例如依月份統計某個品項的花費；同期間的草稿另列於 excluded，不計入數字。結果超過 500 格時回 invalid，請縮小期間或減少維度後重查。"+dateHint, tb.Pivot)
-	add(b, "budget_balances", "截止日當天各預算的餘額：每個預算的 currency 為其幣別，餘額與本月撥入、支出都以該幣別計，依幣別分列、不跨幣別相加，也不做換算（需要台幣等值時另以 fx_rate 換算並說明匯率）；截止日以前的草稿另列於 excluded，筆數為 draft_count，金額影響依幣別分列於 draft_amounts（[{currency, amount}]），不計入餘額。"+dateHint, tb.BudgetBalances)
+	add(b, "budget_balances", "截止日當天各預算的餘額：每個預算的 currency 為其幣別，餘額與期間撥入、支出（period_in、period_out，期間為截止日所在月）都以該幣別計，依幣別分列、不跨幣別相加，也不做換算（需要台幣等值時另以 fx_rate 換算並說明匯率）；截止日以前的草稿另列於 excluded，筆數為 draft_count，金額影響依幣別分列於 draft_amounts（[{currency, amount}]），不計入餘額。"+dateHint, tb.BudgetBalances)
 	add(b, "account_balances", "每個啟用中帳戶（不含證券帳戶）的最新已入帳餘額與最後更新日期。", tb.AccountBalances)
 	add(b, "investments_summary", "截止日當天的投資總覽：各證券帳戶籃子的持股、市值、流入流出、報酬率與 XIRR，以及台幣合計與股債比；缺價格或匯率時標記 incomplete。"+dateHint, tb.InvestmentsSummary)
 	add(b, "net_worth", "截止日當天的淨值（台幣）：那天有月底快照時回傳快照（source=import 或 computed，含組成項目）；否則在淨值資料起點之後即時計算（source=live，含資產負債明細）；起點以前沒有資料（available=false）。缺價格或匯率時標記 incomplete。"+dateHint, tb.NetWorth)

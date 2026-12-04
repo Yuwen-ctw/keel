@@ -20,7 +20,7 @@ func (h *Handler) Budgets(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, apperr.Unauthorized())
 		return
 	}
-	res, err := h.Svc.BudgetBalancesMonth(r.Context(), p.UserID, r.URL.Query().Get("as_of"), r.URL.Query().Get("month"))
+	res, err := h.Svc.BudgetBalancesPeriod(r.Context(), p.UserID, r.URL.Query().Get("as_of"), r.URL.Query().Get("month"), r.URL.Query().Get("year"))
 	if err != nil {
 		httpx.WriteError(w, err)
 		return

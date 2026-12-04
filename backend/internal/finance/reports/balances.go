@@ -15,17 +15,19 @@ import (
 
 // BudgetBalance 是單一預算的餘額。
 type BudgetBalance struct {
-	BudgetID uuid.UUID       `json:"budget_id"`
-	Name     string          `json:"name"`
-	Currency string          `json:"currency"`
-	Balance  decimal.Decimal `json:"balance"`
-	MonthIn  decimal.Decimal `json:"month_in"`  // 該月已入帳 amount>0 合計
-	MonthOut decimal.Decimal `json:"month_out"` // 該月 amount<0 的絕對值合計
+	BudgetID  uuid.UUID       `json:"budget_id"`
+	Name      string          `json:"name"`
+	Currency  string          `json:"currency"`
+	Balance   decimal.Decimal `json:"balance"`
+	PeriodIn  decimal.Decimal `json:"period_in"`  // 期間內已入帳 amount>0 合計
+	PeriodOut decimal.Decimal `json:"period_out"` // 期間內 amount<0 的絕對值合計
 }
 
 // BudgetBalancesResult 是預算餘額報表；Excluded 列出截止日以前、未計入的草稿。
 type BudgetBalancesResult struct {
 	AsOf     string          `json:"as_of"`
+	From     string          `json:"from"` // 期間首日
+	To       string          `json:"to"`   // 期間末日；今年為 as_of 與年底較早者
 	Budgets  []BudgetBalance `json:"budgets"`
 	Excluded Excluded        `json:"excluded"`
 }
@@ -52,15 +54,22 @@ ORDER BY (currency <> 'TWD'), currency`
 // BudgetBalances 加總已確認、未作廢且 occurred_on <= asOf 的預算異動，依合併後的預算歸戶。
 // 列出啟用中的預算，以及餘額不為 0 的已封存預算；已合併的預算併入其目標。
 func (s *Service) BudgetBalances(ctx context.Context, uid uuid.UUID, asOf string) (BudgetBalancesResult, error) {
-	return s.BudgetBalancesMonth(ctx, uid, asOf, "")
+	return s.BudgetBalancesPeriod(ctx, uid, asOf, "", "")
 }
 
-// BudgetBalancesMonth 同 BudgetBalances，並附 month（YYYY-MM，空字串為 asOf 所在月）的收支。
-func (s *Service) BudgetBalancesMonth(ctx context.Context, uid uuid.UUID, asOf, month string) (BudgetBalancesResult, error) {
+// BudgetBalancesPeriod 同 BudgetBalances，並附期間的收支：year（YYYY）為該年，month（YYYY-MM）為該月，
+// 兩者皆空為 asOf 所在月；兩者同時給為錯誤。餘額一律為 asOf 當天。
+func (s *Service) BudgetBalancesPeriod(ctx context.Context, uid uuid.UUID, asOf, month, year string) (BudgetBalancesResult, error) {
 	if _, err := time.Parse("2006-01-02", asOf); err != nil {
 		return BudgetBalancesResult{}, apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
 	}
-	from, to, err := monthRange(asOf, month)
+	var from, to string
+	var err error
+	if year != "" {
+		from, to, err = yearRange(asOf, month, year)
+	} else {
+		from, to, err = monthRange(asOf, month)
+	}
 	if err != nil {
 		return BudgetBalancesResult{}, err
 	}
@@ -68,6 +77,7 @@ func (s *Service) BudgetBalancesMonth(ctx context.Context, uid uuid.UUID, asOf, 
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
 		out, err = budgetBalances(ctx, tx, asOf, from, to)
+		out.From, out.To = from, to
 		return err
 	})
 	return out, err
@@ -106,7 +116,7 @@ ORDER BY coalesce(par.sort_order, c.sort_order), coalesce(par.created_at, c.crea
 	}
 	bs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (BudgetBalance, error) {
 		var b BudgetBalance
-		err := r.Scan(&b.BudgetID, &b.Name, &b.Currency, &b.Balance, &b.MonthIn, &b.MonthOut)
+		err := r.Scan(&b.BudgetID, &b.Name, &b.Currency, &b.Balance, &b.PeriodIn, &b.PeriodOut)
 		return b, err
 	})
 	if err != nil {
@@ -204,4 +214,25 @@ func monthRange(asOf, month string) (from, to string, err error) {
 		start = t
 	}
 	return start.Format("2006-01-02"), start.AddDate(0, 1, -1).Format("2006-01-02"), nil
+}
+
+// yearRange 回傳 year（YYYY）的首尾日期；今年（asOf 所在年）的末日為 asOf。
+// year 不可與 month 並用，也不可晚於 asOf 所在年。
+func yearRange(asOf, month, year string) (from, to string, err error) {
+	if month != "" {
+		return "", "", apperr.Invalid("year", "year 與 month 不能同時指定")
+	}
+	t, err := time.Parse("2006-01-02", asOf)
+	if err != nil {
+		return "", "", apperr.Invalid("as_of", "截止日期格式必須是 YYYY-MM-DD")
+	}
+	y, err := time.Parse("2006", year)
+	if err != nil || y.Year() > t.Year() {
+		return "", "", apperr.Invalid("year", "年份必須是不晚於截止日所在年的 YYYY")
+	}
+	to = time.Date(y.Year(), 12, 31, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	if y.Year() == t.Year() {
+		to = asOf
+	}
+	return y.Format("2006-01-02"), to, nil
 }

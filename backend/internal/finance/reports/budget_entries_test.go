@@ -24,7 +24,7 @@ import (
 
 func (f *fixture) budgetRow(asOf, month, name string) reports.BudgetBalance {
 	f.t.Helper()
-	got, err := f.rep.BudgetBalancesMonth(f.ctx, f.uid, asOf, month)
+	got, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, asOf, month, "")
 	testdb.Require(f.t, err == nil, "budgets: %v", err)
 	for _, b := range got.Budgets {
 		if b.Name == name {
@@ -47,16 +47,16 @@ func TestBudgets_MonthInOut(t *testing.T) {
 	f.draftLines("2026-11-13", `{"budget_entries":[`+entry(b, "9999", "move")+`]}`) // 草稿不計
 
 	oct := f.budgetRow("2026-11-30", "2026-10", "投資儲蓄")
-	testdb.Require(t, oct.MonthIn.String() == "1000" && oct.MonthOut.String() == "300" && oct.Balance.String() == "950", "oct %+v", oct)
+	testdb.Require(t, oct.PeriodIn.String() == "1000" && oct.PeriodOut.String() == "300" && oct.Balance.String() == "950", "oct %+v", oct)
 	nov := f.budgetRow("2026-11-30", "2026-11", "投資儲蓄")
-	testdb.Require(t, nov.MonthIn.String() == "500" && nov.MonthOut.String() == "250", "nov %+v", nov)
+	testdb.Require(t, nov.PeriodIn.String() == "500" && nov.PeriodOut.String() == "250", "nov %+v", nov)
 	// month 預設為 as_of 所在月
 	def := f.budgetRow("2026-11-30", "", "投資儲蓄")
-	testdb.Require(t, def.MonthIn.String() == "500" && def.MonthOut.String() == "250", "default %+v", def)
+	testdb.Require(t, def.PeriodIn.String() == "500" && def.PeriodOut.String() == "250", "default %+v", def)
 	empty := f.budgetRow("2026-11-30", "2026-09", "投資儲蓄")
-	testdb.Require(t, empty.MonthIn.String() == "0" && empty.MonthOut.String() == "0", "empty %+v", empty)
+	testdb.Require(t, empty.PeriodIn.String() == "0" && empty.PeriodOut.String() == "0", "empty %+v", empty)
 
-	_, err := f.rep.BudgetBalancesMonth(f.ctx, f.uid, "2026-11-30", "2026-13")
+	_, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-11-30", "2026-13", "")
 	ae, ok := err.(*apperr.Error)
 	testdb.Require(t, ok && ae.Code == "invalid", "bad month %v", err)
 }
@@ -72,17 +72,17 @@ func TestBudgets_MonthInOutStopsAtAsOf(t *testing.T) {
 	f.confirmLines("general", "2026-11-25", `{"budget_entries":[`+entry(usd, "30", "allocation")+`]}`)
 
 	mid := f.budgetRow("2026-11-15", "", "投資儲蓄")
-	testdb.Require(t, mid.MonthIn.String() == "500" && mid.MonthOut.String() == "0", "mid %+v", mid)
+	testdb.Require(t, mid.PeriodIn.String() == "500" && mid.PeriodOut.String() == "0", "mid %+v", mid)
 	midUSD := f.budgetRow("2026-11-15", "", "美金預算")
-	testdb.Require(t, midUSD.MonthIn.String() == "0", "usd %+v", midUSD)
+	testdb.Require(t, midUSD.PeriodIn.String() == "0", "usd %+v", midUSD)
 	day := f.budgetRow("2026-11-20", "", "投資儲蓄")
-	testdb.Require(t, day.MonthOut.String() == "200", "day %+v", day)
+	testdb.Require(t, day.PeriodOut.String() == "200", "day %+v", day)
 	past := f.budgetRow("2026-11-15", "2026-10", "投資儲蓄")
-	testdb.Require(t, past.MonthIn.String() == "70" && past.MonthOut.String() == "0", "past %+v", past)
+	testdb.Require(t, past.PeriodIn.String() == "70" && past.PeriodOut.String() == "0", "past %+v", past)
 	next := f.budgetRow("2026-11-15", "2026-12", "投資儲蓄")
-	testdb.Require(t, next.MonthIn.String() == "0" && next.MonthOut.String() == "0", "next %+v", next)
+	testdb.Require(t, next.PeriodIn.String() == "0" && next.PeriodOut.String() == "0", "next %+v", next)
 	nextUSD := f.budgetRow("2026-11-15", "2026-12", "美金預算")
-	testdb.Require(t, nextUSD.MonthIn.String() == "0", "next usd %+v", nextUSD)
+	testdb.Require(t, nextUSD.PeriodIn.String() == "0", "next usd %+v", nextUSD)
 }
 
 func TestBudgetEntries_RunningBalance(t *testing.T) {
@@ -188,7 +188,7 @@ func TestBudgetEntries_NotFoundAndRLS(t *testing.T) {
 	rec = get("/v1/reports/budgets?as_of=2026-11-30&month=2026-13")
 	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`), "bad month = %d %s", rec.Code, rec.Body)
 	raw, err := json.Marshal(f.budgetRow("2026-11-30", "2026-11", "投資儲蓄"))
-	testdb.Require(t, err == nil && strings.Contains(string(raw), `"month_in":"0"`) && strings.Contains(string(raw), `"month_out":"0"`), "json %s", raw)
+	testdb.Require(t, err == nil && strings.Contains(string(raw), `"period_in":"0"`) && strings.Contains(string(raw), `"period_out":"0"`), "json %s", raw)
 }
 
 func TestBudgetEntries_SourceType(t *testing.T) {
@@ -213,4 +213,70 @@ func TestBudgetEntries_SourceType(t *testing.T) {
 	testdb.Require(t, err == nil && len(res.Items) == 2, "entries: %v %+v", err, res)
 	testdb.Require(t, res.Items[1].Kind == "allocation" && res.Items[1].SourceType == "import", "opening %+v", res.Items[1])
 	testdb.Require(t, res.Items[0].SourceType != "import", "other %+v", res.Items[0])
+}
+
+func (f *fixture) budgetYear(asOf, year, name string) (reports.BudgetBalancesResult, reports.BudgetBalance) {
+	f.t.Helper()
+	got, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, asOf, "", year)
+	testdb.Require(f.t, err == nil, "budgets: %v", err)
+	for _, b := range got.Budgets {
+		if b.Name == name {
+			return got, b
+		}
+	}
+	f.t.Fatalf("budget %s not found", name)
+	return got, reports.BudgetBalance{}
+}
+
+func TestBudgets_YearInOut(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindBudget, "投資儲蓄", nil)
+	f.salary("2025-12-20", "400", entry(b, "400", "allocation"))
+	f.salary("2026-01-05", "1000", entry(b, "1000", "allocation"))
+	f.confirmLines("general", "2026-03-10", `{"budget_entries":[`+entry(b, "-300", "withdrawal")+`]}`)
+
+	res, row := f.budgetYear("2026-12-05", "2026", "投資儲蓄")
+	testdb.Require(t, res.From == "2026-01-01" && res.To == "2026-12-05", "range %s %s", res.From, res.To)
+	testdb.Require(t, row.PeriodIn.String() == "1000" && row.PeriodOut.String() == "300" && row.Balance.String() == "1100", "row %+v", row)
+
+	got := f.budgetRow("2026-11-30", "2026-03", "投資儲蓄")
+	testdb.Require(t, got.PeriodOut.String() == "300", "month %+v", got)
+	res2, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-11-30", "2026-03", "")
+	testdb.Require(t, err == nil && res2.From == "2026-03-01" && res2.To == "2026-03-31", "month range %+v %v", res2, err)
+	res3, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-11-30", "", "")
+	testdb.Require(t, err == nil && res3.From == "2026-11-01" && res3.To == "2026-11-30", "default range %+v %v", res3, err)
+}
+
+func TestBudgets_YearStopsAtAsOf(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindBudget, "投資儲蓄", nil)
+	f.salary("2026-02-05", "100", entry(b, "100", "allocation"))
+	f.salary("2026-12-10", "900", entry(b, "900", "allocation"))
+	_, row := f.budgetYear("2026-12-05", "2026", "投資儲蓄")
+	testdb.Require(t, row.PeriodIn.String() == "100" && row.Balance.String() == "100", "row %+v", row)
+}
+
+func TestBudgets_PastYear(t *testing.T) {
+	f := setup(t)
+	b := f.category(categories.KindBudget, "投資儲蓄", nil)
+	f.salary("2025-06-05", "700", entry(b, "700", "allocation"))
+	f.salary("2026-02-05", "100", entry(b, "100", "allocation"))
+	res, row := f.budgetYear("2026-12-05", "2025", "投資儲蓄")
+	testdb.Require(t, res.From == "2025-01-01" && res.To == "2025-12-31", "range %s %s", res.From, res.To)
+	testdb.Require(t, row.PeriodIn.String() == "700" && row.Balance.String() == "800", "row %+v", row)
+}
+
+func TestBudgets_YearInvalid(t *testing.T) {
+	f := setup(t)
+	for _, c := range []struct{ month, year string }{{"", "2027"}, {"", "abc"}, {"2026-03", "2026"}} {
+		_, err := f.rep.BudgetBalancesPeriod(f.ctx, f.uid, "2026-12-05", c.month, c.year)
+		ae, ok := err.(*apperr.Error)
+		testdb.Require(t, ok && ae.Code == "invalid" && ae.Field == "year", "month=%q year=%q: %v", c.month, c.year, err)
+	}
+	h := server.New(f.pool, authtest.Verifier{})
+	req := httptest.NewRequest("GET", "/v1/reports/budgets?as_of=2026-12-05&year=2027", nil)
+	req.Header.Set("Authorization", "Bearer test:alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"year"`), "http = %d %s", rec.Code, rec.Body)
 }
