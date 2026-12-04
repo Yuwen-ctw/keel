@@ -76,15 +76,15 @@ func TestMarkets_MergeSameInstrument(t *testing.T) {
 	a := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
 	b := f.account("元大", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
 	etf := f.inst("0050", "TW", "equity")
-	f.confirmed("2026-01-10", tradeJSON(a, etf, "1", "100", "0"))
-	f.confirmed("2026-01-11", tradeJSON(b, etf, "3", "100", "0"))
-	f.price("TW", "0050", "2026-11-18", "110")
+	f.confirmed("2026-01-10", tradeJSON(a, etf, "4", "25", "0"))  // 成本 100，市值 120
+	f.confirmed("2026-01-11", tradeJSON(b, etf, "11", "27", "3")) // 成本 297 + 3 = 300，市值 330
+	f.price("TW", "0050", "2026-11-18", "30")
 	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
 	testdb.Require(t, len(m.Items) == 1, "items %+v", m.Items)
 	it := m.Items[0]
 	testdb.Require(t, it.Kind == "holding" && it.Symbol == "0050" && it.InstrumentID != nil && it.AccountID == nil, "item %+v", it)
-	eqp(t, "mv", it.MarketValue, "440")
-	eqp(t, "return", it.ReturnRate, "0.1") // (440-400)/400
+	eqp(t, "mv", it.MarketValue, "450")
+	eqp(t, "return", it.ReturnRate, "0.125") // (450-400)/400；帳戶各自為 0.2 與 0.1，平均會得到 0.15
 }
 
 func TestMarkets_AccountModeOneRow(t *testing.T) {
