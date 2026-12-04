@@ -233,7 +233,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		return res, err
 	}
 	log.Printf("agent reply conversation=%s code=ok duration=%s", convID, time.Since(start).Round(time.Millisecond))
-	final = stripDraftList(final)
+	final = stripToolContext(stripDraftList(final))
 	if strings.TrimSpace(final) == "" {
 		final = emptyReplyText
 		if len(tb.Shown) > 0 {
@@ -244,7 +244,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	// 模型已完成：用戶端此時斷線也要保存 assistant 訊息與它建立的草稿 ID。
 	err = db.WithUserTx(keep, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
-		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Shown, "")
+		res.AssistantMessage, err = chat.AppendMessage(keep, tx, uid, convID, "assistant", final, nil, tb.Shown, tb.ToolContext())
 		return err
 	})
 	if err != nil {

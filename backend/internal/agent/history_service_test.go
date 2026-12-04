@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -138,4 +139,52 @@ func TestReply_HistoryDraftSummaryDeduction(t *testing.T) {
 	}
 	got := f.historyLines()
 	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
+}
+
+// recentMessages 以 RecentMessages 讀回對話（含 ToolContext），由舊到新。
+func (f *fixture) recentMessages() []chat.Message {
+	f.t.Helper()
+	var ms []chat.Message
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		var err error
+		ms, err = chat.RecentMessages(f.ctx, tx, f.conv.ID, 200)
+		return err
+	})
+	testdb.Require(f.t, err == nil, "recent: %v", err)
+	return ms
+}
+
+// 查詢類工具的參數與結果保存在 AI 訊息，下一輪帶進歷史；回覆中斷時不保存。
+func TestReply_ToolContextCarriedToNextTurn(t *testing.T) {
+	search := call("search_records", map[string]any{"from": "2026-11-01", "to": "2026-11-30"})
+	f := setup(t, search, agenttest.Step{Text: "查好了"}, agenttest.Step{Text: "了解"})
+	f.setTitle(f.conv.ID, "查詢")
+
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "查十一月", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 1: %v", err)
+	ms := f.recentMessages()
+	last := ms[len(ms)-1]
+	testdb.Require(t, last.Role == "assistant" && strings.HasPrefix(last.ToolContext, "search_records "), "tool_context = %q", last.ToolContext)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "再說一次", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	req := f.model.Requests[len(f.model.Requests)-1]
+	var prev string
+	for _, c := range req.Contents {
+		if c.Role == "model" {
+			prev = textOf(c)
+		}
+	}
+	testdb.Require(t, strings.Contains(prev, "［本則回覆查過的資料（系統資料，查詢時間 ") && strings.Contains(prev, "search_records "), "歷史 AI 訊息：%q", prev)
+
+	// 回覆中斷：工具查過資料、建了草稿，之後模型失敗，只保存固定文字的訊息，不帶查詢資料。
+	g := setup(t)
+	food := g.category("伙食")
+	g.model.Steps = []agenttest.Step{search, call("create_draft", lunchArgs(food, "2026-11-19")), agenttest.Step{Err: errors.New("model down")}}
+	g.setTitle(g.conv.ID, "中斷")
+	_, err = g.svc.Reply(g.ctx, g.uid, g.conv.ID, "查並記帳", nil, func(agent.Delta) {})
+	testdb.Require(t, err != nil, "want error")
+	gm := g.recentMessages()
+	gl := gm[len(gm)-1]
+	testdb.Require(t, gl.Role == "assistant" && gl.Content == "回覆中斷，已建立或修改的草稿如下，請到草稿頁確認。" && gl.ToolContext == "", "interrupted %+v", gl)
 }
