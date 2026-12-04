@@ -20,7 +20,7 @@ const SourceLive = "live"
 // ComputeNetWorth 在呼叫端的 RLS 交易內即時計算 asOf 當天的資產負債；asOf 需已驗證。
 // 這是財務模組公開給分析層的估值介面。
 func (s *Service) ComputeNetWorth(ctx context.Context, tx pgx.Tx, asOf string) (NetWorth, error) {
-	nw, _, err := s.netWorth(ctx, tx, asOf)
+	nw, err := s.netWorth(ctx, tx, asOf)
 	nw.Source = SourceLive
 	return nw, err
 }
@@ -81,10 +81,10 @@ func (s *Service) InvestmentChange(ctx context.Context, tx pgx.Tx, from, to stri
 	return total, incomplete, nil
 }
 
-// netWorth 在呼叫端的 RLS 交易內計算淨值；另回傳因缺價格或缺匯率而無法計算的帳戶。
+// netWorth 在呼叫端的 RLS 交易內計算淨值。
 // 所有帳戶（含已關閉）都計入；asOf 需已驗證。證券帳戶只算市值（BasketValue），
 // 不讀取現金流、不計算 XIRR，淨值趨勢逐點呼叫時成本只與持股數有關。
-func (s *Service) netWorth(ctx context.Context, tx pgx.Tx, asOf string) (NetWorth, map[uuid.UUID]bool, error) {
+func (s *Service) netWorth(ctx context.Context, tx pgx.Tx, asOf string) (NetWorth, error) {
 	out := NetWorth{AsOf: asOf, Assets: []AssetLine{}, Liabilities: []AssetLine{}, Missing: []string{}}
 	broken := map[uuid.UUID]bool{}
 	rows, err := tx.Query(ctx, `
@@ -99,7 +99,7 @@ LEFT JOIN LATERAL (
 ) l ON a.type <> 'brokerage'
 ORDER BY `+accounts.OrderSQL("a"), asOf)
 	if err != nil {
-		return out, nil, err
+		return out, err
 	}
 	lines, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (AssetLine, error) {
 		var l AssetLine
@@ -107,7 +107,7 @@ ORDER BY `+accounts.OrderSQL("a"), asOf)
 		return l, err
 	})
 	if err != nil {
-		return out, nil, err
+		return out, err
 	}
 
 	inv := investments.Service{Pool: s.Pool}
@@ -123,7 +123,7 @@ ORDER BY `+accounts.OrderSQL("a"), asOf)
 		if l.Type == string(accounts.TypeBrokerage) {
 			b, err := inv.BasketValue(ctx, tx, l.AccountID, asOf)
 			if err != nil {
-				return out, nil, err
+				return out, err
 			}
 			l.Amount = b.TotalValue
 			for _, h := range b.Holdings {
@@ -149,7 +149,7 @@ ORDER BY `+accounts.OrderSQL("a"), asOf)
 			fxLooked = true
 			q, ok, err := prices.RateAsOf(ctx, tx, usdTWD, asOf)
 			if err != nil {
-				return out, nil, err
+				return out, err
 			}
 			if ok {
 				out.Fx, fx = &q, &q.Value
@@ -190,5 +190,5 @@ SELECT
    WHERE bs.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on <= $1::date)
 + (SELECT count(*) FROM finance.investment_trades t JOIN core.events e ON e.id = t.event_id
    WHERE t.voided_at IS NULL AND e.status = 'draft' AND e.occurred_on <= $1::date)`, asOf).Scan(&out.Excluded.DraftCount)
-	return out, broken, err
+	return out, err
 }

@@ -292,11 +292,6 @@ func (tb *Toolbox) NetWorthChange(ctx context.Context, args RangeArgs) (networth
 	return res, appErr(err)
 }
 
-func (tb *Toolbox) Unallocated(ctx context.Context, args AsOfArgs) (reports.Unallocated, error) {
-	res, err := tb.Reports.Unallocated(ctx, tb.UserID, args.AsOf)
-	return res, appErr(err)
-}
-
 type FxRateArgs struct {
 	Currency string `json:"currency" jsonschema:"外幣幣別，目前只支援 USD；不可為 TWD"`
 	AsOf     string `json:"as_of,omitempty" jsonschema:"查詢日期，格式 YYYY-MM-DD；省略為今天"`

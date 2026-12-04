@@ -1,4 +1,4 @@
-// Package reports 提供交易層的財務查詢：預算餘額、帳戶餘額、估值、未分配的錢與紀錄搜尋。
+// Package reports 提供交易層的財務查詢：預算餘額、帳戶餘額、估值與紀錄搜尋。
 package reports
 
 import (

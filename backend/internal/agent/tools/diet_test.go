@@ -406,7 +406,7 @@ func TestADKTools_IncludesDietTools(t *testing.T) {
 	}
 }
 
-// 工具說明：不再用舊名稱「食物庫」；pivot 說明 day 維度與 500 格上限；unallocated 說明 incomplete；查營養不再要求 save: true。
+// 工具說明：不再用舊名稱「食物庫」；pivot 說明 day 維度與 500 格上限；查營養不再要求 save: true。
 func TestADKTools_Descriptions(t *testing.T) {
 	f := setup(t)
 	ts, err := f.tb.ADKTools()
@@ -417,7 +417,6 @@ func TestADKTools_Descriptions(t *testing.T) {
 		testdb.Require(t, !strings.Contains(tl.Description(), "食物庫"), "%s still says 食物庫", tl.Name())
 	}
 	testdb.Require(t, strings.Contains(desc["pivot"], "day") && strings.Contains(desc["pivot"], "500"), "pivot: %s", desc["pivot"])
-	testdb.Require(t, strings.Contains(desc["unallocated"], "incomplete"), "unallocated: %s", desc["unallocated"])
 	testdb.Require(t, !strings.Contains(desc["lookup_food_nutrition"], "save: true"), "lookup: %s", desc["lookup_food_nutrition"])
 	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "dish"), "lookup: %s", desc["lookup_food_nutrition"])
 	testdb.Require(t, strings.Contains(desc["search_foods"], "連鎖店、品牌或包裝食品取得營養前先查"), "search_foods: %s", desc["search_foods"])

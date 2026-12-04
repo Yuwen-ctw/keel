@@ -113,7 +113,6 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "net_worth", "截止日當天的淨值（台幣）：那天有月底快照時回傳快照（source=import 或 computed，含組成項目）；否則在淨值資料起點之後即時計算（source=live，含資產負債明細）；起點以前沒有資料（available=false）。缺價格或匯率時標記 incomplete。"+dateHint, tb.NetWorth)
 	add(b, "net_worth_change", "期間淨值變化（台幣）；兩端都是即時計算時拆成投資市值變動與其餘變化（split=true），任一端是快照時只給總變化。某一端沒有資料時（start_available 或 end_available 為 false）不提供 start、end 與 change，不可當成 0 回答；淨值資料起點以前只有月底快照，年初請用前一年 12-31、月初請用上個月月底。"+dateHint, tb.NetWorthChange)
 	add(b, "fx_rate", "查詢外幣對台幣的匯率：回傳 as_of 當天或之前最近一筆（含該筆的日期與來源），as_of 省略為今天；currency 目前只支援 USD（不可為 TWD）；沒有匯率資料時回傳找不到。換算外幣金額時用它，並向使用者說明用的匯率與日期。"+dateHint, tb.FxRate)
-	add(b, "unallocated", "截止日當天未分配的錢，依幣別分列（現金 − 信用卡 − 預算餘額），並附外幣換算後的台幣合計。incomplete 為 true 表示數字不完整（missing_fx 為 true 時是缺匯率，否則是有帳戶沒有餘額），回答時說明不完整及原因。"+dateHint, tb.Unallocated)
 	add(b, "create_draft", "建立記帳草稿（不會入帳，使用者在介面確認後才入帳）。finance 為"+financeShape+"。回傳的事件含各明細 id。"+draftCreateGuidance+currencyGuidance+balanceGuidance+investmentTradeGuidance+dateHint, tb.CreateDraft)
 	add(b, "replace_draft", "以新內容整份替換一筆本對話中由你建立的草稿；手動建立、週期性排程產生、其他對話建立的草稿會被拒絕，請使用者到介面上自行修改。"+
 		"替換前先用 get_event 讀出目前內容，只改需要改的部分，未變動的項目照原樣帶入。修改提案與快照修正草稿不能替換；已入帳的紀錄請用 propose_amendment。"+

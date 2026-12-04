@@ -17,7 +17,7 @@ const omittedNote = "（結果過長已省略）"
 var queryTools = map[string]bool{
 	"search_records": true, "pivot": true, "get_event": true, "list_events": true,
 	"budget_balances": true, "account_balances": true, "investments_summary": true,
-	"net_worth": true, "net_worth_change": true, "unallocated": true, "fx_rate": true,
+	"net_worth": true, "net_worth_change": true, "fx_rate": true,
 	"search_meals": true, "nutrition_summary": true, "search_foods": true,
 	"search_ingredients": true, "lookup_food_nutrition": true,
 }

@@ -227,7 +227,7 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	testdb.Require(t, err == nil, "ADKTools: %v", err)
 	want := []string{"list_categories", "list_accounts", "list_instruments", "list_budget_rules", "list_events",
 		"get_event", "search_records", "pivot", "budget_balances", "account_balances", "investments_summary",
-		"net_worth", "net_worth_change", "unallocated", "fx_rate",
+		"net_worth", "net_worth_change", "fx_rate",
 		"create_draft", "replace_draft", "discard_draft", "propose_amendment", "propose_settings_change", "propose_snapshot_revision",
 		"search_foods", "search_ingredients", "lookup_food_nutrition", "create_meal_draft", "search_meals", "nutrition_summary", "note_images", "view_images"}
 	byName := map[string]bool{}
@@ -243,6 +243,7 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	}
 	testdb.Require(t, len(ts) == len(want), "got %d tools", len(ts))
 	testdb.Require(t, !byName["list_metrics"] && !byName["evaluate_metric"], "指標工具已移除")
+	testdb.Require(t, !byName["unallocated"], "unallocated 工具已移除")
 
 	find := func(name string) any {
 		for _, tl := range ts {

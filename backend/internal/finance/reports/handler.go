@@ -117,25 +117,10 @@ func (h *Handler) Accounts(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
-func (h *Handler) Unallocated(w http.ResponseWriter, r *http.Request) {
-	p, ok := auth.FromContext(r.Context())
-	if !ok {
-		httpx.WriteError(w, apperr.Unauthorized())
-		return
-	}
-	res, err := h.Svc.Unallocated(r.Context(), p.UserID, r.URL.Query().Get("as_of"))
-	if err != nil {
-		httpx.WriteError(w, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, res)
-}
-
 func (h *Handler) Register(authed func(pattern string, handler http.Handler)) {
 	authed("GET /v1/reports/budgets", http.HandlerFunc(h.Budgets))
 	authed("GET /v1/budgets/{id}/entries", http.HandlerFunc(h.BudgetEntries))
 	authed("GET /v1/reports/accounts", http.HandlerFunc(h.Accounts))
-	authed("GET /v1/reports/unallocated", http.HandlerFunc(h.Unallocated))
 	authed("GET /v1/accounts/{id}/snapshots", http.HandlerFunc(h.AccountSnapshots))
 	authed("GET /v1/accounts/{id}/transfers", http.HandlerFunc(h.AccountTransfers))
 }

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -239,122 +238,6 @@ func TestNetWorth_DraftsExcludedAndClosedIncluded(t *testing.T) {
 	deqp(t, "closed policy", findLine(t, nw.Assets, c.policy).AmountTWD, "300000")
 }
 
-func TestNetWorth_InvalidAsOf(t *testing.T) {
-	f := setup(t)
-	for _, v := range []string{"", "2026-02-30", "20261118"} {
-		_, err := f.rep.Unallocated(f.ctx, f.uid, v)
-		wantInvalid(t, err, "as_of")
-	}
-}
-
-func findCur(t *testing.T, u reports.Unallocated, cur string) reports.UnallocatedCurrency {
-	t.Helper()
-	for _, c := range u.ByCurrency {
-		if c.Currency == cur {
-			return c
-		}
-	}
-	t.Fatalf("currency %s not found in %+v", cur, u.ByCurrency)
-	return reports.UnallocatedCurrency{}
-}
-
-// scenarioD：TWD 現金 100000、信用卡 5000、預算 60000；USD 現金 2000、預算 1500。
-func (f *fixture) scenarioD() {
-	f.t.Helper()
-	f.snapshot("2026-11-01", f.acct("台幣活存", "TWD", accounts.TypeCash), "100000")
-	f.snapshot("2026-11-01", f.acct("信用卡", "TWD", accounts.TypeCreditCard), "5000")
-	f.snapshot("2026-11-01", f.acct("美元活存", "USD", accounts.TypeCash), "2000")
-	living := f.category(categories.KindBudget, "生活伙食", nil)
-	f.salary("2026-11-05", "60000", entry(living, "60000", "allocation"))
-	usd := f.usdBudget("美金預算")
-	f.confirmLines("general", "2026-11-05", fmt.Sprintf(`{"budget_entries":[%s]}`, entry(usd, "1500", "allocation")))
-}
-
-func TestUnallocated_ByCurrency(t *testing.T) {
-	f := setup(t)
-	f.scenarioD()
-	f.rate("2026-11-18", "32")
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	testdb.Require(t, len(u.ByCurrency) == 2 && u.ByCurrency[0].Currency == "TWD" && u.ByCurrency[1].Currency == "USD" && !u.Incomplete, "u %+v", u)
-	twd, usd := findCur(t, u, "TWD"), findCur(t, u, "USD")
-	deq(t, "TWD cash", twd.Cash, "100000")
-	deq(t, "TWD card", twd.CreditCard, "5000")
-	deq(t, "TWD budget", twd.BudgetTotal, "60000")
-	deq(t, "TWD amount", twd.Amount, "35000")
-	deq(t, "USD cash", usd.Cash, "2000")
-	deq(t, "USD budget", usd.BudgetTotal, "1500")
-	deq(t, "USD amount", usd.Amount, "500")
-	deq(t, "TotalTWD", u.TotalTWD, "51000")
-	testdb.Require(t, u.Fx != nil && u.Fx.Value.Equal(decimal.NewFromInt(32)), "fx %+v", u.Fx)
-	testdb.Require(t, len(u.Accounts) == 3, "accounts %+v", u.Accounts)
-}
-
-func TestUnallocated_OnlyTWD(t *testing.T) {
-	f := setup(t)
-	f.snapshot("2026-11-01", f.acct("台幣活存", "TWD", accounts.TypeCash), "1000")
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	testdb.Require(t, len(u.ByCurrency) == 1 && u.ByCurrency[0].Currency == "TWD" && u.Fx == nil && !u.Incomplete, "u %+v", u)
-	deq(t, "TotalTWD", u.TotalTWD, "1000")
-}
-
-func TestUnallocated_MissingRate(t *testing.T) {
-	f := setup(t)
-	f.scenarioD()
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	testdb.Require(t, u.Incomplete && u.Fx == nil, "u %+v", u)
-	testdb.Require(t, u.MissingFx, "missing_fx should be true")
-	deq(t, "USD amount", findCur(t, u, "USD").Amount, "500")
-	deq(t, "TotalTWD", u.TotalTWD, "35000")
-}
-
-func TestUnallocated_UsesManualRate(t *testing.T) {
-	f := setup(t)
-	f.scenarioD()
-	f.rate("2026-11-18", "32")
-	_, err := f.manualPrices().Set(f.ctx, f.uid, prices.SetInput{Kind: "fx", Symbol: "USDTWD", Value: "33"})
-	testdb.Require(t, err == nil, "manual fx: %v", err)
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	deq(t, "TotalTWD", u.TotalTWD, "51500")
-	testdb.Require(t, u.Fx != nil && u.Fx.Source == "manual", "fx %+v", u.Fx)
-}
-
-func TestUnallocated_Handler(t *testing.T) {
-	pool := testdb.New(t)
-	h := server.New(pool, authtest.Verifier{})
-	get := func(path string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("GET", path, nil)
-		req.Header.Set("Authorization", "Bearer test:alice")
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		return rec
-	}
-	rec := get("/v1/reports/unallocated?as_of=x")
-	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`), "bad = %d %s", rec.Code, rec.Body)
-	rec = get("/v1/reports/unallocated?as_of=2026-11-18")
-	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"by_currency"`) &&
-		strings.Contains(rec.Body.String(), `"excluded":{"draft_count":0}`), "unallocated = %d %s", rec.Code, rec.Body)
-}
-
-// 未分配的錢附上被排除的草稿筆數。
-func TestNetWorthReports_ExcludedDrafts(t *testing.T) {
-	f := setup(t)
-	c := f.scenarioC(true)
-	f.price("TW", "006208", "2026-10-31", "115")
-	f.draftLines("2026-11-10", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"99999"}]}`, c.cashTWD))
-	f.draft("2026-11-12", f.food, "500")
-	f.draftLines("2026-11-30", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1"}]}`, c.cashTWD)) // to 之後：不列入
-
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	// 淨值草稿 1（餘額快照）+ 預算草稿 1（支出）。
-	testdb.Require(t, u.Excluded.DraftCount == 2, "unallocated excluded %+v", u.Excluded)
-
-}
-
 func (f *fixture) usdAccountBasket() uuid.UUID {
 	f.t.Helper()
 	mode := accounts.BasketAccount
@@ -400,38 +283,12 @@ func symbolOf(id uuid.UUID) string {
 	return s.(string)
 }
 
-// 外幣帳戶沒有餘額快照時，該幣別仍列出（金額以有快照的帳戶計算）並標記 incomplete。
-func TestUnallocated_ForeignAccountWithoutSnapshot(t *testing.T) {
-	f := setup(t)
-	f.snapshot("2026-11-01", f.acct("台幣活存", "TWD", accounts.TypeCash), "1000")
-	f.acct("美元活存", "USD", accounts.TypeCash)
-	f.rate("2026-11-18", "32")
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	testdb.Require(t, len(u.ByCurrency) == 2 && u.Incomplete, "u %+v", u)
-	testdb.Require(t, !u.MissingFx, "missing_fx should be false")
-	deq(t, "USD amount", findCur(t, u, "USD").Amount, "0")
-	deq(t, "TotalTWD", u.TotalTWD, "1000")
-}
-
-func TestUnallocated_TWDAccountWithoutSnapshot(t *testing.T) {
-	f := setup(t)
-	f.acct("台幣活存", "TWD", accounts.TypeCash)
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	testdb.Require(t, len(u.ByCurrency) == 1 && u.ByCurrency[0].Currency == "TWD" && u.Incomplete, "u %+v", u)
-	testdb.Require(t, !u.MissingFx, "missing_fx should be false")
-}
-
-// 已關閉、截止日前沒有餘額的帳戶不影響未分配：不列出幣別、不標記 incomplete、不列在帳戶中。
-func TestUnallocated_ClosedAccountWithoutSnapshotIgnored(t *testing.T) {
-	f := setup(t)
-	f.snapshot("2026-11-01", f.acct("台幣活存", "TWD", accounts.TypeCash), "1000")
-	usd := f.acct("建錯的美元帳戶", "USD", accounts.TypeCash)
-	closed := "closed"
-	_, err := (&accounts.Service{Pool: f.pool}).Update(f.ctx, f.uid, usd, nil, nil, &closed)
-	testdb.Require(t, err == nil, "close: %v", err)
-	u, err := f.rep.Unallocated(f.ctx, f.uid, "2026-11-18")
-	testdb.Require(t, err == nil, "unallocated: %v", err)
-	testdb.Require(t, len(u.ByCurrency) == 1 && !u.Incomplete && len(u.Accounts) == 1, "u %+v", u)
+func TestUnallocated_RouteRemoved(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, authtest.Verifier{})
+	req := httptest.NewRequest("GET", "/v1/reports/unallocated?as_of=2026-11-18", nil)
+	req.Header.Set("Authorization", "Bearer test:alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	testdb.Require(t, rec.Code == http.StatusNotFound, "unallocated = %d %s", rec.Code, rec.Body)
 }
