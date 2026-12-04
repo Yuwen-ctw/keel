@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
@@ -25,23 +26,34 @@ type queryRecord struct {
 	name, args, result string
 }
 
-// recordQuery 依呼叫順序記下一次成功的查詢（參數與結果以 encoding/json 編碼，與模型看到的一致）。
+// recordQuery 依完成順序記下一次成功的查詢（參數與結果以 encoding/json 編碼，與模型看到的一致）。
 // 同一步的工具呼叫會平行執行，受 mu 保護。
 func (tb *Toolbox) recordQuery(name string, args, result any) {
-	a, err := json.Marshal(args)
+	a, err := marshalNoEscape(args)
 	if err != nil {
 		return
 	}
-	r, err := json.Marshal(result)
+	r, err := marshalNoEscape(result)
 	if err != nil {
 		return
 	}
 	tb.mu.Lock()
-	tb.queries = append(tb.queries, queryRecord{name: name, args: string(a), result: string(r)})
+	tb.queries = append(tb.queries, queryRecord{name: name, args: a, result: r})
 	tb.mu.Unlock()
 }
 
-// ToolContext 把這次回覆的查詢紀錄序列化成文字，依呼叫順序、以空行分隔；沒有紀錄時回空字串。
+// marshalNoEscape 與 json.Marshal 相同，但不把 &、<、> 跳脫成 & 等，讓內容與模型在工具結果看到的一致。
+func marshalNoEscape(v any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
+}
+
+// ToolContext 把這次回覆的查詢紀錄序列化成文字，依完成順序、以空行分隔；沒有紀錄時回空字串。
 // 總長不超過 ToolContextMaxRunes：放不下的那筆改成只有參數的省略行（不截斷 JSON），
 // 連省略行也放不下時就停止。
 func (tb *Toolbox) ToolContext() string {

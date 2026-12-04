@@ -25,6 +25,14 @@ func TestToolContext_Format(t *testing.T) {
 	testdb.Require(t, tb.ToolContext() == want, "兩筆：%q", tb.ToolContext())
 }
 
+func TestToolContext_NoHTMLEscape(t *testing.T) {
+	tb := &tools.Toolbox{}
+	tb.RecordQuery("search_records", map[string]any{"keyword": "H&M <a>"}, map[string]any{"note": "H&M > 1"})
+	got := tb.ToolContext()
+	testdb.Require(t, strings.Contains(got, "H&M") && !strings.Contains(got, "u0026") && !strings.Contains(got, "u003c") && !strings.Contains(got, "u003e"), "不應跳脫 HTML 字元：%q", got)
+	testdb.Require(t, !strings.HasSuffix(got, "\n") && strings.Count(got, "\n") == 1, "不應有多餘換行：%q", got)
+}
+
 func bigResult(n int) map[string]any {
 	// JSON 為 {"s":"…"}，加上 8 個字元的外殼。
 	return map[string]any{"s": strings.Repeat("字", n-8)}
@@ -53,13 +61,11 @@ func TestToolContext_SingleHugeResult(t *testing.T) {
 
 func TestToolContext_StopsWhenOmitLineDoesNotFit(t *testing.T) {
 	tb := &tools.Toolbox{}
-	tb.RecordQuery("search_records", map[string]any{"k": "a"}, bigResult(ToolMax()-60))
+	tb.RecordQuery("search_records", map[string]any{"k": "a"}, bigResult(tools.ToolContextMaxRunes-60))
 	tb.RecordQuery("search_records", map[string]any{"k": strings.Repeat("x", 200)}, bigResult(100))
 	got := tb.ToolContext()
 	testdb.Require(t, !strings.Contains(got, "\n\n") && utf8.RuneCountInString(got) <= tools.ToolContextMaxRunes, "放不下省略行時停止：%d", utf8.RuneCountInString(got))
 }
-
-func ToolMax() int { return tools.ToolContextMaxRunes }
 
 func TestToolContext_Concurrent(t *testing.T) {
 	tb := &tools.Toolbox{}
