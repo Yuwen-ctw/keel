@@ -111,10 +111,36 @@ func TestPrompt_GenericLookupRule(t *testing.T) {
 // 依照片估量時依參照物、容器與體積推算，回覆每個品項附一句依據。
 func TestPrompt_PhotoEstimateSteps(t *testing.T) {
 	sys := replySystemPrompt(t)
-	for _, want := range []string{"參照物", "容器", "體積", "每個品項附一句依據"} {
+	for _, want := range []string{"參照物", "容器", "體積", "每個品項附一句依據", "瀝乾", "得到照片中狀態的重量"} {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 	testdb.Require(t, !strings.Contains(sys, "不描述如何從外觀辨識食物"), "old rule still present")
+}
+
+// 生熟重：狀態一致優先，依使用者比例、同狀態樣品、參考範圍的順序決定用量；舊的生重規則已移除。
+func TestPrompt_RawCookedRules(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"自訂分析指示", "同狀態的樣品", "熟重 ÷ 生重", "0.70–0.85", "2.5–3.0", "葉菜類", "不換算",
+		"沒說時視為使用者實際秤到的狀態", "另列為調味食材", "不做生熟換算",
+		"使用者說的是熟重（或煮好的）時，同樣依下面的順序換算", "用量（quantity）填換算後的生重（或乾重）",
+		"葉菜類除外，見第 4 步", "有與估到的狀態相同的樣品時優先選它",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+	for _, old := range []string{"食材以生重估計；衛福部的熟食樣品（描述標示熟）以熟重估計", "名稱與狀態最接近的"} {
+		testdb.Require(t, !strings.Contains(sys, old), "old rule still present: %q", old)
+	}
+}
+
+// 估算依據標示生熟狀態與換算方式；文字給熟重而有換算時也附依據。
+func TestPrompt_EstimateBasisShowsState(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"熟重約 120 g，以熟重約為生重 75% 換算，生重約 160 g", "直接用熟樣品", "給的是熟重而有換算時，附一句換算依據",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
 }
 
 // 修改自己的食品用 food_update；衛福部的食品不能修改。

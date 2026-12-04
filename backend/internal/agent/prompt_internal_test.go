@@ -102,7 +102,7 @@ func TestBasePrompt_OnlyCrossToolRules(t *testing.T) {
 // 系統提示含回覆精簡、退款、拆解先查衛福部與引用規則；不再出現舊名稱與舊規則。
 func TestBasePrompt_Rules(t *testing.T) {
 	for _, want := range []string{
-		"# 回覆", "只補充影響金額或營養的假設", "不說明怎麼認出是什麼食物", "先給結論",
+		"# 回覆", "不說明怎麼認出是什麼食物", "先給結論",
 		"退款", "search_ingredients", "名稱最接近", "核心品項",
 	} {
 		if !strings.Contains(basePrompt, want) {
@@ -131,6 +131,15 @@ func TestPrompt_IngredientChoice(t *testing.T) {
 	for _, want := range []string{"指定了比泛稱更具體的品名或品牌", "owner=me", "視為明確要引用"} {
 		if !strings.Contains(basePrompt, want) {
 			t.Errorf("basePrompt missing %q", want)
+		}
+	}
+}
+
+// 圖片描述加上看得到的做法與狀態，長度上限不變。
+func TestImageNotePrompt_CookingMethod(t *testing.T) {
+	for _, want := range []string{"做法與狀態", "最多 300 字"} {
+		if !strings.Contains(imageNotePrompt, want) {
+			t.Errorf("imageNotePrompt missing %q", want)
 		}
 	}
 }

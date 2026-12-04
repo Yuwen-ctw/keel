@@ -249,6 +249,10 @@ func TestSSE_DailyTokenLimit(t *testing.T) {
 func draftViaHTTP(t *testing.T, f *fixture, h http.Handler) (conv, id string, food uuid.UUID) {
 	t.Helper()
 	conv = createConv(t, h)
+	// 先設標題：否則第一次回覆後會在背景產生標題，可能晚於下一輪才呼叫假模型、吃掉測試排好的步驟。
+	title := "記帳"
+	_, err := f.svc.Chat.UpdateConversation(f.ctx, userID(t, f, h), uuid.MustParse(conv), &title, nil)
+	testdb.Require(t, err == nil, "set title: %v", err)
 	food = f.userCategory(t, h)
 	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}}
 	evs := parseSSE(t, post(h, conv, "test:alice", `{"text":"記午餐"}`).Body.String())
