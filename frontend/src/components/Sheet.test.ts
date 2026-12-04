@@ -142,5 +142,80 @@ describe('Sheet', () => {
       c.click()
       expect(w.emitted('update:modelValue')).toEqual([[false]])
     })
+
+    it('快速下拖後停住再放開，不關閉', () => {
+      const w = prep()
+      const h = document.querySelector('.handle')!
+      fire(h, 'pointerdown', 0)
+      now += 16
+      fire(h, 'pointermove', 30)
+      now += 500
+      fire(h, 'pointerup', 30)
+      expect(w.emitted('update:modelValue')).toBeUndefined()
+    })
+
+    it('慢慢下拖、放開前最後一筆跳動，不當成快速下滑', () => {
+      const w = prep()
+      const h = document.querySelector('.handle')!
+      fire(h, 'pointerdown', 0)
+      let y = 0
+      for (let i = 0; i < 40; i++) {
+        now += 16
+        y += 1.6 // 0.1 px/ms
+        fire(h, 'pointermove', y)
+      }
+      now += 8
+      fire(h, 'pointermove', y + 6)
+      fire(h, 'pointerup', y + 6)
+      expect(w.emitted('update:modelValue')).toBeUndefined()
+    })
+
+    function fireWith(el: Element, type: string, y: number, extra: Record<string, unknown>) {
+      const { button = 0, buttons = 0, ...rest } = extra as { button?: number; buttons?: number }
+      const e = new MouseEvent(type, { clientY: y, button, buttons, bubbles: true, cancelable: true })
+      for (const [k, v] of Object.entries(rest)) Object.defineProperty(e, k, { value: v })
+      el.dispatchEvent(e)
+    }
+
+    it('右鍵不開始拖拉', async () => {
+      prep()
+      const h = document.querySelector('.handle')!
+      fireWith(h, 'pointerdown', 0, { button: 2 })
+      now += 1000
+      fire(h, 'pointermove', 100)
+      await unshifted()
+    })
+
+    it('非主要指標（第二根手指）不開始拖拉', async () => {
+      prep()
+      const h = document.querySelector('.handle')!
+      fireWith(h, 'pointerdown', 0, { isPrimary: false })
+      now += 1000
+      fire(h, 'pointermove', 100)
+      await unshifted()
+    })
+
+    it('失去指標捕捉時取消拖拉', async () => {
+      prep()
+      const h = document.querySelector('.handle')!
+      fire(h, 'pointerdown', 0)
+      now += 1000
+      fire(h, 'pointermove', 50)
+      fire(h, 'lostpointercapture', 50)
+      now += 1000
+      fire(h, 'pointermove', 100)
+      await unshifted()
+    })
+
+    it('滑鼠在外面放開後回來移動（沒按鍵）視為取消', async () => {
+      const w = prep()
+      const h = document.querySelector('.handle')!
+      fire(h, 'pointerdown', 0)
+      now += 1000
+      fireWith(h, 'pointermove', 200, { pointerType: 'mouse', buttons: 0 })
+      await unshifted()
+      fire(h, 'pointerup', 200)
+      expect(w.emitted('update:modelValue')).toBeUndefined()
+    })
   })
 })

@@ -145,6 +145,11 @@ describe('CellPanel 版面與預設選取', () => {
     expect(lastRange()).toEqual(['2026-11-01', '2026-11-30'])
     expect(btn(w, '整月')!.attributes('aria-pressed')).toBe('true')
     expect(pressed(w).every((p) => p === 'false')).toBe(true)
+    // 沒選過長條時不出現選取期間那一段；點長條後才出現
+    expect(w.findAll('.segbtn')).toHaveLength(1)
+    await w.findAll('.hit')[2].trigger('click')
+    await flushPromises()
+    expect(btn(w, '11/03（二）')!.attributes('aria-pressed')).toBe('true')
   })
 })
 
@@ -309,6 +314,32 @@ describe('CellPanel 狀態', () => {
     ioCallback!([{ isIntersecting: true }])
     await flushPromises()
     expect(expenseCalls()).toHaveLength(2)
+  })
+
+  it('下一頁載入失敗後不自動重送，只能按重試', async () => {
+    let failPage2 = true
+    setup({
+      expenses: (q) => {
+        if (q.get('before') === 'x') {
+          if (failPage2) throw new Error('offline')
+          return page([item('2', '20')])
+        }
+        return page([item('1', '300')], 'x')
+      },
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    expect(expenseCalls()).toHaveLength(2)
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    expect(expenseCalls()).toHaveLength(2)
+    failPage2 = false
+    await btn(w, '重試')!.trigger('click')
+    await flushPromises()
+    expect(expenseCalls()).toHaveLength(3)
+    expect(w.text()).toContain('店2')
   })
 })
 

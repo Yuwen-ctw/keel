@@ -102,10 +102,10 @@ async function loadBars(t: PanelTarget, mine: number) {
     const list = barKeys(t).map((b) => ({ ...b, value: byKey.get(b.key) ?? 0 }))
     bars.value = list
     barsIncomplete.value = !!r.incomplete
-    // 預設選取金額最高的長條（同額取較早者）；全部小於等於 0 時為整段
+    // 預設選取金額最高的長條（同額取較早者）；全部小於等於 0 時為整段，點過長條才出現選取期間那一段
     const top = list.reduce<Bar | null>((best, b) => (b.value > 0 && (!best || b.value > best.value) ? b : best), null)
     selected.value = top?.key ?? null
-    lastPicked.value = top?.key ?? list[0]?.key ?? null
+    lastPicked.value = top?.key ?? null
     void loadList(true)
   } catch {
     if (mine === seq) barsError.value = true
@@ -123,7 +123,7 @@ function expensePath(t: PanelTarget, before: string): string {
 }
 
 // reset 時作廢進行中的請求（例如切換期間時上一頁還沒回來），之後的回應一律丟棄；
-// 載入下一頁時，進行中就不重複請求。
+// 載入下一頁時，進行中就不重複請求；上一頁失敗後只由「重試」按鈕再請求，不自動重送。
 async function loadList(reset: boolean) {
   const t = props.target
   if (!t) return
@@ -196,7 +196,7 @@ let observer: IntersectionObserver | undefined
 watch(sentinel, (el, old) => {
   if (typeof IntersectionObserver === 'undefined') return
   observer ??= new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) void loadList(false)
+    if (entries.some((e) => e.isIntersecting) && !listError.value) void loadList(false)
   })
   if (old) observer.unobserve(old)
   if (el) observer.observe(el)

@@ -68,4 +68,26 @@ describe('BarChart', () => {
     await w.findAll('.hit')[2].trigger('keydown', { key: 'Enter' })
     expect(w.emitted('pick')).toEqual([['c'], ['c']])
   })
+
+  it('Space 鍵也能選取', async () => {
+    const w = mountChart(bars, 'b')
+    await w.findAll('.hit')[0].trigger('keydown', { key: ' ' })
+    expect(w.emitted('pick')).toEqual([['a']])
+  })
+
+  it('選取的刻度強制顯示時，隱藏相鄰的一般刻度', () => {
+    const many = Array.from({ length: 31 }, (_, i) => ({ key: `d${i + 1}`, label: String(i + 1), value: i }))
+    const texts = mountChart(many, 'd14').findAll('text.tick').map((t) => t.text())
+    expect(texts).toContain('14')
+    expect(texts).not.toContain('15')
+    expect(texts).toContain('10')
+    expect(mountChart(many, 'd2').findAll('text.tick').map((t) => t.text())).not.toContain('1')
+  })
+
+  it('Y 軸文字區寬度放得下「12.5萬」', () => {
+    const w = mountChart([{ key: 'a', label: '1', value: 230000 }])
+    expect(w.findAll('.ytick').map((t) => t.text())).toEqual(['0', '12.5萬', '25萬'])
+    // --fs-2xs 約 10.7 單位，「12.5萬」約 33 單位寬，靠右對齊的 x 至少要 34
+    expect(Number(w.find('.ytick').attributes('x'))).toBeGreaterThanOrEqual(34)
+  })
 })
