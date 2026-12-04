@@ -73,11 +73,11 @@ describe('AccountsSettings', () => {
     const rows = w.findAll('[data-testid="account-row"]')
     expect(rows).toHaveLength(3)
     expect(rows[0].text()).toContain('玉山活存')
-    expect(rows[0].text()).toContain('現金')
+    expect(rows[0].find('.st-sub').text()).toBe('TWD')
     expect(rows[0].text()).toContain('TWD')
     expect(rows[0].text()).toContain('使用中')
     expect(rows[1].text()).toContain('已關閉')
-    expect(rows[2].text()).toContain('信用卡')
+    expect(rows[2].find('.st-sub').text()).toBe('TWD')
   })
 
   it('新增證券帳戶未選籃子邊界 → 前端提示且不送出', async () => {

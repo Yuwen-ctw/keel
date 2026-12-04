@@ -232,7 +232,7 @@ function submitEdit() {
             <div class="st-main">
               <span class="name">{{ a.name }}</span>
               <span class="st-sub">
-                {{ TYPES[a.type] ?? a.type }}　{{ a.currency }}<template v-if="a.basket_mode">　{{ BASKETS[a.basket_mode] }}</template>
+                {{ a.currency }}<template v-if="a.basket_mode">　{{ BASKETS[a.basket_mode] }}</template>
               </span>
             </div>
             <span class="st-badge" :class="{ off: a.status !== 'active' }">{{ a.status === 'active' ? '使用中' : '已關閉' }}</span>
