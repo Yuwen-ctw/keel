@@ -43,6 +43,14 @@ describe('Sheet', () => {
     expect(document.activeElement).toBe(items[0])
   })
 
+  it('fixed 時面板高度固定，預設不固定', () => {
+    open()
+    expect(document.querySelector('.panel')!.classList.contains('fixed')).toBe(false)
+    document.body.innerHTML = ''
+    mount(Sheet, { props: { modelValue: true, title: '報表', fixed: true }, attachTo: document.body })
+    expect(document.querySelector('.panel')!.classList.contains('fixed')).toBe(true)
+  })
+
   it('具有 dialog 角色與標題', () => {
     open()
     const d = document.querySelector('[role="dialog"]')!

@@ -66,7 +66,6 @@ const layout = computed(() => {
       <text class="ytick" :x="LEFT - 4" :y="g.y + 3" text-anchor="end">{{ g.text }}</text>
     </g>
     <g v-for="b in layout" :key="b.key">
-      <rect v-if="b.picked" class="sel" :x="b.hitX" :y="PAD" :width="b.hitW" :height="H - AXIS - PAD" rx="2" />
       <rect class="bar" :class="{ on: b.on }" :x="b.x" :y="b.y" :width="b.w" :height="b.h" rx="2" />
       <rect
         class="hit"
@@ -91,7 +90,6 @@ const layout = computed(() => {
 .chart { width: 100%; height: auto; display: block; }
 .grid { stroke: var(--border-strong); stroke-width: 1; }
 .ytick { font-size: var(--fs-2xs); fill: var(--text-muted); font-variant-numeric: tabular-nums; }
-.sel { fill: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
 .bar { fill: color-mix(in srgb, var(--accent) 35%, var(--bg)); }
 .bar.on { fill: var(--accent); }
 .hit { fill: transparent; cursor: pointer; }

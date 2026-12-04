@@ -30,10 +30,10 @@ describe('BarChart', () => {
     expect(half).toBeCloseTo(full / 2)
   })
 
-  it('選取的長條為主色並有底色', () => {
+  it('選取的長條為主色，沒有額外底色', () => {
     const w = mountChart(bars, 'b')
     expect(w.findAll('rect.bar').map((r) => r.classes('on'))).toEqual([false, true, false])
-    expect(w.findAll('rect.sel')).toHaveLength(1)
+    expect(w.findAll('rect.sel')).toHaveLength(0)
   })
 
   it('整段時全部主色、沒有選取底色', () => {

@@ -290,6 +290,57 @@ describe('CellPanel 狀態', () => {
     expect(w.text()).not.toContain('店day6')
   })
 
+  it('面板高度固定', async () => {
+    setup()
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    expect(w.find('.panel').classes()).toContain('fixed')
+  })
+
+  it('第一次載入明細顯示「載入中」', async () => {
+    setup({ expenses: () => new Promise(() => {}) })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    expect(w.text()).toContain('載入中')
+  })
+
+  it('切換選取時保留淡化的舊明細，不顯示「載入中」，回來後替換', async () => {
+    let resolve5: (v: unknown) => void = () => {}
+    setup({
+      expenses: (q) => (q.get('from') === '2026-11-05' ? new Promise((r) => (resolve5 = r)) : page([item('day6', '999')])),
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    await w.findAll('.hit')[4].trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('店day6')
+    expect(w.text()).not.toContain('載入中')
+    expect(w.get('.list').classes()).toContain('stale')
+    expect(w.get('.list').attributes('aria-busy')).toBe('true')
+    resolve5(page([item('day5', '50')]))
+    await flushPromises()
+    expect(w.text()).toContain('店day5')
+    expect(w.text()).not.toContain('店day6')
+    expect(w.get('.list').classes()).not.toContain('stale')
+    expect(w.get('.list').attributes('aria-busy')).toBe('false')
+  })
+
+  it('切換選取後新明細失敗：移除舊明細，顯示重試', async () => {
+    setup({
+      expenses: (q) => {
+        if (q.get('from') === '2026-11-05') throw new Error('x')
+        return page([item('day6', '999')])
+      },
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    await w.findAll('.hit')[4].trigger('click')
+    await flushPromises()
+    expect(w.text()).not.toContain('店day6')
+    expect(w.text()).toContain('載入失敗')
+    expect(w.get('.list').classes()).not.toContain('stale')
+  })
+
   it('選取的期間沒有支出', async () => {
     setup({ expenses: () => page([]) })
     const w = mountPanel(monthTarget)

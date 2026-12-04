@@ -35,6 +35,7 @@ const items = ref<Expense[]>([])
 const next = ref('')
 const listLoading = ref(false)
 const listError = ref(false)
+const stale = ref(false) // 切換期間時保留的上一份明細，新明細回來才替換
 let seq = 0 // 換儲存格時遞增，丟棄舊儲存格的回應
 let listSeq = 0 // 明細重新載入時遞增，丟棄舊期間的回應
 
@@ -123,6 +124,7 @@ function expensePath(t: PanelTarget, before: string): string {
 }
 
 // reset 時作廢進行中的請求（例如切換期間時上一頁還沒回來），之後的回應一律丟棄；
+// 舊明細淡化保留到新明細回來，版面不因「載入中」伸縮；
 // 載入下一頁時，進行中就不重複請求；上一頁失敗後只由「重試」按鈕再請求，不自動重送。
 async function loadList(reset: boolean) {
   const t = props.target
@@ -130,7 +132,7 @@ async function loadList(reset: boolean) {
   if (reset) {
     listSeq++
     listLoading.value = false
-    items.value = []
+    stale.value = items.value.length > 0
     next.value = ''
   } else if (listLoading.value || !next.value) return
   const mine = listSeq
@@ -139,13 +141,16 @@ async function loadList(reset: boolean) {
   try {
     const r = await api<ExpensePage>('GET', expensePath(t, reset ? '' : next.value))
     if (mine !== listSeq) return
-    items.value = [...items.value, ...r.items]
+    items.value = reset ? r.items : [...items.value, ...r.items]
     next.value = r.next
   } catch {
-    if (mine === listSeq) listError.value = true
+    if (mine !== listSeq) return
+    listError.value = true
+    if (reset) items.value = []
   } finally {
     if (mine === listSeq) {
       listLoading.value = false
+      stale.value = false
       void recheck()
     }
   }
@@ -158,6 +163,7 @@ watch(
     listSeq++
     listLoading.value = false
     listError.value = false
+    stale.value = false
     bars.value = null
     barsError.value = false
     barsIncomplete.value = false
@@ -219,7 +225,7 @@ function goView() {
 </script>
 
 <template>
-  <Sheet v-model="open" :title="title">
+  <Sheet v-model="open" :title="title" fixed>
     <div v-if="target" class="cp">
       <template v-if="target.bars">
         <div class="focus">
@@ -253,7 +259,7 @@ function goView() {
         </template>
       </template>
 
-      <div v-if="!target.bars || bars" class="list">
+      <div v-if="!target.bars || bars" class="list" :class="{ stale }" :aria-busy="stale ? 'true' : 'false'">
         <ul v-if="items.length" class="rows">
           <li v-for="it in items" :key="it.line_id" class="row">
             <span class="date">{{ formatDate(it.date) }}</span>
@@ -268,7 +274,7 @@ function goView() {
         <p v-if="listError" class="err" role="alert">
           載入失敗 <button class="link tap" type="button" @click="loadList(items.length === 0)">重試</button>
         </p>
-        <p v-if="listLoading" class="muted">載入中…</p>
+        <p v-if="listLoading && !stale" class="muted">載入中…</p>
         <div ref="sentinel" class="sentinel" />
       </div>
     </div>
@@ -299,6 +305,9 @@ function goView() {
 .item { font-size: var(--fs-sm); color: var(--text-muted); }
 .amt { font-variant-numeric: tabular-nums; font-weight: 600; }
 .sentinel { height: 1px; }
+.list { transition: opacity 0.15s; }
+.list.stale { opacity: 0.45; }
+@media (prefers-reduced-motion: reduce) { .list { transition: none; } }
 .view { border: 0; background: none; font: inherit; font-size: var(--fs-body-sm); font-weight: 600; color: var(--accent); padding: 0 4px; }
 .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; padding: 0; }
 .warn { margin: 0; padding: 6px 10px; font-size: var(--fs-md); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }

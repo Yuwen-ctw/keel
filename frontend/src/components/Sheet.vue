@@ -2,7 +2,8 @@
 import Icon from './Icon.vue'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
-const props = defineProps<{ modelValue: boolean; title: string }>()
+// fixed：高度固定為上限，不隨內容伸縮（內容會在載入時變動的面板使用）
+const props = defineProps<{ modelValue: boolean; title: string; fixed?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const panel = ref<HTMLElement | null>(null)
@@ -127,7 +128,7 @@ onBeforeUnmount(() => {
       <div
         ref="panel"
         class="panel"
-        :class="{ dragging }"
+        :class="{ dragging, fixed }"
         :style="shift ? { transform: `translateY(${shift}px)` } : undefined"
         role="dialog"
         aria-modal="true"
@@ -169,6 +170,9 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-card) var(--radius-card) 0 0;
   padding-bottom: env(safe-area-inset-bottom, 0px);
   transition: transform 0.2s ease;
+}
+.panel.fixed {
+  height: 90dvh;
 }
 .panel.dragging {
   transition: none;
@@ -215,6 +219,8 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 .body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   padding: 16px 18px 20px;
 }
