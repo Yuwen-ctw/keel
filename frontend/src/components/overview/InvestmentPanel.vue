@@ -68,10 +68,10 @@ const missing = computed(() => {
           <span class="title" data-testid="market-title">{{ MARKET_NAMES[m.market] }}</span>
           <span class="amt">
             <span class="title num" data-testid="market-total">{{ money(m.total_value, m.currency) }}</span>
-            <span v-if="m.currency === 'USD'" class="sub num" data-testid="market-twd">約 {{ money(m.total_value_twd) }}</span>
+            <span v-if="m.currency === 'USD' && m.total_value_twd !== null" class="sub num" data-testid="market-twd">{{ money(m.total_value_twd) }}</span>
           </span>
         </div>
-        <div class="sub num" data-testid="market-rates">報酬率（含息）{{ formatPercent(m.return_rate) }} · XIRR {{ formatPercent(m.xirr) }}</div>
+        <div class="sub num rates" data-testid="market-rates">報酬率（含息）{{ formatPercent(m.return_rate) }} · XIRR {{ formatPercent(m.xirr) }}</div>
         <div
           v-for="it in m.items"
           :key="it.instrument_id ?? it.account_id ?? it.name"
@@ -104,7 +104,7 @@ const missing = computed(() => {
 .amt { display: flex; flex-direction: column; align-items: flex-end; }
 .item { margin-top: 0; padding: 12px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-body); }
 .item:last-child { border-bottom: 0; padding-bottom: 0; }
-.item:first-of-type { margin-top: 8px; border-top: 1px solid var(--border); }
+.rates + .item { margin-top: 8px; border-top: 1px solid var(--border); }
 .who { flex: 1; min-width: 0; }
 .symbol { font-weight: 600; }
 .pos { color: var(--accent); }

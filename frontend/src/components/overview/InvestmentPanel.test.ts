@@ -95,7 +95,7 @@ describe('InvestmentPanel', () => {
       expect.stringContaining('台股'), expect.stringContaining('美股'),
     ])
     expect(cards[1].get('[data-testid="market-total"]').text()).toBe('US$1,000')
-    expect(cards[1].get('[data-testid="market-twd"]').text()).toContain('32,000')
+    expect(cards[1].get('[data-testid="market-twd"]').text()).toBe('32,000')
   })
 
   it('第二行顯示報酬率（含息）與 XIRR；null 顯示「—」', async () => {
@@ -168,5 +168,37 @@ describe('InvestmentPanel', () => {
     await w.findAll('button').find((b) => b.text() === '重試')!.trigger('click')
     await flushPromises()
     expect(w.findAll('[data-testid="market"]')).toHaveLength(1)
+  })
+})
+
+describe('InvestmentPanel 細節', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    clearQueryCache()
+  })
+
+  it('報酬率顏色：正數 pos，負數 neg，0% 與 null 都不上色', async () => {
+    apiMock.mockResolvedValue(reply([tw({ items: [
+      { kind: 'holding', symbol: 'A', name: 'a', market_value: '1', return_rate: '0.1' },
+      { kind: 'holding', symbol: 'B', name: 'b', market_value: '1', return_rate: '-0.1' },
+      { kind: 'holding', symbol: 'C', name: 'c', market_value: '1', return_rate: '0' },
+      { kind: 'holding', symbol: 'D', name: 'd', market_value: '1', return_rate: null },
+    ] })]))
+    const w = mountPanel()
+    await flushPromises()
+    const cls = w.findAll('[data-testid="row-rate"]').map((r) => r.classes())
+    expect(cls[0]).toContain('pos')
+    expect(cls[1]).toContain('neg')
+    for (const c of [cls[2], cls[3]]) {
+      expect(c).not.toContain('pos')
+      expect(c).not.toContain('neg')
+    }
+  })
+
+  it('美股台幣約當為 null 時不顯示約當行', async () => {
+    apiMock.mockResolvedValue(reply([us({ total_value_twd: null })], { incomplete: true, missing_fx: true }))
+    const w = mountPanel()
+    await flushPromises()
+    expect(w.find('[data-testid="market-twd"]').exists()).toBe(false)
   })
 })
