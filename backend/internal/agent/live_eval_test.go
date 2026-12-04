@@ -412,6 +412,7 @@ func seedExpenses(ctx context.Context, t *testing.T, pool *pgxpool.Pool, ev *eve
 	for _, c := range cats {
 		if c.Name == "日用品" {
 			cat = c.ID
+			break
 		}
 	}
 	testdb.Require(t, cat != uuid.Nil, "找不到分類 日用品")
