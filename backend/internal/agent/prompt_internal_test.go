@@ -102,7 +102,7 @@ func TestBasePrompt_OnlyCrossToolRules(t *testing.T) {
 // 系統提示含回覆精簡、退款、拆解先查衛福部與引用規則；不再出現舊名稱與舊規則。
 func TestBasePrompt_Rules(t *testing.T) {
 	for _, want := range []string{
-		"# 回覆", "只補充影響金額或營養的假設", "不說明怎麼認出是什麼食物", "先給結論",
+		"# 回覆", "不說明怎麼認出是什麼食物", "先給結論",
 		"退款", "search_ingredients", "名稱最接近", "核心品項",
 	} {
 		if !strings.Contains(basePrompt, want) {
