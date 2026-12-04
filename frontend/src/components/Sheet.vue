@@ -44,9 +44,51 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+// 拉桿與標題列可往下拖：超過面板高度 30% 或放開前速度超過 0.5 px/ms 就關閉，否則彈回
+const CLOSE_RATIO = 0.3
+const CLOSE_SPEED = 0.5
+const shift = ref(0)
+const dragging = ref(false)
+let startY = 0
+let prev = { y: 0, t: 0 }
+let last = { y: 0, t: 0 }
+
+function onDown(e: PointerEvent) {
+  if ((e.target as HTMLElement).closest('button')) return
+  dragging.value = true
+  startY = e.clientY
+  last = prev = { y: e.clientY, t: performance.now() }
+  ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+}
+
+function onMove(e: PointerEvent) {
+  if (!dragging.value) return
+  prev = last
+  last = { y: e.clientY, t: performance.now() }
+  shift.value = Math.max(0, e.clientY - startY)
+}
+
+function onUp(e: PointerEvent) {
+  if (!dragging.value) return
+  dragging.value = false
+  const dy = Math.max(0, e.clientY - startY)
+  const dt = last.t - prev.t
+  const speed = dt > 0 ? (last.y - prev.y) / dt : 0
+  const height = panel.value?.getBoundingClientRect().height ?? 0
+  shift.value = 0
+  if (dy > CLOSE_RATIO * height || speed > CLOSE_SPEED) close()
+}
+
+function onCancel() {
+  dragging.value = false
+  shift.value = 0
+}
+
 watch(
   () => props.modelValue,
   async (open) => {
+    shift.value = 0
+    dragging.value = false
     if (open) {
       opener = document.activeElement as HTMLElement | null
       await nextTick()
@@ -67,13 +109,25 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div v-if="modelValue" class="backdrop" data-testid="sheet-backdrop" @click.self="close" @keydown="onKeydown">
-      <div ref="panel" class="panel" role="dialog" aria-modal="true" :aria-label="title" tabindex="-1">
-        <header class="head">
-          <h2 class="title">{{ title }}</h2>
-          <button type="button" class="close" aria-label="關閉" @click="close">
-            <Icon name="close" />
-          </button>
-        </header>
+      <div
+        ref="panel"
+        class="panel"
+        :class="{ dragging }"
+        :style="shift ? { transform: `translateY(${shift}px)` } : undefined"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="title"
+        tabindex="-1"
+      >
+        <div class="grab" @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="onCancel">
+          <div class="handle" aria-hidden="true" />
+          <header class="head">
+            <h2 class="title">{{ title }}</h2>
+            <button type="button" class="close" aria-label="關閉" @click="close">
+              <Icon name="close" />
+            </button>
+          </header>
+        </div>
         <div class="body"><slot /></div>
       </div>
     </div>
@@ -99,16 +153,35 @@ onBeforeUnmount(() => {
   background: var(--bg);
   border-radius: var(--radius-card) var(--radius-card) 0 0;
   padding-bottom: env(safe-area-inset-bottom, 0px);
+  transition: transform 0.2s ease;
+}
+.panel.dragging {
+  transition: none;
 }
 .panel:focus {
   outline: none;
+}
+.grab {
+  touch-action: none;
+  border-bottom: 1px solid var(--border);
+}
+.handle {
+  width: 40px;
+  height: 5px;
+  margin: 6px auto 0;
+  border-radius: 3px;
+  background: var(--border-strong);
 }
 .head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 8px 8px 18px;
-  border-bottom: 1px solid var(--border);
+  padding: 0 8px 4px 18px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel {
+    transition: none;
+  }
 }
 .title {
   font-size: var(--fs-lg);
