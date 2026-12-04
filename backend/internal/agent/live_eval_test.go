@@ -69,6 +69,7 @@ type liveCase struct {
 	Forbid  []string `json:"forbid"`
 
 	SeedFoods     []seedFood     `json:"seed_foods,omitempty"`     // 回覆前為使用者建立的食品（字串＝料理，或 {name, brand, base_amount, base_unit}）
+	SeedExpenses  []seedExpense  `json:"seed_expenses,omitempty"`  // 回覆前為使用者建立的已入帳支出（分類「日用品」）
 	MaxCalls      map[string]int `json:"max_calls,omitempty"`      // 工具呼叫次數上限
 	RefFood       string         `json:"ref_food,omitempty"`       // 飲食草稿至少一筆以此名稱食品的 food_id 引用
 	NoRef         bool           `json:"no_ref,omitempty"`         // 飲食草稿沒有任何紀錄帶 food_id
@@ -184,6 +185,17 @@ func (f *seedFood) UnmarshalJSON(b []byte) error {
 	f.object = true
 	return nil
 }
+
+// seedExpense 是回覆前建立的已入帳支出：DaysAgo 天前（不早於今年 1 月 1 日）、金額、商家與品項。
+type seedExpense struct {
+	DaysAgo  int    `json:"days_ago"`
+	Amount   string `json:"amount"`
+	Merchant string `json:"merchant"`
+	Item     string `json:"item"`
+}
+
+// toolContextHeader 是歷史中系統附加查詢資料區塊的標頭前綴；模型不得在回覆中照抄。
+const toolContextHeader = "［本則回覆查過的資料"
 
 // toolRecorder 包住真模型，記錄一次回覆中模型呼叫過的工具名稱（依呼叫順序）。
 type toolRecorder struct {
@@ -388,10 +400,43 @@ func seedEvalUser(ctx context.Context, t *testing.T, pool *pgxpool.Pool, ev *eve
 	return uid
 }
 
+// seedExpenses 以已入帳支出（分類「日用品」）為使用者建立紀錄，每筆一份紀錄。
+func seedExpenses(ctx context.Context, t *testing.T, pool *pgxpool.Pool, ev *events.Service, uid uuid.UUID, now time.Time, list []seedExpense) {
+	t.Helper()
+	if len(list) == 0 {
+		return
+	}
+	cats, err := (&categories.Service{Pool: pool}).List(ctx, uid, categories.KindExpense)
+	testdb.Require(t, err == nil, "列出分類：%v", err)
+	var cat uuid.UUID
+	for _, c := range cats {
+		if c.Name == "日用品" {
+			cat = c.ID
+		}
+	}
+	testdb.Require(t, cat != uuid.Nil, "找不到分類 日用品")
+	jan1 := time.Date(now.Year(), 1, 1, 0, 0, 0, 0, now.Location())
+	for _, e := range list {
+		on := now.AddDate(0, 0, -e.DaysAgo)
+		if on.Before(jan1) {
+			on = jan1
+		}
+		lines, err := json.Marshal(map[string]any{"expenses": []map[string]any{{
+			"amount": e.Amount, "merchant": e.Merchant, "item": e.Item, "category_id": cat.String(), "tag_ids": []string{}}}})
+		testdb.Require(t, err == nil, "支出 JSON：%v", err)
+		d, err := ev.CreateDraft(ctx, uid, events.CreateInput{Kind: "general", OccurredOn: on.Format("2006-01-02"),
+			Payload: map[string]json.RawMessage{"finance": lines}})
+		testdb.Require(t, err == nil, "建立支出：%v", err)
+		_, err = ev.Confirm(ctx, uid, d.ID)
+		testdb.Require(t, err == nil, "確認支出：%v", err)
+	}
+}
+
 // evalRun 是一次回覆的結果。
 type evalRun struct {
 	tools  []string
 	tokens int
+	output int // 輸出加思考 token
 	ok     bool
 	err    error
 
@@ -500,6 +545,7 @@ func TestLiveEval(t *testing.T) {
 			uid := seedEvalUser(ctx, t, pool, ev, time.Now())
 			uids = append(uids, uid)
 			seedFoods(ctx, t, pool, uid, c.SeedFoods)
+			seedExpenses(ctx, t, pool, ev, uid, time.Now(), c.SeedExpenses)
 			conv, err := svc.Chat.CreateConversation(ctx, uid, models.Default())
 			testdb.Require(t, err == nil, "conversation: %v", err)
 			var attIDs []uuid.UUID
@@ -521,7 +567,8 @@ func TestLiveEval(t *testing.T) {
 			}
 			if err == nil {
 				r.tokens = sumTokens(ctx, t, pool, uid, conv.ID)
-				t.Logf("[%s #%d] 工具=%v token=%d 回覆=%s", c.Name, i+1, r.tools, r.tokens,
+				r.output = sumOutputTokens(ctx, t, pool, uid, conv.ID)
+				t.Logf("[%s #%d] 工具=%v token=%d 輸出token=%d 回覆=%s", c.Name, i+1, r.tools, r.tokens, r.output,
 					strings.ReplaceAll(strings.TrimSpace(res.AssistantMessage.Content), "\n", " "))
 			} else {
 				t.Logf("[%s #%d] 回覆失敗：%v 工具=%v", c.Name, i+1, err, r.tools)
@@ -529,6 +576,10 @@ func TestLiveEval(t *testing.T) {
 			r.ok = err == nil && passes(c, r.tools)
 			if err == nil {
 				if why := usageProblem(res); why != "" {
+					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
+					r.ok = false
+				}
+				if why := echoedToolContext(res); why != "" {
 					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
 					r.ok = false
 				}
@@ -570,8 +621,9 @@ func TestLiveEval(t *testing.T) {
 			svc.WaitIdle() // 背景補圖片描述的用量也要算進來
 			if err == nil {
 				r.tokens = sumTokens(ctx, t, pool, uid, conv.ID)
+				r.output = sumOutputTokens(ctx, t, pool, uid, conv.ID)
 			}
-			prev := r.tokens
+			prev, prevOut := r.tokens, r.output
 			results[c.Name] = append(results[c.Name], r)
 			lastIDs := res.AssistantMessage.EventIDs
 			for ti, tn := range c.Turns {
@@ -604,8 +656,10 @@ func TestLiveEval(t *testing.T) {
 				}
 				if err == nil {
 					total := sumTokens(ctx, t, pool, uid, conv.ID)
+					totalOut := sumOutputTokens(ctx, t, pool, uid, conv.ID)
 					tr.tokens, prev = total-prev, total
-					t.Logf("[%s #%d] 工具=%v token=%d 回覆=%s", tc.Name, i+1, tr.tools, tr.tokens,
+					tr.output, prevOut = totalOut-prevOut, totalOut
+					t.Logf("[%s #%d] 工具=%v token=%d 輸出token=%d 回覆=%s", tc.Name, i+1, tr.tools, tr.tokens, tr.output,
 						strings.ReplaceAll(strings.TrimSpace(tres.AssistantMessage.Content), "\n", " "))
 				} else {
 					t.Logf("[%s #%d] 回覆失敗：%v 工具=%v", tc.Name, i+1, err, tr.tools)
@@ -618,6 +672,9 @@ func TestLiveEval(t *testing.T) {
 					why := checkArgs(tc, targs)
 					if u := usageProblem(tres); u != "" {
 						why = append(why, u)
+					}
+					if e := echoedToolContext(tres); e != "" {
+						why = append(why, e)
 					}
 					if tn.EnergyDecrease {
 						after := draftMealEnergy(ctx, t, ev, uid)
@@ -702,6 +759,14 @@ func usageProblem(res agent.ReplyResult) string {
 	u := res.AssistantMessage.Usage
 	if u == nil || u.Calls < 1 || u.Tokens <= 0 {
 		return fmt.Sprintf("回覆沒有用量：%+v", u)
+	}
+	return ""
+}
+
+// echoedToolContext 檢查最終回覆文字有沒有照抄系統附加的查詢資料區塊；正常時回空字串。
+func echoedToolContext(res agent.ReplyResult) string {
+	if strings.Contains(res.AssistantMessage.Content, toolContextHeader) {
+		return "回覆照抄了查詢資料區塊（含 " + toolContextHeader + "）"
 	}
 	return ""
 }
@@ -858,6 +923,19 @@ func sumTokens(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid, convI
 	return int(n)
 }
 
+// sumOutputTokens 加總對話的輸出 token（輸出加思考），不含輸入與工具提示。
+func sumOutputTokens(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid, convID uuid.UUID) int {
+	t.Helper()
+	var n int64
+	err := db.WithUserTx(ctx, pool, uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx,
+			`SELECT COALESCE(SUM(output_tokens + thinking_tokens), 0)::bigint FROM chat.llm_usage WHERE conversation_id = $1`,
+			convID).Scan(&n)
+	})
+	testdb.Require(t, err == nil, "輸出用量：%v", err)
+	return int(n)
+}
+
 // reportEval 印出每題結果、每組通過率與平均 token。
 func reportEval(t *testing.T, modelName string, runs int, order []liveCase, results map[string][]evalRun) {
 	var b strings.Builder
@@ -873,19 +951,20 @@ func reportEval(t *testing.T, modelName string, runs int, order []liveCase, resu
 			groupOrder = append(groupOrder, c.Group)
 		}
 		rs := results[c.Name]
-		pass, tok := 0, 0
+		pass, tok, out := 0, 0, 0
 		var seen []string
 		for _, r := range rs {
 			if r.ok {
 				pass++
 			}
 			tok += r.tokens
+			out += r.output
 			seen = append(seen, "["+strings.Join(r.tools, ",")+"]")
 		}
 		a.pass += pass
 		a.total += len(rs)
 		a.tokens += tok
-		fmt.Fprintf(&b, "%-4s %-14s 通過 %d/%d  平均 token %d  工具 %s\n", c.Group, c.Name, pass, len(rs), tok/max(len(rs), 1), strings.Join(seen, " "))
+		fmt.Fprintf(&b, "%-4s %-14s 通過 %d/%d  平均 token %d  平均輸出 token %d  工具 %s\n", c.Group, c.Name, pass, len(rs), tok/max(len(rs), 1), out/max(len(rs), 1), strings.Join(seen, " "))
 	}
 	imgRuns, firstNote, withDesc, backfilled := 0, 0, 0, 0
 	for _, rs := range results {
