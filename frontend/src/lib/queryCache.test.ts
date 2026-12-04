@@ -1,0 +1,62 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('./api', () => ({ api: vi.fn() }))
+import { api } from './api'
+import { cachedGet, clearQueryCache, peekCache } from './queryCache'
+
+const apiMock = vi.mocked(api)
+
+describe('queryCache', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    clearQueryCache()
+  })
+
+  it('同 path 並行兩次只呼叫一次 api', async () => {
+    apiMock.mockResolvedValue({ n: 1 })
+    const [a, b] = await Promise.all([cachedGet('/v1/x'), cachedGet('/v1/x')])
+    expect(apiMock).toHaveBeenCalledTimes(1)
+    expect(apiMock).toHaveBeenCalledWith('GET', '/v1/x')
+    expect(a).toEqual({ n: 1 })
+    expect(b).toBe(a)
+  })
+
+  it('成功後寫入快取', async () => {
+    apiMock.mockResolvedValue({ n: 2 })
+    expect(peekCache('/v1/x')).toBeUndefined()
+    await cachedGet('/v1/x')
+    expect(peekCache('/v1/x')).toEqual({ n: 2 })
+  })
+
+  it('失敗不寫入，之後可重新查詢', async () => {
+    apiMock.mockRejectedValueOnce(new Error('boom'))
+    await expect(cachedGet('/v1/x')).rejects.toThrow('boom')
+    expect(peekCache('/v1/x')).toBeUndefined()
+    apiMock.mockResolvedValueOnce({ n: 3 })
+    await cachedGet('/v1/x')
+    expect(peekCache('/v1/x')).toEqual({ n: 3 })
+  })
+
+  it('請求進行中清除快取，完成後不寫入', async () => {
+    let resolve!: (v: unknown) => void
+    apiMock.mockReturnValue(new Promise((r) => (resolve = r)))
+    const p = cachedGet('/v1/x')
+    clearQueryCache()
+    resolve({ n: 4 })
+    await p
+    expect(peekCache('/v1/x')).toBeUndefined()
+  })
+
+  it('清除後同 path 會重新發請求', async () => {
+    let resolve!: (v: unknown) => void
+    apiMock.mockReturnValueOnce(new Promise((r) => (resolve = r)))
+    const p1 = cachedGet('/v1/x')
+    clearQueryCache()
+    apiMock.mockResolvedValueOnce({ n: 5 })
+    await cachedGet('/v1/x')
+    expect(apiMock).toHaveBeenCalledTimes(2)
+    resolve({ n: 0 })
+    await p1
+    expect(peekCache('/v1/x')).toEqual({ n: 5 })
+  })
+})

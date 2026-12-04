@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, setTokenProvider } from './api'
 import { sendMessage, type ChatEvent } from './sse'
+import { peekCache } from './queryCache'
+import { writeQueryCache } from './queryStore'
 
 const enc = new TextEncoder()
 
@@ -39,6 +41,18 @@ describe('sendMessage', () => {
     await sendMessage('c1', { text: 'hi', attachment_ids: [] }, (e) => events.push(e))
     return events
   }
+
+  it('串流結束（成功或中斷）都清空查詢快取', async () => {
+    writeQueryCache('/v1/cached', { n: 1 })
+    const done = `event: done\ndata: ${JSON.stringify({ message: msg('m2', 'assistant', 'ok'), event_ids: [] })}\n\n`
+    fetchMock.mockResolvedValueOnce(streamOf([done]))
+    await run()
+    expect(peekCache('/v1/cached')).toBeUndefined()
+    writeQueryCache('/v1/cached', { n: 1 })
+    fetchMock.mockResolvedValueOnce(streamOf(['event: delta\ndata: {"text":"a"}\n\n'], true))
+    await run()
+    expect(peekCache('/v1/cached')).toBeUndefined()
+  })
 
   it('事件跨 chunk 切開仍依序收到 user、delta×2、done（CRLF 與註解行）', async () => {
     const full =

@@ -1,4 +1,5 @@
 import { ApiError, apiStream } from './api'
+import { clearQueryCache } from './queryStore'
 import type { Message } from './chatTypes'
 
 export type ChatEvent =
@@ -56,6 +57,20 @@ function parseBlock(block: string): ChatEvent | null {
 // 以 fetch 讀 text/event-stream（要 POST 與 Bearer，不能用 EventSource）。
 // 串流開始前的錯誤丟 ApiError；連線中斷視為 error 事件。
 export async function sendMessage(
+  convId: string,
+  body: { text: string; attachment_ids: string[] },
+  onEvent: (e: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    await consumeStream(convId, body, onEvent, signal)
+  } finally {
+    // 對話可能已寫入資料（草稿、紀錄），串流結束（成功、失敗、中斷）都清空查詢快取
+    clearQueryCache()
+  }
+}
+
+async function consumeStream(
   convId: string,
   body: { text: string; attachment_ids: string[] },
   onEvent: (e: ChatEvent) => void,

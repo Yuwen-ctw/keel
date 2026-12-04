@@ -1,3 +1,5 @@
+import { clearQueryCache } from './queryStore'
+
 export class ApiError extends Error {
   code: string
   field?: string
@@ -130,6 +132,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
+  // 寫入類請求成功後，已快取的查詢可能過期，一律清空
+  if (method.toUpperCase() !== 'GET') clearQueryCache()
   if (res.status === 204) return undefined as T
   return parseJSON(res, await res.text()) as T
 }
@@ -144,6 +148,7 @@ export async function upload(path: string, file: File): Promise<unknown> {
   form.append('file', file)
   // 不設定 Content-Type，讓瀏覽器帶上 multipart boundary
   const res = await send(path, { method: 'POST', headers: await authHeaders(), body: form })
+  clearQueryCache()
   return parseJSON(res, await res.text())
 }
 

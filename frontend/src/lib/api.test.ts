@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, api, setSignOutHandler, setTokenProvider, setUnauthorizedHandler, upload } from './api'
 import { useCatalog } from './catalog'
+import { clearQueryCache, peekCache } from './queryCache'
+import { writeQueryCache } from './queryStore'
 import { draftSummary } from './draftSummary'
 import { notice, showNotice } from './notice'
 
@@ -233,5 +235,45 @@ describe('api', () => {
     expect((init.body as FormData).get('file')).toBeInstanceOf(File)
     expect(new Headers(init.headers).get('Content-Type')).toBeNull()
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok-1')
+  })
+})
+
+describe('api 清除查詢快取', () => {
+  const fetchMock = vi.fn()
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+    clearQueryCache()
+    writeQueryCache('/v1/cached', { n: 1 })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setUnauthorizedHandler(null)
+    clearQueryCache()
+  })
+
+  it('POST 成功後清空', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, {}))
+    await api('POST', '/v1/x', {})
+    expect(peekCache('/v1/cached')).toBeUndefined()
+  })
+
+  it('GET 不清', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, {}))
+    await api('GET', '/v1/x')
+    expect(peekCache('/v1/cached')).toEqual({ n: 1 })
+  })
+
+  it('POST 失敗不清', async () => {
+    setUnauthorizedHandler(() => {})
+    fetchMock.mockResolvedValue(jsonResponse(500, { error: { code: 'internal', message: 'x' } }))
+    await expect(api('POST', '/v1/x', {})).rejects.toBeInstanceOf(ApiError)
+    expect(peekCache('/v1/cached')).toEqual({ n: 1 })
+  })
+
+  it('upload 成功後清空', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, {}))
+    await upload('/v1/x', new File(['a'], 'a.txt'))
+    expect(peekCache('/v1/cached')).toBeUndefined()
   })
 })
