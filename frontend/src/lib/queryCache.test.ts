@@ -59,4 +59,19 @@ describe('queryCache', () => {
     await p1
     expect(peekCache('/v1/x')).toEqual({ n: 5 })
   })
+
+
+  it('force 重新載入取代進行中的請求：舊請求晚到不覆蓋新資料', async () => {
+    let resolve1!: (v: unknown) => void
+    let resolve2!: (v: unknown) => void
+    apiMock.mockReturnValueOnce(new Promise((r) => (resolve1 = r)))
+    apiMock.mockReturnValueOnce(new Promise((r) => (resolve2 = r)))
+    const p1 = cachedGet('/v1/x')
+    const p2 = cachedGet('/v1/x', true)
+    resolve2({ n: 2 })
+    await p2
+    resolve1({ n: 1 })
+    await p1
+    expect(peekCache('/v1/x')).toEqual({ n: 2 })
+  })
 })

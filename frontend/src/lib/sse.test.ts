@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, setTokenProvider } from './api'
 import { sendMessage, type ChatEvent } from './sse'
 import { peekCache } from './queryCache'
-import { writeQueryCache } from './queryStore'
+import { currentGeneration, writeQueryCache } from './queryStore'
 
 const enc = new TextEncoder()
 
@@ -43,12 +43,12 @@ describe('sendMessage', () => {
   }
 
   it('串流結束（成功或中斷）都清空查詢快取', async () => {
-    writeQueryCache('/v1/cached', { n: 1 })
+    writeQueryCache('/v1/cached', { n: 1 }, currentGeneration())
     const done = `event: done\ndata: ${JSON.stringify({ message: msg('m2', 'assistant', 'ok'), event_ids: [] })}\n\n`
     fetchMock.mockResolvedValueOnce(streamOf([done]))
     await run()
     expect(peekCache('/v1/cached')).toBeUndefined()
-    writeQueryCache('/v1/cached', { n: 1 })
+    writeQueryCache('/v1/cached', { n: 1 }, currentGeneration())
     fetchMock.mockResolvedValueOnce(streamOf(['event: delta\ndata: {"text":"a"}\n\n'], true))
     await run()
     expect(peekCache('/v1/cached')).toBeUndefined()
@@ -155,5 +155,28 @@ describe('sendMessage', () => {
     fetchMock.mockResolvedValue(streamOf(['event: done\ndata: {"message":{},"event_ids":[]}\n\n']))
     await sendMessage('a/../b?x#y', { text: 'hi', attachment_ids: [] }, () => {})
     expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/conversations/a%2F..%2Fb%3Fx%23y/messages')
+  })
+
+  it('串流開始前失敗（ApiError）也清空查詢快取', async () => {
+    writeQueryCache('/v1/cached', { n: 1 }, currentGeneration())
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 'invalid', message: 'x' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    await expect(run()).rejects.toBeInstanceOf(ApiError)
+    expect(peekCache('/v1/cached')).toBeUndefined()
+  })
+
+  it('中斷（abort）也清空查詢快取', async () => {
+    writeQueryCache('/v1/cached', { n: 1 }, currentGeneration())
+    const ac = new AbortController()
+    fetchMock.mockImplementationOnce(async () => {
+      ac.abort()
+      throw new DOMException('aborted', 'AbortError')
+    })
+    await expect(sendMessage('c1', { text: 'hi', attachment_ids: [] }, () => {}, ac.signal)).rejects.toBeDefined()
+    expect(peekCache('/v1/cached')).toBeUndefined()
   })
 })

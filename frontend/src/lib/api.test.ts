@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, api, setSignOutHandler, setTokenProvider, setUnauthorizedHandler, upload } from './api'
 import { useCatalog } from './catalog'
 import { clearQueryCache, peekCache } from './queryCache'
-import { writeQueryCache } from './queryStore'
+import { currentGeneration, writeQueryCache } from './queryStore'
 import { draftSummary } from './draftSummary'
 import { notice, showNotice } from './notice'
 
@@ -244,7 +244,7 @@ describe('api 清除查詢快取', () => {
     fetchMock.mockReset()
     vi.stubGlobal('fetch', fetchMock)
     clearQueryCache()
-    writeQueryCache('/v1/cached', { n: 1 })
+    writeQueryCache('/v1/cached', { n: 1 }, currentGeneration())
   })
   afterEach(() => {
     vi.unstubAllGlobals()

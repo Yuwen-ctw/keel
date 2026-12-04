@@ -34,6 +34,6 @@ export function deleteInflight(path: string, p: Promise<unknown>): void {
 }
 
 // 僅在世代未變時寫入
-export function writeQueryCache(path: string, value: unknown, gen: number = generation): void {
+export function writeQueryCache(path: string, value: unknown, gen: number): void {
   if (gen === generation) data.set(path, value)
 }

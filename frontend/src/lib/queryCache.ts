@@ -13,7 +13,8 @@ export function cachedGet<T>(path: string, force = false): Promise<T> {
   const gen = currentGeneration()
   const p: Promise<T> = api<T>('GET', path)
     .then((value) => {
-      writeQueryCache(path, value, gen)
+      // 只有目前登記的請求可寫入，被 force 取代的舊請求晚到時不覆蓋較新的資料
+      if (getInflight(path) === p) writeQueryCache(path, value, gen)
       return value
     })
     .finally(() => deleteInflight(path, p))

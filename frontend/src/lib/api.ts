@@ -132,7 +132,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
-  // 寫入類請求成功後，已快取的查詢可能過期，一律清空
+  // 寫入類請求成功後，已快取的查詢可能過期，一律清空；
+  // 在 parseJSON 之前清，因為變更已經成功，即使回應內容格式錯誤也不能留著舊快取
   if (method.toUpperCase() !== 'GET') clearQueryCache()
   if (res.status === 204) return undefined as T
   return parseJSON(res, await res.text()) as T
