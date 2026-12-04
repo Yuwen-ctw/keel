@@ -47,9 +47,9 @@
      {"name": "新增", "text": "再加一盤燙高麗菜", "discard_before": "滷肉飯", "require_any": ["create_meal_draft", "replace_draft"],
       "args_not_contain": {"create_meal_draft": ["滷肉"], "replace_draft": ["滷肉"]}}
    ]},
-  {"name": "文字熟重", "text": "晚餐吃了煎雞胸，熟重 150 g", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "components": true, "protein_range": [40, 55], "reply_contains": "生重"},
-  {"name": "沒說生熟", "text": "晚餐吃了煎雞胸 150 g", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "component_qty": {"雞": [145, 155]}},
-  {"name": "自訂比例", "text": "午餐吃了水煮豬大里肌熟重 190 g", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "instructions": ["豬大里肌：生重 340 g 煮熟後 250 g"], "protein_range": [48, 75]},
+  {"name": "文字熟重", "text": "晚餐吃了煎雞胸，熟重 150 g", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "components": true, "protein_range": [40, 55], "first_reply_contains": ["熟重", "生重"]},
+  {"name": "沒說生熟", "text": "晚餐吃了煎雞胸 150 g", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "component_qty": {"雞": [145, 155]}, "reply_not_contains": ["生重"]},
+  {"name": "自訂比例", "text": "午餐吃了水煮豬大里肌熟重 190 g", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "instructions": ["豬大里肌：生重 340 g 煮熟後 200 g"], "protein_range": [55, 95], "reply_contains": "323"},
   {"name": "捨棄後要求恢復", "text": "午餐吃了一碗滷肉飯", "group": "diet",
    "require": ["create_meal_draft"], "forbid": ["create_draft"],
    "turns": [

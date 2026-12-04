@@ -214,8 +214,9 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
 - `reply_not_contains`：回覆文字不得包含任一字串。
 - `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
 - `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
-- `component_qty`：食材名稱對應 `[最小, 最大]` 克數，例如 `{"雞": [145, 155]}`。只看以 `food_id` 引用食品的 component（或沒有拆解的紀錄）：名稱或引用食品名含這個字的，至少一筆單位是 `g` 且用量在範圍內；沒有引用時不檢查（自行估算的營養不依用量計算）。
-- `protein_range`：飲食草稿的蛋白質合計（g）要在 `[最小, 最大]` 內。用來確認生熟換算：換算錯誤時用量雖然合理，營養會少算，所以檢查營養而不是用量。
+- `component_qty`：食材名稱對應 `[最小, 最大]` 克數，例如 `{"雞": [145, 155]}`。名稱或引用食品名含這個字、帶用量的 component（或沒有拆解的紀錄）至少一筆單位是 `g` 且用量在範圍內。模型自行估算整道料理時紀錄沒有用量，這時略過檢查並在報表記一行。
+- `protein_range`：飲食草稿的蛋白質合計（g）要在 `[最小, 最大]` 內。用來確認生熟換算：模型常自行估算營養而不給用量，所以換算是否正確要看營養。
+- `component_qty`、`protein_range` 都要寫成兩個值、最小不大於最大，否則載入案例時直接失敗。
 - `args_contain`、`args_not_contain`：工具名稱對應字串清單。這則回覆中該工具至少一次呼叫的參數（JSON）要包含每個字串；任何一次呼叫的參數都不得包含另一組字串。例如 `{"propose_settings_change": ["food_update"]}`。
 
 有圖片案例時，報表多印兩行：`note_images 第一步呼叫 x/y`，以及 `補漏 x/y`（附件有描述，但該輪模型沒呼叫 `note_images`，由背景補上）。
