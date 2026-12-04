@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
+	"keel/internal/finance/accounts"
 	"keel/internal/finance/prices"
 	"keel/internal/market"
 	"keel/internal/platform/apperr"
@@ -50,7 +51,7 @@ WHERE a.type = 'brokerage' AND a.status = 'active'
   AND (EXISTS (SELECT 1 FROM finance.posted_investment_trades t WHERE t.account_id = a.id AND t.occurred_on <= $1)
     OR EXISTS (SELECT 1 FROM finance.posted_transfers x
                WHERE (x.from_account_id = a.id OR x.to_account_id = a.id) AND x.occurred_on <= $1))
-ORDER BY a.name, a.id`, asOf)
+ORDER BY `+accounts.OrderSQL("a"), asOf)
 		if err != nil {
 			return err
 		}

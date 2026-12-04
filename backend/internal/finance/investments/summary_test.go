@@ -215,7 +215,7 @@ func TestSummary_EquityBondRatioAndTWDTotal(t *testing.T) {
 	f.confirmed("2026-03-01", tradeJSON(ft, bwx, "10", "22", "0"))
 	f.price("US", "BWX", "2026-11-18", "22")
 	s := f.summary("2026-11-18")
-	testdb.Require(t, len(s.Baskets) == 2 && s.Baskets[0].Name == "Firstrade" && s.Baskets[1].Name == "永豐", "baskets %+v", s.Baskets)
+	testdb.Require(t, len(s.Baskets) == 2 && s.Baskets[0].Name == "永豐" && s.Baskets[1].Name == "Firstrade", "baskets %+v", s.Baskets)
 	b := findBasket(t, s, ft)
 	testdb.Require(t, len(b.Holdings) == 2 && b.Holdings[0].Symbol == "BWX" && b.Holdings[1].Symbol == "VT", "holdings %+v", b.Holdings)
 	want := decimal.NewFromInt(24000).Add(decimal.NewFromInt(2600 + 2600 + 220).Mul(decimal.RequireFromString("31.5")))

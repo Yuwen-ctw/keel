@@ -120,7 +120,7 @@ func (s *Service) Create(ctx context.Context, uid uuid.UUID, in Account) (Accoun
 func (s *Service) List(ctx context.Context, uid uuid.UUID) ([]Account, error) {
 	out := []Account{}
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM finance.accounts ORDER BY created_at, id`)
+		rows, err := tx.Query(ctx, `SELECT `+cols+` FROM finance.accounts ORDER BY `+OrderSQL("finance.accounts"))
 		if err != nil {
 			return err
 		}
@@ -189,4 +189,54 @@ func (s *Service) Update(ctx context.Context, uid, id uuid.UUID, name, instituti
 		return nil
 	})
 	return out, err
+}
+
+// OrderSQL 回傳帳戶的標準排序片段（類型固定順序、再依自訂順序），alias 為資料表別名或名稱，供各查詢的 ORDER BY 共用。
+func OrderSQL(alias string) string {
+	return "array_position(ARRAY['cash','brokerage','valued_asset','loan','credit_card'], " + alias + ".type), " +
+		alias + ".sort_order, " + alias + ".id"
+}
+
+// Reorder 依 ids 的順序重寫同類型帳戶（含已封存）的 sort_order。
+// ids 必須恰好是該類型的全部帳戶（不多、不少、不重複），否則回 conflict（例如其他裝置剛新增了帳戶）。
+// 只改非鍵欄位，用 FOR NO KEY UPDATE 並依 id 固定鎖定順序，不擋住外鍵檢查的 KEY SHARE。
+func (s *Service) Reorder(ctx context.Context, uid uuid.UUID, typ Type, ids []uuid.UUID) error {
+	if !typ.valid() {
+		return apperr.Invalid("type", "帳戶類型不正確")
+	}
+	conflict := apperr.Conflict("帳戶已在其他地方變更，請重新整理")
+	return db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id FROM finance.accounts
+			WHERE type = $1 ORDER BY id FOR NO KEY UPDATE`, typ)
+		if err != nil {
+			return err
+		}
+		current := map[uuid.UUID]bool{}
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			current[id] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(ids) != len(current) {
+			return conflict
+		}
+		seen := make(map[uuid.UUID]bool, len(ids))
+		for _, id := range ids {
+			if !current[id] || seen[id] {
+				return conflict
+			}
+			seen[id] = true
+		}
+		_, err = tx.Exec(ctx, `UPDATE finance.accounts a SET sort_order = o.n
+			FROM unnest($1::uuid[]) WITH ORDINALITY AS o(id, n)
+			WHERE a.id = o.id`, ids)
+		return err
+	})
 }

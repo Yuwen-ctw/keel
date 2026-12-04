@@ -139,3 +139,93 @@ func TestUpdate_CannotChangeBasketMode(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	testdb.Require(t, rec.Code == http.StatusBadRequest, "patch = %d %s", rec.Code, rec.Body)
 }
+
+func mk(t *testing.T, s *accounts.Service, uid uuid.UUID, name string, ty accounts.Type) accounts.Account {
+	t.Helper()
+	a, err := s.Create(context.Background(), uid, accounts.Account{Name: name, Type: ty, Currency: "TWD"})
+	testdb.Require(t, err == nil, "create %s: %v", name, err)
+	return a
+}
+
+func names(t *testing.T, s *accounts.Service, uid uuid.UUID) string {
+	t.Helper()
+	list, err := s.List(context.Background(), uid)
+	testdb.Require(t, err == nil, "list: %v", err)
+	var out []string
+	for _, a := range list {
+		out = append(out, a.Name)
+	}
+	return strings.Join(out, ",")
+}
+
+func TestList_TypeThenSortOrder(t *testing.T) {
+	s, uid := setup(t)
+	mk(t, s, uid, "信用卡A", accounts.TypeCreditCard)
+	mk(t, s, uid, "現金B", accounts.TypeCash)
+	mk(t, s, uid, "現金C", accounts.TypeCash)
+	got := names(t, s, uid)
+	testdb.Require(t, got == "現金B,現金C,信用卡A", "got %s", got)
+}
+
+func TestReorder_RewritesOrder(t *testing.T) {
+	s, uid := setup(t)
+	b := mk(t, s, uid, "現金B", accounts.TypeCash)
+	c := mk(t, s, uid, "現金C", accounts.TypeCash)
+	err := s.Reorder(context.Background(), uid, accounts.TypeCash, []uuid.UUID{c.ID, b.ID})
+	testdb.Require(t, err == nil, "reorder: %v", err)
+	got := names(t, s, uid)
+	testdb.Require(t, got == "現金C,現金B", "got %s", got)
+}
+
+func TestReorder_IncludesClosed(t *testing.T) {
+	s, uid := setup(t)
+	ctx := context.Background()
+	b := mk(t, s, uid, "現金B", accounts.TypeCash)
+	c := mk(t, s, uid, "現金C", accounts.TypeCash)
+	closed := "closed"
+	_, err := s.Update(ctx, uid, c.ID, nil, nil, &closed)
+	testdb.Require(t, err == nil, "close: %v", err)
+	wantApp(t, s.Reorder(ctx, uid, accounts.TypeCash, []uuid.UUID{b.ID}), "conflict", "")
+	err = s.Reorder(ctx, uid, accounts.TypeCash, []uuid.UUID{c.ID, b.ID})
+	testdb.Require(t, err == nil, "reorder: %v", err)
+	got := names(t, s, uid)
+	testdb.Require(t, got == "現金C,現金B", "got %s", got)
+}
+
+func TestReorder_RejectsWrongSet(t *testing.T) {
+	s, uid := setup(t)
+	other := testdb.NewUser(t, s.Pool)
+	ctx := context.Background()
+	b := mk(t, s, uid, "現金B", accounts.TypeCash)
+	c := mk(t, s, uid, "現金C", accounts.TypeCash)
+	card := mk(t, s, uid, "信用卡A", accounts.TypeCreditCard)
+	foreign := mk(t, s, other, "他人現金", accounts.TypeCash)
+	cases := map[string][]uuid.UUID{
+		"缺少":    {c.ID},
+		"重複":    {c.ID, c.ID},
+		"混入信用卡": {c.ID, b.ID, card.ID},
+		"混入他人":  {c.ID, b.ID, foreign.ID},
+		"換成他人":  {c.ID, foreign.ID},
+	}
+	for name, ids := range cases {
+		wantApp(t, s.Reorder(ctx, uid, accounts.TypeCash, ids), "conflict", "")
+		got := names(t, s, uid)
+		testdb.Require(t, got == "現金B,現金C,信用卡A", "%s 後順序變了：%s", name, got)
+	}
+}
+
+func TestReorder_InvalidType(t *testing.T) {
+	s, uid := setup(t)
+	wantApp(t, s.Reorder(context.Background(), uid, accounts.Type("x"), nil), "invalid", "type")
+}
+
+func TestCreate_AppendsToTypeEnd(t *testing.T) {
+	s, uid := setup(t)
+	b := mk(t, s, uid, "現金B", accounts.TypeCash)
+	c := mk(t, s, uid, "現金C", accounts.TypeCash)
+	err := s.Reorder(context.Background(), uid, accounts.TypeCash, []uuid.UUID{c.ID, b.ID})
+	testdb.Require(t, err == nil, "reorder: %v", err)
+	mk(t, s, uid, "現金D", accounts.TypeCash)
+	got := names(t, s, uid)
+	testdb.Require(t, got == "現金C,現金B,現金D", "got %s", got)
+}

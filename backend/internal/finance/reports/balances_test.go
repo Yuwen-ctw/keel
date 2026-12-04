@@ -141,9 +141,9 @@ func TestLatestAccountBalances_PicksNewestAndReportsDate(t *testing.T) {
 	testdb.Require(t, err == nil, "latest: %v", err)
 	testdb.Require(t, len(got.Accounts) == 2 && got.Excluded.DraftCount == 0, "got %+v", got)
 	acc := got.Accounts
-	// 依名稱排序：房貸、銀行
-	testdb.Require(t, acc[0].Name == "房貸" && acc[0].Amount.Equal(decimal.NewFromInt(4800)) && acc[0].AsOf == "2026-11-01" && acc[0].Type == accounts.TypeLoan, "got %+v", acc[0])
-	testdb.Require(t, acc[1].Name == "銀行" && acc[1].Amount.Equal(decimal.NewFromInt(300)) && acc[1].AsOf == "2026-11-01" && acc[1].Currency == "TWD", "got %+v", acc[1])
+	// 依類型順序（現金在貸款前）：銀行、房貸
+	testdb.Require(t, acc[0].Name == "銀行" && acc[0].Amount.Equal(decimal.NewFromInt(300)) && acc[0].AsOf == "2026-11-01" && acc[0].Currency == "TWD", "got %+v", acc[0])
+	testdb.Require(t, acc[1].Name == "房貸" && acc[1].Amount.Equal(decimal.NewFromInt(4800)) && acc[1].AsOf == "2026-11-01" && acc[1].Type == accounts.TypeLoan, "got %+v", acc[1])
 }
 
 func TestLatestAccountBalances_NeverUpdatedIsZeroWithEmptyDate(t *testing.T) {

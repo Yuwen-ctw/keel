@@ -97,7 +97,7 @@ LEFT JOIN LATERAL (
     ORDER BY bs.occurred_on DESC, bs.confirmed_at DESC, bs.created_at DESC
     LIMIT 1
 ) l ON a.type <> 'brokerage'
-ORDER BY a.name, a.id`, asOf)
+ORDER BY `+accounts.OrderSQL("a"), asOf)
 	if err != nil {
 		return out, nil, err
 	}

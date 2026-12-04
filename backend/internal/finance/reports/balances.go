@@ -165,7 +165,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) l ON true
 WHERE a.status = 'active' AND a.type <> 'brokerage'
-ORDER BY a.name, a.id`)
+ORDER BY `+accounts.OrderSQL("a"))
 		if err != nil {
 			return err
 		}

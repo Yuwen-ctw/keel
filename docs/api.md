@@ -46,6 +46,8 @@
 
 | 方法與路徑 | 說明 |
 |------|------|
+| `GET /api/v1/accounts` | 全部帳戶（含已封存），依類型固定順序（現金、證券、估值資產、貸款、信用卡）、再依自訂順序排列；報表、證券總覽的帳戶也依這個順序 |
+| `PUT /api/v1/accounts/order` | 重新排列同一類型的帳戶。body：`{"type": "cash", "ids": ["…"]}`，`ids` 必須恰好是該類型的全部帳戶（含已封存），成功回 204。`type` 不正確回 400 `invalid`（`field` 為 `type`）；清單與目前不一致（缺少、重複或不屬於這個類型）時回 409 `conflict`。新帳戶排在同類型最後 |
 | `GET /api/v1/accounts/{id}/snapshots?limit=&before=` | 帳戶的已入帳、未作廢快照，依日期、確認時間、建立時間由新到舊。回 `{"account": {id, name, type, currency, balance, as_of}, "snapshots": [...], "next": "<游標>"}`；`balance`、`as_of` 為最新一筆快照（沒有快照時為 `null`），沒有下一頁時 `next` 為 `null`。每筆快照含 `id`、`event_id`、`date`、`amount`、`delta`（一般快照為 `null`）、`change`（與前一筆較舊快照的差額，最舊一筆為 `null`；以整個帳戶的排序計算，分頁後仍正確）、`source`、`note`、`expense`（扣款快照才有，`{merchant, item, occurred_on}`，其他為 `null`） |
 | `GET /api/v1/accounts/{id}/transfers?limit=&before=` | 「帳戶模式」證券帳戶的已入帳、未作廢轉移，依事件日期、確認時間由新到舊。回 `{"transfers": [...], "next": "<游標>"}`，每筆含 `id`、`event_id`、`date`、`amount`（以此帳戶的角度，投入為正、提出為負）、`counterparty_name`、`note` |
 
