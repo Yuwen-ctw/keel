@@ -117,6 +117,10 @@ watch(
           </button>
         </div>
       </div>
+      <div class="row">
+        <span class="label">金額單位</span>
+        <span class="value">新台幣（美元另標 US$）</span>
+      </div>
     </section>
 
     <section v-if="!current && currentUser" class="block" aria-label="帳號">

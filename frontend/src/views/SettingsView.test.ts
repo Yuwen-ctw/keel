@@ -190,6 +190,13 @@ describe('SettingsView 顯示區塊', () => {
     expect(document.documentElement.style.getPropertyValue('--font-base')).toBe('20px')
   })
 
+  it('顯示區塊列出金額單位', () => {
+    const w = mountView()
+    const block = w.get('[aria-label="顯示"]')
+    expect(block.text()).toContain('金額單位')
+    expect(block.text()).toContain('新台幣（美元另標 US$）')
+  })
+
   it('子頁不顯示顯示區塊', async () => {
     route.path = '/settings/accounts'
     const w = mountView()
