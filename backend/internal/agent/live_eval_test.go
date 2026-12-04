@@ -81,16 +81,18 @@ type liveCase struct {
 	NoTools          bool     `json:"no_tools,omitempty"`           // 不得呼叫任何工具
 	ReplyNotContains []string `json:"reply_not_contains,omitempty"` // 回覆文字不得包含任一字串
 
-	Images           []string   `json:"images,omitempty"`                // testdata 內的圖片檔名，上傳後隨第一則送出
-	Turns            []liveTurn `json:"turns,omitempty"`                 // 第一則之後的後續輪次
-	FirstStep        []string   `json:"first_step,omitempty"`            // 第一則回覆的第一步必須呼叫的工具
-	DescriptionAny   [][]string `json:"description_any,omitempty"`       // 附件描述：每組關鍵字至少出現一個
-	DescriptionNone  []string   `json:"description_none,omitempty"`      // 附件描述不得出現的字
-	ComponentRefFood string     `json:"component_ref_food,omitempty"`    // 飲食草稿至少一筆 component 以此名稱引用食品
-	NoComponentRef   string     `json:"no_component_ref_food,omitempty"` // 任何明細或 component 都不得引用此名稱
+	Images             []string   `json:"images,omitempty"`                // testdata 內的圖片檔名，上傳後隨第一則送出
+	Turns              []liveTurn `json:"turns,omitempty"`                 // 第一則之後的後續輪次
+	FirstStep          []string   `json:"first_step,omitempty"`            // 第一則回覆的第一步必須呼叫的工具
+	FirstReplyContains []string   `json:"first_reply_contains,omitempty"`  // 第一則回覆文字包含每個字串（有後續輪次時也只看第一則）
+	DescriptionAny     [][]string `json:"description_any,omitempty"`       // 附件描述：每組關鍵字至少出現一個
+	DescriptionNone    []string   `json:"description_none,omitempty"`      // 附件描述不得出現的字
+	ComponentRefFood   string     `json:"component_ref_food,omitempty"`    // 飲食草稿至少一筆 component 以此名稱引用食品
+	NoComponentRef     string     `json:"no_component_ref_food,omitempty"` // 任何明細或 component 都不得引用此名稱
 
 	Instructions []string              `json:"instructions,omitempty"`  // 回覆前為使用者建立的自訂分析指示
-	ComponentQty map[string][2]float64 `json:"component_qty,omitempty"` // 名稱（或引用食品名）含此鍵的 component（或沒有拆解的紀錄）至少一筆用量（g）在 [min, max] 內
+	ComponentQty map[string][2]float64 `json:"component_qty,omitempty"` // 名稱（或引用食品名）含此鍵、以 food_id 引用食品的 component（或沒有拆解的紀錄）至少一筆用量（g）在 [min, max] 內；沒有引用時不檢查
+	ProteinRange *[2]float64           `json:"protein_range,omitempty"` // 飲食草稿的蛋白質合計（g）在 [min, max] 內
 
 	ArgsContain    map[string][]string `json:"args_contain,omitempty"`     // 工具 → 至少一次呼叫的參數（JSON）包含每個字串
 	ArgsNotContain map[string][]string `json:"args_not_contain,omitempty"` // 工具 → 任何一次呼叫的參數都不得包含這些字串
@@ -606,6 +608,14 @@ func TestLiveEval(t *testing.T) {
 					r.ok = false
 				}
 			}
+			if err == nil {
+				for _, s := range c.FirstReplyContains {
+					if !strings.Contains(res.AssistantMessage.Content, s) {
+						t.Logf("[%s #%d] 未通過：第一則回覆沒有提到 %s", c.Name, i+1, s)
+						r.ok = false
+					}
+				}
+			}
 			if len(attIDs) > 0 {
 				r.image = true
 				first := firstOf(steps)
@@ -1081,16 +1091,19 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 			why = append(why, "回覆不得包含 "+bad)
 		}
 	}
-	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" && c.MinEntries == 0 && len(c.ComponentQty) == 0 {
+	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" && c.MinEntries == 0 && len(c.ComponentQty) == 0 && c.ProteinRange == nil {
 		return why
 	}
 	type meal struct {
 		Entries []struct {
-			Name       string           `json:"name"`
-			FoodID     *string          `json:"food_id"`
-			FoodName   *string          `json:"food_name"`
-			Quantity   *decimal.Decimal `json:"quantity"`
-			Unit       *string          `json:"unit"`
+			Name      string           `json:"name"`
+			FoodID    *string          `json:"food_id"`
+			FoodName  *string          `json:"food_name"`
+			Quantity  *decimal.Decimal `json:"quantity"`
+			Unit      *string          `json:"unit"`
+			Nutrients struct {
+				Protein decimal.Decimal `json:"protein"`
+			} `json:"nutrients"`
 			Components []struct {
 				Name     string          `json:"name"`
 				FoodID   *string         `json:"food_id"`
@@ -1104,6 +1117,7 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 		} `json:"new_foods"`
 	}
 	var meals []meal
+	var raws []string
 	for _, id := range res.AssistantMessage.EventIDs {
 		e, err := ev.Get(ctx, uid, id)
 		testdb.Require(t, err == nil, "讀取草稿：%v", err)
@@ -1113,6 +1127,7 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 		var m meal
 		testdb.Require(t, json.Unmarshal(e.Payload[diet.ModuleName], &m) == nil, "解析飲食草稿")
 		meals = append(meals, m)
+		raws = append(raws, string(e.Payload[diet.ModuleName]))
 	}
 	if len(meals) == 0 {
 		return append(why, "沒有飲食草稿")
@@ -1121,7 +1136,12 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	entries := 0
 	qtyOK := map[string]bool{}
 	qtySeen := map[string][]string{}
-	matchQty := func(name string, foodName *string, qty decimal.Decimal, unit string) {
+	protein := decimal.Zero
+	// 只檢查以 food_id 引用食品的用量：自行估算的營養不依用量計算，生熟換算只影響引用時的用量。
+	matchQty := func(name string, foodID, foodName *string, qty decimal.Decimal, unit string) {
+		if foodID == nil {
+			return
+		}
 		for key, rng := range c.ComponentQty {
 			if !strings.Contains(name, key) && (foodName == nil || !strings.Contains(*foodName, key)) {
 				continue
@@ -1137,14 +1157,15 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 		entries += len(m.Entries)
 		for _, e := range m.Entries {
 			anyComponents = anyComponents || len(e.Components) > 0
+			protein = protein.Add(e.Nutrients.Protein)
 			if len(e.Components) == 0 && e.Quantity != nil && e.Unit != nil {
-				matchQty(e.Name, e.FoodName, *e.Quantity, *e.Unit)
+				matchQty(e.Name, e.FoodID, e.FoodName, *e.Quantity, *e.Unit)
 			}
 			if c.NoComponentRef != "" && e.FoodID != nil && e.FoodName != nil && *e.FoodName == c.NoComponentRef {
 				noRefHit = true
 			}
 			for _, cp := range e.Components {
-				matchQty(cp.Name, cp.FoodName, cp.Quantity, cp.Unit)
+				matchQty(cp.Name, cp.FoodID, cp.FoodName, cp.Quantity, cp.Unit)
 				if cp.FoodName == nil {
 					continue
 				}
@@ -1186,8 +1207,13 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 		why = append(why, "new_foods 不該 save")
 	}
 	for key, rng := range c.ComponentQty {
-		if !qtyOK[key] {
-			why = append(why, fmt.Sprintf("%s 用量應在 %g–%g g，實際 %v", key, rng[0], rng[1], qtySeen[key]))
+		if len(qtySeen[key]) > 0 && !qtyOK[key] {
+			why = append(why, fmt.Sprintf("%s 用量應在 %g–%g g，實際 %v；草稿：%s", key, rng[0], rng[1], qtySeen[key], strings.Join(raws, " | ")))
+		}
+	}
+	if r := c.ProteinRange; r != nil {
+		if p := protein.InexactFloat64(); p < r[0] || p > r[1] {
+			why = append(why, fmt.Sprintf("蛋白質合計應在 %g–%g g，實際 %s g；草稿：%s", r[0], r[1], protein.String(), strings.Join(raws, " | ")))
 		}
 	}
 	return why

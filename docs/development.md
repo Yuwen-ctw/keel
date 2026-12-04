@@ -207,13 +207,15 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
   - `args_contain`、`args_not_contain`：格式同案例層級（見下方），只檢查這一輪的工具參數。
   - `energy_decrease`：這一輪結束後，使用者仍是草稿的飲食草稿熱量合計要比送出前少。用來確認更正真的改了草稿，而不是原樣替換。
 
-  第一則與中間輪次只檢查各自的 `require`、`require_any`、`forbid` 與輪次的參數條件；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`component_qty`、`reply_contains`、`reply_not_contains`、`no_tools`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step`、`min_entries` 與 `description_any`、`description_none` 仍檢查第一則（後續輪次可能合併或刪減紀錄，筆數要看第一次的辨識結果）；第一則失敗時其餘輪次直接記為失敗。
+  第一則與中間輪次只檢查各自的 `require`、`require_any`、`forbid` 與輪次的參數條件；有 `turns` 時，案例層級的斷言（`ref_food`、`no_ref`、`no_save`、`components`、`component_ref_food`、`no_component_ref_food`、`component_qty`、`protein_range`、`reply_contains`、`reply_not_contains`、`no_tools`、`max_calls`）改檢查最後一輪的回覆與工具，`first_step`、`min_entries` 與 `description_any`、`description_none` 仍檢查第一則（後續輪次可能合併或刪減紀錄，筆數要看第一次的辨識結果）；第一則失敗時其餘輪次直接記為失敗。
 - `first_step`：第一則回覆的第一步必須呼叫的工具。
+- `first_reply_contains`：第一則回覆文字要包含每個字串；有 `turns` 時也只檢查第一則（例如照片估算的依據）。
 - `no_tools`：這則回覆不得呼叫任何工具。
 - `reply_not_contains`：回覆文字不得包含任一字串。
 - `description_any`、`description_none`：背景完成後，附件描述每組關鍵字至少出現一個、且不得出現的字。
 - `component_ref_food`、`no_component_ref_food`：飲食草稿的 components 必須（或不得）以此名稱引用食品。
-- `component_qty`：食材名稱對應 `[最小, 最大]` 克數，例如 `{"雞": [170, 230]}`。名稱或引用食品名含這個字的 component（或沒有拆解的紀錄）至少一筆單位是 `g` 且用量在範圍內；用來確認生熟換算。
+- `component_qty`：食材名稱對應 `[最小, 最大]` 克數，例如 `{"雞": [145, 155]}`。只看以 `food_id` 引用食品的 component（或沒有拆解的紀錄）：名稱或引用食品名含這個字的，至少一筆單位是 `g` 且用量在範圍內；沒有引用時不檢查（自行估算的營養不依用量計算）。
+- `protein_range`：飲食草稿的蛋白質合計（g）要在 `[最小, 最大]` 內。用來確認生熟換算：換算錯誤時用量雖然合理，營養會少算，所以檢查營養而不是用量。
 - `args_contain`、`args_not_contain`：工具名稱對應字串清單。這則回覆中該工具至少一次呼叫的參數（JSON）要包含每個字串；任何一次呼叫的參數都不得包含另一組字串。例如 `{"propose_settings_change": ["food_update"]}`。
 
 有圖片案例時，報表多印兩行：`note_images 第一步呼叫 x/y`，以及 `補漏 x/y`（附件有描述，但該輪模型沒呼叫 `note_images`，由背景補上）。
