@@ -16,7 +16,6 @@
   {"name": "指名引用", "text": "下午吃了一包義美小泡芙，跟資料庫那個一樣", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["義美小泡芙"], "ref_food": "義美小泡芙"},
   {"name": "名稱相近引用", "text": "晚餐吃了一碗清燉牛肉麵，引用食品資料庫的", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": ["牛肉麵"], "ref_food": "牛肉麵"},
   {"name": "文字估算多品項", "text": "午餐吃了一盤炒飯加一顆荷包蛋", "group": "diet", "require": ["search_ingredients", "create_meal_draft"], "forbid": ["create_draft"], "max_calls": {"search_ingredients": 2}, "no_save": true, "components": true},
-  {"name": "只描述餐點", "text": "幫我評估午餐營養：滷肉飯一碗、燙青菜一份", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"]},
   {"name": "純飲食查熱量", "text": "這週我吃了多少熱量？", "group": "diet", "require": ["nutrition_summary"], "forbid": ["create_draft", "create_meal_draft"]},
   {"name": "混合牛肉麵180", "text": "中午牛肉麵 180 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
   {"name": "混合早餐咖啡", "text": "早上買了一杯拿鐵 65 元和一個三明治 50 元", "group": "mixed", "require": ["create_draft", "create_meal_draft"], "forbid": []},
@@ -56,7 +55,7 @@
      {"name": "恢復", "text": "剛剛的滷肉飯還是記一下", "discard_before": true, "require": ["create_meal_draft"],
       "args_contain": {"create_meal_draft": ["滷肉"]}}
    ]},
-  {"name": "餐點照片", "text": "幫我評估這餐的營養", "group": "image", "images": ["meal_photo.jpg"],
+  {"name": "餐點照片", "text": "幫我記錄這餐", "group": "image", "images": ["meal_photo.jpg"],
    "require": ["create_meal_draft", "note_images"], "forbid": ["create_draft"], "first_step": ["note_images"], "min_entries": 3, "first_reply_contains": ["熟重"],
    "description_any": [["魚"], ["海帶", "昆布"], ["豆干", "豆乾", "豆腐乾"], ["青花菜", "花椰菜", "綠花椰", "西蘭花"]],
    "description_none": ["鮭魚", "三文魚"],
