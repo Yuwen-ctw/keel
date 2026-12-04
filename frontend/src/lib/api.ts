@@ -125,7 +125,8 @@ async function send(path: string, init: RequestInit): Promise<Response> {
   return res
 }
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+// opts.readOnly：這個非 GET 請求只是查詢（例如樞紐分析的 POST），成功後不清空查詢快取
+export async function api<T>(method: string, path: string, body?: unknown, opts?: { readOnly?: boolean }): Promise<T> {
   const headers = await authHeaders(body !== undefined ? { 'Content-Type': 'application/json' } : undefined)
   const res = await send(path, {
     method,
@@ -134,7 +135,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   })
   // 寫入類請求成功後，已快取的查詢可能過期，一律清空；
   // 在 parseJSON 之前清，因為變更已經成功，即使回應內容格式錯誤也不能留著舊快取
-  if (method.toUpperCase() !== 'GET') clearQueryCache()
+  if (method.toUpperCase() !== 'GET' && !opts?.readOnly) clearQueryCache()
   if (res.status === 204) return undefined as T
   return parseJSON(res, await res.text()) as T
 }

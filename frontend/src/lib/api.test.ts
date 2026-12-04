@@ -258,6 +258,14 @@ describe('api 清除查詢快取', () => {
     expect(peekCache('/v1/cached')).toBeUndefined()
   })
 
+  it('readOnly 的 POST 成功後不清空，一般 POST 仍清空', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse(200, {}))
+    await api('POST', '/v1/reports/pivot', {}, { readOnly: true })
+    expect(peekCache('/v1/cached')).toEqual({ n: 1 })
+    await api('POST', '/v1/x', {})
+    expect(peekCache('/v1/cached')).toBeUndefined()
+  })
+
   it('GET 不清', async () => {
     fetchMock.mockResolvedValue(jsonResponse(200, {}))
     await api('GET', '/v1/x')

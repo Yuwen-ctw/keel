@@ -188,6 +188,23 @@ describe('NetWorthPanel', () => {
     expect(w.text()).toContain('資料不完整：缺 美元匯率')
   })
 
+  it('尚未記餘額的帳戶只顯示「—」；缺匯率或缺價格才標「缺價格或匯率」', async () => {
+    setup(liveReply({}, {
+      assets: [
+        line({ account_id: 'c1', name: '台新活存', amount: null, amount_twd: null, as_of_date: '' }),
+        line({ account_id: 'c2', name: '美元活存', currency: 'USD', amount: '4200', amount_twd: null }),
+        line({ account_id: 'b1', name: '富邦證券', type: 'brokerage', amount: null, amount_twd: null }),
+      ],
+      liabilities: [],
+    }))
+    const w = mountPanel()
+    await flushPromises()
+    const text = (n: string) => w.findAll('[data-testid="account-row"]').find((r) => r.text().includes(n))!.get('[data-testid="amount"]').text()
+    expect(text('台新活存')).toBe('—')
+    expect(text('美元活存')).toBe('—（缺價格或匯率）')
+    expect(text('富邦證券')).toBe('—（缺價格或匯率）')
+  })
+
   it('現金與帳戶模式證券連到帳戶明細；持股模式證券切到投資組合分頁；箭頭不給輔助技術', async () => {
     setup()
     const w = mountPanel()

@@ -21,7 +21,7 @@ export interface PivotBody {
 }
 
 export function queryPivot(body: PivotBody): Promise<Pivot> {
-  return api<Pivot>('POST', '/v1/reports/pivot', { measure: 'sum', ...body })
+  return api<Pivot>('POST', '/v1/reports/pivot', { measure: 'sum', ...body }, { readOnly: true })
 }
 
 export type Mode = 'day' | 'month' | 'year'

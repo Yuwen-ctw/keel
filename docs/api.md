@@ -25,7 +25,7 @@
 |------|------|
 | `GET /api/v1/categories?kind=` | 列出該種類的全部分類（含已封存、已合併），依樹狀順序：頂層依 `sort_order`，每個上層的子分類緊接在它後面；同順序時依建立時間 |
 | `PUT /api/v1/categories/order` | 重新排列同一層的分類。body：`{"kind": "expense", "parent_id": null, "ids": ["…"]}`，`parent_id` 為 `null` 表示頂層，`ids` 必須恰好是這一層的全部分類（含已封存、已合併），成功回 204。清單與目前不一致（缺少、重複或不屬於這一層）時回 409 `conflict`。新分類排在同層最後；報表、預算總覽、草稿卡片與表單的分類選項都依這個順序 |
-| `GET /api/v1/reports/budgets?as_of=&month=&year=` | 各預算餘額與期間收支。`balance` 一律為 `as_of` 當天（含過去期間）；`period_in`（amount>0 合計）、`period_out`（amount<0 絕對值合計）為期間內已入帳的合計，期間以 `from`、`to` 回傳。`month`（`YYYY-MM`）為該月，`to` 為月底與 `as_of` 較早者（月份晚於 `as_of` 時為月底）；`year`（`YYYY`）為該年，今年的 `to` 為 `as_of`、過去年為 12 月 31 日（`to` 一律是實際計入的末日）；都不帶為 `as_of` 所在月。`year` 晚於 `as_of` 所在年、格式錯誤或與 `month` 同時指定回 400，`field` 為 `year` |
+| `GET /api/v1/reports/budgets?as_of=&month=&year=` | 各預算餘額與期間收支。`balance` 一律為 `as_of` 當天（含過去期間）；`period_in`（amount>0 合計）、`period_out`（amount<0 絕對值合計）為期間內已入帳的合計，期間以 `from`、`to` 回傳。`month`（`YYYY-MM`）為該月，`to` 為月底與 `as_of` 較早者（月份晚於 `as_of` 時為月底）；`year`（`YYYY`）為該年，今年的 `to` 為 `as_of`、過去年為 12 月 31 日（`as_of` 所在期間與過去期間的 `to` 是實際計入的末日；晚於 `as_of` 的月份則為月底）；都不帶為 `as_of` 所在月。`year` 晚於 `as_of` 所在年、格式錯誤或與 `month` 同時指定回 400，`field` 為 `year` |
 | `POST /api/v1/reports/pivot` | 依列、欄維度彙總已入帳支出。`rows` 恰為單一維度 `category` 或 `subcategory` 時另回 `row_meta`（key 與 `row_totals` 相同）：`{"生活": {"ids": ["…"], "has_children": true}}`；`ids` 為這一列合計所含的分類 ID（合併後的分類；不同上層的同名子分類在合併後會併成一列，此時有多個 ID），依字串排序；`subcategory` 的「(未細分)」列為直接記在大類的支出，`ids` 為這些大類（以 `category_ids` 指定單一大類時即為該大類）；`has_children` 表示其中任一大類底下有未合併的子分類，`subcategory` 維度一律 `false`。其他維度組合不回 `row_meta`；AI 的樞紐查詢也不回 |
 
 ## 餘額快照
@@ -89,4 +89,4 @@
 - **`upcoming_from`、`upcoming_to`**（`YYYY-MM-DD`，選填）：限縮未來紀錄的日期範圍。`upcoming_to` 不晚於今天時回空陣列；`upcoming_from` 早於明天視同未設定；`upcoming_from` 晚於 `upcoming_to` 回 400，`field` 為 `upcoming_from`；格式錯誤回 400，`field` 為該參數。
 - **`upcoming` 陣列內容**：日期晚於今天的已確認與草稿紀錄（已捨棄的事件與已作廢的明細不含），項目格式與主清單相同。`q`、`category_ids`、`direct` 套用，`from`、`to` 不套用；排序與主清單相同；最多 500 筆、不分頁；只出現在第一頁（財務端點帶 `before` 或 `sort=amount` 時不回）。不影響 `items`、`entries`、合計與 `next`。
 - **狀態欄位**：財務項目一律帶 `status`（`confirmed` 或 `draft`）；飲食紀錄帶 `event_status`。
-- **預算**：「期間收入、期間支出」（`period_in`、`period_out`）只計到 `as_of`，之後日期的紀錄不計入。
+- **預算**：「期間撥入、期間支出」（`period_in`、`period_out`）只計到 `as_of`，之後日期的紀錄不計入。

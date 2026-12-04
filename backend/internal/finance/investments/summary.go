@@ -38,7 +38,7 @@ type Summary struct {
 
 const usdTWD = "USDTWD"
 
-// Summary 計算 asOf（YYYY-MM-DD）當天的投資總覽；籃子依帳戶名稱排序。
+// Summary 計算 asOf（YYYY-MM-DD）當天的投資總覽；籃子依帳戶類型與自訂順序排序。
 func (s *Service) Summary(ctx context.Context, uid uuid.UUID, asOf string) (Summary, error) {
 	out := Summary{AsOf: asOf, Baskets: []Basket{}, MissingPrices: []string{}}
 	if _, err := time.Parse(dateLayout, asOf); err != nil {

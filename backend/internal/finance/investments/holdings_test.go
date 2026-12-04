@@ -92,7 +92,15 @@ func TestHoldings_SortedAndInvalidAsOf(t *testing.T) {
 	for _, h := range r.Items {
 		got += h.AccountName + h.Symbol + ","
 	}
-	testdb.Require(t, got == "A帳戶0050,A帳戶2330,B帳戶0050,", "order %s", got)
+	// 帳戶依建立時的預設順序（B 先建、排前面），不是名稱順序；同帳戶內依代號
+	testdb.Require(t, got == "B帳戶0050,A帳戶0050,A帳戶2330,", "order %s", got)
+	// 自訂順序改成 A 先：帳戶的列仍相連
+	testdb.Require(t, f.acc.Reorder(context.Background(), f.uid, accounts.TypeBrokerage, []uuid.UUID{a, b}) == nil, "reorder")
+	got = ""
+	for _, h := range f.holdings("2026-11-18").Items {
+		got += h.AccountName + h.Symbol + ","
+	}
+	testdb.Require(t, got == "A帳戶0050,A帳戶2330,B帳戶0050,", "custom order %s", got)
 	_, err := f.inv.Holdings(context.Background(), f.uid, "bad")
 	wantApp(t, err, "invalid", "as_of")
 }

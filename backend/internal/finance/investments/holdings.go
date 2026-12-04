@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
+	"keel/internal/finance/accounts"
 	"keel/internal/finance/prices"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -40,7 +41,7 @@ type HoldingsResult struct {
 	Items []HoldingItem `json:"items"`
 }
 
-// Holdings 以平均成本法計算 asOf（含）以前已入帳交易的持股明細，依帳戶名稱、代號排序；
+// Holdings 以平均成本法計算 asOf（含）以前已入帳交易的持股明細，依帳戶類型與自訂順序、代號排序；
 // 股數為 0 的持股不列出。買進成本含手續費與交易稅；賣出按比例沖銷成本；股數歸零時成本歸零。
 func (s *Service) Holdings(ctx context.Context, uid uuid.UUID, asOf string) (HoldingsResult, error) {
 	return s.holdings(ctx, uid, asOf, false)
@@ -75,7 +76,7 @@ FROM finance.posted_investment_trades t
 JOIN finance.accounts a ON a.id = t.account_id
 JOIN finance.instruments i ON i.id = t.instrument_id
 WHERE t.occurred_on <= $1 AND ($2::uuid[] IS NULL OR t.account_id = ANY($2))
-ORDER BY a.name, a.id, i.symbol, i.market, i.id, t.occurred_on, t.confirmed_at, t.position, t.created_at`, asOf, accountIDs)
+ORDER BY `+accounts.OrderSQL("a")+`, i.symbol, i.market, i.id, t.occurred_on, t.confirmed_at, t.position, t.created_at`, asOf, accountIDs)
 	if err != nil {
 		return nil, err
 	}

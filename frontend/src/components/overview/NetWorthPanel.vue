@@ -88,7 +88,12 @@ const groups = computed(() => {
   const live = netWorth.data.value?.live
   return live ? groupLines([...(live.assets ?? []), ...(live.liabilities ?? [])]) : []
 })
-const lineAmount = (l: NwLine) => (l.amount_twd === null ? '—（缺價格或匯率）' : formatMoney(l.amount_twd))
+// 只有真的缺價格或匯率才標註：有原幣金額卻無台幣（缺匯率）、或證券帳戶無台幣（缺價格）；尚未記餘額的帳戶只顯示「—」
+const lineAmount = (l: NwLine) => {
+  if (l.amount_twd !== null) return formatMoney(l.amount_twd)
+  const missing = l.amount !== null || l.type === 'brokerage'
+  return missing ? '—（缺價格或匯率）' : '—'
+}
 // 美元帳戶在台幣金額下方以小字顯示原幣
 const lineOrig = (l: NwLine) => (l.currency === 'USD' && l.amount !== null ? formatMoney(l.amount, { currency: 'USD' }) : '')
 
