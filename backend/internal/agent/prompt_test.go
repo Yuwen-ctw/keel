@@ -123,6 +123,7 @@ func TestPrompt_RawCookedRules(t *testing.T) {
 	for _, want := range []string{
 		"自訂分析指示", "同狀態的樣品", "熟重 ÷ 生重", "0.70–0.85", "2.5–3.0", "葉菜類", "不換算",
 		"沒說時視為使用者實際秤到的狀態", "另列為調味食材", "不做生熟換算",
+		"使用者說的是熟重（或煮好的）時，同樣依下面的順序換算", "用量（quantity）填換算後的生重（或乾重）",
 	} {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
