@@ -16,7 +16,7 @@ const W = 320
 const H = 132
 const LEFT = 40 // 左側 Y 軸刻度文字的寬度（放得下「12.5萬」）
 const AXIS = 16 // 底部刻度文字的高度
-const PAD = 6 // 上限刻度上方留白，避免文字被切
+const PAD = 12 // 上限刻度上方留白，避免中文刻度文字被上緣切掉
 const PLOT = H - AXIS - PAD
 
 const top = computed(() => niceMax(Math.max(0, ...props.bars.map((b) => b.value))))

@@ -83,6 +83,14 @@ describe('BarChart', () => {
     expect(mountChart(many, 'd2').findAll('text.tick').map((t) => t.text())).not.toContain('1')
   })
 
+  it('上限刻度文字不被上緣切掉', () => {
+    const w = mountChart([{ key: 'a', label: '1', value: 230000 }])
+    const top = w.findAll('.ytick').at(-1)!
+    expect(top.text()).toBe('25萬')
+    // 基線 y 減去字高（--fs-2xs 約 10.7 單位，中文字身約 1em）仍要大於 0，留 2 單位餘裕
+    expect(Number(top.attributes('y'))).toBeGreaterThanOrEqual(13)
+  })
+
   it('Y 軸文字區寬度放得下「12.5萬」', () => {
     const w = mountChart([{ key: 'a', label: '1', value: 230000 }])
     expect(w.findAll('.ytick').map((t) => t.text())).toEqual(['0', '12.5萬', '25萬'])
