@@ -15,6 +15,7 @@ vi.mock('../lib/dates', async (orig) => ({
 import AccountDetailView from './AccountDetailView.vue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
+import { clearNotice, notice } from '../lib/notice'
 
 const account = (over: Record<string, unknown> = {}) => ({
   id: 'a1', name: '國泰銀行', type: 'cash', currency: 'TWD', balance: '52000', as_of: '2026-11-22', ...over,
@@ -292,6 +293,65 @@ describe('AccountDetailView', () => {
     })
     const w = await mountView('zzz')
     expect(w.get('[data-testid="ad-notfound"]').text()).toContain('找不到帳戶')
+  })
+
+  describe('更新餘額', () => {
+    const accountsReply = (status: string) => async (method: string, path: string) => {
+      if (path.startsWith('/v1/accounts/a1/snapshots')) return first
+      if (path === '/v1/accounts') return { items: [{ id: 'a1', name: '國泰銀行', type: 'cash', currency: 'TWD', status }] }
+      if (method === 'POST' && path === '/v1/events/manual') return { created: true, event: {} }
+      return { items: [] }
+    }
+
+    it('啟用中的帳戶頁首有加號，aria-label 更新餘額', async () => {
+      apiMock.mockImplementation(accountsReply('active'))
+      const w = await mountView()
+      expect(w.find('button[aria-label="更新餘額"]').exists()).toBe(true)
+    })
+
+    it('已封存帳戶沒有加號', async () => {
+      apiMock.mockImplementation(accountsReply('closed'))
+      const w = await mountView()
+      expect(w.find('button[aria-label="更新餘額"]').exists()).toBe(false)
+    })
+
+    it('帳戶資料載入中沒有加號', async () => {
+      apiMock.mockImplementation(() => new Promise(() => {}))
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/accounts/:id', component: AccountDetailView }] })
+      await router.push('/accounts/a1')
+      await router.isReady()
+      const w = mount(AccountDetailView, { global: { plugins: [router] } })
+      await flushPromises()
+      expect(w.find('button[aria-label="更新餘額"]').exists()).toBe(false)
+    })
+
+    it('目錄尚未載入完成時沒有加號', async () => {
+      apiMock.mockImplementation(async (_m: string, path: string) => {
+        if (path.startsWith('/v1/accounts/a1/snapshots')) return first
+        return new Promise(() => {})
+      })
+      const w = await mountView()
+      expect(w.find('button[aria-label="更新餘額"]').exists()).toBe(false)
+    })
+
+    it('更新成功：關閉面板、重新載入頁首與列表、顯示「已更新」', async () => {
+      clearNotice()
+      apiMock.mockImplementation(accountsReply('active'))
+      const w = await mountView()
+      await w.get('button[aria-label="更新餘額"]').trigger('click')
+      await flushPromises()
+      expect(dialog()!.textContent).toContain('更新餘額')
+      const input = dialog()!.querySelector('input[name="delta"]') as HTMLInputElement
+      input.value = '300'
+      input.dispatchEvent(new Event('input'))
+      await flushPromises()
+      dialog()!.querySelector('form')!.dispatchEvent(new Event('submit'))
+      await flushPromises()
+      const loads = apiMock.mock.calls.filter((c) => String(c[1]).startsWith('/v1/accounts/a1/snapshots'))
+      expect(loads.length).toBe(2)
+      expect(dialog()).toBeNull()
+      expect(notice.value).toBe('已更新')
+    })
   })
 
   describe('返回鍵', () => {

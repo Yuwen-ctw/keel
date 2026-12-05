@@ -2,16 +2,19 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../lib/api'
+import { useCatalog } from '../lib/catalog'
 import { formatDateY, todayTaipei } from '../lib/dates'
+import type { ManualOutcome } from '../lib/manualCreate'
 import { formatMoney, type Currency } from '../lib/money'
 import { goBackOr } from '../lib/overviewNav'
-import { showError } from '../lib/notice'
+import { showError, showNotice } from '../lib/notice'
 import { SOURCES } from '../lib/sourceLabels'
 import Button from '../components/Button.vue'
 import Card from '../components/Card.vue'
 import Icon from '../components/Icon.vue'
 import PostedBalanceLine from '../components/PostedBalanceLine.vue'
 import Sheet from '../components/Sheet.vue'
+import UpdateBalanceForm from '../components/UpdateBalanceForm.vue'
 
 interface Account {
   id: string
@@ -164,6 +167,16 @@ function refreshIfMounted() {
   if (!unmounted) void load()
 }
 
+// 更新餘額：帳戶狀態取自 catalog，非啟用中或尚未載入時不提供
+const catalog = useCatalog()
+const canUpdate = computed(() => catalog.accounts.data.value?.find((a) => a.id === accountId.value)?.status === 'active')
+const showUpdate = ref(false)
+function updated(outcome: ManualOutcome) {
+  showUpdate.value = false
+  if (outcome === 'created') showNotice('已更新')
+  void load()
+}
+
 // 捲到底自動載入更多
 const sentinel = ref<HTMLElement | null>(null)
 const tSentinel = ref<HTMLElement | null>(null)
@@ -200,13 +213,14 @@ onBeforeUnmount(() => {
     <header class="head">
       <button type="button" class="back tap" aria-label="回總覽" @click="goBackOr(router, '/overview?tab=nw')"><Icon name="back" /></button>
       <h1 class="title" data-testid="ad-name">{{ account?.name ?? '帳戶' }}</h1>
-      <div v-if="account" class="bal">
-        <span class="amt" :class="{ neg: account.balance !== null && isNeg(account.balance) }" data-testid="ad-balance">{{
-          account.balance === null ? '—' : formatMoney(account.balance, { currency: cur })
-        }}</span>
-        <span class="asof" data-testid="ad-asof">{{ account.as_of ? formatDateY(account.as_of, today) : '尚未更新' }}</span>
-      </div>
+      <button v-if="account && canUpdate" type="button" class="add tap" aria-label="更新餘額" @click="showUpdate = true"><Icon name="plus" /></button>
     </header>
+    <div v-if="account" class="bal">
+      <span class="amt" :class="{ neg: account.balance !== null && isNeg(account.balance) }" data-testid="ad-balance">{{
+        account.balance === null ? '—' : formatMoney(account.balance, { currency: cur })
+      }}</span>
+      <span class="asof" data-testid="ad-asof">{{ account.as_of ? formatDateY(account.as_of, today) : '尚未更新' }}</span>
+    </div>
 
     <Card v-if="notFound">
       <p class="muted" data-testid="ad-notfound">找不到帳戶</p>
@@ -254,6 +268,17 @@ onBeforeUnmount(() => {
     </template>
     <div ref="tSentinel" class="sentinel" />
 
+    <Sheet v-model="showUpdate" title="更新餘額">
+      <UpdateBalanceForm
+        v-if="account"
+        :account-id="account.id"
+        :type="account.type"
+        :currency="account.currency"
+        :balance="account.balance"
+        @saved="updated"
+        @cancel="showUpdate = false"
+      />
+    </Sheet>
     <Sheet v-model="showDetail" title="修改餘額">
       <PostedBalanceLine
         v-if="selected && account"
@@ -273,10 +298,11 @@ onBeforeUnmount(() => {
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
 .head { display: flex; align-items: center; gap: 8px; padding: 0 4px; }
 .title { font-size: var(--fs-xl); font-weight: 700; margin: 0; flex: 1; min-width: 0; }
-.bal { display: flex; flex-direction: column; align-items: flex-end; font-variant-numeric: tabular-nums; }
+.bal { display: flex; align-items: baseline; gap: 8px; padding: 0 4px; font-variant-numeric: tabular-nums; }
 .bal .amt { font-size: var(--fs-xl); font-weight: 700; }
 .asof { font-size: var(--fs-sm); color: var(--text-muted); }
 .back { background: none; border: 0; font-size: var(--fs-2xl); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.add { background: none; border: 0; color: var(--accent); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .sub { font-size: var(--fs-body); font-weight: 700; margin: 8px 4px 0; }
 .list { list-style: none; margin: 0; padding: 0; }
