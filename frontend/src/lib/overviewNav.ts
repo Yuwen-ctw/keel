@@ -1,0 +1,63 @@
+import { watch } from 'vue'
+import type { LocationQuery, Router } from 'vue-router'
+
+export type OverviewTab = 'budget' | 'nw' | 'inv'
+export type BudgetPeriod = 'month' | 'year'
+
+const TABS: readonly OverviewTab[] = ['budget', 'nw', 'inv']
+
+function first(v: LocationQuery[string] | undefined): string | undefined {
+  const s = Array.isArray(v) ? v[0] : v
+  return typeof s === 'string' ? s : undefined
+}
+
+// 網址查詢參數轉成分頁與期間；不認得的值回預設（預算執行、本月）
+export function parseOverviewQuery(q: LocationQuery): { tab: OverviewTab; period: BudgetPeriod } {
+  const tab = first(q.tab)
+  const period = first(q.period)
+  return {
+    tab: TABS.includes(tab as OverviewTab) ? (tab as OverviewTab) : 'budget',
+    period: period === 'year' ? 'year' : 'month',
+  }
+}
+
+// 預設值不帶參數
+export function overviewQuery(tab: OverviewTab, period: BudgetPeriod): Record<string, string> {
+  const q: Record<string, string> = {}
+  if (tab !== 'budget') q.tab = tab
+  if (period !== 'month') q.period = period
+  return q
+}
+
+// 明細頁返回：上一頁是總覽時 back（回到原分頁、期間與捲動位置），否則導向對應的總覽分頁
+export function goBackOr(router: Router, fallback: string): void {
+  const prev: unknown = window.history.state?.back
+  if (typeof prev === 'string' && prev.split('?')[0] === '/overview') router.back()
+  else router.push(fallback)
+}
+
+// 離開總覽時的捲動位置，以瀏覽紀錄位置為鍵，取出一次後清除
+const scrollByPosition = new Map<number, number>()
+
+export function saveOverviewScroll(top: number): void {
+  const pos: unknown = window.history.state?.position
+  if (typeof pos === 'number') scrollByPosition.set(pos, top)
+}
+
+export function takeOverviewScroll(): number | undefined {
+  const pos: unknown = window.history.state?.position
+  if (typeof pos !== 'number') return undefined
+  const top = scrollByPosition.get(pos)
+  scrollByPosition.delete(pos)
+  return top
+}
+
+// 主要資料第一次為非 null 時呼叫一次（快取命中時立即呼叫），給面板通知總覽「已顯示資料」
+export function onFirstData(source: () => unknown, cb: () => void): void {
+  let done = false
+  watch(source, (v) => {
+    if (done || v === null || v === undefined) return
+    done = true
+    cb()
+  }, { immediate: true })
+}

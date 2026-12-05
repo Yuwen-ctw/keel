@@ -34,7 +34,14 @@ function reply(budgets: Row[], draftCount = 0) {
 }
 
 const calls = () => apiMock.mock.calls.map((c) => c[1] as string)
-const mountPanel = () => mount(BudgetPanel, { global: { plugins: [router] } })
+// 期間由父層控制：收到 update:period 就回填 prop，模擬總覽以網址帶入
+const mountPanel = () => {
+  const w = mount(BudgetPanel, {
+    props: { period: 'month' as 'month' | 'year', 'onUpdate:period': (p: 'month' | 'year') => w.setProps({ period: p }) },
+    global: { plugins: [router] },
+  })
+  return w
+}
 const chip = (w: ReturnType<typeof mountPanel>, label: string) => w.findAll('button').find((b) => b.text() === label)!
 
 enableAutoUnmount(afterEach)
@@ -43,6 +50,17 @@ describe('BudgetPanel', () => {
   beforeEach(() => {
     apiMock.mockReset()
     clearQueryCache()
+  })
+
+  it('主要資料第一次顯示時只通知一次 ready', async () => {
+    apiMock.mockResolvedValue(reply([row()]))
+    const w = mountPanel()
+    expect(w.emitted('ready')).toBeUndefined()
+    await flushPromises()
+    expect(w.emitted('ready')).toHaveLength(1)
+    await chip(w, '今年').trigger('click')
+    await flushPromises()
+    expect(w.emitted('ready')).toHaveLength(1)
   })
 
   it('預設本月：查 month=，期間文字為年月', async () => {

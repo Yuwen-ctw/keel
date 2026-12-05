@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { useCachedResource } from '../../lib/useCachedResource'
 import { todayTaipei } from '../../lib/dates'
 import { formatMoney, formatPercent } from '../../lib/money'
+import { onFirstData } from '../../lib/overviewNav'
 import Card from '../Card.vue'
 
 interface MarketItem {
@@ -22,6 +23,8 @@ interface Summary {
 // 分頁開啟時才查詢投資摘要
 const today = todayTaipei()
 const summary = useCachedResource<Summary>(() => `/v1/investments/summary?as_of=${today}`)
+const emit = defineEmits<{ ready: [] }>()
+onFirstData(() => summary.data.value, () => emit('ready'))
 
 const MARKET_NAMES = { TW: '台股', US: '美股' } as const
 const money = (v: string | null, currency: 'TWD' | 'USD' = 'TWD') => (v === null ? '—' : formatMoney(v, { currency }))

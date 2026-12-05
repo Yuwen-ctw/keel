@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../lib/api'
 import { formatDateY, todayTaipei } from '../lib/dates'
 import { formatMoney, type Currency } from '../lib/money'
+import { goBackOr } from '../lib/overviewNav'
 import { showError } from '../lib/notice'
 import { SOURCES } from '../lib/sourceLabels'
 import Button from '../components/Button.vue'
@@ -42,6 +43,7 @@ interface Transfer {
 
 const LIMIT = 50
 const route = useRoute()
+const router = useRouter()
 const today = todayTaipei()
 const accountId = computed(() => String(route.params.id))
 
@@ -196,7 +198,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="page">
     <header class="head">
-      <RouterLink to="/overview" class="back tap" aria-label="回總覽"><Icon name="back" /></RouterLink>
+      <button type="button" class="back tap" aria-label="回總覽" @click="goBackOr(router, '/overview?tab=nw')"><Icon name="back" /></button>
       <h1 class="title" data-testid="ad-name">{{ account?.name ?? '帳戶' }}</h1>
       <div v-if="account" class="bal">
         <span class="amt" :class="{ neg: account.balance !== null && isNeg(account.balance) }" data-testid="ad-balance">{{
@@ -274,7 +276,7 @@ onBeforeUnmount(() => {
 .bal { display: flex; flex-direction: column; align-items: flex-end; font-variant-numeric: tabular-nums; }
 .bal .amt { font-size: var(--fs-xl); font-weight: 700; }
 .asof { font-size: var(--fs-sm); color: var(--text-muted); }
-.back { background: none; border: 0; font-size: var(--fs-2xl); color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.back { background: none; border: 0; font-size: var(--fs-2xl); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .sub { font-size: var(--fs-body); font-weight: 700; margin: 8px 4px 0; }
 .list { list-style: none; margin: 0; padding: 0; }

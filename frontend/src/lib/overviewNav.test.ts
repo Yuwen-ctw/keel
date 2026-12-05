@@ -1,0 +1,45 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Router } from 'vue-router'
+import { goBackOr, overviewQuery, parseOverviewQuery, saveOverviewScroll, takeOverviewScroll } from './overviewNav'
+
+afterEach(() => window.history.replaceState(null, ''))
+
+describe('overviewNav', () => {
+  it('parseOverviewQuery：預設與不認得的值', () => {
+    expect(parseOverviewQuery({})).toEqual({ tab: 'budget', period: 'month' })
+    expect(parseOverviewQuery({ tab: 'nw', period: 'year' })).toEqual({ tab: 'nw', period: 'year' })
+    expect(parseOverviewQuery({ tab: 'xxx', period: 'q' })).toEqual({ tab: 'budget', period: 'month' })
+  })
+
+  it('overviewQuery：預設值不帶參數', () => {
+    expect(overviewQuery('budget', 'month')).toEqual({})
+    expect(overviewQuery('inv', 'year')).toEqual({ tab: 'inv', period: 'year' })
+  })
+
+  it('goBackOr：上一頁是總覽時 back，否則 push fallback', () => {
+    const router = { back: vi.fn(), push: vi.fn() } as unknown as Router
+    window.history.replaceState({ back: '/overview?tab=nw' }, '')
+    goBackOr(router, '/overview?tab=nw')
+    expect(router.back).toHaveBeenCalledTimes(1)
+    expect(router.push).not.toHaveBeenCalled()
+
+    window.history.replaceState({ back: '/records' }, '')
+    goBackOr(router, '/overview?tab=nw')
+    expect(router.back).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenCalledWith('/overview?tab=nw')
+
+    window.history.replaceState(null, '')
+    goBackOr(router, '/overview')
+    expect(router.push).toHaveBeenLastCalledWith('/overview')
+  })
+
+  it('捲動位置以 history position 為鍵，取出一次後清除', () => {
+    window.history.replaceState({ position: 3 }, '')
+    saveOverviewScroll(420)
+    window.history.replaceState({ position: 4 }, '')
+    expect(takeOverviewScroll()).toBeUndefined()
+    window.history.replaceState({ position: 3 }, '')
+    expect(takeOverviewScroll()).toBe(420)
+    expect(takeOverviewScroll()).toBeUndefined()
+  })
+})

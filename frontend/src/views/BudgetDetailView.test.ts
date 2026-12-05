@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
@@ -139,5 +139,29 @@ describe('BudgetDetailView', () => {
     await w.get('button[aria-label="上個月"]').trigger('click')
     await flushPromises()
     expect(apiMock).toHaveBeenLastCalledWith('GET', '/v1/budgets/b1/entries?from=2025-12-01&to=2025-12-31')
+  })
+
+  describe('返回鍵', () => {
+    afterEach(() => window.history.replaceState(null, ''))
+
+    it('上一頁是總覽：返回鍵執行 router.back', async () => {
+      const w = await mountView()
+      window.history.replaceState({ back: '/overview?tab=' }, '')
+      const back = vi.spyOn(w.vm.$router, 'back').mockImplementation(() => undefined)
+      const push = vi.spyOn(w.vm.$router, 'push')
+      await w.get('button[aria-label="回總覽"]').trigger('click')
+      expect(back).toHaveBeenCalledTimes(1)
+      expect(push).not.toHaveBeenCalled()
+    })
+
+    it('直接開網址：返回鍵導向 /overview', async () => {
+      const w = await mountView()
+      window.history.replaceState(null, '')
+      const back = vi.spyOn(w.vm.$router, 'back')
+      const push = vi.spyOn(w.vm.$router, 'push').mockResolvedValue(undefined)
+      await w.get('button[aria-label="回總覽"]').trigger('click')
+      expect(back).not.toHaveBeenCalled()
+      expect(push).toHaveBeenCalledWith('/overview')
+    })
   })
 })

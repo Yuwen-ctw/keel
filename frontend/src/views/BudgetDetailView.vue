@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import Icon from '../components/Icon.vue'
 import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { goBackOr } from '../lib/overviewNav'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
 import { formatDateY, todayTaipei } from '../lib/dates'
@@ -31,6 +32,7 @@ function monthEnd(y: number, m: number): string {
 }
 
 const route = useRoute()
+const router = useRouter()
 const today = todayTaipei()
 const curY = Number(today.slice(0, 4))
 const curM = Number(today.slice(5, 7))
@@ -66,7 +68,7 @@ function describe(e: Entry): string {
 <template>
   <section class="page">
     <header class="head">
-      <RouterLink to="/overview" class="back tap" aria-label="回總覽"><Icon name="back" /></RouterLink>
+      <button type="button" class="back tap" aria-label="回總覽" @click="goBackOr(router, '/overview')"><Icon name="back" /></button>
       <h1 class="title" data-testid="bd-name">{{ res.data.value?.budget.name ?? '預算' }}</h1>
       <span v-if="res.data.value" class="bal" :class="{ over: res.data.value.budget.balance.startsWith('-') }" data-testid="bd-balance">
         {{ res.data.value.budget.balance.startsWith('-') ? '超支 ' + formatMoney(res.data.value.budget.balance.slice(1), { currency: cur }) : formatMoney(res.data.value.budget.balance, { currency: cur }) }}

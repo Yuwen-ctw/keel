@@ -1,30 +1,64 @@
 <script setup lang="ts">
-import { provide, reactive, ref } from 'vue'
+import { computed, nextTick, provide, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { todayTaipei } from '../lib/dates'
+import {
+  overviewQuery,
+  parseOverviewQuery,
+  saveOverviewScroll,
+  takeOverviewScroll,
+  type BudgetPeriod,
+  type OverviewTab,
+} from '../lib/overviewNav'
 import BudgetPanel from '../components/overview/BudgetPanel.vue'
 import NetWorthPanel from '../components/overview/NetWorthPanel.vue'
 import InvestmentPanel from '../components/overview/InvestmentPanel.vue'
 
-type Tab = 'budget' | 'nw' | 'inv'
-const tabs: { key: Tab; label: string }[] = [
+const tabs: { key: OverviewTab; label: string }[] = [
   { key: 'budget', label: '預算執行' },
   { key: 'nw', label: '資產負債' },
   { key: 'inv', label: '投資組合' },
 ]
 
 const today = todayTaipei()
-// 進入總覽一律停在預算執行，避免開頁就顯示淨值；分頁第一次被選到才掛載（才查詢），之後保留不重查
-const tab = ref<Tab>('budget')
-const opened = reactive(new Set<Tab>(['budget']))
-function goTab(t: Tab) {
-  opened.add(t)
-  tab.value = t
+const route = useRoute()
+const router = useRouter()
+// 分頁與期間記在網址，重新整理、返回都停在原處；分頁第一次被選到才掛載（才查詢），之後保留不重查
+const nav = computed(() => parseOverviewQuery(route.query))
+const tab = computed(() => nav.value.tab)
+const period = computed(() => nav.value.period)
+const opened = reactive(new Set<OverviewTab>())
+watch(tab, (t) => opened.add(t), { immediate: true })
+
+// 切換分頁與期間以 replace 更新網址，不增加瀏覽紀錄
+function goTab(t: OverviewTab) {
+  router.replace({ query: overviewQuery(t, period.value) })
+}
+function setPeriod(p: BudgetPeriod) {
+  router.replace({ query: overviewQuery(tab.value, p) })
 }
 provide('overviewGoTab', goTab)
+
+// 以上一頁回到總覽時，目前分頁第一次顯示資料後恢復捲動位置（捲動的是 AppShell 的 .content）
+const el = ref<HTMLElement | null>(null)
+const scroller = () => el.value?.closest('.content') ?? null
+let restore = takeOverviewScroll()
+function onReady(t: OverviewTab) {
+  if (restore === undefined || t !== tab.value) return
+  const top = restore
+  restore = undefined
+  void nextTick(() => {
+    const c = scroller()
+    if (c) c.scrollTop = top
+  })
+}
+onBeforeRouteLeave(() => {
+  saveOverviewScroll(scroller()?.scrollTop ?? 0)
+})
 </script>
 
 <template>
-  <section class="page">
+  <section ref="el" class="page">
     <header class="head">
       <h1 class="title">總覽</h1>
       <span class="date">{{ today.replaceAll('-', '/') }}</span>
@@ -41,9 +75,15 @@ provide('overviewGoTab', goTab)
       >{{ t.label }}</button>
     </div>
 
-    <BudgetPanel v-if="opened.has('budget')" v-show="tab === 'budget'" />
-    <NetWorthPanel v-if="opened.has('nw')" v-show="tab === 'nw'" />
-    <InvestmentPanel v-if="opened.has('inv')" v-show="tab === 'inv'" />
+    <BudgetPanel
+      v-if="opened.has('budget')"
+      v-show="tab === 'budget'"
+      :period="period"
+      @update:period="setPeriod"
+      @ready="onReady('budget')"
+    />
+    <NetWorthPanel v-if="opened.has('nw')" v-show="tab === 'nw'" @ready="onReady('nw')" />
+    <InvestmentPanel v-if="opened.has('inv')" v-show="tab === 'inv'" @ready="onReady('inv')" />
   </section>
 </template>
 

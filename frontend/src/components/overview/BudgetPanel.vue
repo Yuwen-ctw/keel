@@ -1,32 +1,34 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useCachedResource } from '../../lib/useCachedResource'
 import { todayTaipei } from '../../lib/dates'
 import { formatMoney, negateMoney, sumMoney, type Currency } from '../../lib/money'
 import { budgetUsage } from '../../lib/budgetUsage'
+import { onFirstData, type BudgetPeriod } from '../../lib/overviewNav'
 import Card from '../Card.vue'
 import Icon from '../Icon.vue'
 
 interface BudgetRow { budget_id: string; name: string; currency: Currency; balance: string; period_in: string; period_out: string }
 interface Budgets { budgets: BudgetRow[]; from: string; to: string; excluded: { draft_count: number } }
 
-type Period = 'month' | 'year'
-const periods: { key: Period; label: string }[] = [
+const periods: { key: BudgetPeriod; label: string }[] = [
   { key: 'month', label: '本月' },
   { key: 'year', label: '今年' },
 ]
 
 const today = todayTaipei()
-// 期間只在這次瀏覽記住，重新掛載時回到本月
-const period = ref<Period>('month')
+// 期間由總覽記在網址
+const props = defineProps<{ period: BudgetPeriod }>()
+const emit = defineEmits<{ 'update:period': [BudgetPeriod]; ready: [] }>()
 const budgets = useCachedResource<Budgets>(() =>
-  period.value === 'month'
+  props.period === 'month'
     ? `/v1/reports/budgets?as_of=${today}&month=${today.slice(0, 7)}`
     : `/v1/reports/budgets?as_of=${today}&year=${today.slice(0, 4)}`,
 )
+onFirstData(() => budgets.data.value, () => emit('ready'))
 
 const periodText = computed(() =>
-  period.value === 'month'
+  props.period === 'month'
     ? `${today.slice(0, 4)} 年 ${Number(today.slice(5, 7))} 月`
     : `${today.slice(0, 4)}/01/01 – ${today.slice(5, 7)}/${today.slice(8, 10)}`,
 )
@@ -69,8 +71,8 @@ const rows = computed(() =>
           :key="p.key"
           type="button"
           class="chip"
-          :aria-pressed="period === p.key"
-          @click="period = p.key"
+          :aria-pressed="props.period === p.key"
+          @click="emit('update:period', p.key)"
         >{{ p.label }}</button>
       </div>
       <span class="period" data-testid="period-text">{{ periodText }}</span>

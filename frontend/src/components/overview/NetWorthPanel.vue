@@ -5,6 +5,7 @@ import { useCachedResource } from '../../lib/useCachedResource'
 import { useCatalog } from '../../lib/catalog'
 import { todayTaipei, formatDate, addDays, monthsAgo } from '../../lib/dates'
 import { formatMoney, sumMoney } from '../../lib/money'
+import { onFirstData } from '../../lib/overviewNav'
 import Card from '../Card.vue'
 import Icon from '../Icon.vue'
 import LineChart from '../LineChart.vue'
@@ -24,6 +25,7 @@ interface Series {
   excluded: { draft_count: number }
 }
 
+const emit = defineEmits<{ ready: [] }>()
 const today = todayTaipei()
 const goTab = inject<(t: 'inv') => void>('overviewGoTab', () => undefined)
 
@@ -49,6 +51,7 @@ function seriesQuery(k: RangeKey): { from: string | null; interval: 'day' | 'wee
 }
 
 const netWorth = useCachedResource<NetWorth>(() => `/v1/reports/net-worth?as_of=${today}`)
+onFirstData(() => netWorth.data.value, () => emit('ready'))
 // 區間經由快取：查過的區間切回時不重新查詢
 const series = useCachedResource<Series>(() => {
   const { from, interval } = seriesQuery(rangeKey.value)

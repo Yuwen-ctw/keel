@@ -22,7 +22,7 @@ const usd = { id: 'i1', symbol: 'VT', name: 'Vanguard Total World', currency: 'U
 async function mountAt(id: string) {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/investments/:instrumentId', component: InvestmentTradesView }, { path: '/investments', component: { template: '<i/>' } }],
+    routes: [{ path: '/investments/:instrumentId', component: InvestmentTradesView }, { path: '/overview', component: { template: '<i/>' } }],
   })
   await router.push(`/investments/${id}`)
   await router.isReady()
@@ -120,5 +120,29 @@ describe('InvestmentTradesView', () => {
     })
     const w = await mountAt('bad')
     expect(w.get('[data-testid="not-found"]').text()).toBe('找不到這個標的')
+  })
+
+  describe('返回鍵', () => {
+    afterEach(() => window.history.replaceState(null, ''))
+
+    it('上一頁是總覽：返回鍵執行 router.back', async () => {
+      const w = await mountAt('i1')
+      window.history.replaceState({ back: '/overview?tab=inv' }, '')
+      const back = vi.spyOn(w.vm.$router, 'back').mockImplementation(() => undefined)
+      const push = vi.spyOn(w.vm.$router, 'push')
+      await w.get('button[aria-label="回投資組合"]').trigger('click')
+      expect(back).toHaveBeenCalledTimes(1)
+      expect(push).not.toHaveBeenCalled()
+    })
+
+    it('直接開網址：返回鍵導向 /overview?tab=inv', async () => {
+      const w = await mountAt('i1')
+      window.history.replaceState(null, '')
+      const back = vi.spyOn(w.vm.$router, 'back')
+      const push = vi.spyOn(w.vm.$router, 'push').mockResolvedValue(undefined)
+      await w.get('button[aria-label="回投資組合"]').trigger('click')
+      expect(back).not.toHaveBeenCalled()
+      expect(push).toHaveBeenCalledWith('/overview?tab=inv')
+    })
   })
 })

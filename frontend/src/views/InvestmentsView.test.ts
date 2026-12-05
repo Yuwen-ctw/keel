@@ -173,9 +173,10 @@ describe('InvestmentsView', () => {
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/investments/i1')
     expect(w.findAll('[data-testid="t-line"]').length).toBe(2)
-    await w.get('a[aria-label="回投資"]').trigger('click')
+    // 返回鍵導向總覽的投資組合分頁
+    await w.get('button[aria-label="回投資組合"]').trigger('click')
     await flushPromises()
-    expect(w.get('[data-testid="total"]').text()).toBe('456,789')
+    expect(router.currentRoute.value.fullPath).toBe('/overview?tab=inv')
   })
 
   it('summary 不完整時顯示缺價格提示', async () => {

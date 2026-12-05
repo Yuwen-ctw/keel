@@ -293,4 +293,43 @@ describe('AccountDetailView', () => {
     const w = await mountView('zzz')
     expect(w.get('[data-testid="ad-notfound"]').text()).toContain('找不到帳戶')
   })
+
+  describe('返回鍵', () => {
+    afterEach(() => window.history.replaceState(null, ''))
+
+    it('上一頁是總覽：返回鍵執行 router.back', async () => {
+      const w = await mountView()
+      window.history.replaceState({ back: '/overview?tab=nw' }, '')
+      const back = vi.spyOn(w.vm.$router, 'back').mockImplementation(() => undefined)
+      const push = vi.spyOn(w.vm.$router, 'push')
+      await w.get('button[aria-label="回總覽"]').trigger('click')
+      expect(back).toHaveBeenCalledTimes(1)
+      expect(push).not.toHaveBeenCalled()
+    })
+
+    it('直接開網址：返回鍵導向 /overview?tab=nw', async () => {
+      const w = await mountView()
+      window.history.replaceState(null, '')
+      const back = vi.spyOn(w.vm.$router, 'back')
+      const push = vi.spyOn(w.vm.$router, 'push').mockResolvedValue(undefined)
+      await w.get('button[aria-label="回總覽"]').trigger('click')
+      expect(back).not.toHaveBeenCalled()
+      expect(push).toHaveBeenCalledWith('/overview?tab=nw')
+    })
+
+    it('開過面板後返回仍回到總覽', async () => {
+      const w = await mountView()
+      window.history.replaceState({ back: '/overview?tab=nw' }, '')
+      await w.findAll('[data-testid="ad-row"]')[0].trigger('click')
+      await flushPromises()
+      expect(dialog()).not.toBeNull()
+      document.body.querySelector<HTMLElement>('[role="dialog"] button[aria-label="關閉"]')!.click()
+      await flushPromises()
+      expect(dialog()).toBeNull()
+      const back = vi.spyOn(w.vm.$router, 'back').mockImplementation(() => undefined)
+      await w.get('button[aria-label="回總覽"]').trigger('click')
+      expect(back).toHaveBeenCalledTimes(1)
+      expect(w.vm.$route.fullPath).toBe('/accounts/a1')
+    })
+  })
 })

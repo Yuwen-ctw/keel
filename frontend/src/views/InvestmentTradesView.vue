@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import Icon from '../components/Icon.vue'
 import { computed, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { goBackOr } from '../lib/overviewNav'
 import { api } from '../lib/api'
 import { useResource } from '../lib/useResource'
 import { formatDateY } from '../lib/dates'
@@ -19,6 +20,7 @@ interface Trade {
 }
 
 const route = useRoute()
+const router = useRouter()
 const id = computed(() => String(route.params.instrumentId ?? ''))
 
 const instrument = useResource(() => api<Instrument>('GET', `/v1/instruments/${encodeURIComponent(id.value)}`))
@@ -71,7 +73,7 @@ async function submitEdit() {
 <template>
   <section class="page">
     <header class="head">
-      <RouterLink to="/investments" class="back tap" aria-label="回投資"><Icon name="back" /></RouterLink>
+      <button type="button" class="back tap" aria-label="回投資組合" @click="goBackOr(router, '/overview?tab=inv')"><Icon name="back" /></button>
       <h1 class="title">{{ instrument.data.value ? `${instrument.data.value.symbol} ${instrument.data.value.name}` : '交易紀錄' }}</h1>
       <button
         v-if="instrument.data.value"
@@ -127,7 +129,7 @@ async function submitEdit() {
 .page { padding: 20px var(--gutter) 16px; max-width: var(--content-max); margin: 0 auto; }
 .head { display: flex; align-items: center; gap: 8px; padding: 0 4px 8px; }
 .title { font-size: var(--fs-2xl); font-weight: 700; margin: 0; flex: 1; }
-.back { background: none; border: 0; font-size: var(--fs-2xl); color: var(--accent); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.back { background: none; border: 0; font-size: var(--fs-2xl); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

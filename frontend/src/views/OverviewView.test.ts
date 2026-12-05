@@ -13,10 +13,14 @@ import OverviewView from './OverviewView.vue'
 import { resetCatalog } from '../lib/catalog'
 import { clearQueryCache } from '../lib/queryCache'
 import { moduleTab } from '../lib/moduleTab'
+import { saveOverviewScroll } from '../lib/overviewNav'
 
 const router = createRouter({
   history: createMemoryHistory(),
-  routes: [{ path: '/:p(.*)*', component: { template: '<i/>' } }],
+  routes: [
+    { path: '/overview', component: { template: '<i/>' } },
+    { path: '/:p(.*)*', component: { template: '<i/>' } },
+  ],
 })
 const mountView = () => mount(OverviewView, { global: { plugins: [router] } })
 
@@ -47,7 +51,9 @@ const pressed = (w: ReturnType<typeof mountView>) =>
 enableAutoUnmount(afterEach)
 
 describe('OverviewView', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    window.history.replaceState(null, '')
+    await router.replace('/overview')
     resetCatalog()
     clearQueryCache()
     apiMock.mockReset()
@@ -87,15 +93,96 @@ describe('OverviewView', () => {
     expect(apiMock.mock.calls.length).toBe(count)
   })
 
-  it('飲食切回財務時停在預算執行', async () => {
+  it('飲食切回財務時依網址的分頁', async () => {
     const w = mountView()
     await flushPromises()
     await tab(w, '投資組合').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/overview?tab=inv')
     moduleTab.value = 'diet'
     await nextTick()
     moduleTab.value = 'finance'
     await flushPromises()
+    expect(pressed(w)).toEqual(['預算執行:false', '資產負債:false', '投資組合:true'])
+  })
+
+  it('網址 tab=nw 掛載時停在資產負債', async () => {
+    await router.replace('/overview?tab=nw')
+    const w = mountView()
+    await flushPromises()
+    expect(pressed(w)).toEqual(['預算執行:false', '資產負債:true', '投資組合:false'])
+    expect(reportPaths().some((p) => /^\/v1\/reports\/net-worth\?/.test(p))).toBe(true)
+    expect(reportPaths().some((p) => p.startsWith('/v1/reports/budgets'))).toBe(false)
+  })
+
+  it('/overview?tab=xxx 停在預算執行', async () => {
+    await router.replace('/overview?tab=xxx')
+    const w = mountView()
+    await flushPromises()
     expect(pressed(w)).toEqual(['預算執行:true', '資產負債:false', '投資組合:false'])
+  })
+
+  it('切換分頁以 replace 更新網址，不增加瀏覽紀錄', async () => {
+    const w = mountView()
+    await flushPromises()
+    const replace = vi.spyOn(router, 'replace')
+    const push = vi.spyOn(router, 'push')
+    await tab(w, '投資組合').trigger('click')
+    await flushPromises()
+    expect(replace).toHaveBeenCalled()
+    expect(push).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.fullPath).toBe('/overview?tab=inv')
+    replace.mockRestore()
+    push.mockRestore()
+  })
+
+  it('期間改變寫入網址；period=year 且 tab=nw：切回預算執行時是今年', async () => {
+    await router.replace('/overview?tab=nw&period=year')
+    const w = mountView()
+    await flushPromises()
+    expect(paths().some((p) => p.startsWith('/v1/reports/budgets'))).toBe(false)
+    await tab(w, '預算執行').trigger('click')
+    await flushPromises()
+    expect(paths().filter((p) => p.startsWith('/v1/reports/budgets'))).toEqual(['/v1/reports/budgets?as_of=2026-12-05&year=2026'])
+    expect(router.currentRoute.value.fullPath).toBe('/overview?period=year')
+
+    await w.findAll('button').find((b) => b.text() === '本月')!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/overview')
+  })
+
+  describe('捲動位置', () => {
+    let host: HTMLElement
+    beforeEach(() => {
+      host = document.createElement('main')
+      host.className = 'content'
+      document.body.appendChild(host)
+    })
+    afterEach(() => host.remove())
+    const mountInContent = () => mount(OverviewView, { global: { plugins: [router] }, attachTo: host })
+
+    it('以上一頁回到總覽，資料顯示後恢復捲動位置', async () => {
+      window.history.replaceState({ position: 7 }, '')
+      saveOverviewScroll(300)
+      const pending: (() => void)[] = []
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation((m: string, path: string) =>
+        path.startsWith('/v1/reports/budgets') ? new Promise((r) => pending.push(() => r(base(m, path)))) : base(m, path),
+      )
+      mountInContent()
+      await flushPromises()
+      expect(host.scrollTop).toBe(0)
+      pending.forEach((r) => r())
+      await flushPromises()
+      expect(host.scrollTop).toBe(300)
+    })
+
+    it('不是以上一頁回到總覽時不動捲動位置', async () => {
+      window.history.replaceState({ position: 8 }, '')
+      mountInContent()
+      await flushPromises()
+      expect(host.scrollTop).toBe(0)
+    })
   })
 
   it('moduleTab 為 diet 時不呼叫財務總覽 API', async () => {
