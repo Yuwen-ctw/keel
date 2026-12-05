@@ -96,25 +96,12 @@ describe('NetWorthPanel', () => {
     expect(w.text()).toContain('負債 28,400')
   })
 
-  it('走勢預設顯示；收合後隱藏、按鈕變「顯示走勢」，再顯示不發請求', async () => {
+  it('走勢一律顯示，沒有收合按鈕', async () => {
     setup()
     const w = mountPanel()
     await flushPromises()
     expect(w.find('[data-testid="trend"]').exists()).toBe(true)
-    const toggle = w.get('[data-testid="trend-toggle"]')
-    expect(toggle.text()).toBe('收合走勢')
-    expect(toggle.attributes('aria-expanded')).toBe('true')
-
-    await toggle.trigger('click')
-    expect(w.find('[data-testid="trend"]').exists()).toBe(false)
-    expect(toggle.text()).toBe('顯示走勢')
-    expect(toggle.attributes('aria-expanded')).toBe('false')
-
-    const before = apiMock.mock.calls.length
-    await toggle.trigger('click')
-    await flushPromises()
-    expect(w.find('[data-testid="trend"]').exists()).toBe(true)
-    expect(apiMock.mock.calls.length).toBe(before)
+    expect(w.find('[data-testid="trend-toggle"]').exists()).toBe(false)
   })
 
   it('切換走勢區間發一次請求，切回查過的區間不發請求', async () => {

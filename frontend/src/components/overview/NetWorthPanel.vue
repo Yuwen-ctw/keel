@@ -55,9 +55,6 @@ const series = useCachedResource<Series>(() => {
   const fromQ = from ? `from=${from}&` : ''
   return `/v1/reports/net-worth/series?${fromQ}to=${today}&interval=${interval}`
 })
-// 走勢預設顯示；收合只是隱藏，不丟掉已載入的資料
-const showTrend = ref(true)
-
 const chartPoints = computed(() =>
   (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth, source: p.source })),
 )
@@ -136,7 +133,7 @@ const hasList = computed(() => {
       </template>
       <p v-else class="muted">載入中…</p>
 
-      <div v-if="showTrend" data-testid="trend">
+      <div data-testid="trend">
         <div class="ranges" role="group" aria-label="走勢區間">
           <button
             v-for="r in ranges"
@@ -153,9 +150,6 @@ const hasList = computed(() => {
         <p v-else-if="!series.data.value" class="muted" role="status" data-testid="series-loading">載入中…</p>
         <LineChart v-else :points="chartPoints" label="淨值走勢" />
       </div>
-      <button class="link tap" type="button" data-testid="trend-toggle" :aria-expanded="showTrend" @click="showTrend = !showTrend">
-        {{ showTrend ? '收合走勢' : '顯示走勢' }}
-      </button>
       <p v-if="nwDrafts > 0" class="muted">另有 {{ nwDrafts }} 筆草稿未計入</p>
     </Card>
 
