@@ -263,3 +263,47 @@ func TestMarkets_ZeroCostHoldingHasNoReturnRate(t *testing.T) {
 	eqp(t, "mv", m.Items[0].MarketValue, "300")
 	testdb.Require(t, m.Items[0].ReturnRate == nil, "return %v", m.Items[0].ReturnRate)
 }
+
+// 賣超無法經確認流程產生，直接寫入負股數交易。
+func TestMarkets_OversoldAccountIgnoredWhenOtherPositive(t *testing.T) {
+	f := newSfx(t)
+	a := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	b := f.account("元大", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	etf := f.inst("0050", "TW", "equity")
+	seedTrade(t, f.inv, f.uid, a, etf, "-5", "confirmed", false) // A 賣超到 -5
+	f.confirmed("2026-01-11", tradeJSON(b, etf, "5", "20", "0"))
+	f.price("TW", "0050", "2026-11-18", "30")
+	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
+	testdb.Require(t, len(m.Items) == 1 && len(m.Closed) == 0, "items %+v closed %+v", m.Items, m.Closed)
+	eqp(t, "quantity", m.Items[0].Quantity, "5")
+	eqp(t, "avg cost", m.Items[0].AvgCost, "20")
+	eqp(t, "mv", m.Items[0].MarketValue, "150")
+	eqp(t, "unrealized", m.Items[0].Unrealized, "50")
+}
+
+func TestMarkets_OversoldIgnoredAverageCost(t *testing.T) {
+	f := newSfx(t)
+	a := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	b := f.account("元大", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	etf := f.inst("0050", "TW", "equity")
+	seedTrade(t, f.inv, f.uid, a, etf, "-5", "confirmed", false)
+	f.confirmed("2026-01-11", tradeJSON(b, etf, "10", "100", "0")) // 成本 1000
+	f.price("TW", "0050", "2026-11-18", "110")
+	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
+	eqp(t, "quantity", m.Items[0].Quantity, "10")
+	eqp(t, "avg cost", m.Items[0].AvgCost, "100")
+	eqp(t, "unrealized", m.Items[0].Unrealized, "100")
+}
+
+func TestMarkets_AllNegativeListedWithoutAvgCost(t *testing.T) {
+	f := newSfx(t)
+	a := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	etf := f.inst("0050", "TW", "equity")
+	seedTrade(t, f.inv, f.uid, a, etf, "-5", "confirmed", false)
+	f.price("TW", "0050", "2026-11-18", "30")
+	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
+	testdb.Require(t, len(m.Items) == 1 && len(m.Closed) == 0, "items %+v closed %+v", m.Items, m.Closed)
+	it := m.Items[0]
+	eqp(t, "quantity", it.Quantity, "-5")
+	testdb.Require(t, it.AvgCost == nil && it.Unrealized == nil && it.ReturnRate == nil, "item %+v", it)
+}

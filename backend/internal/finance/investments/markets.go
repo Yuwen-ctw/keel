@@ -143,63 +143,68 @@ func buildMarkets(sum Summary, held []HoldingItem) []Market {
 	return markets
 }
 
-// mergeHoldings 把指定帳戶的持股以 instrument_id 合併（股數、成本、市值相加）後依代號排序；
-// 任一筆缺價格時市值與未實現損益、報酬率為 nil，成本為 0 時報酬率為 nil。
-// 股數為 0 的項目不列；合併後股數為 0 的標的（含曾出現但各帳戶都已賣光者）回傳為已出清，依代號排序。
+// mergeHoldings 把指定帳戶的持股以 instrument_id 合併後依代號排序。
+// 任一帳戶股數 > 0 時只合併股數 > 0 的帳戶（股數、成本、市值），負股數帳戶不計入；
+// 全部帳戶都 <= 0 且有負值時合併負股數（不輸出均價，損益與報酬率為 nil）。
+// 所有帳戶股數都是 0 的標的回傳為已出清，依代號排序。
+// 任一筆缺價格時市值、未實現損益、報酬率為 nil，成本為 0 時報酬率為 nil。
 func mergeHoldings(held []HoldingItem, accountIDs map[uuid.UUID]bool) ([]MarketItem, []ClosedItem) {
-	type agg struct {
-		h    HoldingItem
-		qty  decimal.Decimal
-		cost decimal.Decimal
-		mv   decimal.Decimal
-		ok   bool
-	}
-	byInst := map[uuid.UUID]*agg{}
-	var order []*agg
+	byInst := map[uuid.UUID][]HoldingItem{}
+	var order []uuid.UUID
 	for _, h := range held {
 		if !accountIDs[h.AccountID] {
 			continue
 		}
-		a := byInst[h.InstrumentID]
-		if a == nil {
-			a = &agg{h: h, ok: true}
-			byInst[h.InstrumentID] = a
-			order = append(order, a)
+		if _, seen := byInst[h.InstrumentID]; !seen {
+			order = append(order, h.InstrumentID)
+			byInst[h.InstrumentID] = nil
 		}
-		if h.Quantity.IsZero() {
-			continue
-		}
-		a.qty = a.qty.Add(h.Quantity)
-		a.cost = a.cost.Add(h.Cost)
-		if h.MarketValue == nil {
-			a.ok = false
-		} else {
-			a.mv = a.mv.Add(*h.MarketValue)
-		}
+		byInst[h.InstrumentID] = append(byInst[h.InstrumentID], h)
 	}
-	slices.SortStableFunc(order, func(a, b *agg) int { return strings.Compare(a.h.Symbol, b.h.Symbol) })
+	slices.SortStableFunc(order, func(a, b uuid.UUID) int { return strings.Compare(byInst[a][0].Symbol, byInst[b][0].Symbol) })
 	items := make([]MarketItem, 0, len(order))
 	closed := []ClosedItem{}
-	for _, a := range order {
-		id := a.h.InstrumentID
-		if a.qty.IsZero() {
-			closed = append(closed, ClosedItem{InstrumentID: id, Symbol: a.h.Symbol})
+	for _, id := range order {
+		all := byInst[id]
+		var pos, neg []HoldingItem
+		for _, h := range all {
+			if h.Quantity.IsPositive() {
+				pos = append(pos, h)
+			} else if h.Quantity.IsNegative() {
+				neg = append(neg, h)
+			}
+		}
+		use := pos
+		if len(use) == 0 {
+			use = neg
+		}
+		if len(use) == 0 {
+			closed = append(closed, ClosedItem{InstrumentID: id, Symbol: all[0].Symbol})
 			continue
 		}
-		qty := a.qty
-		it := MarketItem{Kind: "holding", InstrumentID: &id, Symbol: a.h.Symbol, Name: a.h.Name, Quantity: &qty}
+		var qty, cost, mv decimal.Decimal
+		ok := true
+		for _, h := range use {
+			qty, cost = qty.Add(h.Quantity), cost.Add(h.Cost)
+			if h.MarketValue == nil {
+				ok = false
+			} else {
+				mv = mv.Add(*h.MarketValue)
+			}
+		}
+		id := id
+		it := MarketItem{Kind: "holding", InstrumentID: &id, Symbol: all[0].Symbol, Name: all[0].Name, Quantity: &qty}
 		if qty.IsPositive() {
-			avg := a.cost.DivRound(qty, 6)
+			avg := cost.DivRound(qty, 6)
 			it.AvgCost = &avg
 		}
-		if a.ok {
-			mv := a.mv
+		if ok {
 			it.MarketValue = &mv
 			if qty.IsPositive() {
-				un := mv.Sub(a.cost)
+				un := mv.Sub(cost)
 				it.Unrealized = &un
-				if a.cost.IsPositive() {
-					it.ReturnRate = round4(ratio(un, a.cost))
+				if cost.IsPositive() {
+					it.ReturnRate = round4(ratio(un, cost))
 				}
 			}
 		}
