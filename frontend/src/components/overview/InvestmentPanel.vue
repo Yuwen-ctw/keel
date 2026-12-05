@@ -1,19 +1,21 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useCachedResource } from '../../lib/useCachedResource'
 import { todayTaipei } from '../../lib/dates'
-import { formatMoney, formatPercent } from '../../lib/money'
+import { formatMoney, formatPercent, formatPrice, type Currency } from '../../lib/money'
+import { formatQuantity, signClass, signedAmount, signedRate } from '../../lib/returns'
 import { onFirstData } from '../../lib/overviewNav'
 import Card from '../Card.vue'
+import Icon from '../Icon.vue'
 
 interface MarketItem {
-  kind: 'holding' | 'account'; instrument_id?: string; account_id?: string; symbol?: string; name: string
-  market_value: string | null; return_rate: string | null
+  kind: 'holding' | 'cash'; instrument_id?: string; account_id?: string; symbol?: string; name?: string
+  quantity?: string; avg_cost?: string; market_value: string | null; unrealized?: string | null; return_rate?: string | null
 }
 interface Market {
-  market: 'TW' | 'US'; currency: 'TWD' | 'USD'; total_value: string | null; total_value_twd: string | null
-  return_rate: string | null; xirr: string | null; items: MarketItem[]
+  market: 'TW' | 'US'; currency: Currency; total_value: string | null; total_value_twd: string | null
+  return_rate: string | null; xirr: string | null; items: MarketItem[]; closed: { instrument_id: string; symbol: string }[]
 }
 interface Summary {
   markets: Market[]; total_value_twd: string | null; equity_ratio: string | null
@@ -27,10 +29,13 @@ const emit = defineEmits<{ ready: [] }>()
 onFirstData(() => summary.data.value, () => emit('ready'))
 
 const MARKET_NAMES = { TW: '台股', US: '美股' } as const
-const money = (v: string | null, currency: 'TWD' | 'USD' = 'TWD') => (v === null ? '—' : formatMoney(v, { currency }))
-// 負數以字串開頭的負號判斷；0 與 null 不上色
-const isNeg = (r: string | null) => r !== null && /^-/.test(r) && formatPercent(r) !== '0%'
-const isPos = (r: string | null) => r !== null && !/^-/.test(r) && formatPercent(r) !== '0%'
+const money = (v: string | null, currency: Currency = 'TWD') => (v === null ? '—' : formatMoney(v, { currency }))
+// 股數 · 均價；賣超（沒有均價）只顯示股數
+const detail = (it: MarketItem, currency: Currency) =>
+  `${formatQuantity(it.quantity ?? '0')} 股` + (it.avg_cost ? ` · 均價 ${formatPrice(it.avg_cost, { currency })}` : '')
+
+// 已出清的展開狀態（依市場）
+const closedOpen = ref<Record<string, boolean>>({})
 
 const equityText = computed(() => formatPercent(summary.data.value?.equity_ratio ?? null))
 const missing = computed(() => {
@@ -47,7 +52,6 @@ const missing = computed(() => {
     <Card data-testid="summary">
       <div class="head">
         <span class="title">投資組合</span>
-        <RouterLink to="/investments" class="link tap" data-testid="inv-detail">查看明細</RouterLink>
       </div>
       <p v-if="summary.error.value" class="err" role="alert">
         載入失敗 <button class="link tap" type="button" @click="summary.reload()">重試</button>
@@ -65,33 +69,63 @@ const missing = computed(() => {
       <p v-else class="muted">載入中…</p>
     </Card>
 
-    <template v-if="summary.data.value">
-      <Card v-for="m in summary.data.value.markets" :key="m.market" data-testid="market">
-        <div class="line">
-          <span class="title" data-testid="market-title">{{ MARKET_NAMES[m.market] }}</span>
-          <span class="amt">
-            <span class="title num" data-testid="market-total">{{ money(m.total_value, m.currency) }}</span>
-            <span v-if="m.currency === 'USD' && m.total_value_twd !== null" class="sub num" data-testid="market-twd">{{ money(m.total_value_twd) }}</span>
-          </span>
+    <Card v-if="summary.data.value && summary.data.value.markets.length > 0" data-testid="market">
+      <div v-for="m in summary.data.value.markets" :key="m.market" class="group" data-testid="market-group">
+        <div class="gtitle">
+          <span data-testid="market-title">{{ MARKET_NAMES[m.market] }}</span>
+          <span class="num" data-testid="market-total">{{ money(m.total_value, m.currency) }}</span>
         </div>
-        <div class="sub num rates" data-testid="market-rates">報酬率（含息）{{ formatPercent(m.return_rate) }} · XIRR {{ formatPercent(m.xirr) }}</div>
-        <div
-          v-for="it in m.items"
-          :key="it.instrument_id ?? it.account_id ?? it.name"
-          class="item line"
-          data-testid="holding-row"
-        >
-          <div class="who">
-            <div v-if="it.symbol" class="symbol" data-testid="row-symbol">{{ it.symbol }}</div>
-            <div :class="it.symbol ? 'sub' : 'symbol'">{{ it.name }}</div>
-          </div>
-          <div class="amt">
-            <span class="num" data-testid="row-value">{{ money(it.market_value, m.currency) }}</span>
-            <span class="sub num" :class="{ neg: isNeg(it.return_rate), pos: isPos(it.return_rate) }" data-testid="row-rate">{{ formatPercent(it.return_rate) }}</span>
-          </div>
+        <div class="sub num rates line" data-testid="market-rates">
+          <span>報酬率（含息）{{ formatPercent(m.return_rate) }} · XIRR {{ formatPercent(m.xirr) }}</span>
+          <span v-if="m.currency === 'USD' && m.total_value_twd !== null" data-testid="market-twd">{{ money(m.total_value_twd) }}</span>
         </div>
-      </Card>
-    </template>
+        <template v-for="it in m.items" :key="it.instrument_id ?? it.account_id">
+          <RouterLink
+            v-if="it.kind === 'holding'"
+            :to="`/investments/${encodeURIComponent(it.instrument_id ?? '')}`"
+            class="hold indent"
+            data-testid="holding-row"
+          >
+            <div class="line">
+              <span class="who">
+                <span class="symbol" data-testid="row-symbol">{{ it.symbol }}</span>
+                <span class="pill" :class="signClass(it.return_rate ?? null)" data-testid="row-pill">{{ signedRate(it.return_rate ?? null) }}</span>
+              </span>
+              <span class="val">
+                <span class="num" data-testid="row-value">{{ money(it.market_value, m.currency) }}</span>
+                <Icon name="forward" size="sm" class="chev" aria-hidden="true" />
+              </span>
+            </div>
+            <div class="line sub">
+              <span class="num" data-testid="row-detail">{{ detail(it, m.currency) }}</span>
+              <span class="num pnl" :class="signClass(it.unrealized ?? null)" data-testid="row-pnl">{{ signedAmount(it.unrealized ?? null, m.currency) }}</span>
+            </div>
+          </RouterLink>
+          <div v-else class="cash indent line" data-testid="cash-row">
+            <span>現金 · {{ it.name }}</span>
+            <span class="num">{{ money(it.market_value, m.currency) }}</span>
+          </div>
+        </template>
+        <template v-if="m.closed.length > 0">
+          <button
+            type="button"
+            class="closed-toggle indent tap"
+            :aria-expanded="!!closedOpen[m.market]"
+            data-testid="closed-toggle"
+            @click="closedOpen[m.market] = !closedOpen[m.market]"
+          >已出清 {{ m.closed.length }} 檔</button>
+          <div v-if="closedOpen[m.market]" class="closed-list indent">
+            <RouterLink
+              v-for="c in m.closed"
+              :key="c.instrument_id"
+              :to="`/investments/${encodeURIComponent(c.instrument_id)}`"
+              class="closed-link tap"
+              data-testid="closed-link"
+            >{{ c.symbol }}</RouterLink>
+          </div>
+        </template>
+      </div>
+    </Card>
   </div>
 </template>
 
@@ -104,14 +138,25 @@ const missing = computed(() => {
 .totals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 4px; }
 .num { font-variant-numeric: tabular-nums; }
 .sub { font-size: var(--fs-sm); color: var(--text-muted); }
-.amt { display: flex; flex-direction: column; align-items: flex-end; }
-.item { margin-top: 0; padding: 12px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-body); }
-.item:last-child { border-bottom: 0; padding-bottom: 0; }
-.rates + .item { margin-top: 8px; border-top: 1px solid var(--border); }
-.who { flex: 1; min-width: 0; }
+.group + .group { margin-top: 18px; }
+.gtitle { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0 6px; font-size: var(--fs-body); font-weight: 600; border-bottom: 1px solid var(--border); }
+.rates { padding: 6px 0 2px; }
+.indent { padding-left: 12px; }
+.hold { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; padding-bottom: 8px; min-height: var(--tap); color: inherit; text-decoration: none; font-size: var(--fs-body); }
+.who { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .symbol { font-weight: 600; }
-.pos { color: var(--accent); }
-.neg { color: var(--danger); }
+.pill { padding: 0 8px; border-radius: var(--radius-tag); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; background: var(--bg-subtle); color: var(--text-muted); }
+.pill.pos { background: var(--accent-soft); color: var(--accent); }
+.pill.neg { background: var(--danger-soft); color: var(--danger); }
+.val { display: flex; align-items: center; gap: 4px; }
+.chev { color: var(--text-muted); flex-shrink: 0; }
+.pnl { margin-right: calc(var(--icon-sm) + 4px); }
+.pnl.pos { color: var(--accent); }
+.pnl.neg { color: var(--danger); }
+.cash { padding-top: 8px; padding-bottom: 8px; font-size: var(--fs-body); }
+.closed-toggle { display: block; width: 100%; background: none; border: 0; font: inherit; font-size: var(--fs-md); color: var(--text-muted); text-align: left; cursor: pointer; }
+.closed-list { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.closed-link { display: inline-flex; align-items: center; color: var(--accent); font-weight: 600; text-decoration: none; }
 .link { display: inline-flex; align-items: center; background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; text-decoration: none; }
 .tap { min-height: var(--tap); min-width: var(--tap); }
 .warn { margin: 6px 0 0; padding: 6px 10px; font-size: var(--fs-md); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--radius-control); }

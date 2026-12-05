@@ -33,7 +33,7 @@ function setup() {
     if (path.startsWith('/v1/reports/net-worth'))
       return { available: false, source: '', net_worth: '0', incomplete: false, excluded: { draft_count: 0 } }
     if (path.startsWith('/v1/investments/summary'))
-      return { baskets: [], total_value_twd: null, equity_ratio: null, bond_ratio: null, incomplete: false, missing_prices: [], missing_fx: false, excluded: { draft_count: 0 } }
+      return { markets: [], total_value_twd: null, equity_ratio: null, bond_ratio: null, incomplete: false, missing_prices: [], missing_fx: false, excluded: { draft_count: 0 } }
     if (path.startsWith('/v1/nutrition/summary')) return { period: 'day', from: '', to: '', groups: [], targets: [] }
     if (path.startsWith('/v1/diet/meals')) return { entries: [] }
     if (path.startsWith('/v1/diet/drafts/summary')) return { count: 0, energy: '0' }

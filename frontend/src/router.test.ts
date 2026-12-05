@@ -94,6 +94,13 @@ describe('router 守衛', () => {
     expect(router.currentRoute.value.path).toBe('/accounts/a1')
   })
 
+  it('/investments 導向投資組合分頁', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    await router.push('/investments')
+    expect(router.currentRoute.value.path).toBe('/overview')
+    expect(router.currentRoute.value.query.tab).toBe('inv')
+  })
+
   it('authReady 失敗時視為未登入，仍可到登入頁', async () => {
     h.ready = () => Promise.reject(new Error('x'))
     await router.push('/chat')
