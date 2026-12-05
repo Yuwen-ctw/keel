@@ -9,6 +9,7 @@ vi.mock('../lib/api', async (orig) => ({
 
 import ReportsView from './ReportsView.vue'
 import { resetCatalog } from '../lib/catalog'
+import { clearQueryCache } from '../lib/queryCache'
 
 const pivot = {
   cells: [
@@ -41,6 +42,7 @@ describe('ReportsView', () => {
     vi.setSystemTime(new Date('2026-11-27T04:00:00Z'))
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -98,6 +100,7 @@ describe('ReportsView 面板', () => {
     vi.setSystemTime(new Date('2026-11-27T04:00:00Z'))
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
     document.body.innerHTML = ''
   })
   afterEach(() => {
@@ -133,5 +136,69 @@ describe('ReportsView 面板', () => {
     await flushPromises()
     expect(btn(w, '月').attributes('aria-pressed')).toBe('true')
     expect(w.get('[data-testid="period"]').text()).toBe('2025')
+  })
+})
+
+describe('ReportsView 快取', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-27T04:00:00Z'))
+    apiMock.mockReset()
+    resetCatalog()
+    clearQueryCache()
+    document.body.innerHTML = ''
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+  const mountView = () => mount(ReportsView, { global: { stubs: { teleport: true } } })
+
+  it('月 → 日 → 月：元件重建後立即顯示，同一造訪內不再發 pivot 請求', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    await btn(w, '日').trigger('click')
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(2)
+    await btn(w, '月').trigger('click')
+    expect(w.find('[data-cell="餐飲|2026-11"]').exists()).toBe(true)
+    expect(w.text()).not.toContain('載入中')
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(2)
+  })
+
+  it('重新掛載報表頁：查過的組合立即顯示，並背景更新一次', async () => {
+    setup()
+    mountView().unmount()
+    await flushPromises()
+    const w = mountView()
+    expect(w.find('[data-cell="餐飲|2026-11"]').exists()).toBe(true)
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(2)
+  })
+
+  it('快取清空後：回到查過的組合走載入流程並重新請求', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    await w.get('[aria-label="上一年"]').trigger('click')
+    await flushPromises()
+    clearQueryCache()
+    await w.get('[aria-label="下一年"]').trigger('click')
+    expect(w.get('.scroll').classes()).toContain('dim')
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(3)
+  })
+
+  it('面板長條與日曆查同一組合時共用快取：前往日曆不再請求', async () => {
+    setup()
+    const w = mountView()
+    await flushPromises()
+    await w.get('[data-cell="餐飲|2026-11"]').trigger('click')
+    await flushPromises()
+    await btn(w, '日曆 ›').trigger('click')
+    await flushPromises()
+    const dayC1 = pivotBodies().filter((b) => b.cols[0] === 'day' && b.category_ids?.[0] === 'c1')
+    expect(dayC1).toHaveLength(1)
   })
 })
