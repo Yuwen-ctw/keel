@@ -587,6 +587,7 @@ describe('PivotTable 換年時已展開的子分類', () => {
     pending.main25(noFood)
     await flushPromises()
     expect(w.findAll('tbody tr.sub')).toHaveLength(0)
+    expect(w.findAll('button[aria-expanded="true"]')).toHaveLength(0)
     expect(subCalls()).toHaveLength(1)
   })
 
@@ -618,13 +619,22 @@ describe('PivotTable 換年時已展開的子分類', () => {
     setup()
     mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } }).unmount()
     await flushPromises()
+    let resolveMain!: (v: unknown) => void
+    setup({
+      pivotFn: (b) => {
+        if (b.rows[0] === 'subcategory') throw new Error('boom')
+        return new Promise((r) => (resolveMain = r))
+      },
+    })
     const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
     await foodBtn(w).trigger('click')
     await flushPromises()
-    const before = subCalls().length
-    await w.setProps({ year: 2026 })
+    expect(subCalls()).toHaveLength(1)
+    expect(w.text()).toContain('子類載入失敗')
+    resolveMain({ ...monthPivot })
     await flushPromises()
-    expect(subCalls()).toHaveLength(before)
+    expect(subCalls()).toHaveLength(1)
     expect(foodBtn(w).attributes('aria-expanded')).toBe('true')
+    expect(w.text()).toContain('子類載入失敗')
   })
 })
