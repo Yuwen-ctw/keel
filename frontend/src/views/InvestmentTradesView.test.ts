@@ -19,13 +19,18 @@ const trades = {
   ],
 }
 const summaryHold = { kind: 'holding', instrument_id: 'i1', symbol: 'VT', name: 'Vanguard Total World', quantity: '20', avg_cost: '100', market_value: '2400', unrealized: '400', return_rate: '0.2' }
-const hold1 = {
+const hold1: HoldingFixture = {
   account_id: 'a1', account_name: '美股籃', instrument_id: 'i1', symbol: 'VT', name: 'Vanguard Total World', market: 'US', currency: 'USD',
   quantity: '20', avg_cost: '100', cost: '2000', price: '120', price_date: '2026-11-22', price_source: 'yahoo',
   market_value: '2400', unrealized: '400', return_rate: '0.2',
 }
+interface HoldingFixture {
+  account_id: string; account_name: string; instrument_id: string; symbol: string; name: string; market: string; currency: string
+  quantity: string; avg_cost: string | null; cost: string; price: string | null; price_date: string; price_source: string
+  market_value: string | null; unrealized: string | null; return_rate: string | null
+}
 let summary: { markets: { market: string; currency: string; items: unknown[]; closed: unknown[] }[] }
-let holdings: { as_of: string; items: (typeof hold1)[] }
+let holdings: { as_of: string; items: HoldingFixture[] }
 const usd = { id: 'i1', symbol: 'VT', name: 'Vanguard Total World', currency: 'USD' }
 
 // 預設的 API 回應；instrument、tradeList 可覆寫
@@ -86,6 +91,7 @@ describe('InvestmentTradesView', () => {
     const pnl = card.get('[data-testid="h-pnl"]')
     expect(pnl.text()).toBe('+US$400')
     expect(pnl.classes()).toContain('pos')
+    expect(card.get('[data-testid="kv-first"]').classes()).toContain('kv-first')
     expect(card.get('[data-testid="h-detail"]').text()).toBe('20 股 · US$100')
     expect(card.get('[data-testid="h-price"]').text()).toBe('US$120')
     expect(card.get('[data-testid="h-price-src"]').text()).toBe('11/22 Yahoo')
@@ -111,6 +117,12 @@ describe('InvestmentTradesView', () => {
     expect(rows[1].get('[data-testid="a-pnl"]').classes()).toContain('neg')
   })
 
+  it.each(['-5', '0'])('另一帳戶股數為 %s：不顯示各帳戶', async (q) => {
+    holdings.items.push({ ...hold1, account_id: 'a2', account_name: '複委託', quantity: q })
+    const w = await mountAt('i1')
+    expect(w.find('[data-testid="accounts"]').exists()).toBe(false)
+  })
+
   it('已出清：持股卡片顯示「已出清」，沒有各帳戶，交易照常', async () => {
     summary = { markets: [{ market: 'US', currency: 'USD', items: [], closed: [{ instrument_id: 'i1', symbol: 'VT' }] }] }
     holdings.items.push({ ...hold1, account_id: 'a2', account_name: '複委託' })
@@ -130,7 +142,7 @@ describe('InvestmentTradesView', () => {
 
   it('缺價格：市值、報酬率、損益、現價為「—」', async () => {
     summary.markets[0].items[0] = { ...summaryHold, market_value: null, unrealized: null, return_rate: null }
-    holdings.items[0] = { ...hold1, price: null as unknown as string, market_value: null as unknown as string }
+    holdings.items[0] = { ...hold1, price: null, market_value: null }
     const w = await mountAt('i1')
     expect(w.get('[data-testid="h-value"]').text()).toBe('—')
     expect(w.get('[data-testid="h-pill"]').text()).toBe('—')

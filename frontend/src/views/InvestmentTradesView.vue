@@ -26,10 +26,12 @@ interface HoldingItem {
   price: string | null; price_date: string; price_source: string
   market_value: string | null; unrealized: string | null; return_rate: string | null
 }
-interface SummaryItem {
-  kind: 'holding' | 'cash'; instrument_id?: string
-  quantity?: string; avg_cost?: string; market_value: string | null; unrealized?: string | null; return_rate?: string | null
+interface SummaryHolding {
+  kind: 'holding'; instrument_id: string
+  quantity: string; avg_cost?: string; market_value: string | null; unrealized: string | null; return_rate: string | null
 }
+interface SummaryCash { kind: 'cash'; market_value: string | null }
+type SummaryItem = SummaryHolding | SummaryCash
 interface Summary { markets: { items: SummaryItem[]; closed: { instrument_id: string }[] }[] }
 
 const route = useRoute()
@@ -69,17 +71,18 @@ const tradeKind = (t: Trade) =>
   t.note.startsWith('持股校正') ? { text: '校正', cls: 'adjust' } : t.quantity.startsWith('-') ? { text: '賣出', cls: 'sell' } : { text: '買進', cls: 'buy' }
 
 // 持股：合計取自 summary（後端已合併各帳戶），價格與各帳戶取自 holdings
-const holdingRow = computed(() => {
+const holdingRow = computed<SummaryHolding | null>(() => {
   for (const m of summary.data.value?.markets ?? []) {
-    const it = m.items.find((x) => x.kind === 'holding' && x.instrument_id === id.value)
-    if (it) return it
+    for (const x of m.items) if (x.kind === 'holding' && x.instrument_id === id.value) return x
   }
   return null
 })
 const isClosed = computed(() => (summary.data.value?.markets ?? []).some((m) => m.closed.some((c) => c.instrument_id === id.value)))
 const mine = computed(() => (holdings.data.value?.items ?? []).filter((h) => h.instrument_id === id.value))
 const priced = computed(() => mine.value.find((h) => h.price !== null) ?? mine.value[0] ?? null)
-const accounts = computed(() => mine.value.filter((h) => /[1-9]/.test(h.quantity)))
+const accounts = computed(() => mine.value.filter((h) => isPositive(h.quantity)))
+// 股數大於 0：不以負號開頭且不是全 0（賣超帳戶為負）
+const isPositive = (q: string) => !q.trim().startsWith('-') && /[1-9]/.test(q)
 const SOURCE_LABEL: Record<string, string> = { manual: '手動', twse: '證交所', tpex: '櫃買中心', yahoo: 'Yahoo' }
 const priceSource = (h: HoldingItem) => SOURCE_LABEL[h.price_source] ?? h.price_source
 const detail = (quantity: string, avg: string | null | undefined) =>
@@ -139,12 +142,12 @@ async function submitEdit() {
           <div class="label">市值</div>
           <div class="line big">
             <span class="num value" data-testid="h-value">{{ money(holdingRow.market_value) }}</span>
-            <span class="pill" :class="rateClass(holdingRow.return_rate ?? null)" data-testid="h-pill">{{ signedRate(holdingRow.return_rate ?? null) }}</span>
+            <span class="pill" :class="rateClass(holdingRow.return_rate)" data-testid="h-pill">{{ signedRate(holdingRow.return_rate) }}</span>
           </div>
-          <div class="num pnl" :class="amountClass(holdingRow.unrealized ?? null, cur)" data-testid="h-pnl">{{ signedAmount(holdingRow.unrealized ?? null, cur) }}</div>
-          <div class="kv">
+          <div class="num pnl" :class="amountClass(holdingRow.unrealized, cur)" data-testid="h-pnl">{{ signedAmount(holdingRow.unrealized, cur) }}</div>
+          <div class="kv kv-first" data-testid="kv-first">
             <span class="label">股數 · 均價</span>
-            <span class="num" data-testid="h-detail">{{ detail(holdingRow.quantity ?? '0', holdingRow.avg_cost) }}</span>
+            <span class="num" data-testid="h-detail">{{ detail(holdingRow.quantity, holdingRow.avg_cost) }}</span>
           </div>
           <div class="kv">
             <span class="label">現價</span>
@@ -227,7 +230,7 @@ async function submitEdit() {
 .big { justify-content: flex-start; }
 .value { font-size: var(--fs-xl); font-weight: 700; }
 .kv { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 8px 0 0; }
-.kv:first-of-type { margin-top: 10px; border-top: 1px solid var(--border); }
+.kv-first { margin-top: 10px; border-top: 1px solid var(--border); }
 .right { display: flex; flex-direction: column; align-items: flex-end; }
 .closed { font-size: var(--fs-body); font-weight: 600; color: var(--text-muted); }
 .h2 { font-size: var(--fs-body); font-weight: 600; margin: 0 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
@@ -242,6 +245,7 @@ async function submitEdit() {
 .pnl.pos { color: var(--accent); }
 .pnl.neg { color: var(--danger); }
 .kind { padding: 0 8px; border-radius: var(--radius-tag); font-size: var(--fs-xs); background: var(--bg-subtle); color: var(--text-muted); }
+.kind.adjust { background: var(--bg-subtle); color: var(--text-muted); }
 .kind.buy { background: var(--accent-soft); color: var(--accent); }
 .kind.sell { background: var(--warn-bg); color: var(--warn-text); }
 .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
