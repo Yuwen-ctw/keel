@@ -465,3 +465,77 @@ describe('PivotTable 快取', () => {
     expect(pivotBodies()).toHaveLength(before)
   })
 })
+
+describe('PivotTable 快取審查修正', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    clearQueryCache()
+  })
+  const food = (w: ReturnType<typeof mount>) => w.get('[data-cell="餐飲|2026-11"]').text()
+
+  it('快速切走再切回：先前發出的背景更新回來仍替換畫面', async () => {
+    setup()
+    mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } }).unmount()
+    await flushPromises()
+    const pending: Record<string, (v: unknown) => void> = {}
+    setup({ pivotFn: (b) => new Promise((r) => (pending[b.from] = r)) })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await w.setProps({ year: 2025 })
+    await w.setProps({ year: 2026 })
+    expect(food(w)).toContain('2,000')
+    pending['2026-01-01']({
+      ...monthPivot,
+      cells: monthPivot.cells.map((c) => (c.row[0] === '餐飲' && c.col[0] === '2026-11' ? { ...c, value: '2500' } : c)),
+    })
+    await flushPromises()
+    expect(food(w)).toContain('2,500')
+  })
+
+  it('子分類：換年再換回來重新展開，先前發出的背景更新回來仍替換', async () => {
+    setup()
+    const w1 = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w1.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
+    await flushPromises()
+    w1.unmount()
+    let resolveSub!: (v: unknown) => void
+    setup({
+      pivotFn: (b) =>
+        b.rows[0] === 'subcategory' ? new Promise((r) => (resolveSub = r)) : b.from.startsWith('2026') ? monthPivot : yearPivot,
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    const expand = () => w.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
+    await expand()
+    await w.setProps({ year: 2025 })
+    await flushPromises()
+    await w.setProps({ year: 2026 })
+    await flushPromises()
+    await expand()
+    resolveSub({ ...subPivot, cells: subPivot.cells.map((c) => (c.row[0] === '外食' ? { ...c, value: '1300' } : c)) })
+    await flushPromises()
+    expect(w.get('[data-cell="餐飲/外食|2026-11"]').text()).toContain('1,300')
+  })
+it('切到新年份載入失敗後，舊年份的背景更新回來不覆蓋錯誤畫面', async () => {
+    setup()
+    mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } }).unmount()
+    await flushPromises()
+    let resolve26!: (v: unknown) => void
+    setup({
+      pivotFn: (b) => {
+        if (b.from.startsWith('2025')) throw new Error('boom')
+        return new Promise((r) => (resolve26 = r))
+      },
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await w.setProps({ year: 2025 })
+    await flushPromises()
+    expect(w.text()).toContain('載入失敗')
+    resolve26(monthPivot)
+    await flushPromises()
+    expect(w.text()).toContain('載入失敗')
+    expect(w.find('table').exists()).toBe(false)
+  })
+})
+

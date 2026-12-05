@@ -42,6 +42,7 @@ let seq = 0 // 換儲存格時遞增，丟棄舊儲存格的回應
 let listSeq = 0 // 明細重新載入時遞增，丟棄舊期間的回應
 let pages = 0 // 畫面上已接上的明細頁數
 let listKey = '' // 畫面上明細第一頁的網址
+let barsKey = '' // 畫面上長條圖的查詢鍵：背景更新回來時比對這個而非序號
 const visit = useReportVisit()
 
 const open = computed({
@@ -94,6 +95,7 @@ const goLabel = computed(() => {
 // 背景更新只換長條數值與缺匯率提示，不改使用者的選取，也不重載明細
 async function loadBars(t: PanelTarget, mine: number, force = false) {
   bars.value = null
+  barsKey = ''
   barsError.value = false
   barsIncomplete.value = false
   const body: PivotBody = {
@@ -103,14 +105,16 @@ async function loadBars(t: PanelTarget, mine: number, force = false) {
     cols: [t.bars!],
     category_ids: t.categoryIds,
   }
-  const first = visit.firstSeen(pivotKey(body))
+  const key = pivotKey(body)
+  const first = visit.firstSeen(key)
   const cached = force ? undefined : peekPivot(body)
   if (cached) {
+    barsKey = key
     showBars(t, cached, true)
     if (first)
       queryPivot(body)
         .then((r) => {
-          if (mine === seq) showBars(t, r, false)
+          if (barsKey === key) showBars(t, r, false)
         })
         .catch(() => undefined)
     return
@@ -118,6 +122,7 @@ async function loadBars(t: PanelTarget, mine: number, force = false) {
   try {
     const r = await queryPivot(body, force)
     if (mine !== seq) return
+    barsKey = key
     showBars(t, r, true)
   } catch {
     if (mine === seq) barsError.value = true
@@ -219,6 +224,9 @@ watch(
     listError.value = false
     stale.value = false
     loaded = false
+    pages = 0
+    listKey = ''
+    barsKey = ''
     bars.value = null
     barsError.value = false
     barsIncomplete.value = false

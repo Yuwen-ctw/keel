@@ -195,3 +195,28 @@ describe('DayHeatmap 快取', () => {
     expect(w.text()).toContain(FX_MISSING)
   })
 })
+
+describe('DayHeatmap 快取審查修正', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    clearQueryCache()
+  })
+
+  it('快速切走再切回：先前發出的背景更新回來仍替換畫面', async () => {
+    setup()
+    mountMap().unmount()
+    await flushPromises()
+    const pending: Record<string, (v: unknown) => void> = {}
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, body?: PivotBody) =>
+      path === '/v1/reports/pivot' ? new Promise((r) => (pending[body!.from] = r)) : base(m, path, body),
+    )
+    const w = mountMap()
+    await w.setProps({ month: '2026-10' })
+    await w.setProps({ month: '2026-11' })
+    pending['2026-11-01']({ ...dayPivot, total: '999' })
+    await flushPromises()
+    expect(w.get('[data-testid="summary"]').text()).toContain(formatMoney('999'))
+  })
+})

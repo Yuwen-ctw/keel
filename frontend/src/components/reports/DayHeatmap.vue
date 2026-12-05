@@ -12,6 +12,7 @@ const emit = defineEmits<{ 'update:category': [id: string]; open: [target: Panel
 
 const WEEK = ['日', '一', '二', '三', '四', '五', '六']
 const visit = useReportVisit()
+let shownKey = '' // 畫面上日曆的查詢鍵：背景更新回來時比對這個而非序號
 
 const catalog = useCatalog()
 const usable = computed(() =>
@@ -47,16 +48,18 @@ async function load(force = false) {
     cols: ['day'],
     category_ids: props.category ? [props.category] : [],
   }
-  const first = visit.firstSeen(pivotKey(body))
+  const key = pivotKey(body)
+  const first = visit.firstSeen(key)
   const cached = force ? undefined : peekPivot(body)
   if (cached) {
     pivot.value = cached
+    shownKey = key
     loading.value = false
     error.value = false
     if (first)
       queryPivot(body)
         .then((r) => {
-          if (mine === seq) pivot.value = r
+          if (shownKey === key) pivot.value = r
         })
         .catch(() => undefined)
     return
@@ -65,11 +68,15 @@ async function load(force = false) {
   error.value = false
   try {
     const r = await queryPivot(body, force)
-    if (mine === seq) pivot.value = r
+    if (mine === seq) {
+      pivot.value = r
+      shownKey = key
+    }
   } catch {
     if (mine === seq) {
       error.value = true
       pivot.value = null
+      shownKey = ''
     }
   } finally {
     if (mine === seq) loading.value = false

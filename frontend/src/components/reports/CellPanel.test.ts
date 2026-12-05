@@ -613,3 +613,37 @@ describe('CellPanel 快取審查修正', () => {
     expect(w.findAll('.row').map((r) => r.find('.merchant').text())).toEqual(['店1', '店2'])
   })
 })
+
+describe('CellPanel 快取審查修正：快速關閉再開啟', () => {
+  it('長條：先前發出的背景更新回來仍更新數值', async () => {
+    setup()
+    mountPanel(monthTarget).unmount()
+    await flushPromises()
+    let resolveBars!: (v: unknown) => void
+    setup({ pivot: () => new Promise((r) => (resolveBars = r)) })
+    const w = mountPanel(monthTarget)
+    await w.setProps({ target: null })
+    await w.setProps({ target: monthTarget })
+    resolveBars(pivotOf([
+      { row: [], col: ['2026-11-05'], value: '400' },
+      { row: [], col: ['2026-11-06'], value: '1500' },
+    ]))
+    await flushPromises()
+    expect(focus(w)).toContain(formatMoney('1500'))
+  })
+
+  it('明細：先前發出的第一頁背景更新回來仍替換', async () => {
+    setup()
+    mountPanel(monthTarget).unmount()
+    await flushPromises()
+    let resolveFirst!: (v: unknown) => void
+    setup({ expenses: () => new Promise((r) => (resolveFirst = r)) })
+    const w = mountPanel(monthTarget)
+    await w.setProps({ target: null })
+    await w.setProps({ target: monthTarget })
+    expect(w.text()).toContain('店1')
+    resolveFirst(page([item('9', '9')]))
+    await flushPromises()
+    expect(w.text()).toContain('店9')
+  })
+})

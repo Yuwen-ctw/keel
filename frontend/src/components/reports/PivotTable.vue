@@ -11,6 +11,9 @@ const emit = defineEmits<{ open: [target: PanelTarget] }>()
 
 const KEYSEP = '\u0000'
 const visit = useReportVisit()
+// 畫面上主表格與各展開子類對應的查詢鍵：背景更新回來時比對這個而非序號，快速切走再切回仍能接上新資料
+let shownKey = ''
+const subKeys = new Map<string, string>()
 const money = (s: string) => formatMoney(s)
 
 const pivot = ref<Pivot | null>(null)
@@ -39,13 +42,15 @@ async function load(force = false) {
   const mode = props.mode
   const year = props.year
   const body: PivotBody = { ...range(mode, year), rows: ['category'], cols: [mode] }
+  const key = pivotKey(body)
   const show = (r: Pivot) => {
     pivot.value = r
+    shownKey = key
     shownMode.value = mode
     shownYear.value = year
   }
   for (const k of Object.keys(expanded)) delete expanded[k]
-  const first = visit.firstSeen(pivotKey(body))
+  const first = visit.firstSeen(key)
   const cached = force ? undefined : peekPivot(body)
   if (cached) {
     show(cached)
@@ -54,7 +59,7 @@ async function load(force = false) {
     if (first)
       queryPivot(body)
         .then((r) => {
-          if (mine === seq) show(r)
+          if (shownKey === key) show(r)
         })
         .catch(() => undefined)
     return
@@ -69,6 +74,7 @@ async function load(force = false) {
     if (mine !== seq) return
     error.value = true
     pivot.value = null
+    shownKey = ''
   } finally {
     if (mine === seq) loading.value = false
   }
@@ -109,17 +115,21 @@ async function toggle(name: string, force = false) {
     category_ids: ids,
   }
   const mine = seq
+  const key = pivotKey(body)
+  subKeys.set(name, key)
+  const ok = (data: Pivot) => ({ state: 'ok' as const, data, cells: cellMap(data) })
   const show = (data: Pivot) => {
-    if (mine === seq && expanded[name]) expanded[name] = { state: 'ok', data, cells: cellMap(data) }
+    if (mine === seq && expanded[name]) expanded[name] = ok(data)
   }
-  const first = visit.firstSeen(pivotKey(body))
+  const first = visit.firstSeen(key)
   const cached = force ? undefined : peekPivot(body)
   if (cached) {
-    expanded[name] = { state: 'loading' }
-    show(cached)
+    expanded[name] = ok(cached)
     if (first)
       queryPivot(body)
-        .then(show)
+        .then((r) => {
+          if (expanded[name]?.state === 'ok' && subKeys.get(name) === key) expanded[name] = ok(r)
+        })
         .catch(() => undefined)
     return
   }
