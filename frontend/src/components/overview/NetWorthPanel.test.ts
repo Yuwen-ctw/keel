@@ -96,6 +96,14 @@ describe('NetWorthPanel', () => {
     expect(w.text()).toContain('負債 28,400')
   })
 
+  it('淨值第一次顯示時只通知一次 ready', async () => {
+    setup()
+    const w = mountPanel()
+    expect(w.emitted('ready')).toBeUndefined()
+    await flushPromises()
+    expect(w.emitted('ready')).toHaveLength(1)
+  })
+
   it('走勢一律顯示，沒有收合按鈕', async () => {
     setup()
     const w = mountPanel()

@@ -146,7 +146,7 @@ describe('BudgetDetailView', () => {
 
     it('上一頁是總覽：返回鍵執行 router.back', async () => {
       const w = await mountView()
-      window.history.replaceState({ back: '/overview?tab=' }, '')
+      window.history.replaceState({ back: '/overview?period=year' }, '')
       const back = vi.spyOn(w.vm.$router, 'back').mockImplementation(() => undefined)
       const push = vi.spyOn(w.vm.$router, 'push')
       await w.get('button[aria-label="回總覽"]').trigger('click')

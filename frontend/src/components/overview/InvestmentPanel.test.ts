@@ -55,6 +55,14 @@ describe('InvestmentPanel', () => {
     clearQueryCache()
   })
 
+  it('摘要第一次顯示時只通知一次 ready', async () => {
+    apiMock.mockResolvedValue(reply([tw()]))
+    const w = mountPanel()
+    expect(w.emitted('ready')).toBeUndefined()
+    await flushPromises()
+    expect(w.emitted('ready')).toHaveLength(1)
+  })
+
   it('摘要卡片顯示總市值、股票比重與連到 /investments 的查看明細', async () => {
     apiMock.mockResolvedValue(reply([tw()]))
     const w = mountPanel()

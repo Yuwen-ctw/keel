@@ -177,9 +177,58 @@ describe('OverviewView', () => {
       expect(host.scrollTop).toBe(300)
     })
 
-    it('不是以上一頁回到總覽時不動捲動位置', async () => {
+    it('不是以上一頁回到總覽時捲到最上方', async () => {
       window.history.replaceState({ position: 8 }, '')
+      host.scrollTop = 120
       mountInContent()
+      await flushPromises()
+      expect(host.scrollTop).toBe(0)
+    })
+
+    it('快取命中：以上一頁回到總覽立即恢復捲動位置', async () => {
+      window.history.replaceState({ position: 9 }, '')
+      const first = mountInContent()
+      await flushPromises()
+      first.unmount()
+      saveOverviewScroll(300)
+      host.scrollTop = 0
+      mountInContent()
+      await nextTick()
+      expect(host.scrollTop).toBe(300)
+      await flushPromises()
+      expect(host.scrollTop).toBe(300)
+    })
+
+    it('資料載入中先捲到最上方，資料顯示後再恢復', async () => {
+      window.history.replaceState({ position: 10 }, '')
+      saveOverviewScroll(300)
+      host.scrollTop = 120
+      const pending: (() => void)[] = []
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation((m: string, path: string) =>
+        path.startsWith('/v1/reports/budgets') ? new Promise((r) => pending.push(() => r(base(m, path)))) : base(m, path),
+      )
+      mountInContent()
+      await flushPromises()
+      expect(host.scrollTop).toBe(0)
+      pending.forEach((r) => r())
+      await flushPromises()
+      expect(host.scrollTop).toBe(300)
+    })
+
+    it('資料回來前切到別的分頁：不再套用舊的捲動位置', async () => {
+      window.history.replaceState({ position: 11 }, '')
+      saveOverviewScroll(300)
+      const pending: (() => void)[] = []
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation((m: string, path: string) =>
+        path.startsWith('/v1/reports/budgets') ? new Promise((r) => pending.push(() => r(base(m, path)))) : base(m, path),
+      )
+      const w = mountInContent()
+      await flushPromises()
+      await tab(w, '資產負債').trigger('click')
+      await flushPromises()
+      pending.forEach((r) => r())
       await flushPromises()
       expect(host.scrollTop).toBe(0)
     })

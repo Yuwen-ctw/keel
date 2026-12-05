@@ -42,4 +42,17 @@ describe('overviewNav', () => {
     expect(takeOverviewScroll()).toBe(420)
     expect(takeOverviewScroll()).toBeUndefined()
   })
+
+  it('存入某位置時清掉之後位置的舊項目（歷史被截斷）', () => {
+    window.history.replaceState({ position: 5 }, '')
+    saveOverviewScroll(100)
+    window.history.replaceState({ position: 6 }, '')
+    saveOverviewScroll(200)
+    window.history.replaceState({ position: 5 }, '')
+    saveOverviewScroll(50)
+    window.history.replaceState({ position: 6 }, '')
+    expect(takeOverviewScroll()).toBeUndefined()
+    window.history.replaceState({ position: 5 }, '')
+    expect(takeOverviewScroll()).toBe(50)
+  })
 })

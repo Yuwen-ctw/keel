@@ -41,7 +41,10 @@ const scrollByPosition = new Map<number, number>()
 
 export function saveOverviewScroll(top: number): void {
   const pos: unknown = window.history.state?.position
-  if (typeof pos === 'number') scrollByPosition.set(pos, top)
+  if (typeof pos !== 'number') return
+  // 瀏覽紀錄在這個位置之後的項目已被截斷，舊的捲動量不再有效
+  for (const k of [...scrollByPosition.keys()]) if (k >= pos) scrollByPosition.delete(k)
+  scrollByPosition.set(pos, top)
 }
 
 export function takeOverviewScroll(): number | undefined {

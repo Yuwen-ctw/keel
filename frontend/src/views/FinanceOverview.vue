@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, provide, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, provide, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { todayTaipei } from '../lib/dates'
 import {
@@ -29,6 +29,8 @@ const tab = computed(() => nav.value.tab)
 const period = computed(() => nav.value.period)
 const opened = reactive(new Set<OverviewTab>())
 watch(tab, (t) => opened.add(t), { immediate: true })
+// 資料回來前切到別的分頁，就不再套用舊的捲動位置
+watch(tab, () => { restore = undefined })
 
 // 切換分頁與期間以 replace 更新網址，不增加瀏覽紀錄
 function goTab(t: OverviewTab) {
@@ -43,6 +45,11 @@ provide('overviewGoTab', goTab)
 const el = ref<HTMLElement | null>(null)
 const scroller = () => el.value?.closest('.content') ?? null
 let restore = takeOverviewScroll()
+// .content 跨路由共用：進入總覽先回到最上方，以上一頁回來的在資料顯示後再恢復
+onMounted(() => {
+  const c = scroller()
+  if (c) c.scrollTop = 0
+})
 function onReady(t: OverviewTab) {
   if (restore === undefined || t !== tab.value) return
   const top = restore
