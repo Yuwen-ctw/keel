@@ -1,4 +1,4 @@
-import { api } from '../../lib/api'
+import { cachedPost, peekPost, postKey } from '../../lib/queryCache'
 
 export interface Pivot {
   cells: { row: string[]; col: string[]; value: string }[]
@@ -20,8 +20,20 @@ export interface PivotBody {
   category_ids?: string[]
 }
 
-export function queryPivot(body: PivotBody): Promise<Pivot> {
-  return api<Pivot>('POST', '/v1/reports/pivot', { measure: 'sum', ...body }, { readOnly: true })
+const PIVOT = '/v1/reports/pivot'
+const pivotRequest = (body: PivotBody) => ({ measure: 'sum', ...body })
+
+// 走查詢快取（唯讀 POST）；force 略過進行中的同一查詢
+export function queryPivot(body: PivotBody, force = false): Promise<Pivot> {
+  return cachedPost<Pivot>(PIVOT, pivotRequest(body), force)
+}
+
+export function peekPivot(body: PivotBody): Pivot | undefined {
+  return peekPost<Pivot>(PIVOT, pivotRequest(body))
+}
+
+export function pivotKey(body: PivotBody): string {
+  return postKey(PIVOT, pivotRequest(body))
 }
 
 export type Mode = 'day' | 'month' | 'year'

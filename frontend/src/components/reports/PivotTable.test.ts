@@ -9,6 +9,7 @@ vi.mock('../../lib/api', async (orig) => ({
 
 import PivotTable from './PivotTable.vue'
 import { resetCatalog } from '../../lib/catalog'
+import { clearQueryCache } from '../../lib/queryCache'
 import type { PanelTarget, PivotBody } from './types'
 
 const TODAY = '2026-11-27'
@@ -74,6 +75,7 @@ describe('PivotTable', () => {
   beforeEach(() => {
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
   })
 
   it('月：今年只列到本月，最新在左，分類在前、合計在最後', async () => {
@@ -202,6 +204,7 @@ describe('PivotTable 審查修正', () => {
   beforeEach(() => {
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
   })
 
   it('本月與今年的儲存格：面板期間截到今天', async () => {
@@ -224,6 +227,7 @@ describe('PivotTable 合計欄與多個展開', () => {
   beforeEach(() => {
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
   })
 
   const metroPivot = {
@@ -282,6 +286,7 @@ describe('PivotTable 依 row_meta 決定展開與點擊', () => {
   beforeEach(() => {
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
   })
 
   const withSolo = {
@@ -339,6 +344,7 @@ describe('PivotTable 同名多個分類與缺少 row_meta 的子列', () => {
   beforeEach(() => {
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
   })
 
   it('一列對應多個分類時，展開與開啟明細都帶全部 ID', async () => {
@@ -367,5 +373,95 @@ describe('PivotTable 同名多個分類與缺少 row_meta 的子列', () => {
     await w.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
     await flushPromises()
     expect(w.find('[data-cell="餐飲/外食|2026-11"]').exists()).toBe(false)
+  })
+})
+
+describe('PivotTable 快取', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    clearQueryCache()
+  })
+
+  const cell = (w: ReturnType<typeof mount>, k: string) => w.find(`[data-cell="${k}"]`)
+  const withFood = (v: string) => ({
+    ...monthPivot,
+    cells: monthPivot.cells.map((c) => (c.row[0] === '餐飲' && c.col[0] === '2026-11' ? { ...c, value: v } : c)),
+  })
+
+  it('切回查過的年份：立即顯示、不淡化，同一造訪不再發請求', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.setProps({ year: 2025 })
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(2)
+    await w.setProps({ year: 2026 })
+    expect(headers(w)[1]).toBe('2026/11')
+    expect(cell(w, '餐飲|2026-11').text()).toContain('2,000')
+    expect(w.find('.scroll').classes()).not.toContain('dim')
+    expect(w.text()).not.toContain('載入中')
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(2)
+  })
+
+  it('離開後重新掛載：快取立即顯示，背景更新一次並替換為新資料', async () => {
+    setup()
+    const w1 = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    w1.unmount()
+    setup({ pivotFn: () => withFood('2500') })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    expect(cell(w, '餐飲|2026-11').text()).toContain('2,000')
+    await flushPromises()
+    expect(cell(w, '餐飲|2026-11').text()).toContain('2,500')
+    expect(pivotBodies()).toHaveLength(2)
+  })
+
+  it('背景更新失敗：保留快取資料，不顯示「載入失敗」', async () => {
+    setup()
+    mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } }).unmount()
+    await flushPromises()
+    setup({
+      pivotFn: () => {
+        throw new Error('boom')
+      },
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    expect(cell(w, '餐飲|2026-11').text()).toContain('2,000')
+    expect(w.text()).not.toContain('載入失敗')
+  })
+
+  it('載入中切到已快取的年份：立即顯示快取，晚到的舊請求不覆蓋', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    let resolve!: (v: unknown) => void
+    setup({ pivotFn: () => new Promise((r) => (resolve = r)) })
+    await w.setProps({ year: 2025 })
+    await w.setProps({ year: 2026 })
+    resolve({ ...yearPivot, cells: [{ row: ['餐飲'], col: ['2025-03'], value: '7' }] })
+    await flushPromises()
+    expect(headers(w)[1]).toBe('2026/11')
+    expect(cell(w, '餐飲|2026-11').text()).toContain('2,000')
+  })
+
+  it('子分類展開結果快取：換年再換回來後重新展開，不再發請求、直接顯示', async () => {
+    setup()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    const expand = () => w.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
+    await expand()
+    await flushPromises()
+    await w.setProps({ year: 2025 })
+    await flushPromises()
+    await w.setProps({ year: 2026 })
+    expect(w.find('[data-cell="餐飲/外食|2026-11"]').exists()).toBe(false)
+    const before = pivotBodies().length
+    await expand()
+    expect(w.find('[data-cell="餐飲/外食|2026-11"]').exists()).toBe(true)
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(before)
   })
 })

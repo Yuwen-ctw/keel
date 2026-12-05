@@ -3,12 +3,14 @@ import Icon from '../Icon.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { formatMoney } from '../../lib/money'
 import { clampToToday, monthColumns, monthRange, yearRangeOf } from '../../lib/reportPeriods'
-import { FX_MISSING, SEP, UNSPECIFIED, queryPivot, slashDate, type PanelTarget, type Pivot } from './types'
+import { FX_MISSING, SEP, UNSPECIFIED, peekPivot, pivotKey, queryPivot, slashDate, type PanelTarget, type Pivot, type PivotBody } from './types'
+import { useReportVisit } from './visit'
 
 const props = defineProps<{ mode: 'month' | 'year'; year: number; today: string }>()
 const emit = defineEmits<{ open: [target: PanelTarget] }>()
 
 const KEYSEP = '\u0000'
+const visit = useReportVisit()
 const money = (s: string) => formatMoney(s)
 
 const pivot = ref<Pivot | null>(null)
@@ -31,19 +33,38 @@ function range(mode: 'month' | 'year', year: number): { from: string; to: string
   return year === thisYear ? { from: r.from, to: props.today } : r
 }
 
-async function load() {
+// 有快取就立即顯示，本次造訪第一次遇到時背景更新一次（失敗保留資料）；沒有快取才顯示載入中與淡化
+async function load(force = false) {
   const mine = ++seq
   const mode = props.mode
   const year = props.year
-  loading.value = true
-  error.value = false
-  for (const k of Object.keys(expanded)) delete expanded[k]
-  try {
-    const r = await queryPivot({ ...range(mode, year), rows: ['category'], cols: [mode] })
-    if (mine !== seq) return
+  const body: PivotBody = { ...range(mode, year), rows: ['category'], cols: [mode] }
+  const show = (r: Pivot) => {
     pivot.value = r
     shownMode.value = mode
     shownYear.value = year
+  }
+  for (const k of Object.keys(expanded)) delete expanded[k]
+  const first = visit.firstSeen(pivotKey(body))
+  const cached = force ? undefined : peekPivot(body)
+  if (cached) {
+    show(cached)
+    loading.value = false
+    error.value = false
+    if (first)
+      queryPivot(body)
+        .then((r) => {
+          if (mine === seq) show(r)
+        })
+        .catch(() => undefined)
+    return
+  }
+  loading.value = true
+  error.value = false
+  try {
+    const r = await queryPivot(body, force)
+    if (mine !== seq) return
+    show(r)
   } catch {
     if (mine !== seq) return
     error.value = true
@@ -52,7 +73,7 @@ async function load() {
     if (mine === seq) loading.value = false
   }
 }
-watch(() => [props.mode, props.year], load, { immediate: true })
+watch(() => [props.mode, props.year], () => load(), { immediate: true })
 
 const colKeys = computed(() => {
   if (shownMode.value === 'month') return monthColumns(shownYear.value, props.today)
@@ -74,30 +95,44 @@ function cellMap(p: Pivot): Map<string, string> {
 const mainCells = computed(() => (pivot.value ? cellMap(pivot.value) : new Map<string, string>()))
 const colLabel = (k: string) => slashDate(k)
 
-async function toggle(name: string) {
+async function toggle(name: string, force = false) {
   if (expanded[name]) {
     delete expanded[name]
     return
   }
   const ids = metaOf(name)?.ids
   if (!ids?.length) return
-  expanded[name] = { state: 'loading' }
+  const body: PivotBody = {
+    ...range(shownMode.value, shownYear.value),
+    rows: ['subcategory'],
+    cols: [shownMode.value],
+    category_ids: ids,
+  }
   const mine = seq
-  try {
-    const data = await queryPivot({
-      ...range(shownMode.value, shownYear.value),
-      rows: ['subcategory'],
-      cols: [shownMode.value],
-      category_ids: ids,
-    })
+  const show = (data: Pivot) => {
     if (mine === seq && expanded[name]) expanded[name] = { state: 'ok', data, cells: cellMap(data) }
+  }
+  const first = visit.firstSeen(pivotKey(body))
+  const cached = force ? undefined : peekPivot(body)
+  if (cached) {
+    expanded[name] = { state: 'loading' }
+    show(cached)
+    if (first)
+      queryPivot(body)
+        .then(show)
+        .catch(() => undefined)
+    return
+  }
+  expanded[name] = { state: 'loading' }
+  try {
+    show(await queryPivot(body, force))
   } catch {
     if (mine === seq && expanded[name]) expanded[name] = { state: 'error' }
   }
 }
 function retrySub(name: string) {
   delete expanded[name]
-  void toggle(name)
+  void toggle(name, true)
 }
 
 // 子列的 row_meta（展開完成時才有）
@@ -132,7 +167,7 @@ function open(parent: string, sub: string | null, col: string, value: string) {
 <template>
   <div class="pt">
     <p v-if="error" class="err" role="alert">
-      載入失敗 <button class="link tap" type="button" @click="load()">重試</button>
+      載入失敗 <button class="link tap" type="button" @click="load(true)">重試</button>
     </p>
     <p v-else-if="loading && !pivot" class="muted">載入中…</p>
     <template v-if="pivot">

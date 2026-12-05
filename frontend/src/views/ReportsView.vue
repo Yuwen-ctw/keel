@@ -9,6 +9,9 @@ import PivotTable from '../components/reports/PivotTable.vue'
 import CellPanel from '../components/reports/CellPanel.vue'
 import DayHeatmap from '../components/reports/DayHeatmap.vue'
 import { slashDate, type Mode, type PanelTarget } from '../components/reports/types'
+import { provideReportVisit } from '../components/reports/visit'
+
+provideReportVisit()
 
 // 進入報表頁時讓分類快取跟上其他裝置的異動（30 秒內最多一次）
 onMounted(() => refreshCatalog())
