@@ -13,7 +13,7 @@ import OverviewView from './OverviewView.vue'
 import { resetCatalog } from '../lib/catalog'
 import { clearQueryCache } from '../lib/queryCache'
 import { moduleTab } from '../lib/moduleTab'
-import { saveOverviewScroll } from '../lib/overviewNav'
+import { saveOverviewScroll, trackHistoryNavigation } from '../lib/overviewNav'
 
 const router = createRouter({
   history: createMemoryHistory(),
@@ -22,6 +22,7 @@ const router = createRouter({
     { path: '/:p(.*)*', component: { template: '<i/>' } },
   ],
 })
+trackHistoryNavigation(router)
 const mountView = () => mount(OverviewView, { global: { plugins: [router] } })
 
 function setup() {
@@ -160,8 +161,16 @@ describe('OverviewView', () => {
     })
     afterEach(() => host.remove())
     const mountInContent = () => mount(OverviewView, { global: { plugins: [router] }, attachTo: host })
+    // 模擬以上一頁回到總覽：先到別頁再 router.back()（瀏覽紀錄移動）
+    async function arriveByBack(path = '/overview') {
+      await router.replace(path)
+      await router.push('/records')
+      router.back()
+      await flushPromises()
+    }
 
     it('以上一頁回到總覽，資料顯示後恢復捲動位置', async () => {
+      await arriveByBack()
       window.history.replaceState({ position: 7 }, '')
       saveOverviewScroll(7, 300)
       const pending: (() => void)[] = []
@@ -192,6 +201,7 @@ describe('OverviewView', () => {
       first.unmount()
       saveOverviewScroll(9, 300)
       host.scrollTop = 0
+      await arriveByBack()
       mountInContent()
       await nextTick()
       expect(host.scrollTop).toBe(300)
@@ -200,6 +210,7 @@ describe('OverviewView', () => {
     })
 
     it('資料載入中先捲到最上方，資料顯示後再恢復', async () => {
+      await arriveByBack()
       window.history.replaceState({ position: 10 }, '')
       saveOverviewScroll(10, 300)
       host.scrollTop = 120
@@ -217,6 +228,7 @@ describe('OverviewView', () => {
     })
 
     it('資料回來前切到別的分頁：不再套用舊的捲動位置', async () => {
+      await arriveByBack()
       window.history.replaceState({ position: 11 }, '')
       saveOverviewScroll(11, 300)
       const pending: (() => void)[] = []
@@ -234,7 +246,7 @@ describe('OverviewView', () => {
     })
 
     it('資產負債分頁：淨值先回來、走勢仍在載入時不恢復，走勢顯示後才恢復', async () => {
-      await router.replace('/overview?tab=nw')
+      await arriveByBack('/overview?tab=nw')
       window.history.replaceState({ position: 13 }, '')
       saveOverviewScroll(13, 300)
       const pending: (() => void)[] = []
@@ -251,7 +263,7 @@ describe('OverviewView', () => {
     })
 
     it('資產負債分頁：走勢載入失敗也恢復捲動位置', async () => {
-      await router.replace('/overview?tab=nw')
+      await arriveByBack('/overview?tab=nw')
       window.history.replaceState({ position: 14 }, '')
       saveOverviewScroll(14, 300)
       const base = apiMock.getMockImplementation()!
@@ -264,7 +276,8 @@ describe('OverviewView', () => {
       expect(host.scrollTop).toBe(300)
     })
 
-    it('以上一頁／下一頁（popstate）離開總覽，再回到總覽時恢復捲動位置', async () => {
+    // 以 RouterView 掛載總覽路由，經由實際換頁離開與進入；總覽的瀏覽紀錄位置為 12
+    async function mountApp() {
       const r = createRouter({
         history: createMemoryHistory(),
         routes: [
@@ -272,20 +285,50 @@ describe('OverviewView', () => {
           { path: '/:p(.*)*', component: { render: () => h('i') } },
         ],
       })
+      trackHistoryNavigation(r)
+      await r.push('/records')
       await r.push('/overview')
       window.history.replaceState({ position: 12 }, '')
       mount({ render: () => h(RouterView) }, { global: { plugins: [r] }, attachTo: host })
       await flushPromises()
       host.scrollTop = 250
-      // popstate 時 history.state 已是目的地的紀錄
+      return r
+    }
+    // 上一頁離開總覽：popstate 時 history.state 已是目的地（位置 11）的紀錄
+    async function leaveByBack(r: Awaited<ReturnType<typeof mountApp>>) {
       window.history.replaceState({ position: 11 }, '')
-      await r.push('/records')
+      r.back()
       await flushPromises()
       window.history.replaceState({ position: 12 }, '')
-      await r.push('/overview')
+    }
+
+    it('從明細頁以上一頁返回總覽時恢復捲動位置', async () => {
+      const r = await mountApp()
+      await r.push('/accounts/a1')
+      window.history.replaceState({ position: 13 }, '')
+      await flushPromises()
+      window.history.replaceState({ position: 12 }, '')
+      r.back()
       await flushPromises()
       expect(host.scrollTop).toBe(250)
     })
+
+    it('以上一頁離開總覽，再以下一頁回到總覽時恢復捲動位置', async () => {
+      const r = await mountApp()
+      await leaveByBack(r)
+      r.forward()
+      await flushPromises()
+      expect(host.scrollTop).toBe(250)
+    })
+
+    it('以上一頁離開總覽，再以一般導覽（新 push）進入同一位置時捲到最上方', async () => {
+      const r = await mountApp()
+      await leaveByBack(r)
+      await r.push('/overview')
+      await flushPromises()
+      expect(host.scrollTop).toBe(0)
+    })
+
   })
 
   it('moduleTab 為 diet 時不呼叫財務總覽 API', async () => {

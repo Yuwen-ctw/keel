@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { applyUpdate, hasPendingUpdate, isBusy } from './lib/appUpdate'
 import { authReady, currentUser } from './lib/auth'
 import { installChunkRecovery } from './lib/chunkRecovery'
+import { trackHistoryNavigation } from './lib/overviewNav'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -63,6 +64,8 @@ router.beforeEach(async (to) => {
 // 記下上一頁／下一頁的目標，只有換頁目標（或轉址前的目標）相符才視為上一頁，避免被取代的上一頁影響別次換頁；
 // 每次換頁結束（成功、取消或失敗）都清除。
 let popTarget: string | null = null
+// 總覽恢復捲動位置也需要知道是否為瀏覽紀錄移動（見 lib/overviewNav）
+trackHistoryNavigation(router)
 router.options.history.listen((to, _from, info) => {
   popTarget = info.type === 'pop' ? to : null
 })
