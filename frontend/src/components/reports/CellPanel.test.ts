@@ -647,3 +647,27 @@ describe('CellPanel 快取審查修正：快速關閉再開啟', () => {
     expect(w.text()).toContain('店9')
   })
 })
+
+describe('CellPanel 快取複審修正', () => {
+  it('切到新期間載入失敗後，舊期間的背景更新回來不填回畫面', async () => {
+    setup()
+    mountPanel(monthTarget).unmount()
+    await flushPromises()
+    let resolveOld!: (v: unknown) => void
+    setup({
+      expenses: (q) => {
+        if (q.get('from') === '2026-11-05') throw new Error('boom')
+        return new Promise((r) => (resolveOld = r))
+      },
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    await w.findAll('.hit')[4].trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('載入失敗')
+    resolveOld(page([item('old', '1')]))
+    await flushPromises()
+    expect(w.text()).not.toContain('店old')
+    expect(w.findAll('.row')).toHaveLength(0)
+  })
+})

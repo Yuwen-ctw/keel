@@ -163,6 +163,8 @@ async function loadList(reset: boolean, force = false) {
   if (!t) return
   if (reset) {
     listSeq++
+    // 舊期間的第一頁背景更新不得再寫入；新的第一頁顯示時才重新記錄
+    listKey = ''
     listLoading.value = false
     stale.value = loaded
     next.value = ''
