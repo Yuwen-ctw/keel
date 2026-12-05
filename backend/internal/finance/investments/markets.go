@@ -49,7 +49,7 @@ type Market struct {
 	Closed        []ClosedItem     `json:"closed"`
 }
 
-// SummaryWithMarkets 是 Summary 加上依市場分組的 markets，供投資頁使用；AI 工具仍用不含 markets 的 Summary。
+// SummaryWithMarkets 是 Summary 加上依市場分組的 markets，供總覽投資組合分頁與標的頁使用；AI 工具仍用不含 markets 的 Summary。
 type SummaryWithMarkets struct {
 	Summary
 	Markets []Market `json:"markets"`
@@ -157,7 +157,6 @@ func mergeHoldings(held []HoldingItem, accountIDs map[uuid.UUID]bool) ([]MarketI
 		}
 		if _, seen := byInst[h.InstrumentID]; !seen {
 			order = append(order, h.InstrumentID)
-			byInst[h.InstrumentID] = nil
 		}
 		byInst[h.InstrumentID] = append(byInst[h.InstrumentID], h)
 	}
@@ -192,7 +191,6 @@ func mergeHoldings(held []HoldingItem, accountIDs map[uuid.UUID]bool) ([]MarketI
 				mv = mv.Add(*h.MarketValue)
 			}
 		}
-		id := id
 		it := MarketItem{Kind: "holding", InstrumentID: &id, Symbol: all[0].Symbol, Name: all[0].Name, Quantity: &qty}
 		if qty.IsPositive() {
 			avg := cost.DivRound(qty, 6)

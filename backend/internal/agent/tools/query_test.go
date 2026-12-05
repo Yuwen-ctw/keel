@@ -430,7 +430,7 @@ func TestSearchRecordsResult_JSONIsTabular(t *testing.T) {
 	}
 }
 
-// AI 工具的投資總覽只回 Summary，不含投資頁專用的 markets。
+// AI 工具的投資總覽只回 Summary，不含供總覽投資組合分頁與標的頁使用的 markets。
 func TestTools_InvestmentsSummaryOmitsMarkets(t *testing.T) {
 	f := setup(t)
 	res, err := f.tb.InvestmentsSummary(f.ctx, tools.AsOfArgs{AsOf: "2026-11-18"})
