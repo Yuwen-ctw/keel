@@ -177,15 +177,17 @@ const showUpdate = ref(false)
 // stale（較早的不同內容已儲存）由表單顯示自己的提示，不顯示「已更新」。換帳戶時重建，不沿用上一個帳戶的 ID。
 function makeManual() {
   const owner = accountId.value
-  return useManualCreate<BalanceDraft>({
+  const m = useManualCreate<BalanceDraft>({
     onSaved(outcome) {
       if (outcome === 'created') showNotice('已更新')
       // 只處理它所屬的帳戶：已切到別的帳戶就不關閉那邊的面板或重新載入
       if (unmounted || accountId.value !== owner) return
-      showUpdate.value = false
+      // 切走再切回時面板已換成新的：舊請求只重新載入，不關閉新開的面板
+      if (manual.value === m) showUpdate.value = false
       void load()
     },
   })
+  return m
 }
 const manual = shallowRef(makeManual())
 

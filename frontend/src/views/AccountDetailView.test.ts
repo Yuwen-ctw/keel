@@ -436,6 +436,26 @@ describe('AccountDetailView', () => {
       expect(notice.value).toBe('已更新')
     })
 
+    it('A 送出中切到 B 再切回 A 並開啟面板：A 舊請求完成時不關閉新面板、保留輸入', async () => {
+      let release!: (v: unknown) => void
+      apiMock.mockImplementation(twoAccounts(() => new Promise((r) => (release = r))))
+      const w = await mountView()
+      await openAndType(w, '300')
+      await submitDialog()
+      await w.vm.$router.push('/accounts/b1')
+      await flushPromises()
+      await w.vm.$router.push('/accounts/a1')
+      await flushPromises()
+      await openAndType(w, '500')
+      const before = snapshotLoads()
+      release({ created: true, event: {} })
+      await flushPromises()
+      expect(dialog()).not.toBeNull()
+      expect((dialog()!.querySelector('input[name="delta"]') as HTMLInputElement).value).toBe('500')
+      expect(snapshotLoads()).toBe(before + 1)
+      expect(notice.value).toBe('已更新')
+    })
+
     it('A 結果不明後切到 B：面板輸入空白，送出的 ID 與 A 不同', async () => {
       apiMock.mockImplementation(
         twoAccounts(() => {
