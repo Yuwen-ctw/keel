@@ -447,19 +447,16 @@ describe('PivotTable 快取', () => {
     expect(cell(w, '餐飲|2026-11').text()).toContain('2,000')
   })
 
-  it('子分類展開結果快取：換年再換回來後重新展開，不再發請求、直接顯示', async () => {
+  it('子分類展開結果快取：換年再換回來後保持展開，不再發請求、直接顯示', async () => {
     setup()
     const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
     await flushPromises()
-    const expand = () => w.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
-    await expand()
+    await w.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
     await flushPromises()
     await w.setProps({ year: 2025 })
     await flushPromises()
     await w.setProps({ year: 2026 })
-    expect(w.find('[data-cell="餐飲/外食|2026-11"]').exists()).toBe(false)
     const before = pivotBodies().length
-    await expand()
     expect(w.find('[data-cell="餐飲/外食|2026-11"]').exists()).toBe(true)
     await flushPromises()
     expect(pivotBodies()).toHaveLength(before)
@@ -492,17 +489,17 @@ describe('PivotTable 快取審查修正', () => {
     expect(food(w)).toContain('2,500')
   })
 
-  it('子分類：換年再換回來重新展開，先前發出的背景更新回來仍替換', async () => {
+  it('子分類：換年再換回來保持展開，先前發出的背景更新回來仍替換', async () => {
     setup()
     const w1 = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
     await flushPromises()
     await w1.findAll('button').find((b) => b.text().includes('餐飲'))!.trigger('click')
     await flushPromises()
     w1.unmount()
-    let resolveSub!: (v: unknown) => void
+    let resolveSub: ((v: unknown) => void) | undefined
     setup({
       pivotFn: (b) =>
-        b.rows[0] === 'subcategory' ? new Promise((r) => (resolveSub = r)) : b.from.startsWith('2026') ? monthPivot : yearPivot,
+        b.rows[0] === 'subcategory' ? new Promise((r) => (resolveSub ??= r)) : b.from.startsWith('2026') ? monthPivot : yearPivot,
     })
     const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
     await flushPromises()
@@ -512,8 +509,7 @@ describe('PivotTable 快取審查修正', () => {
     await flushPromises()
     await w.setProps({ year: 2026 })
     await flushPromises()
-    await expand()
-    resolveSub({ ...subPivot, cells: subPivot.cells.map((c) => (c.row[0] === '外食' ? { ...c, value: '1300' } : c)) })
+    resolveSub!({ ...subPivot, cells: subPivot.cells.map((c) => (c.row[0] === '外食' ? { ...c, value: '1300' } : c)) })
     await flushPromises()
     expect(w.get('[data-cell="餐飲/外食|2026-11"]').text()).toContain('1,300')
   })
@@ -539,3 +535,96 @@ it('切到新年份載入失敗後，舊年份的背景更新回來不覆蓋錯�
   })
 })
 
+describe('PivotTable 換年時已展開的子分類', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    clearQueryCache()
+  })
+  const sub25 = { ...subPivot, cells: subPivot.cells.map((c) => (c.row[0] === '外食' ? { ...c, col: ['2025-11'], value: '777' } : c)) }
+  const pivot25 = { ...monthPivot, cells: monthPivot.cells.map((c) => ({ ...c, col: [c.col[0].replace('2026', '2025')] })) }
+  const subCalls = () => pivotBodies().filter((b) => b.rows[0] === 'subcategory')
+  const foodBtn = (w: ReturnType<typeof mount>) => w.findAll('button').find((b) => b.text().includes('餐飲'))!
+  type Pending = Record<string, (v: unknown) => void>
+
+  it('換年載入中點開大類，新年份回來後子分類換成新年份並保持展開', async () => {
+    const pending: Pending = {}
+    setup({
+      pivotFn: (b) => {
+        if (b.rows[0] === 'subcategory') return b.from.startsWith('2025') ? sub25 : subPivot
+        if (b.from.startsWith('2025')) return new Promise((r) => (pending.main25 = r))
+        return monthPivot
+      },
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.setProps({ year: 2025 })
+    await foodBtn(w).trigger('click')
+    await flushPromises()
+    expect(subCalls().map((b) => b.from)).toEqual(['2026-01-01'])
+    pending.main25(pivot25)
+    await flushPromises()
+    expect(subCalls().map((b) => b.from)).toEqual(['2026-01-01', '2025-01-01'])
+    expect(foodBtn(w).attributes('aria-expanded')).toBe('true')
+    expect(w.get('[data-cell="餐飲/外食|2025-11"]').text()).toContain('777')
+  })
+
+  it('新年份沒有這個大類時收合', async () => {
+    const pending: Pending = {}
+    const noFood = { ...pivot25, cells: pivot25.cells.filter((c) => c.row[0] !== '餐飲'), row_meta: { 交通: monthPivot.row_meta['交通'] } }
+    setup({
+      pivotFn: (b) => {
+        if (b.rows[0] === 'subcategory') return subPivot
+        if (b.from.startsWith('2025')) return new Promise((r) => (pending.main25 = r))
+        return monthPivot
+      },
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.setProps({ year: 2025 })
+    await foodBtn(w).trigger('click')
+    await flushPromises()
+    pending.main25(noFood)
+    await flushPromises()
+    expect(w.findAll('tbody tr.sub')).toHaveLength(0)
+    expect(subCalls()).toHaveLength(1)
+  })
+
+  it('舊年份的子分類請求晚回來時不覆蓋新年份', async () => {
+    const pending: Pending = {}
+    setup({
+      pivotFn: (b) => {
+        if (b.rows[0] === 'subcategory') return new Promise((r) => (pending[b.from] = r))
+        if (b.from.startsWith('2025')) return new Promise((r) => (pending.main25 = r))
+        return monthPivot
+      },
+    })
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await flushPromises()
+    await w.setProps({ year: 2025 })
+    await foodBtn(w).trigger('click')
+    await flushPromises()
+    pending.main25(pivot25)
+    await flushPromises()
+    pending['2025-01-01'](sub25)
+    await flushPromises()
+    pending['2026-01-01'](subPivot)
+    await flushPromises()
+    expect(w.get('[data-cell="餐飲/外食|2025-11"]').text()).toContain('777')
+    expect(w.find('[data-cell="餐飲/外食|2026-11"]').exists()).toBe(false)
+  })
+
+  it('同一年份的背景更新不重查子分類', async () => {
+    setup()
+    mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } }).unmount()
+    await flushPromises()
+    const w = mount(PivotTable, { props: { mode: 'month', year: 2026, today: TODAY } })
+    await foodBtn(w).trigger('click')
+    await flushPromises()
+    const before = subCalls().length
+    await w.setProps({ year: 2026 })
+    await flushPromises()
+    expect(subCalls()).toHaveLength(before)
+    expect(foodBtn(w).attributes('aria-expanded')).toBe('true')
+  })
+})

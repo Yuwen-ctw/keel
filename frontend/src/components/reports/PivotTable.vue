@@ -44,12 +44,18 @@ async function load(force = false) {
   const body: PivotBody = { ...range(mode, year), rows: ['category'], cols: [mode] }
   const key = pivotKey(body)
   const show = (r: Pivot) => {
+    const changed = shownKey !== key
     pivot.value = r
     shownKey = key
     shownMode.value = mode
     shownYear.value = year
+    // 期間或模式改變：已展開的大類以新期間重查，新資料沒有子分類的收合；同期間的背景更新不動展開列
+    if (!changed) return
+    for (const name of Object.keys(expanded)) {
+      delete expanded[name]
+      if (r.row_meta?.[name]?.has_children) void toggle(name)
+    }
   }
-  for (const k of Object.keys(expanded)) delete expanded[k]
   const first = visit.firstSeen(key)
   const cached = force ? undefined : peekPivot(body)
   if (cached) {
@@ -114,12 +120,11 @@ async function toggle(name: string, force = false) {
     cols: [shownMode.value],
     category_ids: ids,
   }
-  const mine = seq
   const key = pivotKey(body)
   subKeys.set(name, key)
   const ok = (data: Pivot) => ({ state: 'ok' as const, data, cells: cellMap(data) })
   const show = (data: Pivot) => {
-    if (mine === seq && expanded[name]) expanded[name] = ok(data)
+    if (subKeys.get(name) === key && expanded[name]) expanded[name] = ok(data)
   }
   const first = visit.firstSeen(key)
   const cached = force ? undefined : peekPivot(body)
@@ -137,7 +142,7 @@ async function toggle(name: string, force = false) {
   try {
     show(await queryPivot(body, force))
   } catch {
-    if (mine === seq && expanded[name]) expanded[name] = { state: 'error' }
+    if (subKeys.get(name) === key && expanded[name]) expanded[name] = { state: 'error' }
   }
 }
 function retrySub(name: string) {
