@@ -32,7 +32,7 @@ interface SummaryHolding {
 }
 interface SummaryCash { kind: 'cash'; market_value: string | null }
 type SummaryItem = SummaryHolding | SummaryCash
-interface Summary { markets: { items: SummaryItem[]; closed: { instrument_id: string }[] }[] }
+interface Summary { baskets: { account_id: string }[]; markets: { items: SummaryItem[]; closed: { instrument_id: string }[] }[] }
 
 const route = useRoute()
 const router = useRouter()
@@ -80,7 +80,9 @@ const holdingRow = computed<SummaryHolding | null>(() => {
 const isClosed = computed(() => (summary.data.value?.markets ?? []).some((m) => m.closed.some((c) => c.instrument_id === id.value)))
 const mine = computed(() => (holdings.data.value?.items ?? []).filter((h) => h.instrument_id === id.value))
 const priced = computed(() => mine.value.find((h) => h.price !== null) ?? mine.value[0] ?? null)
-const accounts = computed(() => mine.value.filter((h) => isPositive(h.quantity)))
+// 各帳戶只列 summary 的籃子（啟用中的證券帳戶），與合計的範圍一致；holdings 含已封存帳戶
+const basketIds = computed(() => new Set((summary.data.value?.baskets ?? []).map((b) => b.account_id)))
+const accounts = computed(() => mine.value.filter((h) => basketIds.value.has(h.account_id) && isPositive(h.quantity)))
 // 股數大於 0：不以負號開頭且不是全 0（賣超帳戶為負）
 const isPositive = (q: string) => !q.trim().startsWith('-') && /[1-9]/.test(q)
 const SOURCE_LABEL: Record<string, string> = { manual: '手動', twse: '證交所', tpex: '櫃買中心', yahoo: 'Yahoo' }
@@ -247,7 +249,7 @@ async function submitEdit() {
 .kind { padding: 0 8px; border-radius: var(--radius-tag); font-size: var(--fs-xs); background: var(--bg-subtle); color: var(--text-muted); }
 .kind.adjust { background: var(--bg-subtle); color: var(--text-muted); }
 .kind.buy { background: var(--accent-soft); color: var(--accent); }
-.kind.sell { background: var(--warn-bg); color: var(--warn-text); }
+.kind.sell { background: var(--danger-soft); color: var(--danger); }
 .link { background: none; border: 0; color: var(--accent); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; padding: 0; }
 .err { color: var(--danger); font-size: var(--fs-md); margin: 6px 0 0; }
 .muted { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-muted); }

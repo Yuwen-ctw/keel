@@ -29,8 +29,10 @@ interface HoldingFixture {
   quantity: string; avg_cost: string | null; cost: string; price: string | null; price_date: string; price_source: string
   market_value: string | null; unrealized: string | null; return_rate: string | null
 }
-let summary: { markets: { market: string; currency: string; items: unknown[]; closed: unknown[] }[] }
+let summary: { baskets: { account_id: string }[]; markets: { market: string; currency: string; items: unknown[]; closed: unknown[] }[] }
 let holdings: { as_of: string; items: HoldingFixture[] }
+// summary 只含啟用中證券帳戶的籃子；a3 為已封存帳戶，不在其中
+const baskets = [{ account_id: 'a1' }, { account_id: 'a2' }]
 const usd = { id: 'i1', symbol: 'VT', name: 'Vanguard Total World', currency: 'USD' }
 
 // 預設的 API 回應；instrument、tradeList 可覆寫
@@ -61,7 +63,7 @@ describe('InvestmentTradesView', () => {
     vi.setSystemTime(new Date('2026-11-22T04:00:00Z'))
     apiMock.mockReset()
     clearQueryCache()
-    summary = { markets: [{ market: 'US', currency: 'USD', items: [{ ...summaryHold }], closed: [] }] }
+    summary = { baskets, markets: [{ market: 'US', currency: 'USD', items: [{ ...summaryHold }], closed: [] }] }
     holdings = { as_of: '2026-11-22', items: [{ ...hold1 }] }
     apiMock.mockImplementation(async (_m: string, path: string) => {
       if (path.startsWith('/v1/instruments/')) return usd
@@ -123,8 +125,18 @@ describe('InvestmentTradesView', () => {
     expect(w.find('[data-testid="accounts"]').exists()).toBe(false)
   })
 
+  it('已封存帳戶的持股不列入各帳戶，也不計入兩個以上的門檻', async () => {
+    holdings.items.push({ ...hold1, account_id: 'a3', account_name: '舊券商', quantity: '3' })
+    let w = await mountAt('i1')
+    expect(w.find('[data-testid="accounts"]').exists()).toBe(false)
+    w.unmount()
+    holdings.items.push({ ...hold1, account_id: 'a2', account_name: '複委託', quantity: '5' })
+    w = await mountAt('i1')
+    expect(w.findAll('[data-testid="a-name"]').map((n) => n.text())).toEqual(['美股籃', '複委託'])
+  })
+
   it('已出清：持股卡片顯示「已出清」，沒有各帳戶，交易照常', async () => {
-    summary = { markets: [{ market: 'US', currency: 'USD', items: [], closed: [{ instrument_id: 'i1', symbol: 'VT' }] }] }
+    summary = { baskets, markets: [{ market: 'US', currency: 'USD', items: [], closed: [{ instrument_id: 'i1', symbol: 'VT' }] }] }
     holdings.items.push({ ...hold1, account_id: 'a2', account_name: '複委託' })
     const w = await mountAt('i1')
     expect(w.get('[data-testid="holding-card"]').text()).toContain('已出清')
@@ -134,7 +146,7 @@ describe('InvestmentTradesView', () => {
   })
 
   it('沒有持股也不在已出清：不顯示持股卡片', async () => {
-    summary = { markets: [{ market: 'US', currency: 'USD', items: [], closed: [] }] }
+    summary = { baskets, markets: [{ market: 'US', currency: 'USD', items: [], closed: [] }] }
     holdings.items = []
     const w = await mountAt('i1')
     expect(w.find('[data-testid="holding-card"]').exists()).toBe(false)
