@@ -354,3 +354,12 @@ func TestManualAPI_SingleBalanceRetry(t *testing.T) {
 	amount, _ := a.latestSnapshot(cash)
 	testdb.Require(t, amount == "49100", "latest %s", amount)
 }
+
+func TestManualAPI_SingleBalanceWithOtherLinesRejected(t *testing.T) {
+	a := newAPI(t)
+	cash := newCash(a)
+	inc := a.create("alice", "/v1/categories", `{"kind":"income","name":"薪資"}`)
+	rec := a.manualToday(uuid.NewString(), "general", fmt.Sprintf(
+		`{"finance":{"incomes":[{"amount":"10","category_id":"%s"}],"balances":[{"account_id":"%s","amount":"100"}]}}`, inc, cash))
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "payload", "= %d %s", rec.Code, rec.Body)
+}

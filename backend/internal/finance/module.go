@@ -93,7 +93,7 @@ func (Module) CheckManual(ctx context.Context, tx pgx.Tx, kind, occurredOn strin
 // 且帳戶為啟用中、不是持股模式的證券帳戶（一般快照的既有驗證不擋已關閉帳戶，所以在此檢查）。帳戶不存在、delta 的帳戶種類、金額正負號與確認後為負數由驗證與確認負責。
 func checkManualBalance(ctx context.Context, tx pgx.Tx, l Lines, occurredOn string) error {
 	if len(l.Balances) != 1 || len(l.Incomes) > 0 || len(l.BudgetEntries) > 0 || len(l.Trades) > 0 {
-		return apperr.Invalid("payload", "手動更新餘額一次只能一個帳戶")
+		return apperr.Invalid("payload", "手動更新餘額只能有一筆餘額，不能搭配其他明細")
 	}
 	if occurredOn != clock.TodayTaipei(time.Now()) {
 		return apperr.Invalid("occurred_on", "手動更新餘額的日期必須是今天")
