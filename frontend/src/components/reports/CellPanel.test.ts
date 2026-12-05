@@ -590,3 +590,26 @@ describe('CellPanel 快取', () => {
     expect(focus(w)).toContain(formatMoney('1500'))
   })
 })
+
+describe('CellPanel 快取審查修正', () => {
+  it('第二頁載入中時第一頁背景更新回來：不替換，項目不重複', async () => {
+    setup({ expenses: () => page([item('1', '300')], 'x') })
+    mountPanel(monthTarget).unmount()
+    await flushPromises()
+    let resolveFirst!: (v: unknown) => void
+    let resolveSecond!: (v: unknown) => void
+    setup({
+      expenses: (q) =>
+        q.get('before') === 'x' ? new Promise((r) => (resolveSecond = r)) : new Promise((r) => (resolveFirst = r)),
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    resolveFirst(page([item('0', '900'), item('1', '300')], 'y'))
+    await flushPromises()
+    resolveSecond(page([item('2', '20')]))
+    await flushPromises()
+    expect(w.findAll('.row').map((r) => r.find('.merchant').text())).toEqual(['店1', '店2'])
+  })
+})

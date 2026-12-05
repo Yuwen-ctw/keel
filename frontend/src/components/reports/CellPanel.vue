@@ -41,6 +41,7 @@ let loaded = false // 這個儲存格已有一份成功載入的明細結果
 let seq = 0 // 換儲存格時遞增，丟棄舊儲存格的回應
 let listSeq = 0 // 明細重新載入時遞增，丟棄舊期間的回應
 let pages = 0 // 畫面上已接上的明細頁數
+let listKey = '' // 畫面上明細第一頁的網址
 const visit = useReportVisit()
 
 const open = computed({
@@ -166,6 +167,7 @@ async function loadList(reset: boolean, force = false) {
   const show = (r: ExpensePage) => {
     items.value = reset ? r.items : [...items.value, ...r.items]
     pages = reset ? 1 : pages + 1
+    if (reset) listKey = path
     loaded = true
     next.value = r.next
   }
@@ -180,7 +182,8 @@ async function loadList(reset: boolean, force = false) {
     if (reset && first)
       cachedGet<ExpensePage>(path)
         .then((r) => {
-          if (mine === listSeq && pages === 1) show(r)
+          // 比對畫面上的第一頁而非序號：快速切走再切回同一期間時仍能接上新資料
+          if (listKey === path && pages === 1 && !listLoading.value) show(r)
         })
         .catch(() => undefined)
     return
