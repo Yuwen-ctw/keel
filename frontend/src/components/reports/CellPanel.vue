@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { api } from '../../lib/api'
+import { cachedGet, peekCache } from '../../lib/queryCache'
 import { formatDate } from '../../lib/dates'
 import { formatMoney, type Currency } from '../../lib/money'
 import { averageDays, monthColumns, monthDays, monthRange } from '../../lib/reportPeriods'
 import Sheet from '../Sheet.vue'
 import BarChart, { type Bar } from './BarChart.vue'
-import { FX_MISSING, UNSPECIFIED, queryPivot, slashDate, type PanelTarget } from './types'
+import { FX_MISSING, UNSPECIFIED, peekPivot, pivotKey, queryPivot, slashDate, type PanelTarget, type Pivot, type PivotBody } from './types'
+import { useReportVisit } from './visit'
 
 const props = defineProps<{ target: PanelTarget | null; today: string }>()
 const emit = defineEmits<{ close: []; view: [v: NonNullable<PanelTarget['view']>] }>()
@@ -39,6 +40,8 @@ const stale = ref(false) // 切換期間時保留的上一份結果（含「沒�
 let loaded = false // 這個儲存格已有一份成功載入的明細結果
 let seq = 0 // 換儲存格時遞增，丟棄舊儲存格的回應
 let listSeq = 0 // 明細重新載入時遞增，丟棄舊期間的回應
+let pages = 0 // 畫面上已接上的明細頁數
+const visit = useReportVisit()
 
 const open = computed({
   get: () => props.target !== null,
@@ -86,32 +89,52 @@ const goLabel = computed(() => {
   return v.mode === 'day' ? '日曆 ›' : `${v.year} 各月 ›`
 })
 
-async function loadBars(t: PanelTarget, mine: number) {
+// 長條圖：有快取就立即顯示並預設選取，本次造訪第一次遇到時背景更新一次；
+// 背景更新只換長條數值與缺匯率提示，不改使用者的選取，也不重載明細
+async function loadBars(t: PanelTarget, mine: number, force = false) {
   bars.value = null
   barsError.value = false
   barsIncomplete.value = false
+  const body: PivotBody = {
+    from: t.from,
+    to: t.to,
+    rows: t.direct ? ['subcategory'] : [],
+    cols: [t.bars!],
+    category_ids: t.categoryIds,
+  }
+  const first = visit.firstSeen(pivotKey(body))
+  const cached = force ? undefined : peekPivot(body)
+  if (cached) {
+    showBars(t, cached, true)
+    if (first)
+      queryPivot(body)
+        .then((r) => {
+          if (mine === seq) showBars(t, r, false)
+        })
+        .catch(() => undefined)
+    return
+  }
   try {
-    const r = await queryPivot({
-      from: t.from,
-      to: t.to,
-      rows: t.direct ? ['subcategory'] : [],
-      cols: [t.bars!],
-      category_ids: t.categoryIds,
-    })
+    const r = await queryPivot(body, force)
     if (mine !== seq) return
-    const byKey = new Map<string, number>()
-    for (const c of r.cells) if (!t.direct || c.row[0] === UNSPECIFIED) byKey.set(c.col[0], Number(c.value))
-    const list = barKeys(t).map((b) => ({ ...b, value: byKey.get(b.key) ?? 0 }))
-    bars.value = list
-    barsIncomplete.value = !!r.incomplete
-    // 預設選取金額最高的長條（同額取較早者）；全部小於等於 0 時為整段，點過長條才出現選取期間那一段
-    const top = list.reduce<Bar | null>((best, b) => (b.value > 0 && (!best || b.value > best.value) ? b : best), null)
-    selected.value = top?.key ?? null
-    lastPicked.value = top?.key ?? null
-    void loadList(true)
+    showBars(t, r, true)
   } catch {
     if (mine === seq) barsError.value = true
   }
+}
+
+function showBars(t: PanelTarget, r: Pivot, initial: boolean) {
+  const byKey = new Map<string, number>()
+  for (const c of r.cells) if (!t.direct || c.row[0] === UNSPECIFIED) byKey.set(c.col[0], Number(c.value))
+  const list = barKeys(t).map((b) => ({ ...b, value: byKey.get(b.key) ?? 0 }))
+  bars.value = list
+  barsIncomplete.value = !!r.incomplete
+  if (!initial) return
+  // 預設選取金額最高的長條（同額取較早者）；全部小於等於 0 時為整段，點過長條才出現選取期間那一段
+  const top = list.reduce<Bar | null>((best, b) => (b.value > 0 && (!best || b.value > best.value) ? b : best), null)
+  selected.value = top?.key ?? null
+  lastPicked.value = top?.key ?? null
+  void loadList(true)
 }
 
 function expensePath(t: PanelTarget, before: string): string {
@@ -127,7 +150,9 @@ function expensePath(t: PanelTarget, before: string): string {
 // reset 時作廢進行中的請求（例如切換期間時上一頁還沒回來），之後的回應一律丟棄；
 // 舊明細淡化保留到新明細回來，版面不因「載入中」伸縮；
 // 載入下一頁時，進行中就不重複請求；上一頁失敗後只由「重試」按鈕再請求，不自動重送。
-async function loadList(reset: boolean) {
+// 每一頁以網址走查詢快取：有快取就立即顯示；第一頁在本次造訪第一次遇到時背景更新一次，
+// 回來時畫面若仍只有第一頁才替換（已接上後續頁面時不換，避免分頁交界重複或缺漏）。
+async function loadList(reset: boolean, force = false) {
   const t = props.target
   if (!t) return
   if (reset) {
@@ -137,14 +162,35 @@ async function loadList(reset: boolean) {
     next.value = ''
   } else if (listLoading.value || !next.value) return
   const mine = listSeq
+  const path = expensePath(t, reset ? '' : next.value)
+  const show = (r: ExpensePage) => {
+    items.value = reset ? r.items : [...items.value, ...r.items]
+    pages = reset ? 1 : pages + 1
+    loaded = true
+    next.value = r.next
+  }
+  const first = visit.firstSeen(path)
+  const cached = force ? undefined : peekCache<ExpensePage>(path)
+  if (cached) {
+    show(cached)
+    listLoading.value = false
+    listError.value = false
+    stale.value = false
+    void recheck()
+    if (reset && first)
+      cachedGet<ExpensePage>(path)
+        .then((r) => {
+          if (mine === listSeq && pages === 1) show(r)
+        })
+        .catch(() => undefined)
+    return
+  }
   listLoading.value = true
   listError.value = false
   try {
-    const r = await api<ExpensePage>('GET', expensePath(t, reset ? '' : next.value))
+    const r = await cachedGet<ExpensePage>(path, force)
     if (mine !== listSeq) return
-    items.value = reset ? r.items : [...items.value, ...r.items]
-    loaded = true
-    next.value = r.next
+    show(r)
   } catch {
     if (mine !== listSeq) return
     listError.value = true
@@ -244,7 +290,7 @@ function goView() {
 
         <p v-if="barsIncomplete" class="warn">{{ FX_MISSING }}</p>
         <p v-if="barsError" class="err" role="alert">
-          載入失敗 <button class="link tap" type="button" @click="loadBars(target, seq)">重試</button>
+          載入失敗 <button class="link tap" type="button" @click="loadBars(target, seq, true)">重試</button>
         </p>
         <div v-else-if="!bars" class="skeleton" aria-hidden="true" />
         <template v-else>
@@ -278,7 +324,7 @@ function goView() {
         </ul>
         <p v-else-if="(!listLoading || stale) && !listError" class="muted">沒有支出</p>
         <p v-if="listError" class="err" role="alert">
-          載入失敗 <button class="link tap" type="button" @click="loadList(items.length === 0)">重試</button>
+          載入失敗 <button class="link tap" type="button" @click="loadList(items.length === 0, true)">重試</button>
         </p>
         <p v-if="listLoading && !stale" class="muted">載入中…</p>
         <div ref="sentinel" class="sentinel" />

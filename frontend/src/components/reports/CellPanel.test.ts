@@ -8,7 +8,9 @@ vi.mock('../../lib/api', async (orig) => ({
 }))
 
 import CellPanel from './CellPanel.vue'
-import type { PanelTarget, PivotBody } from './types'
+import { queryPivot, type PanelTarget, type PivotBody } from './types'
+import { clearQueryCache } from '../../lib/queryCache'
+import { formatMoney } from '../../lib/money'
 
 const TODAY = '2026-11-27'
 const monthTarget: PanelTarget = {
@@ -77,6 +79,7 @@ const pressed = (w: ReturnType<typeof mount>) => w.findAll('.hit').map((h) => h.
 
 beforeEach(() => {
   apiMock.mockReset()
+  clearQueryCache()
   ioCallback = null
   vi.stubGlobal(
     'IntersectionObserver',
@@ -177,10 +180,13 @@ describe('CellPanel 互動', () => {
     expect(focus(w)).toContain('2026/11 整月')
     expect(focus(w)).toContain('1,399')
     expect(focus(w)).toContain('日均 52') // 1399 ÷ 27
+    // 回到上次選取：該期間的明細已快取，立即顯示不再請求
+    const calls = expenseCalls().length
     await btn(w, '11/06（五）')!.trigger('click')
     await flushPromises()
-    expect(lastRange()).toEqual(['2026-11-06', '2026-11-06'])
+    expect(expenseCalls()).toHaveLength(calls)
     expect(pressed(w)[5]).toBe('true')
+    expect(w.text()).toContain('店1')
   })
 
   it('年格：每月長條，預設選最高的月份；全年顯示月均', async () => {
@@ -473,5 +479,114 @@ describe('CellPanel 前往與只有明細的面板', () => {
     expect(w.text()).not.toContain('›')
     expect(expenseCalls()).toHaveLength(1)
     expect(lastRange()).toEqual(['2026-11-01', '2026-11-30'])
+  })
+})
+
+describe('CellPanel 快取', () => {
+  const pivotCalls = () => apiMock.mock.calls.filter((c) => c[1] === '/v1/reports/pivot')
+
+  it('重新開啟同一儲存格：長條與明細第一頁立即顯示，同一面板實例不再發請求', async () => {
+    setup()
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    await w.setProps({ target: null })
+    await w.setProps({ target: monthTarget })
+    expect(w.find('.skeleton').exists()).toBe(false)
+    expect(pressed(w)[5]).toBe('true')
+    expect(w.text()).toContain('店1')
+    expect(w.text()).not.toContain('載入中')
+    expect(w.get('.list').classes()).not.toContain('stale')
+    await flushPromises()
+    expect(pivotCalls()).toHaveLength(1)
+    expect(expenseCalls()).toHaveLength(1)
+  })
+
+  it('長條有快取、明細沒有：長條立即顯示，明細照常顯示「載入中」', async () => {
+    setup({ expenses: () => new Promise(() => {}) })
+    await queryPivot({ from: monthTarget.from, to: monthTarget.to, rows: [], cols: ['day'], category_ids: ['c1'] })
+    const w = mountPanel(monthTarget)
+    expect(w.find('.skeleton').exists()).toBe(false)
+    expect(pressed(w)[5]).toBe('true')
+    await flushPromises()
+    expect(w.text()).toContain('載入中')
+  })
+
+  it('切回查過的長條或整段：明細立即顯示，不淡化、不發請求', async () => {
+    setup({
+      expenses: (q) =>
+        q.get('from') === '2026-11-05' ? page([item('day5', '50')]) : q.get('from') === '2026-11-06' ? page([item('day6', '999')]) : page([item('m', '1')]),
+    })
+    const w = mountPanel(monthTarget)
+    await flushPromises()
+    await btn(w, '整月')!.trigger('click')
+    await flushPromises()
+    await w.findAll('.hit')[4].trigger('click')
+    await flushPromises()
+    expect(expenseCalls()).toHaveLength(3)
+    await w.findAll('.hit')[5].trigger('click')
+    expect(w.text()).toContain('店day6')
+    expect(w.get('.list').classes()).not.toContain('stale')
+    await btn(w, '整月')!.trigger('click')
+    expect(w.text()).toContain('店m')
+    expect(w.get('.list').classes()).not.toContain('stale')
+    await flushPromises()
+    expect(expenseCalls()).toHaveLength(3)
+  })
+
+  it('已接上第二頁時第一頁背景更新回來：不替換，項目不重複', async () => {
+    setup({ expenses: () => page([item('1', '300')], 'x') })
+    mountPanel(monthTarget).unmount()
+    await flushPromises()
+    let resolveFirst!: (v: unknown) => void
+    setup({
+      expenses: (q) => (q.get('before') === 'x' ? page([item('2', '20')]) : new Promise((r) => (resolveFirst = r))),
+    })
+    const w = mountPanel(monthTarget)
+    expect(w.text()).toContain('店1')
+    await flushPromises()
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    expect(w.text()).toContain('店2')
+    resolveFirst(page([item('1', '300'), item('2', '20')], 'y'))
+    await flushPromises()
+    expect(w.findAll('.row')).toHaveLength(2)
+    expect(w.text()).toContain('店1')
+    expect(w.text()).toContain('店2')
+  })
+
+  it('只有第一頁時背景更新回來：替換為新內容與新的 next', async () => {
+    setup({ expenses: () => page([item('1', '300')], 'x') })
+    mountPanel(monthTarget).unmount()
+    await flushPromises()
+    setup({ expenses: (q) => (q.get('before') === 'y' ? page([item('8', '8')]) : page([item('9', '9')], 'y')) })
+    const w = mountPanel(monthTarget)
+    expect(w.text()).toContain('店1')
+    await flushPromises()
+    expect(w.text()).toContain('店9')
+    expect(w.text()).not.toContain('店1')
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    expect(expenseCalls().at(-1)!.get('before')).toBe('y')
+    expect(w.text()).toContain('店8')
+  })
+
+  it('長條背景更新回來：數值更新，選取不變', async () => {
+    setup()
+    mountPanel(monthTarget).unmount()
+    await flushPromises()
+    setup({
+      pivot: () =>
+        pivotOf([
+          { row: [], col: ['2026-11-05'], value: '400' },
+          { row: [], col: ['2026-11-06'], value: '1500' },
+          { row: [], col: ['2026-11-07'], value: '5000' },
+        ]),
+    })
+    const w = mountPanel(monthTarget)
+    expect(pressed(w)[5]).toBe('true')
+    await flushPromises()
+    expect(pressed(w)[5]).toBe('true')
+    expect(pressed(w)[6]).toBe('false')
+    expect(focus(w)).toContain(formatMoney('1500'))
   })
 })
