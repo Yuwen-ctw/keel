@@ -15,15 +15,25 @@ import (
 	"keel/internal/platform/db"
 )
 
-// MarketItem 是市場內的一列：holding 為跨籃子依標的合併的持股，account 為帳戶模式的整個籃子。
+// MarketItem 是市場內的一列：holding 為跨籃子依標的合併的持股，cash 為帳戶模式籃子的現金餘額。
+// cash 列只有 AccountID、Name、MarketValue；Unrealized、ReturnRate 為 nil。
 type MarketItem struct {
-	Kind         string           `json:"kind"` // holding|account
+	Kind         string           `json:"kind"` // holding|cash
 	InstrumentID *uuid.UUID       `json:"instrument_id,omitempty"`
 	AccountID    *uuid.UUID       `json:"account_id,omitempty"`
 	Symbol       string           `json:"symbol,omitempty"`
 	Name         string           `json:"name"`
+	Quantity     *decimal.Decimal `json:"quantity,omitempty"`
+	AvgCost      *decimal.Decimal `json:"avg_cost,omitempty"`
 	MarketValue  *decimal.Decimal `json:"market_value"`
+	Unrealized   *decimal.Decimal `json:"unrealized"`
 	ReturnRate   *decimal.Decimal `json:"return_rate"`
+}
+
+// ClosedItem 是市場內已出清（曾持有、目前合計股數為 0）的標的。
+type ClosedItem struct {
+	InstrumentID uuid.UUID `json:"instrument_id"`
+	Symbol       string    `json:"symbol"`
 }
 
 // Market 是同一市場（TW 台幣、US 美元）所有籃子的合併；金額以市場幣別計。
@@ -36,6 +46,7 @@ type Market struct {
 	ReturnRate    *decimal.Decimal `json:"return_rate"`
 	XIRR          *decimal.Decimal `json:"xirr"`
 	Items         []MarketItem     `json:"items"`
+	Closed        []ClosedItem     `json:"closed"`
 }
 
 // SummaryWithMarkets 是 Summary 加上依市場分組的 markets，供投資頁使用；AI 工具仍用不含 markets 的 Summary。
@@ -60,14 +71,12 @@ func (s *Service) SummaryWithMarkets(ctx context.Context, uid uuid.UUID, asOf st
 		if err := s.summaryTx(ctx, tx, asOf, &out.Summary); err != nil {
 			return err
 		}
-		// 只有持股模式的籃子需要持股列；帳戶模式以籃子總值為一列。
+		// 持股模式與帳戶模式的籃子都要逐檔列出持股；含已出清的，供合併後判斷是否整體出清。
 		ids := []uuid.UUID{}
 		for _, b := range out.Baskets {
-			if b.Mode == accounts.BasketHoldings {
-				ids = append(ids, b.AccountID)
-			}
+			ids = append(ids, b.AccountID)
 		}
-		items, err := holdingsTx(ctx, tx, asOf, false, ids)
+		items, err := holdingsTx(ctx, tx, asOf, true, ids)
 		if err != nil {
 			return err
 		}
@@ -84,8 +93,8 @@ func buildMarkets(sum Summary, held []HoldingItem) []Market {
 		total, totalOK := decimal.Zero, true
 		inflow, outflow := decimal.Zero, decimal.Zero
 		var flows []CashFlow
-		holdingAccounts := map[uuid.UUID]bool{}
-		var accountItems []MarketItem
+		basketIDs := map[uuid.UUID]bool{}
+		var cashItems []MarketItem
 		n := 0
 		for _, b := range sum.Baskets {
 			if b.Currency != mc.currency {
@@ -99,12 +108,10 @@ func buildMarkets(sum Summary, held []HoldingItem) []Market {
 			}
 			inflow, outflow = inflow.Add(b.Inflow), outflow.Add(b.Outflow)
 			flows = append(flows, b.flows...)
-			if b.Mode == accounts.BasketHoldings {
-				holdingAccounts[b.AccountID] = true
-			} else {
-				id := b.AccountID
-				accountItems = append(accountItems, MarketItem{Kind: "account", AccountID: &id, Name: b.Name,
-					MarketValue: b.TotalValue, ReturnRate: b.ReturnRate})
+			basketIDs[b.AccountID] = true
+			if b.Mode == accounts.BasketAccount && b.Cash != nil && !b.Cash.IsZero() {
+				id, cash := b.AccountID, *b.Cash
+				cashItems = append(cashItems, MarketItem{Kind: "cash", AccountID: &id, Name: b.Name, MarketValue: &cash})
 			}
 		}
 		if n == 0 {
@@ -128,17 +135,21 @@ func buildMarkets(sum Summary, held []HoldingItem) []Market {
 			slices.SortStableFunc(flows, func(a, b CashFlow) int { return strings.Compare(a.Date, b.Date) })
 			m.XIRR = XIRR(append(flows, CashFlow{Date: sum.AsOf, Amount: total}))
 		}
-		m.Items = append(mergeHoldings(held, holdingAccounts), accountItems...)
+		items, closed := mergeHoldings(held, basketIDs)
+		m.Items = append(items, cashItems...)
+		m.Closed = closed
 		markets = append(markets, m)
 	}
 	return markets
 }
 
-// mergeHoldings 把指定帳戶的持股以 instrument_id 合併（成本、市值相加）後依代號排序；
-// 任一筆缺價格時市值與報酬率為 nil，成本為 0 時報酬率為 nil。
-func mergeHoldings(held []HoldingItem, accountIDs map[uuid.UUID]bool) []MarketItem {
+// mergeHoldings 把指定帳戶的持股以 instrument_id 合併（股數、成本、市值相加）後依代號排序；
+// 任一筆缺價格時市值與未實現損益、報酬率為 nil，成本為 0 時報酬率為 nil。
+// 股數為 0 的項目不列；合併後股數為 0 的標的（含曾出現但各帳戶都已賣光者）回傳為已出清，依代號排序。
+func mergeHoldings(held []HoldingItem, accountIDs map[uuid.UUID]bool) ([]MarketItem, []ClosedItem) {
 	type agg struct {
 		h    HoldingItem
+		qty  decimal.Decimal
 		cost decimal.Decimal
 		mv   decimal.Decimal
 		ok   bool
@@ -155,6 +166,10 @@ func mergeHoldings(held []HoldingItem, accountIDs map[uuid.UUID]bool) []MarketIt
 			byInst[h.InstrumentID] = a
 			order = append(order, a)
 		}
+		if h.Quantity.IsZero() {
+			continue
+		}
+		a.qty = a.qty.Add(h.Quantity)
 		a.cost = a.cost.Add(h.Cost)
 		if h.MarketValue == nil {
 			a.ok = false
@@ -164,17 +179,31 @@ func mergeHoldings(held []HoldingItem, accountIDs map[uuid.UUID]bool) []MarketIt
 	}
 	slices.SortStableFunc(order, func(a, b *agg) int { return strings.Compare(a.h.Symbol, b.h.Symbol) })
 	items := make([]MarketItem, 0, len(order))
+	closed := []ClosedItem{}
 	for _, a := range order {
 		id := a.h.InstrumentID
-		it := MarketItem{Kind: "holding", InstrumentID: &id, Symbol: a.h.Symbol, Name: a.h.Name}
+		if a.qty.IsZero() {
+			closed = append(closed, ClosedItem{InstrumentID: id, Symbol: a.h.Symbol})
+			continue
+		}
+		qty := a.qty
+		it := MarketItem{Kind: "holding", InstrumentID: &id, Symbol: a.h.Symbol, Name: a.h.Name, Quantity: &qty}
+		if qty.IsPositive() {
+			avg := a.cost.DivRound(qty, 6)
+			it.AvgCost = &avg
+		}
 		if a.ok {
 			mv := a.mv
 			it.MarketValue = &mv
-			if a.cost.IsPositive() {
-				it.ReturnRate = round4(ratio(mv.Sub(a.cost), a.cost))
+			if qty.IsPositive() {
+				un := mv.Sub(a.cost)
+				it.Unrealized = &un
+				if a.cost.IsPositive() {
+					it.ReturnRate = round4(ratio(un, a.cost))
+				}
 			}
 		}
 		items = append(items, it)
 	}
-	return items
+	return items, closed
 }

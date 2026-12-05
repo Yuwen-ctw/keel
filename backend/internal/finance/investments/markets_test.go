@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/finance/accounts"
@@ -85,21 +86,102 @@ func TestMarkets_MergeSameInstrument(t *testing.T) {
 	testdb.Require(t, it.Kind == "holding" && it.Symbol == "0050" && it.InstrumentID != nil && it.AccountID == nil, "item %+v", it)
 	eqp(t, "mv", it.MarketValue, "450")
 	eqp(t, "return", it.ReturnRate, "0.125") // (450-400)/400；帳戶各自為 0.2 與 0.1，平均會得到 0.15
+	eqp(t, "quantity", it.Quantity, "15")
+	eqp(t, "avg cost", it.AvgCost, "26.666667") // 400/15 四捨五入 6 位
+	eqp(t, "unrealized", it.Unrealized, "50")
 }
 
-func TestMarkets_AccountModeOneRow(t *testing.T) {
+func TestMarkets_AccountModeListsHoldingsAndCash(t *testing.T) {
 	f := newSfx(t)
 	f.scenarioA()
 	ft := f.scenarioB()
 	us := findMarket(t, f.withMarkets("2026-11-18"), "US")
-	testdb.Require(t, len(us.Items) == 1, "items %+v", us.Items)
-	it := us.Items[0]
-	testdb.Require(t, it.Kind == "account" && it.AccountID != nil && *it.AccountID == ft && it.InstrumentID == nil && it.Name == "Firstrade", "item %+v", it)
-	eqp(t, "mv", it.MarketValue, "5200")
-	eqp(t, "return", it.ReturnRate, "0.04")
+	testdb.Require(t, len(us.Items) == 2, "items %+v", us.Items)
+	vt, cash := us.Items[0], us.Items[1]
+	testdb.Require(t, vt.Kind == "holding" && vt.Symbol == "VT" && vt.InstrumentID != nil && vt.AccountID == nil, "vt %+v", vt)
+	eqp(t, "vt quantity", vt.Quantity, "20")
+	eqp(t, "vt avg cost", vt.AvgCost, "120")
+	eqp(t, "vt mv", vt.MarketValue, "2600")
+	eqp(t, "vt unrealized", vt.Unrealized, "200")
+	eqp(t, "vt return", vt.ReturnRate, "0.0833")
+	testdb.Require(t, cash.Kind == "cash" && cash.AccountID != nil && *cash.AccountID == ft && cash.InstrumentID == nil && cash.Name == "Firstrade", "cash %+v", cash)
+	eqp(t, "cash mv", cash.MarketValue, "2600")
+	testdb.Require(t, cash.Unrealized == nil && cash.ReturnRate == nil && cash.Quantity == nil && cash.AvgCost == nil, "cash %+v", cash)
 }
 
-func TestMarkets_HoldingsSortedThenAccounts(t *testing.T) {
+func TestMarkets_MergeAcrossModes(t *testing.T) {
+	f := newSfx(t)
+	ft := f.account("Firstrade", "USD", accounts.TypeBrokerage, accounts.BasketAccount)
+	vt := f.inst("VT", "US", "equity")
+	f.confirmed("2026-02-02", tradeJSON(ft, vt, "20", "120", "0"))
+	f.confirmed("2026-11-18", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"2600"}]}`, ft))
+	f.price("US", "VT", "2026-11-17", "130")
+	f.rate("2026-11-18", "31.5")
+	h := f.account("Schwab", "USD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	f.confirmed("2026-03-01", tradeJSON(h, vt, "10", "126", "0")) // 成本 1260
+	us := findMarket(t, f.withMarkets("2026-11-18"), "US")
+	testdb.Require(t, len(us.Items) == 2 && us.Items[0].Symbol == "VT" && us.Items[1].Kind == "cash", "items %+v", us.Items)
+	merged := us.Items[0]
+	eqp(t, "quantity", merged.Quantity, "30")
+	eqp(t, "avg cost", merged.AvgCost, "122") // (2400+1260)/30
+	eqp(t, "mv", merged.MarketValue, "3900")
+	eqp(t, "unrealized", merged.Unrealized, "240")
+}
+
+func TestMarkets_CashZeroOrMissingOmitted(t *testing.T) {
+	f := newSfx(t)
+	bank := f.account("美元活存", "USD", accounts.TypeCash, "")
+	noSnap := f.account("複委託", "USD", accounts.TypeBrokerage, accounts.BasketAccount)
+	zero := f.account("嘉信", "USD", accounts.TypeBrokerage, accounts.BasketAccount)
+	for _, to := range []uuid.UUID{noSnap, zero} {
+		f.confirmed("2026-02-01", fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"1000","amount_to":"1000"}]}`, bank, to))
+	}
+	f.confirmed("2026-11-18", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"0"}]}`, zero))
+	f.rate("2026-11-18", "31.5")
+	us := findMarket(t, f.withMarkets("2026-11-18"), "US")
+	testdb.Require(t, len(us.Items) == 0, "items %+v", us.Items)
+}
+
+func TestMarkets_Closed(t *testing.T) {
+	f := newSfx(t)
+	broker := f.scenarioA()
+	etf := f.inst("0050", "TW", "equity")
+	f.confirmed("2026-05-01", tradeJSON(broker, etf, "10", "30", "0"))
+	f.confirmed("2026-06-01", tradeJSON(broker, etf, "-10", "35", "0"))
+	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
+	testdb.Require(t, len(m.Items) == 1 && m.Items[0].Symbol == "006208", "items %+v", m.Items)
+	testdb.Require(t, len(m.Closed) == 1 && m.Closed[0].InstrumentID == etf && m.Closed[0].Symbol == "0050", "closed %+v", m.Closed)
+}
+
+func TestMarkets_PartlyClosedNotInClosed(t *testing.T) {
+	f := newSfx(t)
+	a := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	b := f.account("元大", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	etf := f.inst("0050", "TW", "equity")
+	f.confirmed("2026-01-10", tradeJSON(a, etf, "10", "25", "0"))
+	f.confirmed("2026-01-11", tradeJSON(a, etf, "-10", "28", "0"))
+	f.confirmed("2026-01-12", tradeJSON(b, etf, "4", "25", "0"))
+	f.price("TW", "0050", "2026-11-18", "30")
+	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
+	testdb.Require(t, len(m.Items) == 1, "items %+v", m.Items)
+	eqp(t, "quantity", m.Items[0].Quantity, "4")
+	testdb.Require(t, m.Closed != nil && len(m.Closed) == 0, "closed %+v", m.Closed)
+}
+
+func TestMarkets_MissingPriceNulls(t *testing.T) {
+	f := newSfx(t)
+	h := f.account("永豐", "TWD", accounts.TypeBrokerage, accounts.BasketHoldings)
+	e := f.inst("00679B", "TW", "bond")
+	f.confirmed("2026-05-01", tradeJSON(h, e, "10", "30", "0"))
+	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
+	testdb.Require(t, len(m.Items) == 1, "items %+v", m.Items)
+	it := m.Items[0]
+	testdb.Require(t, it.MarketValue == nil && it.Unrealized == nil && it.ReturnRate == nil, "item %+v", it)
+	eqp(t, "quantity", it.Quantity, "10")
+	eqp(t, "avg cost", it.AvgCost, "30")
+}
+
+func TestMarkets_HoldingsSortedThenCash(t *testing.T) {
 	f := newSfx(t)
 	bank := f.account("台幣活存", "TWD", accounts.TypeCash, "")
 	acct := f.account("複委託", "TWD", accounts.TypeBrokerage, accounts.BasketAccount)
@@ -112,7 +194,10 @@ func TestMarkets_HoldingsSortedThenAccounts(t *testing.T) {
 	f.price("TW", "2330", "2026-11-18", "600")
 	f.price("TW", "0050", "2026-11-18", "110")
 	m := findMarket(t, f.withMarkets("2026-11-18"), "TW")
-	testdb.Require(t, len(m.Items) == 3 && m.Items[0].Symbol == "0050" && m.Items[1].Symbol == "2330" && m.Items[2].Kind == "account", "items %+v", m.Items)
+	testdb.Require(t, len(m.Items) == 2 && m.Items[0].Symbol == "0050" && m.Items[1].Symbol == "2330", "items %+v", m.Items)
+	f.confirmed("2026-11-18", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1000"}]}`, acct))
+	m = findMarket(t, f.withMarkets("2026-11-18"), "TW")
+	testdb.Require(t, len(m.Items) == 3 && m.Items[2].Kind == "cash" && m.Items[2].Name == "複委託", "items %+v", m.Items)
 }
 
 func TestMarkets_ReturnAndXIRRFromMergedFlows(t *testing.T) {
