@@ -51,13 +51,14 @@ function seriesQuery(k: RangeKey): { from: string | null; interval: 'day' | 'wee
 }
 
 const netWorth = useCachedResource<NetWorth>(() => `/v1/reports/net-worth?as_of=${today}`)
-onFirstData(() => netWorth.data.value, () => emit('ready'))
 // 區間經由快取：查過的區間切回時不重新查詢
 const series = useCachedResource<Series>(() => {
   const { from, interval } = seriesQuery(rangeKey.value)
   const fromQ = from ? `from=${from}&` : ''
   return `/v1/reports/net-worth/series?${fromQ}to=${today}&interval=${interval}`
 })
+// 淨值與走勢都有結果（資料或錯誤）才通知：走勢圖之後才出現會把帳戶列表往下推，捲動位置會偏掉
+onFirstData(() => netWorth.data.value && (series.data.value ?? series.error.value), () => emit('ready'))
 const chartPoints = computed(() =>
   (series.data.value?.points ?? []).filter((p) => !p.incomplete).map((p) => ({ date: p.date, value: p.net_worth, source: p.source })),
 )

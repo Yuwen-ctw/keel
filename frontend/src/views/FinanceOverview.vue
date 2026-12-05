@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, provide, reactive, ref, watch } from 'vu
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { todayTaipei } from '../lib/dates'
 import {
+  currentHistoryPosition,
   overviewQuery,
   parseOverviewQuery,
   saveOverviewScroll,
@@ -44,6 +45,7 @@ provide('overviewGoTab', goTab)
 // 以上一頁回到總覽時，目前分頁第一次顯示資料後恢復捲動位置（捲動的是 AppShell 的 .content）
 const el = ref<HTMLElement | null>(null)
 const scroller = () => el.value?.closest('.content') ?? null
+const myPos = currentHistoryPosition()
 let restore = takeOverviewScroll()
 // .content 跨路由共用：進入總覽先回到最上方，以上一頁回來的在資料顯示後再恢復
 onMounted(() => {
@@ -60,7 +62,7 @@ function onReady(t: OverviewTab) {
   })
 }
 onBeforeRouteLeave(() => {
-  saveOverviewScroll(scroller()?.scrollTop ?? 0)
+  saveOverviewScroll(myPos, scroller()?.scrollTop ?? 0)
 })
 </script>
 

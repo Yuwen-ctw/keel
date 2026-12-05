@@ -36,20 +36,25 @@ export function goBackOr(router: Router, fallback: string): void {
   else router.push(fallback)
 }
 
-// 離開總覽時的捲動位置，以瀏覽紀錄位置為鍵，取出一次後清除
+// 離開總覽時的捲動位置，以總覽自己的瀏覽紀錄位置為鍵，取出一次後清除
 const scrollByPosition = new Map<number, number>()
 
-export function saveOverviewScroll(top: number): void {
+// 目前瀏覽紀錄的位置；總覽在 setup 時記下，離開時用（上一頁／下一頁離開時 history.state 已是目的地）
+export function currentHistoryPosition(): number | undefined {
   const pos: unknown = window.history.state?.position
-  if (typeof pos !== 'number') return
+  return typeof pos === 'number' ? pos : undefined
+}
+
+export function saveOverviewScroll(pos: number | undefined, top: number): void {
+  if (pos === undefined) return
   // 瀏覽紀錄在這個位置之後的項目已被截斷，舊的捲動量不再有效
-  for (const k of [...scrollByPosition.keys()]) if (k >= pos) scrollByPosition.delete(k)
+  for (const k of [...scrollByPosition.keys()]) if (k > pos) scrollByPosition.delete(k)
   scrollByPosition.set(pos, top)
 }
 
 export function takeOverviewScroll(): number | undefined {
-  const pos: unknown = window.history.state?.position
-  if (typeof pos !== 'number') return undefined
+  const pos = currentHistoryPosition()
+  if (pos === undefined) return undefined
   const top = scrollByPosition.get(pos)
   scrollByPosition.delete(pos)
   return top

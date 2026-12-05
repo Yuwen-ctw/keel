@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { h, nextTick } from 'vue'
 
 const apiMock = vi.fn()
 vi.mock('../lib/api', async (orig) => ({
@@ -8,7 +8,7 @@ vi.mock('../lib/api', async (orig) => ({
   api: (...a: unknown[]) => apiMock(...a),
 }))
 
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import OverviewView from './OverviewView.vue'
 import { resetCatalog } from '../lib/catalog'
 import { clearQueryCache } from '../lib/queryCache'
@@ -163,7 +163,7 @@ describe('OverviewView', () => {
 
     it('以上一頁回到總覽，資料顯示後恢復捲動位置', async () => {
       window.history.replaceState({ position: 7 }, '')
-      saveOverviewScroll(300)
+      saveOverviewScroll(7, 300)
       const pending: (() => void)[] = []
       const base = apiMock.getMockImplementation()!
       apiMock.mockImplementation((m: string, path: string) =>
@@ -190,7 +190,7 @@ describe('OverviewView', () => {
       const first = mountInContent()
       await flushPromises()
       first.unmount()
-      saveOverviewScroll(300)
+      saveOverviewScroll(9, 300)
       host.scrollTop = 0
       mountInContent()
       await nextTick()
@@ -201,7 +201,7 @@ describe('OverviewView', () => {
 
     it('資料載入中先捲到最上方，資料顯示後再恢復', async () => {
       window.history.replaceState({ position: 10 }, '')
-      saveOverviewScroll(300)
+      saveOverviewScroll(10, 300)
       host.scrollTop = 120
       const pending: (() => void)[] = []
       const base = apiMock.getMockImplementation()!
@@ -218,7 +218,7 @@ describe('OverviewView', () => {
 
     it('資料回來前切到別的分頁：不再套用舊的捲動位置', async () => {
       window.history.replaceState({ position: 11 }, '')
-      saveOverviewScroll(300)
+      saveOverviewScroll(11, 300)
       const pending: (() => void)[] = []
       const base = apiMock.getMockImplementation()!
       apiMock.mockImplementation((m: string, path: string) =>
@@ -231,6 +231,60 @@ describe('OverviewView', () => {
       pending.forEach((r) => r())
       await flushPromises()
       expect(host.scrollTop).toBe(0)
+    })
+
+    it('資產負債分頁：淨值先回來、走勢仍在載入時不恢復，走勢顯示後才恢復', async () => {
+      await router.replace('/overview?tab=nw')
+      window.history.replaceState({ position: 13 }, '')
+      saveOverviewScroll(13, 300)
+      const pending: (() => void)[] = []
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation((m: string, path: string) =>
+        path.startsWith('/v1/reports/net-worth/series') ? new Promise((r) => pending.push(() => r(base(m, path)))) : base(m, path),
+      )
+      mountInContent()
+      await flushPromises()
+      expect(host.scrollTop).toBe(0)
+      pending.forEach((r) => r())
+      await flushPromises()
+      expect(host.scrollTop).toBe(300)
+    })
+
+    it('資產負債分頁：走勢載入失敗也恢復捲動位置', async () => {
+      await router.replace('/overview?tab=nw')
+      window.history.replaceState({ position: 14 }, '')
+      saveOverviewScroll(14, 300)
+      const base = apiMock.getMockImplementation()!
+      apiMock.mockImplementation(async (m: string, path: string) => {
+        if (path.startsWith('/v1/reports/net-worth/series')) throw new Error('連線失敗')
+        return base(m, path)
+      })
+      mountInContent()
+      await flushPromises()
+      expect(host.scrollTop).toBe(300)
+    })
+
+    it('以上一頁／下一頁（popstate）離開總覽，再回到總覽時恢復捲動位置', async () => {
+      const r = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/overview', component: OverviewView },
+          { path: '/:p(.*)*', component: { render: () => h('i') } },
+        ],
+      })
+      await r.push('/overview')
+      window.history.replaceState({ position: 12 }, '')
+      mount({ render: () => h(RouterView) }, { global: { plugins: [r] }, attachTo: host })
+      await flushPromises()
+      host.scrollTop = 250
+      // popstate 時 history.state 已是目的地的紀錄
+      window.history.replaceState({ position: 11 }, '')
+      await r.push('/records')
+      await flushPromises()
+      window.history.replaceState({ position: 12 }, '')
+      await r.push('/overview')
+      await flushPromises()
+      expect(host.scrollTop).toBe(250)
     })
   })
 
