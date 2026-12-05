@@ -2,7 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { applyUpdate, hasPendingUpdate, isBusy } from './lib/appUpdate'
 import { authReady, currentUser } from './lib/auth'
 import { installChunkRecovery } from './lib/chunkRecovery'
-import { trackHistoryNavigation } from './lib/overviewNav'
+import { isHistoryNavigation, trackHistoryNavigation } from './lib/historyNav'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -59,23 +59,11 @@ router.beforeEach(async (to) => {
 // 上一頁／下一頁觸發的換頁不套用：擋下會弄亂瀏覽紀錄；而剛按上一頁時要求新 SW 接管，Chrome 實測會卡住數秒
 // （接管逾時後載入的仍是舊版）。所以照常在畫面內完成（舊版檔案通常仍在快取；若已被別的分頁啟用新版而清除，
 // 由載入失敗的處理接手），留到下次一般換頁或回到分頁時再套用。
-// 是否為上一頁／下一頁，透過路由歷史的 listen 得知（info.type === 'pop'）。這個監聽在路由自己開始監聽之前註冊，
-// 所以會在路由開始換頁前執行；另外監聽 window 的 popstate 則無法保證先於換頁守衛（實測守衛會先跑完）。
-// 記下上一頁／下一頁的目標，只有換頁目標（或轉址前的目標）相符才視為上一頁，避免被取代的上一頁影響別次換頁；
-// 每次換頁結束（成功、取消或失敗）都清除。
-let popTarget: string | null = null
-// 總覽恢復捲動位置也需要知道是否為瀏覽紀錄移動（見 lib/overviewNav）
+// 是否為上一頁／下一頁由 lib/historyNav 判斷（總覽恢復捲動位置也用同一份結果）。
 trackHistoryNavigation(router)
-router.options.history.listen((to, _from, info) => {
-  popTarget = info.type === 'pop' ? to : null
-})
-router.afterEach(() => {
-  popTarget = null
-})
 router.beforeResolve((to) => {
-  const pop = popTarget !== null && (to.fullPath === popTarget || to.redirectedFrom?.fullPath === popTarget)
   // 有對話在回覆或附件上傳中：照常在畫面內換頁，整頁載入會中斷它們
-  if (!hasPendingUpdate() || pop || isBusy()) return
+  if (!hasPendingUpdate() || isHistoryNavigation() || isBusy()) return
   void applyUpdate(new URL(router.resolve(to).href, window.location.origin).href)
   return false
 })

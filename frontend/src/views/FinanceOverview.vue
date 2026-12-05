@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, provide, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, provide, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { todayTaipei } from '../lib/dates'
 import {
@@ -7,7 +7,6 @@ import {
   overviewQuery,
   parseOverviewQuery,
   saveOverviewScroll,
-  takeOverviewScroll,
   type BudgetPeriod,
   type OverviewTab,
 } from '../lib/overviewNav'
@@ -46,7 +45,8 @@ provide('overviewGoTab', goTab)
 const el = ref<HTMLElement | null>(null)
 const scroller = () => el.value?.closest('.content') ?? null
 const myPos = currentHistoryPosition()
-let restore = takeOverviewScroll()
+// 由 OverviewView 在換頁進入時取出（見 OverviewView.vue）
+let restore = inject<() => number | undefined>('overviewRestore', () => undefined)()
 // .content 跨路由共用：進入總覽先回到最上方，以上一頁／下一頁回來的在資料顯示後再恢復
 onMounted(() => {
   const c = scroller()

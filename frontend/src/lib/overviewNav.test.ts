@@ -7,8 +7,8 @@ import {
   parseOverviewQuery,
   saveOverviewScroll,
   takeOverviewScroll,
-  trackHistoryNavigation,
 } from './overviewNav'
+import { trackHistoryNavigation } from './historyNav'
 
 const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { render: () => null } }] })
 trackHistoryNavigation(router)
@@ -71,15 +71,6 @@ describe('overviewNav', () => {
     window.history.replaceState({ position: 3 }, '')
     expect(takeOverviewScroll()).toBe(420)
     await navigateByHistory()
-    expect(takeOverviewScroll()).toBeUndefined()
-  })
-
-  it('同一次換頁只取一次：未再換頁時第二次取不到', async () => {
-    saveOverviewScroll(3, 420)
-    await navigateByHistory()
-    window.history.replaceState({ position: 4 }, '')
-    expect(takeOverviewScroll()).toBeUndefined()
-    window.history.replaceState({ position: 3 }, '')
     expect(takeOverviewScroll()).toBeUndefined()
   })
 

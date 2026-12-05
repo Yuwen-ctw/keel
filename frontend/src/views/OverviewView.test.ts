@@ -13,7 +13,8 @@ import OverviewView from './OverviewView.vue'
 import { resetCatalog } from '../lib/catalog'
 import { clearQueryCache } from '../lib/queryCache'
 import { moduleTab } from '../lib/moduleTab'
-import { saveOverviewScroll, trackHistoryNavigation } from '../lib/overviewNav'
+import { saveOverviewScroll } from '../lib/overviewNav'
+import { trackHistoryNavigation } from '../lib/historyNav'
 
 const router = createRouter({
   history: createMemoryHistory(),
@@ -184,6 +185,19 @@ describe('OverviewView', () => {
       pending.forEach((r) => r())
       await flushPromises()
       expect(host.scrollTop).toBe(300)
+    })
+
+    it('飲食分頁時以上一頁回到總覽，之後切到財務：捲到最上方', async () => {
+      moduleTab.value = 'diet'
+      await arriveByBack()
+      window.history.replaceState({ position: 15 }, '')
+      saveOverviewScroll(15, 300)
+      host.scrollTop = 120
+      mountInContent()
+      await flushPromises()
+      moduleTab.value = 'finance'
+      await flushPromises()
+      expect(host.scrollTop).toBe(0)
     })
 
     it('不是以上一頁回到總覽時捲到最上方', async () => {

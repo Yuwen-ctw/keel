@@ -1,4 +1,5 @@
 import { watch } from 'vue'
+import { isHistoryNavigation } from './historyNav'
 import type { LocationQuery, Router } from 'vue-router'
 
 export type OverviewTab = 'budget' | 'nw' | 'inv'
@@ -52,32 +53,12 @@ export function saveOverviewScroll(pos: number | undefined, top: number): void {
   scrollByPosition.set(pos, top)
 }
 
-// 最近一次換頁是否為瀏覽紀錄移動（上一頁／下一頁／router.back()），由 trackHistoryNavigation 維護
-let popTarget: string | null = null
-let arrivedByHistory = false
-
-// 記錄每次換頁是否為瀏覽紀錄移動：路由歷史的 listen 只在瀏覽紀錄移動時以 info.type === 'pop' 呼叫，
-// 在換頁守衛之前執行；目標（或轉址前的目標）相符才算，換頁結束後清除。要在路由建立後立即安裝。
-export function trackHistoryNavigation(router: Router): void {
-  router.options.history.listen((to, _from, info) => {
-    popTarget = info.type === 'pop' ? to : null
-  })
-  router.beforeResolve((to) => {
-    arrivedByHistory = popTarget !== null && (to.fullPath === popTarget || to.redirectedFrom?.fullPath === popTarget)
-  })
-  router.afterEach(() => {
-    popTarget = null
-  })
-}
-
-// 進入總覽時呼叫一次：經由瀏覽紀錄移動進入才取出（並清除）這個位置的捲動量；
+// 換頁進入總覽時（OverviewView 建立時）呼叫一次：經由瀏覽紀錄移動進入才取出（並清除）這個位置的捲動量；
 // 新 push 或 replace 進入時不恢復，並清掉這個位置以後的舊項目（新 push 已截斷前進的瀏覽紀錄）
 export function takeOverviewScroll(): number | undefined {
-  const byHistory = arrivedByHistory
-  arrivedByHistory = false
   const pos = currentHistoryPosition()
   if (pos === undefined) return undefined
-  if (!byHistory) {
+  if (!isHistoryNavigation()) {
     for (const k of [...scrollByPosition.keys()]) if (k >= pos) scrollByPosition.delete(k)
     return undefined
   }
