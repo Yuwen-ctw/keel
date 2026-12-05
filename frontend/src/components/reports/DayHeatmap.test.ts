@@ -9,7 +9,9 @@ vi.mock('../../lib/api', async (orig) => ({
 
 import DayHeatmap from './DayHeatmap.vue'
 import { resetCatalog } from '../../lib/catalog'
-import type { PanelTarget, PivotBody } from './types'
+import { clearQueryCache } from '../../lib/queryCache'
+import { FX_MISSING, type PanelTarget, type PivotBody } from './types'
+import { formatMoney } from '../../lib/money'
 
 const TODAY = '2026-11-27'
 const dayPivot = {
@@ -46,6 +48,7 @@ describe('DayHeatmap', () => {
   beforeEach(() => {
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
   })
 
   it('查詢該月每日金額；摘要為合計、日均（本月到今天）與最高的一天', async () => {
@@ -104,6 +107,7 @@ describe('DayHeatmap 審查修正', () => {
   beforeEach(() => {
     apiMock.mockReset()
     resetCatalog()
+    clearQueryCache()
   })
 
   it('本月只查到今天，未來日期不計入', async () => {
@@ -126,5 +130,68 @@ describe('DayHeatmap 審查修正', () => {
     expect((w.get('select').element as HTMLSelectElement).value).toBe('c-arch')
     await w.get('[data-day="2026-11-05"]').trigger('click')
     expect((w.emitted('open')![0][0] as PanelTarget).title).toBe('舊車 · 2026/11/05')
+  })
+})
+
+describe('DayHeatmap 快取', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    clearQueryCache()
+  })
+
+  const summary = (w: ReturnType<typeof mount>) => w.get('[data-testid="summary"]').text()
+  // 依 path 覆寫 pivot 回應，其他沿用 setup
+  function pivotReturns(fn: () => unknown) {
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, ...rest: unknown[]) =>
+      path === '/v1/reports/pivot' ? fn() : base(m, path, ...rest),
+    )
+  }
+
+  it('切回查過的月份或分類：立即顯示、不淡化，不再發請求', async () => {
+    setup()
+    const w = mountMap()
+    await flushPromises()
+    await w.setProps({ month: '2026-10' })
+    await flushPromises()
+    await w.setProps({ category: 'c2' })
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(3)
+    await w.setProps({ month: '2026-11', category: '' })
+    expect(summary(w)).toContain(formatMoney('450'))
+    expect(w.find('.cal').classes()).not.toContain('dim')
+    expect(w.text()).not.toContain('載入中')
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(3)
+  })
+
+  it('背景更新失敗：保留快取的日曆，不顯示「載入失敗」', async () => {
+    setup()
+    mountMap().unmount()
+    await flushPromises()
+    pivotReturns(() => {
+      throw new Error('boom')
+    })
+    const w = mountMap()
+    await flushPromises()
+    expect(pivotBodies()).toHaveLength(2)
+    expect(summary(w)).toContain(formatMoney('450'))
+    expect(w.text()).not.toContain('載入失敗')
+  })
+
+  it('缺匯率提示隨快取一起顯示', async () => {
+    setup()
+    const base = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, body?: PivotBody) =>
+      path === '/v1/reports/pivot' && body!.from.startsWith('2026-11') ? { ...dayPivot, incomplete: true, missing: ['USD'] } : base(m, path, body),
+    )
+    const w = mountMap()
+    await flushPromises()
+    await w.setProps({ month: '2026-10' })
+    await flushPromises()
+    expect(w.text()).not.toContain(FX_MISSING)
+    await w.setProps({ month: '2026-11' })
+    expect(w.text()).toContain(FX_MISSING)
   })
 })

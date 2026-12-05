@@ -4,12 +4,14 @@ import { useCatalog } from '../../lib/catalog'
 import { formatDate } from '../../lib/dates'
 import { formatMoney } from '../../lib/money'
 import { averageDays, calendarCells, clampToToday, heatLevel, monthRange } from '../../lib/reportPeriods'
-import { FX_MISSING, queryPivot, slashDate, type PanelTarget, type Pivot } from './types'
+import { FX_MISSING, peekPivot, pivotKey, queryPivot, slashDate, type PanelTarget, type Pivot, type PivotBody } from './types'
+import { useReportVisit } from './visit'
 
 const props = defineProps<{ month: string; category: string; today: string }>()
 const emit = defineEmits<{ 'update:category': [id: string]; open: [target: PanelTarget] }>()
 
 const WEEK = ['日', '一', '二', '三', '四', '五', '六']
+const visit = useReportVisit()
 
 const catalog = useCatalog()
 const usable = computed(() =>
@@ -36,17 +38,33 @@ const error = ref(false)
 const loading = ref(false)
 let seq = 0
 
-async function load() {
+// 有快取就立即顯示，本次造訪第一次遇到時背景更新一次（失敗保留資料）；沒有快取才顯示載入中與淡化
+async function load(force = false) {
   const mine = ++seq
+  const body: PivotBody = {
+    ...clampToToday(monthRange(props.month), props.today),
+    rows: [],
+    cols: ['day'],
+    category_ids: props.category ? [props.category] : [],
+  }
+  const first = visit.firstSeen(pivotKey(body))
+  const cached = force ? undefined : peekPivot(body)
+  if (cached) {
+    pivot.value = cached
+    loading.value = false
+    error.value = false
+    if (first)
+      queryPivot(body)
+        .then((r) => {
+          if (mine === seq) pivot.value = r
+        })
+        .catch(() => undefined)
+    return
+  }
   loading.value = true
   error.value = false
   try {
-    const r = await queryPivot({
-      ...clampToToday(monthRange(props.month), props.today),
-      rows: [],
-      cols: ['day'],
-      category_ids: props.category ? [props.category] : [],
-    })
+    const r = await queryPivot(body, force)
     if (mine === seq) pivot.value = r
   } catch {
     if (mine === seq) {
@@ -57,7 +75,7 @@ async function load() {
     if (mine === seq) loading.value = false
   }
 }
-watch(() => [props.month, props.category], load, { immediate: true })
+watch(() => [props.month, props.category], () => load(), { immediate: true })
 
 const byDay = computed(() => new Map((pivot.value?.cells ?? []).map((c) => [c.col[0], c.value])))
 const max = computed(() => Math.max(0, ...[...byDay.value.values()].map(Number)))
@@ -112,7 +130,7 @@ function open(day: string, value: string) {
     </select>
 
     <p v-if="error" class="err" role="alert">
-      載入失敗 <button class="link tap" type="button" @click="load()">重試</button>
+      載入失敗 <button class="link tap" type="button" @click="load(true)">重試</button>
     </p>
     <p v-else-if="loading && !pivot" class="muted">載入中…</p>
     <template v-if="pivot">
