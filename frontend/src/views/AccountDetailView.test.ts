@@ -408,6 +408,59 @@ describe('AccountDetailView', () => {
       expect(snapshotLoads()).toBe(2)
       expect(notice.value).toContain(STALE_MESSAGE)
     })
+
+    const twoAccounts = (post: (m: string, p: string) => unknown) => async (m: string, path: string) => {
+      if (m === 'POST') return post(m, path)
+      if (path.startsWith('/v1/accounts/b1/snapshots')) return { ...first, account: account({ id: 'b1', name: '乙銀行' }) }
+      if (path === '/v1/accounts')
+        return { items: ['a1', 'b1'].map((id) => ({ id, name: id, type: 'cash', currency: 'TWD', status: 'active' })) }
+      return accountsReply('active')(m, path)
+    }
+
+    it('A 帳戶送出中切到 B，A 完成時不關閉 B 的面板也不替 B 重新載入', async () => {
+      let release!: (v: unknown) => void
+      apiMock.mockImplementation(twoAccounts(() => new Promise((r) => (release = r))))
+      const w = await mountView()
+      await openAndType(w, '300')
+      await submitDialog()
+      await w.vm.$router.push('/accounts/b1')
+      await flushPromises()
+      await w.get('button[aria-label="更新餘額"]').trigger('click')
+      await flushPromises()
+      expect(dialog()).not.toBeNull()
+      const before = apiMock.mock.calls.filter((c) => String(c[1]).startsWith('/v1/accounts/b1/snapshots')).length
+      release({ created: true, event: {} })
+      await flushPromises()
+      expect(dialog()).not.toBeNull()
+      expect(apiMock.mock.calls.filter((c) => String(c[1]).startsWith('/v1/accounts/b1/snapshots')).length).toBe(before)
+      expect(notice.value).toBe('已更新')
+    })
+
+    it('A 結果不明後切到 B：面板輸入空白，送出的 ID 與 A 不同', async () => {
+      apiMock.mockImplementation(
+        twoAccounts(() => {
+          throw new ApiError(0, 'internal', '連線失敗')
+        }),
+      )
+      const w = await mountView()
+      await openAndType(w, '300')
+      await submitDialog()
+      const idA = (apiMock.mock.calls.filter((c) => c[0] === 'POST').at(-1)![2] as { id: string }).id
+      document.body.querySelector<HTMLElement>('[role="dialog"] button[aria-label="關閉"]')!.click()
+      await flushPromises()
+      await w.vm.$router.push('/accounts/b1')
+      await flushPromises()
+      await w.get('button[aria-label="更新餘額"]').trigger('click')
+      await flushPromises()
+      const input = dialog()!.querySelector('input[name="delta"]') as HTMLInputElement
+      expect(input.value).toBe('')
+      input.value = '300'
+      input.dispatchEvent(new Event('input'))
+      await flushPromises()
+      await submitDialog()
+      const idB = (apiMock.mock.calls.filter((c) => c[0] === 'POST').at(-1)![2] as { id: string }).id
+      expect(idB).not.toBe(idA)
+    })
   })
 
   describe('返回鍵', () => {

@@ -176,10 +176,12 @@ const showUpdate = ref(false)
 // 表單隨面板關閉而卸載，但請求照常完成，所以成功後的關閉、重新載入與提示由 onSaved 處理，不靠表單的事件。
 // stale（較早的不同內容已儲存）由表單顯示自己的提示，不顯示「已更新」。換帳戶時重建，不沿用上一個帳戶的 ID。
 function makeManual() {
+  const owner = accountId.value
   return useManualCreate<BalanceDraft>({
     onSaved(outcome) {
       if (outcome === 'created') showNotice('已更新')
-      if (unmounted) return
+      // 只處理它所屬的帳戶：已切到別的帳戶就不關閉那邊的面板或重新載入
+      if (unmounted || accountId.value !== owner) return
       showUpdate.value = false
       void load()
     },
