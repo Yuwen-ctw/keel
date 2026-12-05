@@ -49,10 +49,10 @@ type Module interface {
 	OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev Event) error
 }
 
-// ManualScoper 是 Module 的選用介面：手動新增（建立並確認）前檢查該模組的內容是否在允許範圍內；
-// payload 為該模組的內容，沒有時為 nil。
+// ManualScoper 是 Module 的選用介面：手動新增（建立並確認）在交易內、建立草稿前檢查該模組的內容是否在允許範圍內；
+// occurredOn 為事件日期，payload 為該模組的內容，沒有時為 nil。
 type ManualScoper interface {
-	CheckManual(kind string, payload json.RawMessage) error
+	CheckManual(ctx context.Context, tx pgx.Tx, kind, occurredOn string, payload json.RawMessage) error
 }
 
 type CreateInput struct {
@@ -434,13 +434,6 @@ func (s *Service) CreateConfirmed(ctx context.Context, uid, id uuid.UUID, in Cre
 		return Event{}, false, apperr.Invalid("kind", "手動新增只支援 general 或 meal")
 	}
 	in.Source = Source{Type: "manual"}
-	for _, m := range s.Modules {
-		if sc, ok := m.(ManualScoper); ok {
-			if err := sc.CheckManual(in.Kind, in.Payload[m.Name()]); err != nil {
-				return Event{}, false, err
-			}
-		}
-	}
 	var out Event
 	created := false
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
@@ -457,6 +450,13 @@ func (s *Service) CreateConfirmed(ctx context.Context, uid, id uuid.UUID, in Cre
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		for _, m := range s.Modules {
+			if sc, ok := m.(ManualScoper); ok {
+				if err := sc.CheckManual(ctx, tx, in.Kind, in.OccurredOn, in.Payload[m.Name()]); err != nil {
+					return err
+				}
+			}
 		}
 		if _, err := s.createDraftTx(ctx, tx, uid, &id, in); err != nil {
 			return err

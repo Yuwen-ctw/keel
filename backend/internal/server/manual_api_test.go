@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"keel/internal/platform/clock"
 	"keel/internal/platform/testdb"
 )
 
@@ -132,7 +134,7 @@ func TestManualAPI_ScopeRejected(t *testing.T) {
 		{"兩筆支出", "general", fmt.Sprintf(`{"finance":{"expenses":[%s,%s]}}`, e, e)},
 		{"支出加交易", "general", fmt.Sprintf(`{"finance":{"expenses":[%s],"trades":[{"account_id":"%s","symbol":"VT","quantity":"1","price":"10","name":"VT","asset_class":"equity"}]}}`, e, broker)},
 		{"轉移", "general", fmt.Sprintf(`{"finance":{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"10","amount_to":"10"}]}}`, cash, cash2)},
-		{"餘額", "general", fmt.Sprintf(`{"finance":{"balances":[{"account_id":"%s","amount":"10"}]}}`, cash)},
+		{"兩筆餘額", "general", fmt.Sprintf(`{"finance":{"balances":[{"account_id":"%s","amount":"10"},{"account_id":"%s","amount":"10"}]}}`, cash, cash2)},
 		{"一筆預算移動", "general", fmt.Sprintf(`{"finance":{"budget_entries":[{"budget_id":"%s","amount":"-5","kind":"move"}]}}`, bud)},
 		{"沒有財務內容", "general", `{}`},
 		{"空的財務內容", "general", `{"finance":{}}`},
@@ -234,4 +236,121 @@ func TestManualAPI_KindRejected(t *testing.T) {
 	a := newAPI(t)
 	rec := a.manual("alice", "salary", `{}`)
 	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "kind", "kind = %d %s", rec.Code, rec.Body)
+}
+
+// manualToday 以今天（台北時間）為日期手動新增，單筆餘額快照只接受今天。
+func (a *api) manualToday(id, kind, payload string) *httptest.ResponseRecorder {
+	a.t.Helper()
+	return a.do("alice", "POST", "/v1/events/manual", fmt.Sprintf(`{"id":"%s","kind":"%s","occurred_on":"%s","payload":%s}`,
+		id, kind, clock.TodayTaipei(time.Now()), payload))
+}
+
+func balancePayload(acct, key, value string) string {
+	return fmt.Sprintf(`{"finance":{"balances":[{"account_id":"%s","%s":"%s"}]}}`, acct, key, value)
+}
+
+// latestSnapshot 回傳帳戶最新一筆快照的 amount 與 date。
+func (a *api) latestSnapshot(acct string) (amount, date string) {
+	a.t.Helper()
+	rec := a.do("alice", "GET", "/v1/accounts/"+acct+"/snapshots?limit=1", "")
+	testdb.Require(a.t, rec.Code == http.StatusOK, "snapshots = %d %s", rec.Code, rec.Body)
+	var got struct {
+		Snapshots []struct {
+			Amount string `json:"amount"`
+			Date   string `json:"date"`
+		} `json:"snapshots"`
+	}
+	testdb.Require(a.t, json.Unmarshal(rec.Body.Bytes(), &got) == nil && len(got.Snapshots) == 1, "snapshots body %s", rec.Body)
+	return got.Snapshots[0].Amount, got.Snapshots[0].Date
+}
+
+func newCash(a *api) string {
+	return a.create("alice", "/v1/accounts", `{"name":"現金","type":"cash","currency":"TWD"}`)
+}
+
+func TestManualAPI_SingleBalanceAmount(t *testing.T) {
+	a := newAPI(t)
+	cash := newCash(a)
+	rec := a.manualToday(uuid.NewString(), "general", balancePayload(cash, "amount", "49800"))
+	testdb.Require(t, rec.Code == http.StatusCreated, "manual = %d %s", rec.Code, rec.Body)
+	amount, date := a.latestSnapshot(cash)
+	testdb.Require(t, amount == "49800" && date == clock.TodayTaipei(time.Now()), "snapshot %s %s", amount, date)
+}
+
+func TestManualAPI_SingleBalanceDelta(t *testing.T) {
+	a := newAPI(t)
+	cash := newCash(a)
+	rec := a.manualToday(uuid.NewString(), "general", balancePayload(cash, "amount", "52300"))
+	testdb.Require(t, rec.Code == http.StatusCreated, "base = %d %s", rec.Code, rec.Body)
+	rec = a.manualToday(uuid.NewString(), "general", balancePayload(cash, "delta", "-3200"))
+	testdb.Require(t, rec.Code == http.StatusCreated, "delta = %d %s", rec.Code, rec.Body)
+	amount, _ := a.latestSnapshot(cash)
+	testdb.Require(t, amount == "49100", "latest %s", amount)
+}
+
+func TestManualAPI_SingleBalanceDeltaNegativeResult(t *testing.T) {
+	a := newAPI(t)
+	cash := newCash(a)
+	rec := a.manualToday(uuid.NewString(), "general", balancePayload(cash, "delta", "-100"))
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "balances[0].delta", "= %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_SingleBalanceNotToday(t *testing.T) {
+	a := newAPI(t)
+	cash := newCash(a)
+	rec := a.manual("alice", "general", balancePayload(cash, "amount", "100"))
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "occurred_on", "= %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_SingleBalanceHoldingsBrokerage(t *testing.T) {
+	a := newAPI(t)
+	broker := a.create("alice", "/v1/accounts", `{"name":"證券","type":"brokerage","currency":"USD","basket_mode":"holdings"}`)
+	rec := a.manualToday(uuid.NewString(), "general", balancePayload(broker, "amount", "100"))
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "balances[0].account_id", "= %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_SingleBalanceClosedAccount(t *testing.T) {
+	a := newAPI(t)
+	cash := newCash(a)
+	rec := a.do("alice", "PATCH", "/v1/accounts/"+cash, `{"status":"closed"}`)
+	testdb.Require(t, rec.Code == http.StatusOK, "close = %d %s", rec.Code, rec.Body)
+	rec = a.manualToday(uuid.NewString(), "general", balancePayload(cash, "amount", "100"))
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "balances[0].account_id", "= %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_SingleBalanceDeltaNonCash(t *testing.T) {
+	a := newAPI(t)
+	card := a.create("alice", "/v1/accounts", `{"name":"信用卡","type":"credit_card","currency":"TWD"}`)
+	rec := a.manualToday(uuid.NewString(), "general", balancePayload(card, "delta", "-100"))
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "balances[0].delta", "= %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_SingleBalanceLiabilityAmount(t *testing.T) {
+	a := newAPI(t)
+	card := a.create("alice", "/v1/accounts", `{"name":"信用卡","type":"credit_card","currency":"TWD"}`)
+	rec := a.manualToday(uuid.NewString(), "general", balancePayload(card, "amount", "1200"))
+	testdb.Require(t, rec.Code == http.StatusCreated, "amount = %d %s", rec.Code, rec.Body)
+	rec = a.manualToday(uuid.NewString(), "general", balancePayload(card, "amount", "-1"))
+	testdb.Require(t, rec.Code == http.StatusBadRequest && jsonField(rec.Body.Bytes()) == "balances[0].amount", "negative = %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_SingleBalanceAccountModeBrokerage(t *testing.T) {
+	a := newAPI(t)
+	broker := a.create("alice", "/v1/accounts", `{"name":"證券","type":"brokerage","currency":"TWD","basket_mode":"account"}`)
+	rec := a.manualToday(uuid.NewString(), "general", balancePayload(broker, "amount", "100000"))
+	testdb.Require(t, rec.Code == http.StatusCreated, "= %d %s", rec.Code, rec.Body)
+}
+
+func TestManualAPI_SingleBalanceRetry(t *testing.T) {
+	a := newAPI(t)
+	cash := newCash(a)
+	rec := a.manualToday(uuid.NewString(), "general", balancePayload(cash, "amount", "52300"))
+	testdb.Require(t, rec.Code == http.StatusCreated, "base = %d %s", rec.Code, rec.Body)
+	id := uuid.NewString()
+	rec = a.manualToday(id, "general", balancePayload(cash, "delta", "-3200"))
+	testdb.Require(t, rec.Code == http.StatusCreated, "first = %d %s", rec.Code, rec.Body)
+	rec = a.manualToday(id, "general", balancePayload(cash, "delta", "-3200"))
+	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"created":false`), "retry = %d %s", rec.Code, rec.Body)
+	amount, _ := a.latestSnapshot(cash)
+	testdb.Require(t, amount == "49100", "latest %s", amount)
 }

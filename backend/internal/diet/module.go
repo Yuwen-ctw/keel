@@ -55,7 +55,7 @@ var (
 func (Module) Name() string { return ModuleName }
 
 // CheckManual 檢查手動新增的飲食內容範圍：meal 恰一筆紀錄，不支援新食物與拆解明細；general 交給既有規則。
-func (Module) CheckManual(kind string, payload json.RawMessage) error {
+func (Module) CheckManual(_ context.Context, _ pgx.Tx, kind, _ string, payload json.RawMessage) error {
 	if kind != KindMeal {
 		return nil
 	}

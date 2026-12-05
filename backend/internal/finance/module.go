@@ -6,14 +6,17 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/core/events"
+	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/clock"
 )
 
 // ModuleName 是事件 payload 中財務明細的 key。
@@ -31,9 +34,9 @@ var (
 func (Module) Name() string { return ModuleName }
 
 // CheckManual 檢查手動新增的財務內容範圍：general 一次只能新增一種、一筆明細（預算移動為兩筆），
-// 餘額只能是「一筆支出 + 一筆扣款」或「一筆轉移 + 轉出與轉入各一筆扣款」，不支援修改提案；
+// 餘額只能是「一筆支出 + 一筆扣款」、「一筆轉移 + 轉出與轉入各一筆扣款」或「單筆餘額快照」，不支援修改提案；
 // meal 的內容交給 WriteDraft 的既有規則。
-func (Module) CheckManual(kind string, payload json.RawMessage) error {
+func (Module) CheckManual(ctx context.Context, tx pgx.Tx, kind, occurredOn string, payload json.RawMessage) error {
 	if kind != "general" {
 		return nil
 	}
@@ -51,7 +54,10 @@ func (Module) CheckManual(kind string, payload json.RawMessage) error {
 		return checkManualTransfer(l)
 	}
 	if len(l.Balances) > 0 {
-		return checkManualDeduction(l)
+		if len(l.Expenses) > 0 {
+			return checkManualDeduction(l)
+		}
+		return checkManualBalance(ctx, tx, l, occurredOn)
 	}
 	kinds := 0
 	for _, n := range []int{len(l.Expenses), len(l.Incomes), len(l.BudgetEntries), len(l.Trades)} {
@@ -79,6 +85,33 @@ func (Module) CheckManual(kind string, payload json.RawMessage) error {
 		if !(n == 1 && moves == 0) && !(n == 2 && moves == 2) {
 			return one
 		}
+	}
+	return nil
+}
+
+// checkManualBalance 檢查手動更新餘額：恰好一筆餘額快照（amount 或 delta）、沒有其他明細，日期必須是今天（台北時間），
+// 且帳戶為啟用中、不是持股模式的證券帳戶（一般快照的既有驗證不擋已關閉帳戶，所以在此檢查）。帳戶不存在、delta 的帳戶種類、金額正負號與確認後為負數由驗證與確認負責。
+func checkManualBalance(ctx context.Context, tx pgx.Tx, l Lines, occurredOn string) error {
+	if len(l.Balances) != 1 || len(l.Incomes) > 0 || len(l.BudgetEntries) > 0 || len(l.Trades) > 0 {
+		return apperr.Invalid("payload", "手動更新餘額一次只能一個帳戶")
+	}
+	if occurredOn != clock.TodayTaipei(time.Now()) {
+		return apperr.Invalid("occurred_on", "手動更新餘額的日期必須是今天")
+	}
+	id := l.Balances[0].AccountID
+	accts, err := loadAccounts(ctx, tx, []uuid.UUID{id})
+	if err != nil {
+		return err
+	}
+	a, ok := accts[id]
+	if !ok {
+		return nil
+	}
+	if a.status != "active" {
+		return apperr.Invalid("balances[0].account_id", "帳戶已關閉")
+	}
+	if a.typ == string(accounts.TypeBrokerage) && a.basketMode != nil && *a.basketMode == accounts.BasketHoldings {
+		return apperr.Invalid("balances[0].account_id", "持股模式的證券帳戶不能更新餘額")
 	}
 	return nil
 }

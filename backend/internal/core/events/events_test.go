@@ -281,7 +281,7 @@ type scopingFake struct {
 	checkCalled bool
 }
 
-func (f *scopingFake) CheckManual(kind string, payload json.RawMessage) error {
+func (f *scopingFake) CheckManual(_ context.Context, _ pgx.Tx, kind, _ string, payload json.RawMessage) error {
 	f.gotKind, f.gotPayload, f.checkCalled = kind, payload, true
 	return f.scopeErr
 }

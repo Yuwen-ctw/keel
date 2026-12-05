@@ -413,17 +413,15 @@ func TestCheckManual_ExpenseWithDeduction(t *testing.T) {
 	f := setup(t)
 	cash := uuid.New()
 	m := finance.Module{}
-	testdb.Require(t, m.CheckManual("general", manualPayload(f, "2500", cash.String(), "-2500")) == nil, "支出加扣款應通過")
-	testdb.Require(t, m.CheckManual("general", manualPayload(f, "-300", cash.String(), "300")) == nil, "退款加扣款應通過")
-	wantApp(t, m.CheckManual("general", manualPayload(f, "2500", cash.String(), "-2400")), "invalid", "balances[0].delta")
+	testdb.Require(t, m.CheckManual(context.Background(), nil, "general", "2026-11-02", manualPayload(f, "2500", cash.String(), "-2500")) == nil, "支出加扣款應通過")
+	testdb.Require(t, m.CheckManual(context.Background(), nil, "general", "2026-11-02", manualPayload(f, "-300", cash.String(), "300")) == nil, "退款加扣款應通過")
+	wantApp(t, m.CheckManual(context.Background(), nil, "general", "2026-11-02", manualPayload(f, "2500", cash.String(), "-2400")), "invalid", "balances[0].delta")
 	general := json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","amount":"100"}]}`, f.food, cash))
-	wantApp(t, m.CheckManual("general", general), "invalid", "balances[0].delta")
+	wantApp(t, m.CheckManual(context.Background(), nil, "general", "2026-11-02", general), "invalid", "balances[0].delta")
 	two := json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"2500","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-1"},{"account_id":"%s","delta":"-2"}]}`, f.food, cash, uuid.New()))
-	wantApp(t, m.CheckManual("general", two), "invalid", "payload")
-	only := json.RawMessage(fmt.Sprintf(`{"balances":[{"account_id":"%s","delta":"-1"}]}`, cash))
-	wantApp(t, m.CheckManual("general", only), "invalid", "payload")
+	wantApp(t, m.CheckManual(context.Background(), nil, "general", "2026-11-02", two), "invalid", "payload")
 	withIncome := json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"1","category_id":"%s"}],"incomes":[{"amount":"1","category_id":"%s"}],"balances":[{"account_id":"%s","delta":"-1"}]}`, f.food, f.pay, cash))
-	wantApp(t, m.CheckManual("general", withIncome), "invalid", "payload")
+	wantApp(t, m.CheckManual(context.Background(), nil, "general", "2026-11-02", withIncome), "invalid", "payload")
 }
 
 func TestCreateConfirmed_ExpenseWithDeduction(t *testing.T) {
@@ -526,11 +524,11 @@ func TestCheckManual_Transfer(t *testing.T) {
 	f := setup(t)
 	a, b := uuid.New(), uuid.New()
 	m := finance.Module{}
-	ok := m.CheckManual("general", manualTransfer(a, b, "10000", "-10000", "10000"))
+	ok := m.CheckManual(context.Background(), nil, "general", "2026-11-02", manualTransfer(a, b, "10000", "-10000", "10000"))
 	testdb.Require(t, ok == nil, "轉移加兩筆扣款應通過: %v", ok)
 	// 快照順序相反也通過
 	rev := json.RawMessage(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"5","amount_to":"5"}],"balances":[{"account_id":"%s","delta":"5"},{"account_id":"%s","delta":"-5"}]}`, a, b, b, a))
-	testdb.Require(t, m.CheckManual("general", rev) == nil, "順序相反應通過")
+	testdb.Require(t, m.CheckManual(context.Background(), nil, "general", "2026-11-02", rev) == nil, "順序相反應通過")
 	tr := func(amtFrom, amtTo string) string {
 		return fmt.Sprintf(`"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":%q,"amount_to":%q}]`, a, b, amtFrom, amtTo)
 	}
@@ -547,7 +545,7 @@ func TestCheckManual_Transfer(t *testing.T) {
 		"兩筆轉移":     json.RawMessage(fmt.Sprintf(`{"transfers":[{"from_account_id":"%s","to_account_id":"%s","amount_from":"1","amount_to":"1"},{"from_account_id":"%s","to_account_id":"%s","amount_from":"1","amount_to":"1"}],"balances":[{"account_id":"%s","delta":"-1"},{"account_id":"%s","delta":"1"}]}`, a, b, a, b, a, b)),
 	}
 	for name, p := range bad {
-		err := m.CheckManual("general", p)
+		err := m.CheckManual(context.Background(), nil, "general", "2026-11-02", p)
 		var ae *apperr.Error
 		testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Field == "payload", "%s: %v", name, err)
 	}
