@@ -8,7 +8,7 @@ export function signClass(s: string | null): '' | 'pos' | 'neg' {
 
 // 顏色與顯示文字一致：金額依幣別四捨五入後為 0 時不上色
 export function amountClass(s: string | null, currency: Currency): '' | 'pos' | 'neg' {
-  if (s === null || /^(US$)?0$/.test(formatMoney(s, { currency }))) return ''
+  if (s === null || /^(US\$)?0$/.test(formatMoney(s, { currency }))) return ''
   return signClass(s)
 }
 

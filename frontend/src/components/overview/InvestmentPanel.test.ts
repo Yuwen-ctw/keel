@@ -14,6 +14,7 @@ vi.mock('../../lib/dates', async (orig) => ({
 import { createMemoryHistory, createRouter } from 'vue-router'
 import InvestmentPanel from './InvestmentPanel.vue'
 import { ApiError } from '../../lib/api'
+import { resetClosedOpen } from '../../lib/closedOpen'
 import { clearQueryCache } from '../../lib/queryCache'
 
 const router = createRouter({
@@ -60,6 +61,7 @@ enableAutoUnmount(afterEach)
 describe('InvestmentPanel', () => {
   beforeEach(() => {
     apiMock.mockReset()
+    resetClosedOpen()
     clearQueryCache()
   })
 
@@ -218,7 +220,7 @@ describe('InvestmentPanel', () => {
 
   it('損益四捨五入後為 0：不上色、不加正負號', async () => {
     apiMock.mockResolvedValue(reply([tw({ items: [
-      { kind: 'holding', instrument_id: 'a', symbol: 'A', quantity: '1', avg_cost: '1', market_value: '1', unrealized: '0.4', return_rate: '0.00001' },
+      { kind: 'holding', instrument_id: 'a', symbol: 'A', quantity: '1', avg_cost: '1', market_value: '1', unrealized: '0.4', return_rate: '0' },
     ] })]))
     const w = mountPanel()
     await flushPromises()
@@ -226,6 +228,9 @@ describe('InvestmentPanel', () => {
     expect(pnl.text()).toBe('0')
     expect(pnl.classes()).not.toContain('pos')
     expect(pnl.classes()).not.toContain('neg')
+    const pill = w.get('[data-testid="row-pill"]')
+    expect(pill.classes()).not.toContain('pos')
+    expect(pill.classes()).not.toContain('neg')
   })
 
   it('已出清展開狀態卸載後重新掛載仍保持', async () => {
@@ -238,7 +243,6 @@ describe('InvestmentPanel', () => {
     await flushPromises()
     expect(w2.get('[data-testid="closed-toggle"]').attributes('aria-expanded')).toBe('true')
     expect(w2.findAll('[data-testid="closed-link"]')).toHaveLength(1)
-    await w2.get('[data-testid="closed-toggle"]').trigger('click')
   })
 
   it('美股：金額 US$，分組小字顯示台幣約當', async () => {

@@ -1,11 +1,6 @@
-<script lang="ts">
-// 已出清的展開狀態（依市場）：放模組層級，同一次瀏覽內換頁回來仍保持；重新整理才清空
-import { reactive } from 'vue'
-const closedOpen = reactive<Record<string, boolean>>({})
-</script>
-
 <script setup lang="ts">
 import { computed } from 'vue'
+import { closedOpen } from '../../lib/closedOpen'
 import { RouterLink } from 'vue-router'
 import { useCachedResource } from '../../lib/useCachedResource'
 import { todayTaipei } from '../../lib/dates'

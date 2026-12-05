@@ -33,6 +33,8 @@ describe('returns', () => {
     expect(amountClass('0.5', 'TWD')).toBe('pos')
     expect(amountClass('-0.5', 'TWD')).toBe('neg')
     expect(amountClass('0.4', 'USD')).toBe('pos')
+    expect(amountClass('0.004', 'USD')).toBe('')
+    expect(amountClass('-0.004', 'USD')).toBe('')
     expect(amountClass(null, 'TWD')).toBe('')
     expect(rateClass('0')).toBe('')
     expect(rateClass('0.425')).toBe('pos')
