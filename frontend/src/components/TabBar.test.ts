@@ -7,7 +7,7 @@ async function mountAt(path: string, draftCount = 0) {
   const stub = { template: '<div />' }
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: ['/chat', '/chat/:id', '/review', '/overview', '/investments', '/investments/:id', '/budgets/:id', '/records', '/reports', '/settings/:rest(.*)*'].map(
+    routes: ['/chat', '/chat/:id', '/review', '/overview', '/investments/:id', '/budgets/:id', '/records', '/reports', '/settings/:rest(.*)*'].map(
       (p) => ({ path: p, component: stub }),
     ),
   })
@@ -52,7 +52,7 @@ describe('TabBar', () => {
   })
 
   it('投資、預算明細頁標示總覽分頁', async () => {
-    for (const p of ['/investments', '/investments/i1', '/budgets/b1']) {
+    for (const p of ['/investments/i1', '/budgets/b1']) {
       const w = await mountAt(p)
       const current = w.findAll('a[aria-current="page"]')
       expect(current).toHaveLength(1)

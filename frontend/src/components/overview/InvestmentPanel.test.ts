@@ -216,6 +216,31 @@ describe('InvestmentPanel', () => {
     expect(w.findAll('[data-testid="closed-link"]')).toHaveLength(0)
   })
 
+  it('損益四捨五入後為 0：不上色、不加正負號', async () => {
+    apiMock.mockResolvedValue(reply([tw({ items: [
+      { kind: 'holding', instrument_id: 'a', symbol: 'A', quantity: '1', avg_cost: '1', market_value: '1', unrealized: '0.4', return_rate: '0.00001' },
+    ] })]))
+    const w = mountPanel()
+    await flushPromises()
+    const pnl = w.get('[data-testid="row-pnl"]')
+    expect(pnl.text()).toBe('0')
+    expect(pnl.classes()).not.toContain('pos')
+    expect(pnl.classes()).not.toContain('neg')
+  })
+
+  it('已出清展開狀態卸載後重新掛載仍保持', async () => {
+    apiMock.mockResolvedValue(reply([tw({ closed: [{ instrument_id: 'x1', symbol: '2412' }] })]))
+    const w = mountPanel()
+    await flushPromises()
+    await w.get('[data-testid="closed-toggle"]').trigger('click')
+    w.unmount()
+    const w2 = mountPanel()
+    await flushPromises()
+    expect(w2.get('[data-testid="closed-toggle"]').attributes('aria-expanded')).toBe('true')
+    expect(w2.findAll('[data-testid="closed-link"]')).toHaveLength(1)
+    await w2.get('[data-testid="closed-toggle"]').trigger('click')
+  })
+
   it('美股：金額 US$，分組小字顯示台幣約當', async () => {
     apiMock.mockResolvedValue(reply([tw(), us()]))
     const w = mountPanel()

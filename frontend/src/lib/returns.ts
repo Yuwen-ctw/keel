@@ -6,6 +6,18 @@ export function signClass(s: string | null): '' | 'pos' | 'neg' {
   return /^\s*-/.test(s) ? 'neg' : 'pos'
 }
 
+// 顏色與顯示文字一致：金額依幣別四捨五入後為 0 時不上色
+export function amountClass(s: string | null, currency: Currency): '' | 'pos' | 'neg' {
+  if (s === null || /^(US$)?0$/.test(formatMoney(s, { currency }))) return ''
+  return signClass(s)
+}
+
+// 報酬率格式化後為 0% 時不上色
+export function rateClass(s: string | null): '' | 'pos' | 'neg' {
+  if (s === null || formatPercent(s) === '0%') return ''
+  return signClass(s)
+}
+
 export function signedRate(s: string | null): string {
   if (s === null) return '—'
   const text = formatPercent(s)

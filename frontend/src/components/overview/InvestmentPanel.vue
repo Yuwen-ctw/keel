@@ -1,10 +1,16 @@
+<script lang="ts">
+// 已出清的展開狀態（依市場）：放模組層級，同一次瀏覽內換頁回來仍保持；重新整理才清空
+import { reactive } from 'vue'
+const closedOpen = reactive<Record<string, boolean>>({})
+</script>
+
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useCachedResource } from '../../lib/useCachedResource'
 import { todayTaipei } from '../../lib/dates'
 import { formatMoney, formatPercent, formatPrice, type Currency } from '../../lib/money'
-import { formatQuantity, signClass, signedAmount, signedRate } from '../../lib/returns'
+import { amountClass, formatQuantity, rateClass, signedAmount, signedRate } from '../../lib/returns'
 import { onFirstData } from '../../lib/overviewNav'
 import Card from '../Card.vue'
 import Icon from '../Icon.vue'
@@ -33,9 +39,6 @@ const money = (v: string | null, currency: Currency = 'TWD') => (v === null ? '�
 // 股數 · 均價；賣超（沒有均價）只顯示股數
 const detail = (it: MarketItem, currency: Currency) =>
   `${formatQuantity(it.quantity ?? '0')} 股` + (it.avg_cost ? ` · 均價 ${formatPrice(it.avg_cost, { currency })}` : '')
-
-// 已出清的展開狀態（依市場）
-const closedOpen = ref<Record<string, boolean>>({})
 
 const equityText = computed(() => formatPercent(summary.data.value?.equity_ratio ?? null))
 const missing = computed(() => {
@@ -89,7 +92,7 @@ const missing = computed(() => {
             <div class="line">
               <span class="who">
                 <span class="symbol" data-testid="row-symbol">{{ it.symbol }}</span>
-                <span class="pill" :class="signClass(it.return_rate ?? null)" data-testid="row-pill">{{ signedRate(it.return_rate ?? null) }}</span>
+                <span class="pill" :class="rateClass(it.return_rate ?? null)" data-testid="row-pill">{{ signedRate(it.return_rate ?? null) }}</span>
               </span>
               <span class="val">
                 <span class="num" data-testid="row-value">{{ money(it.market_value, m.currency) }}</span>
@@ -98,7 +101,7 @@ const missing = computed(() => {
             </div>
             <div class="line sub">
               <span class="num" data-testid="row-detail">{{ detail(it, m.currency) }}</span>
-              <span class="num pnl" :class="signClass(it.unrealized ?? null)" data-testid="row-pnl">{{ signedAmount(it.unrealized ?? null, m.currency) }}</span>
+              <span class="num pnl" :class="amountClass(it.unrealized ?? null, m.currency)" data-testid="row-pnl">{{ signedAmount(it.unrealized ?? null, m.currency) }}</span>
             </div>
           </RouterLink>
           <div v-else class="cash indent line" data-testid="cash-row">
