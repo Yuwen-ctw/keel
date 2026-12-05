@@ -15,6 +15,7 @@ vi.mock('../lib/dates', async (orig) => ({
 import AccountDetailView from './AccountDetailView.vue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
+import { STALE_MESSAGE } from '../lib/manualCreate'
 import { clearNotice, notice } from '../lib/notice'
 
 const account = (over: Record<string, unknown> = {}) => ({
@@ -316,12 +317,13 @@ describe('AccountDetailView', () => {
     })
 
     it('帳戶資料載入中沒有加號', async () => {
-      apiMock.mockImplementation(() => new Promise(() => {}))
-      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/accounts/:id', component: AccountDetailView }] })
-      await router.push('/accounts/a1')
-      await router.isReady()
-      const w = mount(AccountDetailView, { global: { plugins: [router] } })
-      await flushPromises()
+      // 目錄已載入且帳戶為啟用中，但帳戶詳情仍在載入
+      apiMock.mockImplementation((_m: string, path: string) => {
+        if (path.startsWith('/v1/accounts/a1/snapshots')) return new Promise(() => {})
+        return accountsReply('active')('GET', path)
+      })
+      const w = await mountView()
+      expect(w.text()).toContain('載入中…')
       expect(w.find('button[aria-label="更新餘額"]').exists()).toBe(false)
     })
 
@@ -351,6 +353,60 @@ describe('AccountDetailView', () => {
       expect(loads.length).toBe(2)
       expect(dialog()).toBeNull()
       expect(notice.value).toBe('已更新')
+    })
+
+    async function openAndType(w: Awaited<ReturnType<typeof mountView>>, v: string) {
+      await w.get('button[aria-label="更新餘額"]').trigger('click')
+      await flushPromises()
+      const input = dialog()!.querySelector('input[name="delta"]') as HTMLInputElement
+      input.value = v
+      input.dispatchEvent(new Event('input'))
+      await flushPromises()
+    }
+    const submitDialog = async () => {
+      dialog()!.querySelector('form')!.dispatchEvent(new Event('submit'))
+      await flushPromises()
+    }
+    const snapshotLoads = () => apiMock.mock.calls.filter((c) => String(c[1]).startsWith('/v1/accounts/a1/snapshots')).length
+
+    it('送出中關閉面板，請求完成後仍重新載入並顯示已更新', async () => {
+      let release!: (v: unknown) => void
+      apiMock.mockImplementation((m: string, path: string) =>
+        m === 'POST' ? new Promise((r) => (release = r)) : accountsReply('active')(m, path))
+      const w = await mountView()
+      await openAndType(w, '300')
+      await submitDialog()
+      document.body.querySelector<HTMLElement>('[role="dialog"] button[aria-label="關閉"]')!.click()
+      await flushPromises()
+      expect(dialog()).toBeNull()
+      expect(snapshotLoads()).toBe(1)
+      release({ created: true, event: {} })
+      await flushPromises()
+      expect(snapshotLoads()).toBe(2)
+      expect(notice.value).toBe('已更新')
+    })
+
+    it('stale 結果：提示為已儲存訊息、不被「已更新」覆蓋，面板關閉並重新載入', async () => {
+      let posts = 0
+      apiMock.mockImplementation(async (m: string, path: string) => {
+        if (m === 'POST') {
+          if (posts++ === 0) throw new ApiError(0, 'internal', '連線失敗')
+          return { created: false, event: {} }
+        }
+        return accountsReply('active')(m, path)
+      })
+      const w = await mountView()
+      await openAndType(w, '300')
+      await submitDialog()
+      expect(dialog()).not.toBeNull()
+      const input = dialog()!.querySelector('input[name="delta"]') as HTMLInputElement
+      input.value = '400'
+      input.dispatchEvent(new Event('input'))
+      await flushPromises()
+      await submitDialog()
+      expect(dialog()).toBeNull()
+      expect(snapshotLoads()).toBe(2)
+      expect(notice.value).toContain(STALE_MESSAGE)
     })
   })
 

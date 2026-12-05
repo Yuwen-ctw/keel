@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, shallowRef, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { formatDateY, todayTaipei } from '../lib/dates'
-import type { ManualOutcome } from '../lib/manualCreate'
+import { useManualCreate } from '../lib/manualCreate'
 import { formatMoney, type Currency } from '../lib/money'
 import { goBackOr } from '../lib/overviewNav'
 import { showError, showNotice } from '../lib/notice'
@@ -14,7 +14,7 @@ import Card from '../components/Card.vue'
 import Icon from '../components/Icon.vue'
 import PostedBalanceLine from '../components/PostedBalanceLine.vue'
 import Sheet from '../components/Sheet.vue'
-import UpdateBalanceForm from '../components/UpdateBalanceForm.vue'
+import UpdateBalanceForm, { type BalanceDraft } from '../components/UpdateBalanceForm.vue'
 
 interface Account {
   id: string
@@ -132,6 +132,8 @@ function reset() {
   transfersLoading.value = false
 }
 watch(accountId, () => {
+  showUpdate.value = false
+  manual.value = makeManual()
   reset()
   void load()
 })
@@ -171,11 +173,19 @@ function refreshIfMounted() {
 const catalog = useCatalog()
 const canUpdate = computed(() => catalog.accounts.data.value?.find((a) => a.id === accountId.value)?.status === 'active')
 const showUpdate = ref(false)
-function updated(outcome: ManualOutcome) {
-  showUpdate.value = false
-  if (outcome === 'created') showNotice('已更新')
-  void load()
+// 表單隨面板關閉而卸載，但請求照常完成，所以成功後的關閉、重新載入與提示由 onSaved 處理，不靠表單的事件。
+// stale（較早的不同內容已儲存）由表單顯示自己的提示，不顯示「已更新」。換帳戶時重建，不沿用上一個帳戶的 ID。
+function makeManual() {
+  return useManualCreate<BalanceDraft>({
+    onSaved(outcome) {
+      if (outcome === 'created') showNotice('已更新')
+      if (unmounted) return
+      showUpdate.value = false
+      void load()
+    },
+  })
 }
+const manual = shallowRef(makeManual())
 
 // 捲到底自動載入更多
 const sentinel = ref<HTMLElement | null>(null)
@@ -271,11 +281,11 @@ onBeforeUnmount(() => {
     <Sheet v-model="showUpdate" title="更新餘額">
       <UpdateBalanceForm
         v-if="account"
+        :manual="manual"
         :account-id="account.id"
         :type="account.type"
         :currency="account.currency"
         :balance="account.balance"
-        @saved="updated"
         @cancel="showUpdate = false"
       />
     </Sheet>

@@ -1,47 +1,67 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import FormActions from './FormActions.vue'
 import { todayTaipei } from '../lib/dates'
 import { useFormErrors } from '../lib/formErrors'
-import { STALE_MESSAGE, useManualCreate, type ManualOutcome } from '../lib/manualCreate'
+import { STALE_MESSAGE, type useManualCreate } from '../lib/manualCreate'
 import { formatMoney, isZeroMoney, negateMoney, sumMoney, type Currency } from '../lib/money'
-import { showNotice } from '../lib/notice'
+import { showError, showNotice } from '../lib/notice'
 
+// 送出失敗且結果不明時，重開面板還原的內容
+export interface BalanceDraft {
+  mode: 'delta' | 'amount'
+  direction: 'decrease' | 'increase'
+  input: string
+  note: string
+}
+
+// manual 由頁面持有：面板在儲存中被關閉、表單卸載後，請求仍照常完成，成功後的關閉、重新載入與提示由 manual 的 onSaved 處理
 const props = defineProps<{
+  manual: ReturnType<typeof useManualCreate<BalanceDraft>>
   accountId: string
   type: string
   currency: Currency
   balance: string | null
 }>()
-const emit = defineEmits<{
-  saved: [outcome: ManualOutcome]
-  cancel: []
-}>()
+const emit = defineEmits<{ cancel: [] }>()
 
 const canDelta = computed(() => props.type === 'cash')
-const mode = ref<'delta' | 'amount'>(canDelta.value ? 'delta' : 'amount')
-const direction = ref<'decrease' | 'increase'>('decrease')
-// 非現金帳戶直接預填目前餘額；現金帳戶預設增減，金額留空
-const input = ref(!canDelta.value && props.balance !== null ? props.balance : '')
-const note = ref('')
+const draft = props.manual.restore.value
+const mode = ref<'delta' | 'amount'>(draft?.mode ?? (canDelta.value ? 'delta' : 'amount'))
+const direction = ref<'decrease' | 'increase'>(draft?.direction ?? 'decrease')
+// 設定餘額預填目前餘額；現金帳戶預設增減，金額留空
+const input = ref(draft?.input ?? (!canDelta.value && props.balance !== null ? props.balance : ''))
+const note = ref(draft?.note ?? '')
 const localError = ref('')
 
-const manual = useManualCreate<null>()
 const form = useFormErrors(['balances[0].delta', 'balances[0].amount'])
-const saving = computed(() => manual.busy.value || form.busy.value)
+const saving = computed(() => props.manual.busy.value)
+let unmounted = false
+onBeforeUnmount(() => {
+  unmounted = true
+})
 
 function setMode(m: 'delta' | 'amount') {
   if (mode.value === m) return
   mode.value = m
-  input.value = ''
+  input.value = m === 'amount' ? (props.balance ?? '') : ''
   localError.value = ''
 }
 
-// 去除千分位與空白；不合法回傳 null
+// 去除千分位（只接受正確的三位分組）與空白，正規化為去掉前導 0 的字串；不合法回傳 null
 const cleaned = computed<string | null>(() => {
-  const s = input.value.replace(/[,\s]/g, '')
-  const re = mode.value === 'amount' ? /^-?\d+(\.\d{1,4})?$/ : /^\d+(\.\d{1,4})?$/
-  return re.test(s) ? s : null
+  let s = input.value.replace(/\s/g, '')
+  if (s.includes(',')) {
+    if (!/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) return null
+    s = s.replace(/,/g, '')
+  }
+  const re = mode.value === 'amount' ? /^(-?)(\d+)(\.\d{1,4})?$/ : /^()(\d+)(\.\d{1,4})?$/
+  const m = re.exec(s)
+  if (!m) return null
+  const int = m[2].replace(/^0+(?=\d)/, '')
+  const frac = m[3] ?? ''
+  const zero = int === '0' && /^\.?0*$/.test(frac)
+  return (m[1] && !zero ? '-' : '') + int + frac
 })
 
 const preview = computed(() => {
@@ -85,16 +105,19 @@ async function submit() {
     mode.value === 'delta'
       ? { account_id: props.accountId, delta: direction.value === 'decrease' ? negateMoney(v) : v }
       : { account_id: props.accountId, amount: v }
-  let outcome: ManualOutcome | null = null
-  const ok = await form.run(async () => {
-    outcome = await manual.submit(
+  form.clear()
+  try {
+    const outcome = await props.manual.submit(
       { kind: 'general', occurred_on: todayTaipei(), note: note.value.trim(), payload: { finance: { balances: [line] } } },
-      null,
+      { mode: mode.value, direction: direction.value, input: input.value, note: note.value },
     )
-  })
-  if (!ok || outcome === null) return
-  if (outcome === 'stale') showNotice(STALE_MESSAGE)
-  emit('saved', outcome)
+    // 已儲存較早的不同內容：提示晚於頁面的成功處理，不被「已更新」取代
+    if (outcome === 'stale') showNotice(STALE_MESSAGE)
+  } catch (e) {
+    // 儲存中關閉面板後表單已卸載，錯誤無處顯示，改用通知
+    if (unmounted) showError(e)
+    else form.fail(e)
+  }
 }
 </script>
 
