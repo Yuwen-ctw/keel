@@ -710,7 +710,7 @@ func checkText(has func(string) bool, prefix, field, v string, max int) error {
 
 // deleteDraftLines 刪除事件的所有明細；RLS 只允許刪除草稿事件的明細。
 func deleteDraftLines(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) error {
-	for _, t := range []string{"amendments", "budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots", "investment_trades"} {
+	for _, t := range []string{"batch_edits", "amendments", "budget_entries", "expense_line_tags", "expense_lines", "income_lines", "transfers", "balance_snapshots", "investment_trades"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM finance.`+t+` WHERE event_id=$1`, eventID); err != nil {
 			return err
 		}

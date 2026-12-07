@@ -122,46 +122,75 @@ func (s *Service) Get(ctx context.Context, uid, id uuid.UUID) (Rule, error) {
 	return out, err
 }
 
-// lookupSQL 找出解析後分類等於 $1、在 $2 當天已生效的最新規則。
+// lookupManySQL 一次為多組（支出分類, 日期）找出適用的規則，回傳有對應的組（i 為輸入順序，從 1 起）：
+// 先找分類本身經合併解析後的規則，找不到再找解析後分類的上層分類（同樣經合併解析）。
 // 規則上的分類也經過 resolve_category，因此合併前後設定的規則都能對應；
 // 同一天有多筆時，直接設在該分類上的規則優先，其次是較新建立的。
-const lookupSQL = `SELECT budget_id, id FROM finance.budget_rules
-	WHERE finance.resolve_category(expense_category_id) = $1 AND effective_from <= $2::date
-	ORDER BY effective_from DESC, (expense_category_id = $1) DESC, created_at DESC, id
-	LIMIT 1`
+// resolve_category 對不存在（或他人）的分類回傳 NULL，此時沒有對應。
+const lookupManySQL = `WITH rules AS MATERIALIZED (
+		SELECT id, budget_id, expense_category_id, effective_from, created_at,
+		       finance.resolve_category(expense_category_id) AS resolved
+		FROM finance.budget_rules)
+	SELECT k.i, m.budget_id, m.id
+	FROM unnest($1::uuid[], $2::text[]::date[]) WITH ORDINALITY AS k(cat, on_date, i)
+	CROSS JOIN LATERAL (SELECT finance.resolve_category(k.cat) AS c) r
+	LEFT JOIN finance.categories cc ON cc.id = r.c
+	CROSS JOIN LATERAL (
+		SELECT x.budget_id, x.id
+		FROM (VALUES (1, r.c), (2, finance.resolve_category(cc.parent_id))) AS cand(lvl, cid)
+		CROSS JOIN LATERAL (
+			SELECT rr.budget_id, rr.id FROM rules rr
+			WHERE rr.resolved = cand.cid AND rr.effective_from <= k.on_date
+			ORDER BY rr.effective_from DESC, (rr.expense_category_id = cand.cid) DESC, rr.created_at DESC, rr.id
+			LIMIT 1) x
+		ORDER BY cand.lvl
+		LIMIT 1) m`
+
+// Key 是一組要查詢的支出分類與日期（YYYY-MM-DD）。
+type Key struct {
+	CategoryID uuid.UUID
+	On         string
+}
+
+// Match 是查到的預算與規則。
+type Match struct {
+	BudgetID, RuleID uuid.UUID
+}
+
+// LookupMany 以一次查詢為每一組 Key 找出當天適用的預算（規則同 Lookup），回傳與 keys 等長、依序對應的結果；
+// 沒有對應預算的位置為 nil。tx 必須已設定 app.user_id。
+func LookupMany(ctx context.Context, tx pgx.Tx, keys []Key) ([]*Match, error) {
+	out := make([]*Match, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	cats := make([]uuid.UUID, len(keys))
+	days := make([]string, len(keys))
+	for i, k := range keys {
+		cats[i], days[i] = k.CategoryID, k.On
+	}
+	rows, err := tx.Query(ctx, lookupManySQL, cats, days)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var i int64
+		var m Match
+		if err := rows.Scan(&i, &m.BudgetID, &m.RuleID); err != nil {
+			return nil, err
+		}
+		out[i-1] = &m
+	}
+	return out, rows.Err()
+}
 
 // Lookup 找出支出分類在 on 當天適用的預算：先找分類本身（經合併解析）的規則，
 // 找不到再找上層分類；都沒有時回傳 nil, nil, nil。tx 必須已設定 app.user_id。
 func Lookup(ctx context.Context, tx pgx.Tx, expenseCategoryID uuid.UUID, on string) (budgetID, ruleID *uuid.UUID, err error) {
-	// resolve_category 對不存在（或他人）的分類回傳 NULL。
-	var c, parent *uuid.UUID
-	err = tx.QueryRow(ctx,
-		`SELECT r.id, c.parent_id FROM (SELECT finance.resolve_category($1) AS id) r
-		 LEFT JOIN finance.categories c ON c.id = r.id`, expenseCategoryID).Scan(&c, &parent)
-	if err != nil {
+	ms, err := LookupMany(ctx, tx, []Key{{expenseCategoryID, on}})
+	if err != nil || ms[0] == nil {
 		return nil, nil, err
 	}
-	if c == nil {
-		return nil, nil, nil
-	}
-	candidates := []uuid.UUID{*c}
-	if parent != nil {
-		var p uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT finance.resolve_category($1)`, *parent).Scan(&p); err != nil {
-			return nil, nil, err
-		}
-		candidates = append(candidates, p)
-	}
-	for _, cat := range candidates {
-		var b, r uuid.UUID
-		err := tx.QueryRow(ctx, lookupSQL, cat, on).Scan(&b, &r)
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		return &b, &r, nil
-	}
-	return nil, nil, nil
+	return &ms[0].BudgetID, &ms[0].RuleID, nil
 }

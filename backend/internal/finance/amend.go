@@ -498,10 +498,8 @@ func applyAmendments(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, lis
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO core.record_changes (user_id, event_id, target_table, target_id, before, after)
-			 VALUES ($1, $2, $3, $4, $5, $6)`,
-			uid, eventID, amendTargets[a.Target].table, a.TargetID, before, after); err != nil {
+		if err := insertRecordChanges(ctx, tx, uid, eventID, amendTargets[a.Target].table,
+			[]recordChange{{a.TargetID, before, after}}); err != nil {
 			return err
 		}
 		if a.Target == "income_line" || a.Target == "budget_entry" {
@@ -592,9 +590,14 @@ func voidTarget(ctx context.Context, tx pgx.Tx, target string, id uuid.UUID) err
 }
 
 func voidDeduction(ctx context.Context, tx pgx.Tx, expenseLineID uuid.UUID) error {
+	return voidDeductions(ctx, tx, []uuid.UUID{expenseLineID})
+}
+
+// voidDeductions 作廢這些支出目前的自動扣款（一次更新）。
+func voidDeductions(ctx context.Context, tx pgx.Tx, expenseLineIDs []uuid.UUID) error {
 	_, err := tx.Exec(ctx,
 		`UPDATE finance.budget_entries SET voided_at = now()
-		 WHERE expense_line_id = $1 AND kind = 'auto_deduction' AND voided_at IS NULL`, expenseLineID)
+		 WHERE expense_line_id = ANY($1) AND kind = 'auto_deduction' AND voided_at IS NULL`, expenseLineIDs)
 	return err
 }
 
@@ -618,35 +621,17 @@ func reamountDeduction(ctx context.Context, tx pgx.Tx, expenseLineID uuid.UUID, 
 	return err
 }
 
-// updateTarget 以修改後的內容更新白名單欄位。支出的分類或預算指定變更時，作廢舊的自動扣款，
-// 並以支出原本的日期重新查規則產生；只改金額時沿用原扣款的預算與規則（扣款仍掛在支出所屬的事件）。
+// updateTarget 以修改後的內容更新白名單欄位；支出經 writeExpenses（與批次修改共用），預算扣款的重算規則見該函式。
 func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInput, pa preparedAmendment) error {
 	m := pa.merged
 	var err error
 	switch a.Target {
 	case "expense_line":
-		e := m.Expenses[0]
-		_, err = tx.Exec(ctx,
-			`UPDATE finance.expense_lines SET amount=$2, merchant=$3, item=$4, note=$5, category_id=$6, budget_override_id=$7, currency=$8 WHERE id=$1`,
-			a.TargetID, e.Amount, e.Merchant, e.Item, e.Note, e.CategoryID, e.BudgetOverrideID, e.Currency)
-		if err == nil {
-			if _, ok := a.Set["tag_ids"]; ok {
-				err = replaceTags(ctx, tx, uid, pa.before.eventID, a.TargetID, e.TagIDs)
-			}
-		}
-		_, catChanged := a.Set["category_id"]
-		_, overrideChanged := a.Set["budget_override_id"]
-		switch {
-		case err != nil:
-		case catChanged || overrideChanged:
-			// 預算歸屬可能改變：以支出原本的日期重新查規則。
-			if err = voidDeduction(ctx, tx, a.TargetID); err == nil {
-				err = applyAutoDeduction(ctx, tx, uid, a.TargetID, pa.before.occurredOn)
-			}
-		case slices.ContainsFunc(deductionFields, func(f string) bool { _, ok := a.Set[f]; return ok }):
-			// 只改金額：沿用原扣款的預算與規則，之後新增或變更的規則不影響已入帳的扣款。
-			err = reamountDeduction(ctx, tx, a.TargetID, e.Amount)
-		}
+		_, tagsChanged := a.Set["tag_ids"]
+		err = writeExpenses(ctx, tx, uid, []expenseWrite{{
+			id: a.TargetID, eventID: pa.before.eventID, occurredOn: pa.before.occurredOn, line: m.Expenses[0],
+			tagsChanged: tagsChanged, changed: func(f string) bool { _, ok := a.Set[f]; return ok },
+		}})
 	case "income_line":
 		in := m.Incomes[0]
 		_, err = tx.Exec(ctx,
@@ -670,26 +655,141 @@ func updateTarget(ctx context.Context, tx pgx.Tx, uid uuid.UUID, a AmendmentInpu
 	return err
 }
 
-// replaceTags 把支出的標籤換成 tags：移除的標籤設 voided_at；新的標籤寫入，
-// 曾被作廢的同一標籤（主鍵相同）則重新啟用並更新順序。
-func replaceTags(ctx context.Context, tx pgx.Tx, uid, eventID, lineID uuid.UUID, tags []uuid.UUID) error {
-	if tags == nil {
-		tags = []uuid.UUID{}
+// expenseWrite 是一筆已入帳支出修改後要寫入的內容；修改提案與批次修改都經 writeExpenses 寫入。
+type expenseWrite struct {
+	id, eventID uuid.UUID
+	occurredOn  string            // 支出所屬事件的日期，重新決定扣款預算時使用
+	line        ExpenseInput      // 修改後的完整內容（白名單欄位全部寫入）
+	tagsChanged bool              // 標籤有變更時，整組換成 line.TagIDs
+	changed     func(string) bool // 哪些欄位有變更，決定預算扣款如何重算
+}
+
+// writeExpenses 以修改後的內容更新支出的白名單欄位、換成新的標籤，並重算預算自動扣款；
+// 不論筆數，都以固定次數的批次 SQL 完成。
+// 分類或預算指定變更時，作廢舊的自動扣款，並以支出原本的日期重新查規則產生；
+// 只改金額時沿用原扣款的預算與規則（扣款仍掛在支出所屬的事件）。
+func writeExpenses(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ws []expenseWrite) error {
+	if len(ws) == 0 {
+		return nil
+	}
+	n := len(ws)
+	ids, cats := make([]uuid.UUID, n), make([]uuid.UUID, n)
+	overrides := make([]*uuid.UUID, n)
+	amounts := make([]decimal.Decimal, n)
+	merchants, items, notes, currencies := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	for i, w := range ws {
+		e := w.line
+		ids[i], amounts[i], merchants[i], items[i], notes[i] = w.id, e.Amount, e.Merchant, e.Item, e.Note
+		cats[i], overrides[i], currencies[i] = e.CategoryID, e.BudgetOverrideID, e.Currency
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE finance.expense_line_tags SET voided_at = now()
-		 WHERE expense_line_id = $1 AND voided_at IS NULL AND tag_id <> ALL($2)`, lineID, tags); err != nil {
+		`UPDATE finance.expense_lines l SET amount=u.amount, merchant=u.merchant, item=u.item, note=u.note,
+		        category_id=u.category_id, budget_override_id=u.budget_override_id, currency=u.currency
+		 FROM unnest($1::uuid[], $2::numeric[], $3::text[], $4::text[], $5::text[], $6::uuid[], $7::uuid[], $8::text[])
+		      AS u(id, amount, merchant, item, note, category_id, budget_override_id, currency)
+		 WHERE l.id = u.id`,
+		ids, amounts, merchants, items, notes, cats, overrides, currencies); err != nil {
 		return err
 	}
-	for j, tag := range tags {
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO finance.expense_line_tags (user_id, event_id, expense_line_id, tag_id, position) VALUES ($1,$2,$3,$4,$5)
-			 ON CONFLICT (expense_line_id, tag_id) DO UPDATE SET voided_at = NULL, position = EXCLUDED.position`,
-			uid, eventID, lineID, tag, j); err != nil {
-			return err
+	var tagSets []lineTags
+	var redo []deductionTarget
+	var redoIDs []uuid.UUID
+	for _, w := range ws {
+		if w.tagsChanged {
+			tagSets = append(tagSets, lineTags{w.eventID, w.id, w.line.TagIDs})
+		}
+		switch {
+		case w.changed("category_id") || w.changed("budget_override_id"):
+			// 預算歸屬可能改變：以支出原本的日期重新查規則。
+			redo = append(redo, deductionTarget{w.id, w.occurredOn})
+			redoIDs = append(redoIDs, w.id)
+		case slices.ContainsFunc(deductionFields, w.changed):
+			// 只改金額：沿用原扣款的預算與規則，之後新增或變更的規則不影響已入帳的扣款。
+			if err := reamountDeduction(ctx, tx, w.id, w.line.Amount); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+	if err := replaceTags(ctx, tx, uid, tagSets); err != nil {
+		return err
+	}
+	if len(redo) == 0 {
+		return nil
+	}
+	if err := voidDeductions(ctx, tx, redoIDs); err != nil {
+		return err
+	}
+	return applyAutoDeductions(ctx, tx, uid, redo)
+}
+
+// lineTags 是一筆支出修改後的完整標籤（依順序）。
+type lineTags struct {
+	eventID, lineID uuid.UUID
+	tags            []uuid.UUID
+}
+
+// replaceTags 把每筆支出的標籤換成指定的標籤（兩次批次更新）：不在新標籤中的設 voided_at；
+// 新的標籤寫入，曾被作廢的同一標籤（主鍵相同）則重新啟用並更新順序。
+func replaceTags(ctx context.Context, tx pgx.Tx, uid uuid.UUID, sets []lineTags) error {
+	if len(sets) == 0 {
+		return nil
+	}
+	lineIDs := make([]uuid.UUID, len(sets))
+	var evs, lines, tags []uuid.UUID
+	var positions []int
+	for i, s := range sets {
+		lineIDs[i] = s.lineID
+		for j, tag := range s.tags {
+			evs, lines, tags, positions = append(evs, s.eventID), append(lines, s.lineID), append(tags, tag), append(positions, j)
+		}
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE finance.expense_line_tags t SET voided_at = now()
+		 WHERE t.expense_line_id = ANY($1) AND t.voided_at IS NULL
+		   AND NOT EXISTS (SELECT 1 FROM unnest($2::uuid[], $3::uuid[]) AS k(line, tag)
+		                   WHERE k.line = t.expense_line_id AND k.tag = t.tag_id)`, lineIDs, lines, tags); err != nil {
+		return err
+	}
+	if len(tags) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx,
+		`INSERT INTO finance.expense_line_tags (user_id, event_id, expense_line_id, tag_id, position)
+		 SELECT $1, k.ev, k.line, k.tag, k.pos FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::int[]) AS k(ev, line, tag, pos)
+		 ON CONFLICT (expense_line_id, tag_id) DO UPDATE SET voided_at = NULL, position = EXCLUDED.position`,
+		uid, evs, lines, tags, positions)
+	return err
+}
+
+// recordChange 是一筆修改紀錄的目標與前後內容。
+type recordChange struct {
+	targetID      uuid.UUID
+	before, after map[string]any
+}
+
+// insertRecordChanges 一次寫入多筆修改紀錄（core.record_changes）；修改提案與批次修改共用。
+func insertRecordChanges(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, table string, cs []recordChange) error {
+	if len(cs) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(cs))
+	befores, afters := make([]string, len(cs)), make([]string, len(cs))
+	for i, c := range cs {
+		b, err := json.Marshal(c.before)
+		if err != nil {
+			return err
+		}
+		a, err := json.Marshal(c.after)
+		if err != nil {
+			return err
+		}
+		ids[i], befores[i], afters[i] = c.targetID, string(b), string(a)
+	}
+	_, err := tx.Exec(ctx,
+		`INSERT INTO core.record_changes (user_id, event_id, target_table, target_id, before, after)
+		 SELECT $1, $2, $3, k.id, k.b, k.a FROM unnest($4::uuid[], $5::text[]::jsonb[], $6::text[]::jsonb[]) AS k(id, b, a)`,
+		uid, eventID, table, ids, befores, afters)
+	return err
 }
 
 // insertAmendments 寫入草稿的修改項目。
