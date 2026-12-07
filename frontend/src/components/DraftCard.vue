@@ -2,7 +2,7 @@
 import Icon from './Icon.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
-import { categoryLabel, reloadCatalog, tagName as tagLabel, useCatalog } from '../lib/catalog'
+import { catalogList, categoryLabel, reloadCatalog, tagName as tagLabel, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
 import type { Food } from '../lib/diet'
 import { formatMoney, formatPrice, type Currency } from '../lib/money'
@@ -52,10 +52,10 @@ interface Revision {
 type EventDoc = BaseEventDoc<Record<string, unknown> & { finance?: Finance; analytics?: Revision; settings?: SettingsPayload; diet?: DietPayload }>
 
 const catalog = useCatalog()
-const expenseCats = computed(() => catalog.expense.data.value)
-const incomeCats = computed(() => catalog.income.data.value)
-const budgetCats = computed(() => catalog.budget.data.value)
-const tagCats = computed(() => catalog.tag.data.value)
+const expenseCats = computed(() => catalogList(catalog.expense))
+const incomeCats = computed(() => catalogList(catalog.income))
+const budgetCats = computed(() => catalogList(catalog.budget))
+const tagCats = computed(() => catalogList(catalog.tag))
 const { accountName, accountCurrency } = useFinanceDisplay()
 
 const ev = ref<EventDoc | null>(null)
@@ -192,7 +192,7 @@ const priorOf = (a: Amendment): Record<string, unknown> => a.current ?? a.before
 function amendCurrency(a: Amendment, vals: Record<string, unknown>): Currency {
   const pick = (k: string) => vals[k] ?? priorOf(a)[k]
   if (a.target === 'budget_entry')
-    return budgetCats.value?.find((c) => c.id === String(pick('budget_id') ?? ''))?.currency === 'USD' ? 'USD' : 'TWD'
+    return catalog.budget.data.value?.find((c) => c.id === String(pick('budget_id') ?? ''))?.currency === 'USD' ? 'USD' : 'TWD'
   return pick('currency') === 'USD' ? 'USD' : 'TWD'
 }
 const amendRows = computed<AmendRow[]>(() =>

@@ -8,6 +8,8 @@ vi.mock('../lib/api', async (orig) => ({
 }))
 import BatchEditBody from './BatchEditBody.vue'
 import { resetCatalog } from '../lib/catalog'
+import { ApiError } from '../lib/api'
+import { clearNotice, notice } from '../lib/notice'
 import type { BatchRow, BatchView, EventDoc } from '../lib/events'
 
 const cat = (id: string, name: string, parent_id: string | null = null, kind = 'expense') => ({
@@ -69,6 +71,7 @@ describe('BatchEditBody', () => {
   beforeEach(() => {
     apiMock.mockReset()
     resetCatalog()
+    clearNotice()
     routeCatalog()
   })
 
@@ -217,5 +220,17 @@ describe('BatchEditBody 已刪除與目錄載入中', () => {
     await flushPromises()
     expect(w.text()).toContain('消費類型 → 生活／吃 ・ 加上標籤 外食 ・ 移除標籤 宵夜')
     expect(w.findAll('[data-testid="batch-row"]')[1].text()).toContain('#宵夜')
+  })
+
+  it('分類目錄載入失敗：名稱顯示「—」而非空白，全域提示一次', async () => {
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      if (path.startsWith('/v1/categories')) throw new ApiError(503, 'unavailable', '服務暫時無法使用')
+      return routeCatalogResult(path)
+    })
+    const w = await mountBody()
+    expect(w.find('.changes').text()).toBe('消費類型 → — ・ 加上標籤 — ・ 移除標籤 —')
+    expect(w.findAll('[data-testid="batch-row"]')[0].text()).toContain('—')
+    expect(w.text()).not.toContain('未分類')
+    expect(notice.value).toBe('服務暫時無法使用')
   })
 })

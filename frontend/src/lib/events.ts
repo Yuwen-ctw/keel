@@ -45,7 +45,7 @@ export interface DietPayload {
 // GET /v1/events/{id} 回傳的事件；P 為 payload 的型別（預設只認得飲食）
 export interface EventDoc<P = Record<string, unknown> & { diet?: DietPayload }> {
   id: string
-  kind: 'general' | 'salary' | 'amendment' | 'snapshot_revision' | 'meal' | 'meal_amendment' | string
+  kind: 'general' | 'salary' | 'amendment' | 'snapshot_revision' | 'meal' | 'meal_amendment' | 'batch_edit' | string
   status: 'draft' | 'confirmed' | 'discarded' | string
   occurred_on: string
   note: string

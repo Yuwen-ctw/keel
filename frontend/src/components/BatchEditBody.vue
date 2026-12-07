@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { categoryLabel, tagName as tagLabel, useCatalog } from '../lib/catalog'
+import { catalogList, categoryLabel, tagName as tagLabel, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
 import { formatMoney } from '../lib/money'
 import { changesText, rowDescription, rowDiff, selectedTotals, setAll, toggle, totalsText } from '../lib/batchEdit'
@@ -11,11 +11,11 @@ const props = defineProps<{ event: EventDoc<Record<string, unknown>>; editable: 
 const emit = defineEmits<{ update: [payload: Record<string, unknown>] }>()
 
 const catalog = useCatalog()
-const expenseCats = computed(() => catalog.expense.data.value)
-const tagCats = computed(() => catalog.tag.data.value)
+const expenseCats = computed(() => catalogList(catalog.expense))
+const tagCats = computed(() => catalogList(catalog.tag))
 const categoryName = (id: string) => categoryLabel(expenseCats.value, id)
 const tagName = (id: string) => tagLabel(tagCats.value, id)
-// 分類與標籤目錄都載入後才組變更文字與前後差異，避免顯示不完整的文字
+// 分類與標籤目錄都載入完成（成功或失敗）後才組變更文字與前後差異，避免顯示不完整的文字
 const named = computed(() => !!expenseCats.value && !!tagCats.value)
 
 const view = computed<BatchView>(() => (props.event.payload?.finance as BatchView | undefined) ?? { target: '', changes: {}, rows: [] })

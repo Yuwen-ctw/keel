@@ -54,6 +54,8 @@ enableAutoUnmount(afterEach)
 
 describe('OverviewView', () => {
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-05T12:00:00+08:00'))
     window.history.replaceState(null, '')
     await router.replace('/overview')
     resetCatalog()
@@ -61,6 +63,9 @@ describe('OverviewView', () => {
     apiMock.mockReset()
     moduleTab.value = 'finance'
     setup()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('掛載後停在預算執行，只呼叫預算報表', async () => {

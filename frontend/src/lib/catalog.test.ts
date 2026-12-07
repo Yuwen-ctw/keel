@@ -7,7 +7,9 @@ vi.mock('./api', async (orig) => ({
   api: (...a: unknown[]) => apiMock(...a),
 }))
 
-import { CATALOG_REFRESH_MS, categoryLabel, initCatalogRefresh, tagName, refreshCatalog, reloadCatalog, resetCatalog, useCatalog } from './catalog'
+import { CATALOG_FAILED, CATALOG_REFRESH_MS, catalogList, categoryLabel, initCatalogRefresh, tagName, refreshCatalog, reloadCatalog, resetCatalog, useCatalog } from './catalog'
+import { ApiError } from './api'
+import { clearNotice, notice } from './notice'
 
 const expenseCalls = () => apiMock.mock.calls.filter((c) => c[1] === '/v1/categories?kind=expense').length
 
@@ -126,5 +128,51 @@ describe('分類名稱', () => {
     expect(tagName(null, 't1')).toBe('')
     expect(tagName([{ ...cats[0], id: 't1', kind: 'tag', name: '外食' }], 't1')).toBe('外食')
     expect(tagName([], 't9')).toBe('t9')
+  })
+})
+
+describe('目錄載入失敗', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    clearNotice()
+  })
+
+  it('categoryLabel、tagName：載入失敗時為「—」', () => {
+    expect(categoryLabel(CATALOG_FAILED, 'c')).toBe('—')
+    expect(tagName(CATALOG_FAILED, 't1')).toBe('—')
+  })
+
+  it('catalogList 分辨載入中、失敗與已載入；失敗時全域提示一次，下次 useCatalog 重新載入', async () => {
+    let fail = true
+    apiMock.mockImplementation(async () => {
+      if (fail) throw new ApiError(503, 'unavailable', '服務暫時無法使用')
+      return { items: [] }
+    })
+    const c = useCatalog()
+    expect(catalogList(c.expense)).toBeNull()
+    await flushPromises()
+    expect(catalogList(c.expense)).toBe(CATALOG_FAILED)
+    expect(notice.value).toBe('服務暫時無法使用')
+
+    clearNotice()
+    fail = false
+    useCatalog()
+    expect(catalogList(c.expense)).toBeNull()
+    await flushPromises()
+    expect(catalogList(c.expense)).toEqual([])
+    expect(notice.value).toBeNull()
+    expect(expenseCalls()).toBe(2)
+  })
+
+  it('重新載入失敗但有舊資料時沿用舊資料、不提示', async () => {
+    apiMock.mockResolvedValue({ items: [] })
+    refreshCatalog(1000)
+    await flushPromises()
+    apiMock.mockRejectedValue(new ApiError(503, 'unavailable', '服務暫時無法使用'))
+    refreshCatalog(1000 + CATALOG_REFRESH_MS)
+    await flushPromises()
+    expect(catalogList(useCatalog().expense)).toEqual([])
+    expect(notice.value).toBeNull()
   })
 })

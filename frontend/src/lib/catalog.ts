@@ -1,4 +1,6 @@
+import { watch, type WatchStopHandle } from 'vue'
 import { api } from './api'
+import { showError } from './notice'
 import { useResource } from './useResource'
 
 export interface Category {
@@ -27,6 +29,8 @@ let cache: {
   budget: ReturnType<typeof useResource<Category[]>>
   accounts: ReturnType<typeof useResource<Account[]>>
 } | null = null
+// 監看載入失敗的停止函式（resetCatalog 時停止）
+let stopWatches: WatchStopHandle[] = []
 
 // 回到前景、進入報表或紀錄頁時重新載入的最短間隔
 export const CATALOG_REFRESH_MS = 30_000
@@ -43,12 +47,20 @@ export function useCatalog() {
       budget: useResource(async () => (await api<{ items: Category[] }>('GET', '/v1/categories?kind=budget')).items),
       accounts: useResource(async () => (await api<{ items: Account[] }>('GET', '/v1/accounts')).items),
     }
+    // 載入失敗且沒有可用的舊資料時以全域提示顯示一次；之後再呼叫 useCatalog、回到前景或進入報表時重新載入
+    stopWatches = [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts].map((r) =>
+      watch(r.error, (e) => {
+        if (e && !r.data.value) showError(e)
+      }),
+    )
   }
   else for (const r of [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts]) if (r.error.value) void r.reload()
   return cache
 }
 
 export function resetCatalog(): void {
+  for (const stop of stopWatches) stop()
+  stopWatches = []
   cache = null
   lastLoad = null
 }
@@ -76,8 +88,19 @@ export function initCatalogRefresh(doc: Document = document, signedIn: () => boo
   return () => doc.removeEventListener('visibilitychange', onVisible)
 }
 
-// 「上層／子類」；沒有上層就只有名稱。目錄尚未載入（list 為 null）時為空字串，載入後找不到才是「未分類」
-export function categoryLabel(list: Category[] | null | undefined, id: string): string {
+// 目錄載入失敗且沒有舊資料時，名稱顯示的缺值符號
+export const CATALOG_FAILED = 'failed'
+
+// 給 categoryLabel、tagName 的目錄清單：載入中為 null，載入失敗且沒有舊資料為 CATALOG_FAILED
+export type CatalogList = Category[] | null | undefined | typeof CATALOG_FAILED
+
+export function catalogList(r: { data: { value: Category[] | null }; error: { value: unknown } }): CatalogList {
+  return r.data.value ?? (r.error.value ? CATALOG_FAILED : null)
+}
+
+// 「上層／子類」；沒有上層就只有名稱。目錄載入中為空字串、載入失敗為「—」，載入後找不到才是「未分類」
+export function categoryLabel(list: CatalogList, id: string): string {
+  if (list === CATALOG_FAILED) return '—'
   if (!list) return ''
   const c = list.find((x) => x.id === id)
   if (!c) return '未分類'
@@ -85,8 +108,9 @@ export function categoryLabel(list: Category[] | null | undefined, id: string): 
   return parent ? `${parent.name}／${c.name}` : c.name
 }
 
-// 標籤名稱：目錄尚未載入時為空字串，載入後找不到時沿用 id
-export function tagName(list: Category[] | null | undefined, id: string): string {
+// 標籤名稱：目錄載入中為空字串、載入失敗為「—」，載入後找不到時沿用 id
+export function tagName(list: CatalogList, id: string): string {
+  if (list === CATALOG_FAILED) return '—'
   if (!list) return ''
   return list.find((t) => t.id === id)?.name ?? id
 }

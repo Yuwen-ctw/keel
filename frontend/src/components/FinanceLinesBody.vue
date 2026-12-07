@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { categoryLabel, tagName as tagLabel, useCatalog } from '../lib/catalog'
+import { catalogList, categoryLabel, tagName as tagLabel, useCatalog } from '../lib/catalog'
 import { formatMoney } from '../lib/money'
 import { tradeSymbol, useFinanceDisplay } from '../lib/financeDisplay'
 import { balanceText, type Finance } from '../lib/financeLines'
@@ -8,12 +8,12 @@ import { balanceText, type Finance } from '../lib/financeLines'
 const props = defineProps<{ finance: Finance; deltaOnly?: boolean }>()
 
 const catalog = useCatalog()
-const expenseCats = computed(() => catalog.expense.data.value)
-const budgetCats = computed(() => catalog.budget.data.value)
-const tagCats = computed(() => catalog.tag.data.value)
+const expenseCats = computed(() => catalogList(catalog.expense))
+const budgetCats = computed(() => catalogList(catalog.budget))
+const tagCats = computed(() => catalogList(catalog.tag))
 const { accountName, acctMoney, acctPrice, budgetCurrency } = useFinanceDisplay()
 
-// 分類、標籤、預算名稱；目錄尚未載入時為空字串，不顯示該標籤
+// 分類、標籤、預算名稱；目錄載入中為空字串、不顯示該標籤，載入失敗為「—」
 const expenses = computed(() =>
   (props.finance.expenses ?? []).map((x) => ({
     ...x,
