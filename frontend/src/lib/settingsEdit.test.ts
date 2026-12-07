@@ -97,12 +97,11 @@ describe('markEdited', () => {
     expect('from_lookup' in r).toBe(false)
     expect(r.food?.name).toBe('b')
   })
-  it('food_create 的 source 改為 user；舊草稿的 source_urls 不帶出', () => {
-    const old = { kind: 'food', name: 'a', source: 'web', source_urls: ['https://x'] }
+  it('food_create 的 source 改為 user', () => {
+    const old = { kind: 'food', name: 'a', source: 'web' }
     const op: SettingsOp = { op: 'food_create', ref: 'r', food: old }
     const r = markEdited(op, toFoodInput(old))
     expect(r.food?.source).toBe('user')
-    expect(r.food).not.toHaveProperty('source_urls')
   })
 })
 

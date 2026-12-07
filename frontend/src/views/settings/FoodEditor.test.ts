@@ -404,7 +404,6 @@ describe('FoodEditor 回到列表保留篩選', () => {
 describe('FoodEditor 查詢日期', () => {
   const web = {
     ...noodle, id: 'f-web', name: '大杯拿鐵', source: 'web', looked_up_at: '2026-12-01T17:00:00Z',
-    source_urls: ['https://vertexaisearch.cloud.google.com/grounding-api-redirect/x'],
   }
   beforeEach(() => {
     const base = apiMock.getMockImplementation()!
