@@ -94,6 +94,22 @@ func TestEncodeReplacesOnlyWholeUUIDStrings(t *testing.T) {
 	testdb.Require(t, m["note"] == "see "+id.String()+" here", "note changed: %v", m["note"])
 }
 
+func TestEncodeKeysAndNilUUID(t *testing.T) {
+	f := setup(t)
+	id := uuid.New()
+	r := refs.New(f.conv, f.uid)
+	// 以 UUID 為鍵的物件：鍵換成代號（規則同值）；nil UUID 不是記錄 ID，原樣保留。
+	out := f.encode(t, r, map[string]any{
+		"by_id": map[uuid.UUID]int{id: 3},
+		"nil":   uuid.Nil.String(),
+		"ref":   id.String(),
+	}).(map[string]any)
+	byID := out["by_id"].(map[string]any)
+	testdb.Require(t, len(byID) == 1 && fmt.Sprint(byID["r1"]) == "3", "by_id = %v", byID)
+	testdb.Require(t, out["ref"] == "r1", "ref = %v", out["ref"])
+	testdb.Require(t, out["nil"] == uuid.Nil.String(), "nil = %v", out["nil"])
+}
+
 func TestEncodeReusesCode(t *testing.T) {
 	f := setup(t)
 	id := uuid.New()
@@ -208,6 +224,19 @@ func TestResolveErrors(t *testing.T) {
 	requireInvalid(t, err, "這些代號尚未查看")
 	_, err = f.resolve(r, id.String(), refs.AnyKind)
 	requireInvalid(t, err, "請使用代號")
+
+	// 前後空白一律先去除。
+	got, err = f.resolve(r, " "+code+" ", refs.Record)
+	testdb.Require(t, err == nil && got == id, "trimmed: %v %v", got, err)
+
+	// 清單代號不是記錄代號：記錄欄位收到 L 回 invalid；want 為 List 是呼叫端誤用。
+	_, err = f.resolve(r, info.Code, refs.AnyKind)
+	requireInvalid(t, err, "清單代號不是記錄代號，只能用於清單參數")
+	_, err = f.resolve(r, info.Code, refs.Event)
+	requireInvalid(t, err, "代號種類不符，應為事件")
+	_, err = f.resolve(r, info.Code, refs.List)
+	var ae *apperr.Error
+	testdb.Require(t, err != nil && !errors.As(err, &ae), "want List should be a programming error, got %v", err)
 }
 
 func TestPreShownCategoriesResolvable(t *testing.T) {
@@ -290,6 +319,11 @@ func TestListContiguousAndPages(t *testing.T) {
 	requireInvalid(t, err, "「r5-r3」範圍格式錯誤")
 	_, err = expand("", "include")
 	requireInvalid(t, err, "選取結果為 0 筆")
+	// 給 UUID（單一或範圍端點）回「請使用代號」，不是範圍格式錯誤。
+	_, err = expand(ids[0].String(), "include")
+	requireInvalid(t, err, "請使用代號")
+	_, err = expand("r2-"+ids[3].String(), "include")
+	requireInvalid(t, err, "請使用代號")
 
 	// 同一個 UUID 在第二份清單有不同代號，對到同一筆。
 	var info2 refs.ListInfo
@@ -315,6 +349,33 @@ func TestListContiguousAndPages(t *testing.T) {
 		return err
 	})
 	requireInvalid(t, err, "符合 1,001 筆，超過清單上限 1,000 筆，請縮小條件")
+}
+
+func TestConcurrentSameUUID(t *testing.T) {
+	f := setup(t)
+	id := uuid.NewString()
+	const workers = 8
+	codes := make([]any, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			errs[w] = db.WithUserTx(context.Background(), f.pool, f.uid, func(tx pgx.Tx) error {
+				var err error
+				codes[w], err = refs.New(f.conv, f.uid).Encode(context.Background(), tx, id)
+				return err
+			})
+		})
+	}
+	wg.Wait()
+	for w := range workers {
+		testdb.Require(t, errs[w] == nil && codes[w] == "r1", "worker %d: %v %v", w, codes[w], errs[w])
+	}
+	var n int
+	f.tx(t, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(), `SELECT count(*) FROM chat.ref_codes WHERE conversation_id = $1 AND target = $2`, f.conv, id).Scan(&n)
+	})
+	testdb.Require(t, n == 1, "ref_codes rows = %d", n)
 }
 
 func TestConcurrentAllocation(t *testing.T) {

@@ -58,6 +58,8 @@ const (
 	msgUseCode  = "請使用代號"
 	msgNotFound = "代號不存在"
 	msgNotShown = "這些代號尚未查看"
+	// msgListNotRecord 是記錄 ID 欄位收到清單代號時的訊息。
+	msgListNotRecord = "清單代號不是記錄代號，只能用於清單參數"
 )
 
 // Registry 是一個對話的代號登錄。不保存代號對照，每次都查資料庫，所以同一對話的多個 Registry 結果一致。
@@ -78,8 +80,8 @@ func (r *Registry) PreShow(codes ...string) {
 	}
 }
 
-// Encode 把 v 序列化為 JSON 後走訪，整個字串值為 UUID 者換成代號並記為已輸出；
-// 字串中夾帶的 UUID 不動。分類不到種類的 UUID 配發 r 代號。回傳的值可再序列化為 JSON。
+// Encode 把 v 序列化為 JSON 後走訪，整個字串值或整個物件鍵為 UUID 者換成代號並記為已輸出；
+// 字串中夾帶的 UUID 與 nil UUID 不動。分類不到種類的 UUID 配發 r 代號。回傳的值可再序列化為 JSON。
 func (r *Registry) Encode(ctx context.Context, tx pgx.Tx, v any) (any, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -139,13 +141,22 @@ func (r *Registry) EncodeText(ctx context.Context, tx pgx.Tx, s string) (string,
 
 // Resolve 把代號換回 UUID。want 為欄位要求的種類，AnyKind 不檢查種類。
 // 錯誤為 apperr.Invalid，Field 留空由呼叫端填入欄位路徑。
+// 清單代號（L）沒有對應的 UUID，不經 Resolve：清單參數改用 ListPage、ExpandSelection。
+// want 為 List 是呼叫端誤用，回一般錯誤；記錄 ID 欄位收到 L 代號回 invalid。
 func (r *Registry) Resolve(ctx context.Context, tx pgx.Tx, code string, want Kind) (uuid.UUID, error) {
-	if _, err := uuid.Parse(strings.TrimSpace(code)); err == nil {
+	if want == List {
+		return uuid.Nil, errors.New("refs: 清單代號請用 ListPage 或 ExpandSelection")
+	}
+	code = strings.TrimSpace(code)
+	if _, err := uuid.Parse(code); err == nil {
 		return uuid.Nil, apperr.Invalid("", msgUseCode)
 	}
 	kind, n, ok := parseCode(code)
 	if !ok {
 		return uuid.Nil, apperr.Invalid("", msgNotFound)
+	}
+	if kind == List && want == AnyKind {
+		return uuid.Nil, apperr.Invalid("", msgListNotRecord)
 	}
 	if want != AnyKind && kind != want {
 		return uuid.Nil, apperr.Invalid("", "代號種類不符，應為"+kindNames[want])
@@ -325,16 +336,16 @@ func parseCode(code string) (Kind, int, bool) {
 	return k, n, true
 }
 
-// wholeUUID 判斷整個字串是否為標準格式（36 字元）的 UUID。
+// wholeUUID 判斷整個字串是否為標準格式（36 字元）的 UUID；nil UUID 不是記錄 ID，不算。
 func wholeUUID(s string) (uuid.UUID, bool) {
 	if len(s) != 36 {
 		return uuid.Nil, false
 	}
 	id, err := uuid.Parse(s)
-	return id, err == nil
+	return id, err == nil && id != uuid.Nil
 }
 
-// walk 走訪 JSON 樹，以 f 的結果取代每個字串值（物件鍵不動）；物件依鍵名排序走訪，配發順序因此固定。
+// walk 走訪 JSON 樹，以 f 的結果取代每個字串值與物件鍵；物件依鍵名排序走訪（先鍵後值），配發順序因此固定。
 func walk(v any, f func(string) string) any {
 	switch t := v.(type) {
 	case string:
@@ -344,9 +355,11 @@ func walk(v any, f func(string) string) any {
 			t[i] = walk(t[i], f)
 		}
 	case map[string]any:
+		out := make(map[string]any, len(t))
 		for _, k := range slices.Sorted(maps.Keys(t)) {
-			t[k] = walk(t[k], f)
+			out[f(k)] = walk(t[k], f)
 		}
+		return out
 	}
 	return v
 }

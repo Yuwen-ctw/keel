@@ -197,6 +197,10 @@ func (r *Registry) ExpandSelection(ctx context.Context, tx pgx.Tx, list, selecti
 		if seg == "" {
 			continue
 		}
+		// 記錄 ID 參數一律只收代號：含 UUID 的段（UUID 本身有 '-'，會被誤判為範圍）先擋。
+		if uuidInText.MatchString(seg) {
+			return nil, apperr.Invalid("selection", msgUseCode)
+		}
 		notMember := apperr.Invalid("selection", fmt.Sprintf("「%s」不屬於清單 %s", seg, list))
 		if a, b, isRange := strings.Cut(seg, "-"); isRange {
 			a, b = strings.TrimSpace(a), strings.TrimSpace(b)
