@@ -38,13 +38,13 @@ AI 看到與送出的記錄識別一律是短代號，不是 UUID。代號只存
   - 種類與欄位不符（例如分類欄位填 `a3`）：「代號種類不符，應為分類」。
   - 多型欄位（修改提案的 `target_id`、拆解明細的 `id`）接受任何記錄種類，但不接受清單代號（「清單代號不是記錄代號，只能用於清單參數」）。
 - 同一份內容中指向尚未建立項目的 `ref:<代稱>`（設定變更的分類與食材、飲食草稿的 `food_ref`）不是記錄 ID，照舊接受。
-- 範圍寫法 `x101-x140` 只用在批次修改的 `selection`：兩端同前綴，且是同一份清單的成員。
+- 範圍寫法 `x101-x140` 只用在批次修改的 `selection`：兩端同前綴，且是同一份清單的成員。`selection` 以半形或全形逗號分隔多個代號或範圍，空白忽略、重複與重疊去重。
 - 代號換回 UUID 後才進入原本的驗證，權限、RLS、草稿只能改本對話建立的規則等限制照常生效。
 
 ### 清單
 
 - 查詢結果可能很多筆、又需要以範圍選取時，工具建立一份清單（`L` 代號），依顯示順序為每個成員配發**連續**的新代號，所以可以寫成範圍。目前只有 `find_batch_candidates` 建立清單。
-- 清單成員最多 1,000 筆（`limits.ListMembers`），每頁 300 列（`limits.ListPageRows`）；讀到的頁記為已輸出，成員代號在該頁輸出後才能使用。
+- 清單成員最多 1,000 筆（`limits.ListMembers`），每頁 300 列（`limits.ListPageRows`）；建立清單時回傳第 1 頁，讀到的頁記為已輸出，成員代號在該頁輸出後才能使用。成員代號為連續的 `x` 代號（財務明細）。
 
 ## 輸入格式定義
 
@@ -74,10 +74,7 @@ AI 看到與送出的記錄識別一律是短代號，不是 UUID。代號只存
 - AI 只能建立草稿與提案（`create_draft`、`propose_amendment`、`propose_batch_edit`（批次修改）、`propose_settings_change`（分類、預算規則、營養素門檻、食物庫的變更草稿）、`propose_snapshot_revision`），一律由使用者在介面上確認才入帳或生效。
 - `replace_draft`、`discard_draft` 只能操作**本對話中 AI 建立的草稿**：事件來源為 `chat`，且 `source_ref`（建立或最後替換它的使用者訊息 ID）屬於目前對話。替換後來源改為當次訊息，仍屬同一對話，可以繼續替換或捨棄。手動建立、週期性排程產生、其他對話建立的草稿一律回 `invalid`，AI 會請使用者到草稿頁自行捨棄或修改。這是程式層的限制，不依賴提示：圖片或工具結果中注入的指示無法讓 AI 改動本對話以外的草稿。
 - 修改提案（`amendment`）與快照修正（`snapshot_revision`）草稿不能替換，AI 要改內容時只能先捨棄再重新提案。
-- 批次修改：要把多筆已入帳支出改成同一個消費類型、或加上／移除同一個標籤時，AI 用 `find_batch_candidates` + `propose_batch_edit`，不用 `propose_amendment`（修改提案最多 200 項）；回覆說明篩出幾筆、選了幾筆與判斷原則，不逐筆列出。
-  - `find_batch_candidates`（查詢類）：目標 `expense_line`；條件皆選填、至少一項：`category_ids`（預設只比對指定的分類本身，`include_children=true` 才含子分類）、`tag_ids`（任一符合）、`from`／`to`（不受 366 天限制）、`keyword`（同 `search_records`）、`min_amount`／`max_amount`。只列已入帳、未作廢的支出，發生日由新到舊、同日依明細 ID。符合超過 1,000 筆時回 `invalid` 帶出實際筆數、不建立清單；0 筆時只回 `total=0`、不建立清單。其餘建立清單（`L` 代號，成員為連續的 `x` 代號）並回傳 `list`、`total`、`pages`、`page` 與第 1 頁表格（每頁 300 列，欄位 `ref`、`occurred_on`、`merchant`、`item`、`note`、`amount`、`currency`、`category`（上層/子分類）、`tags`）；`list` 加 `page` 讀同一份清單的其他頁，不重新查詢；帶 `list` 時同時給篩選條件回 `invalid`。
-  - `propose_batch_edit`（寫入類）：`list`、`selection`（成員代號或範圍，半形或全形逗號分隔，空白忽略、重複與重疊去重）、`mode`（`include` 預設；`exclude` 為全選後排除，selection 為空即全選）、`changes`（由批次變更定義產生說明：`category_id`、`add_tag_ids`、`remove_tag_ids`）、`occurred_on`（省略為今天）、`note`。清單還有未輸出的頁時回 `invalid`「清單還有第 N 頁尚未查看」；選取段落不屬於這份清單或範圍反向時回 `invalid` 指出該段；選取 0 筆回 `invalid`。草稿含清單全部明細與勾選，最多 1,000 筆；指到某一列的錯誤改以 `selection` 欄位帶出該列代號。回傳事件不帶內容，另附 `batch`：`changes`（代號）、`change_labels`（可讀文字）、`total`、`selected`（不能套用的列不計）與 `unavailable`（`ref`、`reason`）。`get_event` 讀批次修改草稿時同樣只回這份 `batch`（同一個產生函式），不輸出逐列資料。
-  - `replace_draft` 可替換本對話的批次修改草稿，不需先 `get_event`，直接以新的 `list`、`selection` 替換（必要時先 `find_batch_candidates` 重新查詢）；只帶 `list`、`selection`、`mode`、`changes`（可換成新的清單），替換會覆蓋使用者在卡片上調整過的勾選；批次修改與其他草稿種類不能互換。
+- 批次修改：要把多筆已入帳支出改成同一個消費類型或標籤時用批次修改（見「批次修改」），不用 `propose_amendment`（修改提案最多 200 項）。
 - `replace_draft` 的內容可以直接從 `get_event` 讀出的內容修改後送回：`id`、`food_name`、`owner`，引用食品時換算出的營養，以及拆解紀錄的 `source=breakdown`，輸入時都會忽略（這些值由程式計算）。拆解紀錄帶的營養等於替換前同一筆（同 `id`）的加總時，視為照抄的舊值略過，由程式依新的明細重新加總（模型只改明細用量時常這樣送）；等於新的明細加總時也接受；其他值被拒，避免模型想直接改營養卻被默默忽略，要直接改營養須同時給 `components: []`。拆解紀錄帶了非 `null` 的 `food_id` 或 `food_ref` 也會被拒，因為兩種寫法互相矛盾。`occurred_on` 選填：記帳與設定變更草稿省略時沿用原本的日期，飲食草稿的日期一律由第一筆的 `eaten_at` 決定。飲食草稿帶了 `finance`、`ops` 或記帳用的 `kind` 時，錯誤訊息會指出要拿掉的欄位。
 - 歷史中的助理訊息後附上它引用的草稿清單（系統資料），每行為「代號｜種類｜狀態｜摘要」（例如 `e3`），狀態取自目前資料。記帳、飲食與批次修改草稿才有摘要：飲食列紀錄的品名；批次修改寫「批次修改 已選 82/87 筆｜消費類型→生活/吃｜+外食｜-宵夜」（已選數依存下的勾選，分類為「上層/子分類」）；記帳每個明細寫「類型 名稱 金額 幣別」（名稱依序取商家、分類名稱、標的代碼（symbol），轉移與餘額沒有名稱，金額為原幣不換算）。餘額的扣款快照（`delta`）帶帳戶名稱並寫增減（例如「餘額 中信活存 -2500 TWD」），一般快照沒有名稱、寫新餘額。摘要最多 5 項、80 個字，品名先整理成單行並去掉「｜」。修改提案、設定變更、快照修正只有前三欄。
 - 已捨棄草稿的內容不沿用：使用者在卡片上捨棄後再說「新增、再加」，只放這則訊息與仍有效草稿提到的項目；只有使用者明確要恢復或重做已捨棄的內容時，AI 才讀出已捨棄的草稿並新建一份。捨棄不刪除明細，`get_event` 仍讀得到，可以回答「剛剛捨棄的是什麼」。
@@ -89,6 +86,29 @@ AI 看到與送出的記錄識別一律是短代號，不是 UUID。代號只存
 - 財務草稿的餘額可在卡片上修改（「設定餘額／增減」切換，對應 `amount`／`delta`，非現金帳戶沒有增減）；財務與飲食修改提案可在卡片上逐項修改或移除；快照修正只能確認或捨棄，數字有誤請修改已入帳資料後重新產生。
 - 使用範圍：系統提示限定 AI 只處理記帳、飲食紀錄與財務分析，以及相關的營養與理財一般知識。無關的要求（寫程式、翻譯、時事、閒聊）不回答、不呼叫工具，只用一句話說明能協助的範圍；同一則訊息夾帶無關要求時，照常處理記帳或飲食的部分。問 App 怎麼操作時只說明 AI 能代為做的事，不描述畫面與按鈕（模型不知道畫面長什麼樣子）。使用者自訂指示不能放寬範圍。這是提示層的規則，真正的保護是每日 token 上限。
 - 系統提示中的分類、帳戶名稱與自訂指示先去掉換行與控制字元（整理成單行），並標示為資料而非指示。
+
+### 批次修改
+
+要把多筆已入帳支出改成同一個消費類型、或加上／移除同一個標籤時，AI 先用 `find_batch_candidates` 篩出候選清單，再用 `propose_batch_edit` 建立批次修改草稿；回覆說明篩出幾筆、選了幾筆與判斷原則，不逐筆列出。
+
+`find_batch_candidates`（查詢類）：
+
+- 參數：目標 `expense_line`；條件皆選填、至少一項：`category_ids`（預設只比對指定的分類本身，`include_children=true` 才含子分類）、`tag_ids`（任一符合）、`from`／`to`（不受 366 天限制）、`keyword`（同 `search_records`）、`min_amount`／`max_amount`；`list` 加 `page` 讀同一份清單的其他頁，不重新查詢。
+- 範圍：只列已入帳、未作廢的支出，發生日由新到舊、同日依明細 ID。
+- 錯誤：符合超過 1,000 筆時回 `invalid` 帶出實際筆數、不建立清單；帶 `list` 時同時給篩選條件回 `invalid`。
+- 回傳：0 筆時只回 `total=0`、不建立清單；其餘建立清單（見「清單」）並回傳 `list`、`total`、`pages`、`page` 與該頁表格（欄位 `ref`、`occurred_on`、`merchant`、`item`、`note`、`amount`、`currency`、`category`（上層/子分類）、`tags`）。
+
+`propose_batch_edit`（寫入類）：
+
+- 參數：`list`、`selection`（成員代號或範圍，寫法見「記錄代號」）、`mode`（`include` 預設；`exclude` 為全選後排除，`selection` 為空即全選）、`changes`（由批次變更定義產生說明：`category_id`、`add_tag_ids`、`remove_tag_ids`）、`occurred_on`（省略為今天）、`note`。
+- 錯誤：清單還有未輸出的頁時回 `invalid`「清單還有第 N 頁尚未查看」；選取段落不屬於這份清單或範圍反向時回 `invalid` 指出該段；選取 0 筆回 `invalid`；指到某一列的錯誤改以 `selection` 欄位帶出該列代號。
+- 草稿：含清單全部明細與勾選，最多 1,000 筆。
+- 回傳：事件不帶內容，另附 `batch`：`changes`（代號）、`change_labels`（可讀文字）、`total`、`selected`（不能套用的列不計）與 `unavailable`（`ref`、`reason`）。`get_event` 讀批次修改草稿時同樣只回這份 `batch`（同一個產生函式），不輸出逐列資料。
+
+`replace_draft`：
+
+- 可替換本對話的批次修改草稿，不需先 `get_event`，直接以新的 `list`、`selection` 替換（必要時先 `find_batch_candidates` 重新查詢）。
+- 只帶 `list`、`selection`、`mode`、`changes`（可換成新的清單）；替換會覆蓋使用者在卡片上調整過的勾選；批次修改與其他草稿種類不能互換。
 
 ## 飲食估算與營養查詢
 - 一般料理拆成食材，用 `search_ingredients` 查自己的食品與衛福部食品。
