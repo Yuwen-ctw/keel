@@ -77,12 +77,17 @@ func TestNoToolSaysSameFormatAs(t *testing.T) {
 	testdb.Require(t, err == nil, "ADKTools: %v", err)
 	for _, tl := range ts {
 		testdb.Require(t, !strings.Contains(tl.Description(), "格式同"), "%s 說明含「格式同」", tl.Name())
-		if d, ok := tl.(interface {
+		d, ok := tl.(interface {
 			Declaration() *genai.FunctionDeclaration
-		}); ok {
-			b, _ := json.Marshal(d.Declaration())
-			testdb.Require(t, !strings.Contains(string(b), "格式同"), "%s 參數說明含「格式同」：%s", tl.Name(), b)
+		})
+		if !ok {
+			t.Fatalf("%s 沒有實作 Declaration()，無法檢查參數說明", tl.Name())
 		}
+		b, err := json.Marshal(d.Declaration())
+		if err != nil {
+			t.Fatalf("%s 的 Declaration 無法序列化：%v", tl.Name(), err)
+		}
+		testdb.Require(t, !strings.Contains(string(b), "格式同"), "%s 參數說明含「格式同」：%s", tl.Name(), b)
 	}
 }
 
@@ -90,13 +95,11 @@ func TestNoToolSaysSameFormatAs(t *testing.T) {
 func TestGeneratedSectionsEmbedded(t *testing.T) {
 	desc := toolDescriptions(t)
 	a := desc["propose_amendment"]
-	for _, w := range []string{"meal_entry", "components 每項欄位", "food_name", "只在修改已入帳紀錄時用來對應目前的明細"} {
-		if w == "food_name" {
-			testdb.Require(t, !strings.Contains(a, w+"（"), "唯讀欄位不應列出：%s", a)
-			continue
-		}
+	for _, w := range []string{"meal_entry", "components 每項欄位", "只在修改已入帳紀錄時用來對應目前的明細"} {
 		testdb.Require(t, strings.Contains(a, w), "propose_amendment 缺少 %q：%s", w, a)
 	}
+	// 唯讀欄位不列在說明中
+	testdb.Require(t, !strings.Contains(a, "food_name（"), "唯讀欄位 food_name 不應列出：%s", a)
 	r := desc["replace_draft"]
 	for _, w := range []string{"entries 每筆", "new_foods 每項", "expenses（支出）", "category_create（新增分類）", "food_id 為 UUID 字串"} {
 		testdb.Require(t, strings.Contains(r, w), "replace_draft 缺少 %q", w)
