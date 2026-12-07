@@ -114,6 +114,10 @@ func (d *Def) collectIDPaths(prefix Path, out *[]Path) {
 	for _, f := range d.Fields {
 		p := append(append(Path{}, prefix...), f.Name)
 		if f.Ref != "" {
+			if f.Kind == KindArray && f.Elem == nil {
+				// 純 ID 字串清單：每個元素都是代號
+				p = append(p, ArrayElem)
+			}
 			*out = append(*out, p)
 		}
 		if f.Elem != nil {
@@ -224,6 +228,7 @@ func checkMatches(t testing.TB, d *Def, goType reflect.Type, prefix string) {
 			if et.Kind() == reflect.Slice || et.Kind() == reflect.Array {
 				et = et.Elem()
 			}
+			// Elem 對應 map 或非結構型別時，無從比對欄位名稱，略過巢狀檢查
 			if deref(et).Kind() == reflect.Struct {
 				checkMatches(t, f.Elem, et, prefix+f.Name+".")
 			}
@@ -248,7 +253,7 @@ func collectJSONFields(t reflect.Type, out map[string]reflect.Type) {
 		sf := t.Field(i)
 		tag, hasTag := sf.Tag.Lookup("json")
 		name, _, _ := strings.Cut(tag, ",")
-		if tag == "-" {
+		if tag == "-" { // 只有恰為 "-" 才略過；"-," 是名為 "-" 的欄位（同 encoding/json）
 			continue
 		}
 		if sf.Anonymous && (!hasTag || name == "") {

@@ -163,3 +163,29 @@ func TestCheckMatchesReportsMismatch(t *testing.T) {
 		t.Fatalf("errs = %v", f.errs)
 	}
 }
+
+func TestIDPathsPlainArrayOfIDs(t *testing.T) {
+	d := &inputdef.Def{Fields: []inputdef.Field{
+		{Name: "add_tag_ids", Kind: inputdef.KindArray, Ref: "c"},
+	}}
+	paths := d.IDPaths()
+	if len(paths) != 1 || paths[0].String() != "add_tag_ids[*]" {
+		t.Fatalf("IDPaths = %v", paths)
+	}
+	raw := map[string]any{"add_tag_ids": []any{"c1", "c2", 3}}
+	inputdef.VisitStrings(raw, paths[0], func(s string) string { return s + "!" })
+	got := raw["add_tag_ids"].([]any)
+	if got[0] != "c1!" || got[1] != "c2!" || got[2] != 3 {
+		t.Fatalf("%v", raw)
+	}
+}
+
+type dashTag struct {
+	Skip string `json:"-"`
+	Dash string `json:"-,"`
+}
+
+func TestCheckMatchesDashTag(t *testing.T) {
+	d := &inputdef.Def{Fields: []inputdef.Field{{Name: "-", Kind: inputdef.KindString}}}
+	inputdef.CheckMatches(t, d, reflect.TypeFor[dashTag]())
+}
