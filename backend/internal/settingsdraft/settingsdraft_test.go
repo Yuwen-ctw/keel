@@ -554,3 +554,25 @@ func TestParseUnknownFoodField(t *testing.T) {
 	_, err := f.propose(`[{"op":"food_create","food":{"kind":"food","name":"a","base_amount":"1","base_unit":"g","save":true}}]`)
 	wantApp(t, err, "invalid", "ops[0].food.save")
 }
+
+// 非 AI 路徑（events API）建立的設定變更，web 食品缺查詢日期時，寫入時以寫入時間補上（與飲食草稿一致）。
+func TestFoodCreateWebFillsLookedUpAt(t *testing.T) {
+	f := setup(t)
+	before := time.Now().Add(-time.Minute)
+	ev := f.mustPropose(`[{"op":"food_create","food":{"kind":"food","name":"網路豆漿","base_amount":"100","base_unit":"ml","source":"web","nutrients":{"energy":"40"}}}]`)
+	f.mustConfirm(ev.ID)
+	got := f.foodByName("網路豆漿")
+	testdb.Require(t, got.LookedUpAt != nil && got.LookedUpAt.After(before), "looked_up_at %v", got.LookedUpAt)
+}
+
+// 較早寫入、content 沒有查詢日期的草稿，確認時以草稿建立時間補上。
+func TestFoodCreateWebFillsLookedUpAtOnConfirmFromCreatedAt(t *testing.T) {
+	f := setup(t)
+	ev := f.mustPropose(`[{"op":"food_create","food":{"kind":"food","name":"舊草稿豆漿","base_amount":"100","base_unit":"ml","source":"web","nutrients":{"energy":"40"}}}]`)
+	_, err := testdb.Superuser(t, f.pool).Exec(f.ctx, `UPDATE core.events SET created_at='2026-01-01T00:00:00Z',
+		content = jsonb_set(content, '{ops,0,food}', (content#>'{ops,0,food}') - 'looked_up_at') WHERE id=$1`, ev.ID)
+	testdb.Require(t, err == nil, "age draft: %v", err)
+	f.mustConfirm(ev.ID)
+	got := f.foodByName("舊草稿豆漿")
+	testdb.Require(t, got.LookedUpAt != nil && got.LookedUpAt.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), "looked_up_at %v", got.LookedUpAt)
+}

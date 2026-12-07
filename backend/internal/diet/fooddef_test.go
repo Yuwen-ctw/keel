@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"keel/internal/diet"
-	"keel/internal/platform/apperr"
 	"keel/internal/platform/inputdef"
 )
 
@@ -52,20 +51,5 @@ func TestFoodDefAINormalize(t *testing.T) {
 		if !reflect.DeepEqual(c.in, c.want) {
 			t.Errorf("%s：got %v want %v", c.name, c.in, c.want)
 		}
-	}
-}
-
-// HTTP 只套 Normalize：save 與日期不整理，由解碼指出欄位。
-func TestHTTPFoodNotAINormalized(t *testing.T) {
-	def := diet.FoodDefAt(time.Now())
-	m := map[string]any{"kind": "food", "name": "a", "base_amount": "1", "source": "label", "save": true}
-	def.Apply(m, false)
-	if _, has := m["save"]; !has {
-		t.Fatalf("HTTP 不應整理 save：%v", m)
-	}
-	_, err := diet.DecodeFoodInput([]byte(`{"kind":"food","name":"a","base_amount":"1","source":"label","save":true}`), "")
-	ae, ok := err.(*apperr.Error)
-	if !ok || ae.Field != "save" {
-		t.Fatalf("got %#v", err)
 	}
 }

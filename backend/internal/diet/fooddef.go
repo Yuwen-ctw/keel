@@ -85,9 +85,9 @@ func FoodDefAt(now time.Time) *inputdef.Def {
 	}
 }
 
-// normalizeFoodJSON 對食品 JSON 套用 Normalize（HTTP 與 AI 共用的部分）；不是物件或無法處理時原樣回傳，
+// NormalizeFoodJSON 對食品 JSON 套用 Normalize（HTTP 與 AI 共用的部分）；不是物件或無法處理時原樣回傳，
 // 留給解碼回報錯誤。數字以 json.Number 保留原樣，不損失精度。
-func normalizeFoodJSON(raw []byte, now time.Time) []byte {
+func NormalizeFoodJSON(raw []byte, now time.Time) []byte {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var m map[string]any
@@ -108,5 +108,5 @@ func normalizeFoodInput(in FoodInput, at time.Time) (FoodInput, error) {
 	if err != nil {
 		return in, err
 	}
-	return DecodeFoodInput(normalizeFoodJSON(raw, at), "")
+	return DecodeFoodInput(NormalizeFoodJSON(raw, at), "")
 }

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -387,8 +388,15 @@ func (m Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUI
 	if err != nil {
 		return err
 	}
+	// 網路查詢的食品缺查詢日期時，以寫入草稿的時間補上（與飲食草稿一致）
+	now := time.Now()
+	for i := range ops {
+		if !emptyJSON(ops[i].Food) {
+			ops[i].Food = diet.NormalizeFoodJSON(ops[i].Food, now)
+		}
+	}
 	if err := dryRun(ctx, tx, func(sp pgx.Tx) error {
-		_, err := m.apply(ctx, sp, uid, ops)
+		_, err := m.apply(ctx, sp, uid, ops, now)
 		return err
 	}); err != nil {
 		return err
@@ -430,7 +438,7 @@ func (m Module) Validate(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev event
 		return err
 	}
 	return dryRun(ctx, tx, func(sp pgx.Tx) error {
-		_, err := m.apply(ctx, sp, uid, ops)
+		_, err := m.apply(ctx, sp, uid, ops, ev.CreatedAt)
 		return err
 	})
 }
@@ -444,7 +452,8 @@ func (m Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev even
 	if err != nil {
 		return err
 	}
-	c, err := m.apply(ctx, tx, uid, ops)
+	// 較早寫入、food 仍缺查詢日期的草稿，以草稿建立時間補上（寫入時已補的不受影響）
+	c, err := m.apply(ctx, tx, uid, ops, ev.CreatedAt)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -70,6 +71,7 @@ type applier struct {
 	ctx  context.Context
 	tx   pgx.Tx
 	uid  uuid.UUID
+	at   time.Time
 	refs map[string]uuid.UUID
 	// foodRefs 是 food_create 的代稱對應，與分類代稱分開。
 	foodRefs map[string]uuid.UUID
@@ -168,7 +170,7 @@ func (a *applier) foodInput(i int, raw json.RawMessage) (diet.FoodInput, error) 
 	if err != nil {
 		return diet.FoodInput{}, err
 	}
-	in, err := diet.DecodeFoodInput(sub, opField(i, "food"))
+	in, err := diet.DecodeFoodInput(diet.NormalizeFoodJSON(sub, a.at), opField(i, "food"))
 	if err != nil {
 		return in, err
 	}
@@ -316,8 +318,9 @@ func (a *applier) op(i int, o Op) error {
 // apply 依序套用 ops，回傳套用紀錄（套用前名稱、代稱對應）；任一項失敗即回錯誤，由呼叫端回滾。
 // 有分類變更時先取得使用者的合併鎖，再鎖任何分類列：合併必須如此（見 categories.LockMerges），
 // 改名、封存也一併序列化，避免與設定頁的並行合併以相反順序互等。
-func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op) (Content, error) {
-	a := &applier{m: m, ctx: ctx, tx: tx, uid: uid, refs: map[string]uuid.UUID{}, foodRefs: map[string]uuid.UUID{}, out: newContent(ops)}
+// at 是補食品查詢日期用的時間（見 diet.FoodDefAt）。
+func (m Module) apply(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ops []Op, at time.Time) (Content, error) {
+	a := &applier{m: m, at: at, ctx: ctx, tx: tx, uid: uid, refs: map[string]uuid.UUID{}, foodRefs: map[string]uuid.UUID{}, out: newContent(ops)}
 	for _, o := range ops {
 		if strings.HasPrefix(o.Op, "category_") {
 			if err := categories.LockMerges(ctx, tx, uid); err != nil {

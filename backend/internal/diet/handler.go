@@ -67,7 +67,8 @@ func foodInputOf(r *http.Request) (FoodInput, error) {
 	if err != nil {
 		return FoodInput{}, apperr.Invalid("body", "請求內容格式錯誤")
 	}
-	return DecodeFoodInput(raw, "")
+	// 與草稿一致：web 缺查詢日期時補上現在（HTTP 只套 Normalize，不做 AI 整理）
+	return DecodeFoodInput(NormalizeFoodJSON(raw, time.Now()), "")
 }
 
 func (h *Handler) ListFoods(w http.ResponseWriter, r *http.Request) {

@@ -125,3 +125,23 @@ func TestHandler_FoodsTagIgnoredForArchived(t *testing.T) {
 	rec = do("GET", "/v1/diet/foods?archived=1&tag=web", "")
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "舊標示"), "archived = %d %s", rec.Code, rec.Body)
 }
+
+// HTTP 建立食品只套 Normalize：save 這類 AI 整理的欄位不會被吃掉，回 invalid 並指出欄位。
+func TestHTTPFoodNotAINormalized(t *testing.T) {
+	pool := testdb.New(t)
+	h := server.New(pool, authtest.Verifier{})
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/v1/diet/foods", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer test:alice")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := post(`{"kind":"food","name":"a","base_amount":"1","base_unit":"g","source":"label","save":true}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"save"`), "save = %d %s", rec.Code, rec.Body)
+	rec = post(`{"kind":"food","name":"b","base_amount":"1","base_unit":"g","source":"web","looked_up_at":"2026-12-06"}`)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"looked_up_at"`), "date = %d %s", rec.Code, rec.Body)
+	rec = post(`{"kind":"food","name":"c","base_amount":"1","base_unit":"g","source":"web"}`)
+	testdb.Require(t, rec.Code == http.StatusCreated && !strings.Contains(rec.Body.String(), `"looked_up_at":null`), "web 無日期 = %d %s", rec.Code, rec.Body)
+}

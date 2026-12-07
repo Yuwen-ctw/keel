@@ -711,14 +711,37 @@ func TestMealAndSettingsFoodNormalizeSame(t *testing.T) {
 		Entries:  []map[string]any{{"eaten_at": "2026-12-06T08:00:00+08:00", "name": "豆漿", "food_ref": "soy", "quantity": "100", "unit": "ml"}},
 		NewFoods: []map[string]any{{"ref": "soy", "save": false, "food": mk()}}})
 	testdb.Require(t, err == nil, "meal: %v", err)
+	// 兩邊的儲存形式不同（飲食草稿存解碼後的結構、設定變更存原始 JSON），解碼成 FoodInput 後逐欄比對整份。
 	var raw struct {
 		NewFoods []struct {
-			Food map[string]any `json:"food"`
+			Food diet.FoodInput `json:"food"`
 		} `json:"new_foods"`
 	}
 	testdb.Require(t, json.Unmarshal(res.Event.Payload[diet.ModuleName], &raw) == nil, "decode")
+	settingsJSON, err := json.Marshal(ops[0]["food"])
+	testdb.Require(t, err == nil, "marshal: %v", err)
+	want, err := diet.DecodeFoodInput(settingsJSON, "")
+	testdb.Require(t, err == nil, "decode settings food: %v", err)
 	got := raw.NewFoods[0].Food
-	want := ops[0]["food"].(map[string]any)
-	testdb.Require(t, got["looked_up_at"] == want["looked_up_at"] && got["source"] == want["source"] &&
-		got["name"] == want["name"], "meal %v settings %v", got, want)
+	testdb.Require(t, got.LookedUpAt != nil && want.LookedUpAt != nil, "looked_up_at %v %v", got.LookedUpAt, want.LookedUpAt)
+	testdb.Require(t, reflect.DeepEqual(got.LookedUpAt.UTC(), want.LookedUpAt.UTC()), "looked_up_at %v %v", got.LookedUpAt, want.LookedUpAt)
+	got.LookedUpAt, want.LookedUpAt = nil, nil
+	// 空陣列與 nil 在儲存形式上有差別，比對序列化後的內容（nil 與空陣列都視為空）。
+	gm, wm := foodMap(t, got), foodMap(t, want)
+	testdb.Require(t, reflect.DeepEqual(gm, wm), "meal %v settings %v", gm, wm)
+}
+
+// foodMap 把 FoodInput 轉成 map，並去掉空陣列與 null 的欄位。
+func foodMap(t *testing.T, in diet.FoodInput) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(in)
+	testdb.Require(t, err == nil, "marshal: %v", err)
+	var m map[string]any
+	testdb.Require(t, json.Unmarshal(raw, &m) == nil, "unmarshal")
+	for k, v := range m {
+		if a, ok := v.([]any); ok && len(a) == 0 || v == nil {
+			delete(m, k)
+		}
+	}
+	return m
 }
