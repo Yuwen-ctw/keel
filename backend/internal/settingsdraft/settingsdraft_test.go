@@ -448,7 +448,7 @@ func TestSettings_FoodUpdateFromLookupKeepsSource(t *testing.T) {
 	fs := &diet.FoodService{Pool: f.pool}
 	nd, err := fs.Create(f.ctx, f.uid, diet.FoodInput{Kind: "packaged", Name: "麵線", BaseAmount: decimal.NewFromInt(100), BaseUnit: "g", Source: "label"})
 	testdb.Require(t, err == nil, "create: %v", err)
-	upd := strings.Replace(noodleJSON, `"source":"label"`, `"source":"official"`, 1)
+	upd := strings.Replace(noodleJSON, `"source":"label"`, `"source":"web"`, 1)
 
 	ev := f.mustPropose(fmt.Sprintf(`[{"op":"food_update","id":%q,"from_lookup":true,"food":%s}]`, nd.ID, upd))
 	c := contentOf(t, ev)

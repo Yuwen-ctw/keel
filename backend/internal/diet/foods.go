@@ -2,7 +2,6 @@ package diet
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -59,8 +58,6 @@ type FoodInput struct {
 	LookedUpAt  *time.Time      `json:"looked_up_at"`
 	Units       []Unit          `json:"units"`
 	Ingredients []Ingredient    `json:"ingredients,omitempty"`
-	// LegacySourceURLs 只為了讓帶有 source_urls 的舊草稿與請求仍能解碼，內容一律忽略、不儲存。
-	LegacySourceURLs json.RawMessage `json:"source_urls,omitempty"`
 }
 
 // Food 是食品資料庫的一筆食物；料理的 Nutrients 為即時計算值（對應 BaseAmount 個 BaseUnit）。
@@ -113,14 +110,6 @@ var (
 	foodKinds   = map[string]bool{"food": true, "recipe": true}
 	foodSources = map[string]bool{"label": true, "web": true, "estimate": true, "user": true}
 )
-
-// normalizeSource 把舊的網路來源（official 品牌官網、database 其他網站）轉成 web，其餘原樣回傳。
-func normalizeSource(s string) string {
-	if s == "official" || s == "database" {
-		return "web"
-	}
-	return s
-}
 
 // normalizeKind 把舊的種類（packaged 包裝食品、dish 外食）轉成 food，其餘原樣回傳。
 func normalizeKind(k string) string {
@@ -380,7 +369,7 @@ func foodNutrients(in FoodInput) Nutrients {
 
 // CreateFoodTx 在交易內新增食物並回傳 id。
 func CreateFoodTx(ctx context.Context, tx pgx.Tx, uid uuid.UUID, in FoodInput) (uuid.UUID, error) {
-	in.Kind, in.Source = normalizeKind(in.Kind), normalizeSource(in.Source)
+	in.Kind = normalizeKind(in.Kind)
 	if err := validateFoodInput(in); err != nil {
 		return uuid.Nil, err
 	}
@@ -419,7 +408,7 @@ func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInpu
 	if !fromLookup {
 		in.Source = "user"
 	}
-	in.Kind, in.Source = normalizeKind(in.Kind), normalizeSource(in.Source)
+	in.Kind = normalizeKind(in.Kind)
 	if err := validateFoodInput(in); err != nil {
 		return Food{}, err
 	}

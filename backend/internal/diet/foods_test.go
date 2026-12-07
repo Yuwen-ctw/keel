@@ -810,19 +810,17 @@ func TestSearchPage_TagInvalid(t *testing.T) {
 	invalidField(t, err, "tag")
 }
 
-// 舊的網路來源（official、database）一律存成 web；舊草稿或請求帶 source_urls 時忽略，回應也沒有這個欄位。
-func TestFood_LegacyWebSource(t *testing.T) {
+// 舊的網路來源（official、database）與已停用的 source_urls 已不再接受，錯誤指出欄位。
+func TestFood_LegacySourceRejected(t *testing.T) {
 	s, uid, ctx, _ := newFoodEnv(t)
 	for _, src := range []string{"official", "database"} {
-		in, err := diet.DecodeFoodInput([]byte(`{"kind":"food","name":"拿鐵`+src+`","base_amount":"1","base_unit":"杯","nutrients":{"energy":"100"},"source":"`+src+`","source_urls":["https://example.com/"]}`), "food")
+		in, err := diet.DecodeFoodInput([]byte(`{"kind":"food","name":"拿鐵`+src+`","base_amount":"1","base_unit":"杯","nutrients":{"energy":"100"},"source":"`+src+`"}`), "food")
 		testdb.Require(t, err == nil, "decode %s: %v", src, err)
-		f := mustCreate(t, s, ctx, uid, in)
-		testdb.Require(t, f.Source == "web", "%s stored as %s", src, f.Source)
-		raw, _ := json.Marshal(f)
-		testdb.Require(t, !strings.Contains(string(raw), "source_urls"), "response %s", raw)
+		_, err = s.Create(ctx, uid, in)
+		invalidField(t, err, "source")
 	}
-	_, err := s.Create(ctx, uid, sourced("x", "official"))
-	testdb.Require(t, err == nil, "official via struct: %v", err)
+	_, err := diet.DecodeFoodInput([]byte(`{"kind":"food","name":"x","base_amount":"1","base_unit":"杯","source":"web","source_urls":["https://example.com/"]}`), "food")
+	invalidField(t, err, "food.source_urls")
 	_, err = s.Create(ctx, uid, sourced("y", "bogus"))
 	invalidField(t, err, "source")
 }

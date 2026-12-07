@@ -165,7 +165,7 @@ func buildComponents(ctx context.Context, tx pgx.Tx, foods foodCache, field stri
 			}
 			return nil, total, apperr.Invalid(cf+".name", "名稱需為 1 到 100 字")
 		}
-		r.source = normalizeSource(c.Source)
+		r.source = c.Source
 		if r.source == "" && food != nil {
 			r.source = food.Source
 		}

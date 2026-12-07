@@ -9,9 +9,6 @@ export { FOOD_KIND_TEXT } from './diet'
 export const SOURCE_LABEL: Record<string, string> = {
   label: '營養標示',
   web: '網路查詢',
-  // 舊草稿可能仍是 official、database（資料庫已統一為 web）
-  official: '網路查詢',
-  database: '網路查詢',
   estimate: '模型估算',
   user: '自訂食品',
   tfda: '衛福部',
@@ -30,11 +27,9 @@ export const FOOD_TAGS: readonly { key: FoodTag; label: string }[] = [
 ]
 export const isFoodTag = (v: unknown): v is FoodTag => FOOD_TAGS.some((t) => t.key === v)
 
-const WEB_SOURCES = new Set(['web', 'official', 'database'])
-
 // 網路查詢的查詢日期，台北時區 YYYY/MM/DD；其他來源或沒有日期回 null
 export function lookedUpLabel(f: { source: string; looked_up_at: string | null }): string | null {
-  if (!WEB_SOURCES.has(f.source) || !f.looked_up_at) return null
+  if (f.source !== 'web' || !f.looked_up_at) return null
   return dateTaipei(f.looked_up_at).replaceAll('-', '/')
 }
 

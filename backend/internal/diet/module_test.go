@@ -329,7 +329,7 @@ func confirmFoods(t *testing.T, e *mealEnv, foods ...string) (events.Event, []*s
 }
 
 func webFood(name, source, extra string) string {
-	return fmt.Sprintf(`"food":{"kind":"packaged","name":%q,"brand":"某店","base_amount":"1","base_unit":"份","nutrients":{"energy":"300"},"source":%q,"source_urls":["https://example.com/a"]%s}`, name, source, extra)
+	return fmt.Sprintf(`"food":{"kind":"packaged","name":%q,"brand":"某店","base_amount":"1","base_unit":"份","nutrients":{"energy":"300"},"source":%q%s}`, name, source, extra)
 }
 
 func (e *mealEnv) lookedUpAt(t *testing.T, id *string) *time.Time {
@@ -342,14 +342,14 @@ func (e *mealEnv) lookedUpAt(t *testing.T, id *string) *time.Time {
 
 func TestConfirm_FillsLookedUpAt(t *testing.T) {
 	e := newMealEnv(t)
-	ev, ids := confirmFoods(t, e, `"save":true,`+webFood("大杯拿鐵", "official", ""))
+	ev, ids := confirmFoods(t, e, `"save":true,`+webFood("大杯拿鐵", "web", ""))
 	got := e.lookedUpAt(t, ids[0])
 	testdb.Require(t, got != nil && nearTime(*got, ev.CreatedAt), "looked_up_at %v want near %v", got, ev.CreatedAt)
 }
 
 func TestConfirm_KeepsGivenLookedUpAt(t *testing.T) {
 	e := newMealEnv(t)
-	_, ids := confirmFoods(t, e, `"save":true,`+webFood("大杯拿鐵", "database", `,"looked_up_at":"2026-11-01T00:00:00Z"`))
+	_, ids := confirmFoods(t, e, `"save":true,`+webFood("大杯拿鐵", "web", `,"looked_up_at":"2026-11-01T00:00:00Z"`))
 	got := e.lookedUpAt(t, ids[0])
 	testdb.Require(t, got != nil && got.Equal(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)), "looked_up_at %v", got)
 }
@@ -358,8 +358,8 @@ func TestConfirm_FillsLookedUpAtOnlyForWebSaved(t *testing.T) {
 	e := newMealEnv(t)
 	before := e.foodCount()
 	ev, ids := confirmFoods(t, e,
-		`"save":true,`+webFood("甲", "official", ""),
-		`"save":false,`+webFood("乙", "database", ""),
+		`"save":true,`+webFood("甲", "web", ""),
+		`"save":false,`+webFood("乙", "web", ""),
 		`"save":true,`+webFood("丙", "label", ""))
 	testdb.Require(t, e.foodCount() == before+2, "want 2 new foods, got %d", e.foodCount()-before)
 	got := e.lookedUpAt(t, ids[0])
@@ -372,7 +372,7 @@ func TestConfirm_FillsLookedUpAtOnlyForWebSaved(t *testing.T) {
 func TestReplaceDraft_FillsLookedUpAtAtWriteTime(t *testing.T) {
 	e := newMealEnv(t)
 	payload := `{"entries":[{"eaten_at":"2026-11-26T12:00:00+08:00","meal_tag":"lunch","name":"拿鐵","food_ref":"ref:f0","quantity":"1","unit":"份"}],
-		"new_foods":[{"ref":"f0","save":true,` + webFood("大杯拿鐵", "official", "") + `}]}`
+		"new_foods":[{"ref":"f0","save":true,` + webFood("大杯拿鐵", "web", "") + `}]}`
 	ev := e.draft("meal", payload)
 	_, err := testdb.Superuser(t, e.pool).Exec(e.ctx, `UPDATE core.events SET created_at = '2026-01-01T00:00:00Z' WHERE id = $1`, ev.ID)
 	testdb.Require(t, err == nil, "age draft: %v", err)
@@ -391,24 +391,18 @@ func nearTime(a, b time.Time) bool {
 	return d > -5*time.Second && d < 5*time.Second
 }
 
-// 分支前就在等待確認的草稿：draft_foods 的定義仍是 official、帶 source_urls、沒有 looked_up_at。
-// 讀取時不帶出 source_urls、來源顯示為 web；確認時以草稿建立時間補上查詢日期。
-func TestConfirm_LegacyDraftFood(t *testing.T) {
+// 較早寫入、沒有 looked_up_at 的網路查詢草稿食品：確認時以草稿建立時間補上查詢日期。
+func TestConfirm_DraftFoodWithoutLookedUpAt(t *testing.T) {
 	e := newMealEnv(t)
 	payload := `{"entries":[{"eaten_at":"2026-11-26T12:00:00+08:00","meal_tag":"lunch","name":"拿鐵","food_ref":"ref:f0","quantity":"1","unit":"份"}],
-		"new_foods":[{"ref":"f0","save":true,` + webFood("大杯拿鐵", "official", "") + `}]}`
+		"new_foods":[{"ref":"f0","save":true,` + webFood("大杯拿鐵", "web", "") + `}]}`
 	ev := e.draft("meal", payload)
 	_, err := testdb.Superuser(t, e.pool).Exec(e.ctx, `UPDATE diet.draft_foods
-		SET definition = (definition - 'looked_up_at') || '{"source":"official","source_urls":["https://example.com/a"]}'::jsonb
+		SET definition = definition - 'looked_up_at'
 		WHERE event_id = $1`, ev.ID)
-	testdb.Require(t, err == nil, "legacy definition: %v", err)
+	testdb.Require(t, err == nil, "strip looked_up_at: %v", err)
 
-	got, err := e.ev.Get(e.ctx, e.uid, ev.ID)
-	testdb.Require(t, err == nil, "get: %v", err)
-	raw := string(got.Payload["diet"])
-	testdb.Require(t, !strings.Contains(raw, "source_urls") && strings.Contains(raw, `"source":"web"`), "draft payload %s", raw)
-
-	got, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
 	testdb.Require(t, err == nil, "confirm: %v", err)
 	at := e.lookedUpAt(t, readMeal(t, got).Entries[0].FoodID)
 	testdb.Require(t, at != nil && nearTime(*at, ev.CreatedAt), "looked_up_at %v want near %v", at, ev.CreatedAt)

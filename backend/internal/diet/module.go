@@ -221,16 +221,12 @@ func parseFood(raw json.RawMessage, field string, now time.Time) (FoodInput, err
 	if emptyJSON(raw) {
 		return FoodInput{}, apperr.Invalid(field, "缺少食物定義")
 	}
-	in, err := DecodeFoodInput(raw, field)
+	in, err := DecodeFoodInput(NormalizeFoodJSON(raw, now), field)
 	if err != nil {
 		return FoodInput{}, err
 	}
 	if in.Ingredients != nil {
 		return FoodInput{}, apperr.Invalid(field+".ingredients", "草稿只能新增食品（food），不可包含 ingredients")
-	}
-	in.Source = normalizeSource(in.Source)
-	if in, err = normalizeFoodInput(in, now); err != nil {
-		return FoodInput{}, prefixed(err, field)
 	}
 	if in.Kind = normalizeKind(in.Kind); in.Kind != "food" {
 		return FoodInput{}, apperr.Invalid(field+".kind", "草稿只能新增食品（food）")
@@ -239,7 +235,6 @@ func parseFood(raw json.RawMessage, field string, now time.Time) (FoodInput, err
 	for i := range in.Units {
 		in.Units[i].Name = strings.TrimSpace(in.Units[i].Name)
 	}
-	in.LegacySourceURLs = nil
 	if in.Units == nil {
 		in.Units = []Unit{}
 	}
@@ -381,7 +376,7 @@ func buildEntries(ctx context.Context, tx pgx.Tx, in []entryInput, foods map[str
 		if n := utf8.RuneCountInString(r.name); n < 1 || n > 100 {
 			return nil, apperr.Invalid(field+".name", "名稱需為 1 到 100 字")
 		}
-		r.source = normalizeSource(e.Source)
+		r.source = e.Source
 		if r.source == "" && food != nil {
 			r.source = food.Source
 		}
@@ -536,9 +531,6 @@ func readDraftFoods(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]NewFoo
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return nil, nil, err
 		}
-		// 較早寫入的定義可能仍是 official、database 並帶 source_urls：讀出時就轉成現行格式，
-		// 確認時才會依 web 補查詢日期，讀取草稿也不帶出網址。
-		s.Source, s.LegacySourceURLs = normalizeSource(s.Source), nil
 		nf.Food = s.FoodInput
 		out = append(out, nf)
 		stored = append(stored, s)

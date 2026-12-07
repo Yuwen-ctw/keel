@@ -12,7 +12,7 @@ import (
 )
 
 const dietFoodBody = `{"kind":"packaged","name":"燕麥奶","brand":"某牌","base_amount":"100","base_unit":"ml",
-"nutrients":{"energy":"45.5","protein":"1"},"source":"label","source_urls":[],"units":[{"name":"盒","amount":"250"}]}`
+"nutrients":{"energy":"45.5","protein":"1"},"source":"label","units":[{"name":"盒","amount":"250"}]}`
 
 func decode(t *testing.T, body []byte, v any) {
 	t.Helper()

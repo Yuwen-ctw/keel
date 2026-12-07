@@ -108,7 +108,7 @@ func createFoodHTTP(t *testing.T, do func(method, path, body string) *httptest.R
 
 func TestHandler_FoodsTag(t *testing.T) {
 	do := foodsTagHandler(t)
-	createFoodHTTP(t, do, "官網拿鐵", "official")
+	createFoodHTTP(t, do, "官網拿鐵", "web")
 	createFoodHTTP(t, do, "標示餅乾", "label")
 	rec := do("GET", "/v1/diet/foods?tag=web", "")
 	testdb.Require(t, rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "官網拿鐵") && !strings.Contains(rec.Body.String(), "標示餅乾"),

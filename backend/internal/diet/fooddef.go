@@ -53,8 +53,6 @@ func FoodDefAt(now time.Time) *inputdef.Def {
 					{Name: "unit", Kind: inputdef.KindString, Required: true},
 				},
 			}},
-			// 舊欄位，內容忽略；隨舊來源一併移除。
-			{Name: "source_urls", Kind: inputdef.KindArray, Desc: "已停用，內容忽略"},
 		},
 		Normalize: func(m map[string]any) {
 			if m["source"] == "web" && m["looked_up_at"] == nil {
