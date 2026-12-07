@@ -21,7 +21,7 @@ const maxImageNoteRunes = 1000
 
 // ImageNote 是一張圖片的描述。
 type ImageNote struct {
-	AttachmentID string `json:"attachment_id"`
+	AttachmentID string `json:"attachment_id" ref:"p" jsonschema:"圖片的附件代號，例如 p2"`
 	Description  string `json:"description" jsonschema:"客觀列出品項、估計份量、看得到的文字與價格；看不到價格時寫明「沒有看得到的價格」，最多 1000 字"`
 }
 
@@ -86,7 +86,7 @@ const maxViewImages = 4
 
 // ViewImagesArgs 是 view_images 的參數。
 type ViewImagesArgs struct {
-	AttachmentIDs []string `json:"attachment_ids" jsonschema:"要重看的圖片附件 ID，1～4 個"`
+	AttachmentIDs []string `json:"attachment_ids" ref:"p" jsonschema:"要重看的圖片附件代號（例如 p2），1～4 個"`
 }
 
 // ViewImagesResult 是 view_images 的結果。

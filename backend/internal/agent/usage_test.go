@@ -59,7 +59,7 @@ func TestReply_RecordsUsagePerCall(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
 	f.setTitle(f.conv.ID, "午餐") // 不產生標題，只看回覆的呼叫
-	tool := call("create_draft", lunchArgs(food, "2026-11-19"))
+	tool := call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19"))
 	tool.Usage = um(100, 0, 10, 0)
 	f.model.Steps = []agenttest.Step{tool, {Text: "已建立草稿", Usage: um(150, 100, 20, 5)}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
@@ -97,7 +97,7 @@ func TestReply_UsageRecordedOnFailure(t *testing.T) {
 
 	// (a) 建立草稿後模型錯誤：用量連到「回覆中斷」訊息。
 	f.setTitle(f.conv.ID, "a")
-	tool := call("create_draft", lunchArgs(food, "2026-11-19"))
+	tool := call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19"))
 	tool.Usage = um(100, 0, 10, 0)
 	f.model.Steps = []agenttest.Step{tool, {Err: errors.New("model down")}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})

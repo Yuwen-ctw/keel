@@ -21,6 +21,7 @@ import (
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
+	"keel/internal/agent/refs"
 	"keel/internal/agent/tools"
 	"keel/internal/chat"
 	"keel/internal/platform/apperr"
@@ -183,6 +184,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 	tb.UserID = uid
 	tb.MessageID = res.UserMessage.ID
 	tb.ConversationID = convID
+	tb.Refs = refs.New(convID, uid)
 	tb.Attachments = s.Attachments
 	tb.CurrentAttachments = attachmentIDs
 	tb.Now = s.now

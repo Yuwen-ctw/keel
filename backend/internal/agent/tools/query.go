@@ -118,7 +118,7 @@ func (tb *Toolbox) ListEvents(ctx context.Context, args ListEventsArgs) (ListEve
 }
 
 type GetEventArgs struct {
-	ID string `json:"id" jsonschema:"事件 ID（UUID）"`
+	ID string `json:"id" ref:"e" jsonschema:"事件代號，例如 e7"`
 }
 
 type GetEventResult struct {
@@ -223,9 +223,9 @@ type PivotArgs struct {
 	To          string   `json:"to" jsonschema:"結束日期，格式 YYYY-MM-DD"`
 	Rows        []string `json:"rows,omitempty" jsonschema:"列維度：year、month、day、category、subcategory、budget；列與欄合計最多 3 個且不得重複"`
 	Cols        []string `json:"cols,omitempty" jsonschema:"欄維度，可用值同 rows"`
-	CategoryIDs []string `json:"category_ids,omitempty" jsonschema:"只計入這些支出分類（含子分類）的 ID"`
-	TagIDs      []string `json:"tag_ids,omitempty" jsonschema:"只計入帶有這些標籤的支出的標籤 ID"`
-	BudgetIDs   []string `json:"budget_ids,omitempty" jsonschema:"只計入對應到這些預算的支出的預算 ID"`
+	CategoryIDs []string `json:"category_ids,omitempty" ref:"c" jsonschema:"只計入這些支出分類（含子分類）的代號，例如 c3"`
+	TagIDs      []string `json:"tag_ids,omitempty" ref:"c" jsonschema:"只計入帶有這些標籤的支出的標籤代號，例如 c8"`
+	BudgetIDs   []string `json:"budget_ids,omitempty" ref:"c" jsonschema:"只計入對應到這些預算的支出的預算代號，例如 c5"`
 	Keyword     string   `json:"keyword,omitempty" jsonschema:"只計入店家、品項或備註含此關鍵字的支出（部分符合、不分大小寫，最多 50 字）"`
 	Measure     string   `json:"measure,omitempty" jsonschema:"sum（金額合計，預設）或 count（筆數）"`
 }

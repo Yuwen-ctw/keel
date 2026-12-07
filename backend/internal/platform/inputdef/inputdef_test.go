@@ -51,6 +51,20 @@ func TestIDPaths(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("IDPaths = %v, want %v", got, want)
 	}
+	for _, p := range paths {
+		if d.RefAt(p) == "" {
+			t.Fatalf("RefAt(%s) 為空", p)
+		}
+	}
+	if got := d.RefAt(paths[1]); got != "c" {
+		t.Fatalf("RefAt(owner) = %q", got)
+	}
+	if got := d.RefAt(inputdef.Path{"ingredients"}); got != "" {
+		t.Fatalf("RefAt(ingredients) = %q, want 空", got)
+	}
+	if got := d.RefAt(inputdef.Path{"nope"}); got != "" {
+		t.Fatalf("RefAt(nope) = %q, want 空", got)
+	}
 }
 
 func TestApplyRecursesAINormalizeOnlyWhenAI(t *testing.T) {

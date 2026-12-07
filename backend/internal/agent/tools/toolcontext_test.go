@@ -106,7 +106,7 @@ func TestADKTools_RecordsOnlySuccessfulQueries(t *testing.T) {
 	testdb.Require(t, f.tb.ToolContext() == before, "失敗的查詢不記錄")
 
 	food := f.category(f.uid, categories.KindExpense, "伙食")
-	testdb.Require(t, run("create_draft", map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": expenseLines(food, "350")}) == nil, "create_draft 應成功")
+	testdb.Require(t, run("create_draft", map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": f.codeLines(food, "350")}) == nil, "create_draft 應成功")
 	_ = run("list_categories", map[string]any{})
 	testdb.Require(t, f.tb.ToolContext() == before, "寫入與非查詢工具不記錄")
 }

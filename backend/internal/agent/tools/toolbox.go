@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/genai"
 
+	"keel/internal/agent/refs"
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/nutrition"
 	"keel/internal/analytics/pivot"
@@ -34,6 +35,10 @@ type Toolbox struct {
 	// ConversationID 是目前對話：用於工具呼叫日誌，以及限定 replace_draft／discard_draft 只能操作本對話中 AI 建立的草稿。
 	// 零值時這兩個工具一律拒絕。
 	ConversationID uuid.UUID
+
+	// Refs 是本對話的記錄代號登錄：ADK 包裝層以它把模型給的代號換回 UUID、把輸出中的 UUID 換成代號。
+	// Toolbox 方法本身只收 UUID，直接呼叫方法時不經過代號；nil 時 ADKTools 回錯誤。
+	Refs *refs.Registry
 
 	Categories  *categories.Service
 	Accounts    *accounts.Service

@@ -38,6 +38,11 @@ func expenseLines(food uuid.UUID, amount string) map[string]any {
 	return map[string]any{"expenses": []any{map[string]any{"amount": amount, "merchant": "全聯", "category_id": food.String()}}}
 }
 
+// codeLines 與 expenseLines 相同，但分類填代號：經 ADK 工具（模型）送出的參數用代號。
+func (f *fixture) codeLines(food uuid.UUID, amount string) map[string]any {
+	return map[string]any{"expenses": []any{map[string]any{"amount": amount, "merchant": "全聯", "category_id": f.code(food)}}}
+}
+
 func (f *fixture) eventCount() int {
 	f.t.Helper()
 	evs, err := f.ev.List(f.ctx, f.uid, events.ListFilter{})
@@ -288,16 +293,16 @@ func TestTools_NoWayToConfirm(t *testing.T) {
 	run := create.(runner)
 	// finance 內夾帶 status → invalid，錯誤訊息帶欄位名稱。
 	_, err = run.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02",
-		"finance": map[string]any{"status": "confirmed", "expenses": []any{map[string]any{"amount": "350", "category_id": food.String()}}}})
+		"finance": map[string]any{"status": "confirmed", "expenses": []any{map[string]any{"amount": "350", "category_id": f.code(food)}}}})
 	wantCode(t, err, "invalid")
 	testdb.Require(t, strings.Contains(err.Error(), "finance"), "message lacks field: %v", err)
 	// 事件層級的 status 不在參數 schema 內，ADK 直接拒絕。
 	_, err = run.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "status": "confirmed",
-		"finance": expenseLines(food, "350")})
+		"finance": f.codeLines(food, "350")})
 	testdb.Require(t, err != nil, "extra status accepted")
 	testdb.Require(t, f.eventCount() == 0, "events created")
 
-	res, err := run.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": expenseLines(food, "350")})
+	res, err := run.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": f.codeLines(food, "350")})
 	testdb.Require(t, err == nil && res["event"] != nil, "run create %v %v", res, err)
 	evs, err := f.ev.List(f.ctx, f.uid, events.ListFilter{})
 	testdb.Require(t, err == nil && len(evs) == 1 && evs[0].Status == "draft" && evs[0].ConfirmedAt == nil, "events %+v %v", evs, err)
@@ -324,7 +329,7 @@ func TestDraftAmounts_RejectInexactNumbers(t *testing.T) {
 	food := f.category(f.uid, categories.KindExpense, "伙食")
 	create := f.tool("create_draft")
 	line := func(amount any) map[string]any {
-		return map[string]any{"expenses": []any{map[string]any{"amount": amount, "category_id": food.String()}}}
+		return map[string]any{"expenses": []any{map[string]any{"amount": amount, "category_id": f.code(food)}}}
 	}
 
 	_, err := create.Run(fakeCtx{}, map[string]any{"kind": "general", "occurred_on": "2026-03-02", "finance": line(350.5)})
@@ -346,7 +351,7 @@ func TestDraftAmounts_RejectInexactNumbers(t *testing.T) {
 
 	// 修改提案的 set 同樣檢查。
 	orig := f.record(f.uid, "2026-03-02", `{"expenses":[{"amount":"350","category_id":"`+food.String()+`"}]}`, true)
-	target := linesOf(t, orig).Expenses[0].ID.String()
+	target := f.code(*linesOf(t, orig).Expenses[0].ID)
 	propose := f.tool("propose_amendment")
 	_, err = propose.Run(fakeCtx{}, map[string]any{"occurred_on": "2026-03-10",
 		"amendments": []any{map[string]any{"target": "expense_line", "target_id": target, "action": "update", "set": map[string]any{"amount": 380.5}}}})

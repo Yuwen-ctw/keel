@@ -18,6 +18,7 @@ import (
 	"google.golang.org/adk/v2/tool/toolconfirmation"
 	"google.golang.org/genai"
 
+	"keel/internal/agent/refs"
 	"keel/internal/agent/tools"
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/pivot"
@@ -70,6 +71,7 @@ func (f *fixture) toolbox(uid, convID uuid.UUID) *tools.Toolbox {
 	testdb.Require(f.t, err == nil, "append message: %v", err)
 	tb := tools.New(f.pool, f.ev, uid, m.ID)
 	tb.ConversationID = convID
+	tb.Refs = refs.New(convID, uid)
 	return tb
 }
 
@@ -277,7 +279,7 @@ func TestTools_ADKToolsBuildWithUniqueNames(t *testing.T) {
 	// 經由 ADK 執行：模型給的參數轉成 Go 型別、結果轉成 map；錯誤原樣回傳。
 	res, err := find("list_categories").(runner).Run(fakeCtx{}, map[string]any{})
 	testdb.Require(t, err == nil && res["categories"] != nil, "run list_categories %v %v", res, err)
-	_, err = find("get_event").(runner).Run(fakeCtx{}, map[string]any{"id": uuid.NewString()})
+	_, err = find("get_event").(runner).Run(fakeCtx{}, map[string]any{"id": f.shownCode("e1", "e", uuid.New())})
 	wantCode(t, err, "not_found")
 }
 

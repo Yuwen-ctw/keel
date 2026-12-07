@@ -191,8 +191,8 @@ func (tb *Toolbox) LookupFoodNutrition(ctx context.Context, args LookupFoodArgs)
 // MealDraftArgs 是 create_meal_draft 的參數。
 type MealDraftArgs struct {
 	Note     string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
-	Entries  []map[string]any `json:"entries" jsonschema:"飲食紀錄，至少一筆，格式見工具描述"`
-	NewFoods []map[string]any `json:"new_foods,omitempty" jsonschema:"食品資料庫沒有、要新增的食物，格式見工具描述"`
+	Entries  []map[string]any `json:"entries" refdef:"meal" jsonschema:"飲食紀錄，至少一筆，格式見工具描述"`
+	NewFoods []map[string]any `json:"new_foods,omitempty" refdef:"new_food" jsonschema:"食品資料庫沒有、要新增的食物，格式見工具描述"`
 }
 
 func (tb *Toolbox) now() time.Time {

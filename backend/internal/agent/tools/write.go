@@ -36,24 +36,24 @@ type DraftArgs struct {
 	Kind       string         `json:"kind" jsonschema:"事件類型：general（一般）或 salary（薪資分配）；修改已入帳的紀錄請改用 propose_amendment"`
 	OccurredOn string         `json:"occurred_on" jsonschema:"發生日期，格式 YYYY-MM-DD"`
 	Note       string         `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
-	Finance    map[string]any `json:"finance" jsonschema:"財務明細（物件），欄位說明見工具描述"`
+	Finance    map[string]any `json:"finance" refdef:"finance" jsonschema:"財務明細（物件），欄位說明見工具描述"`
 }
 
 // ReplaceDraftArgs 是 replace_draft 的參數：以新內容整份替換草稿。
 // 記帳草稿用 kind 與 finance；設定變更草稿用 ops（種類不能互換）。
 type ReplaceDraftArgs struct {
-	ID         string           `json:"id" jsonschema:"要替換的草稿事件 ID（UUID）"`
+	ID         string           `json:"id" ref:"e" jsonschema:"要替換的草稿事件代號，例如 e7"`
 	Kind       string           `json:"kind,omitempty" jsonschema:"記帳草稿必填：事件類型 general（一般）或 salary（薪資分配）；設定變更草稿不用"`
 	OccurredOn string           `json:"occurred_on,omitempty" jsonschema:"選填：發生日期，格式 YYYY-MM-DD；省略時沿用草稿目前的日期，飲食草稿不看這個欄位"`
 	Note       string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
-	Finance    map[string]any   `json:"finance,omitempty" jsonschema:"記帳草稿必填：完整的新財務明細（物件），會整份取代原本的明細；欄位說明見工具描述"`
-	Ops        []map[string]any `json:"ops,omitempty" jsonschema:"設定變更草稿必填：完整的新設定變更清單，會整份取代原本的清單；格式見工具描述"`
-	Entries    []map[string]any `json:"entries,omitempty" jsonschema:"飲食草稿必填：完整的新紀錄清單，格式見工具描述"`
-	NewFoods   []map[string]any `json:"new_foods,omitempty" jsonschema:"飲食草稿：完整的新食物清單，格式見工具描述"`
+	Finance    map[string]any   `json:"finance,omitempty" refdef:"finance" jsonschema:"記帳草稿必填：完整的新財務明細（物件），會整份取代原本的明細；欄位說明見工具描述"`
+	Ops        []map[string]any `json:"ops,omitempty" refdef:"ops" jsonschema:"設定變更草稿必填：完整的新設定變更清單，會整份取代原本的清單；格式見工具描述"`
+	Entries    []map[string]any `json:"entries,omitempty" refdef:"meal" jsonschema:"飲食草稿必填：完整的新紀錄清單，格式見工具描述"`
+	NewFoods   []map[string]any `json:"new_foods,omitempty" refdef:"new_food" jsonschema:"飲食草稿：完整的新食物清單，格式見工具描述"`
 }
 
 type DiscardDraftArgs struct {
-	ID string `json:"id" jsonschema:"要捨棄的草稿事件 ID（UUID）"`
+	ID string `json:"id" ref:"e" jsonschema:"要捨棄的草稿事件代號，例如 e7"`
 }
 
 // DraftResult 是寫入工具回傳的事件（含明細 id；修改提案含 current）。
@@ -66,9 +66,9 @@ type DraftResult struct {
 // AmendmentArg 是修改提案中的一項修改。
 type AmendmentArg struct {
 	Target   string         `json:"target" jsonschema:"目標明細種類，可用值見工具描述的 amendments 欄位"`
-	TargetID string         `json:"target_id" jsonschema:"目標明細 ID，見工具描述的 amendments 欄位"`
+	TargetID string         `json:"target_id" ref:"*" jsonschema:"目標明細代號（例如 x40、m9），見工具描述的 amendments 欄位"`
 	Action   string         `json:"action" jsonschema:"update 或 void，見工具描述的 amendments 欄位"`
-	Set      map[string]any `json:"set,omitempty" jsonschema:"只用於 update，見工具描述的 amendments 欄位"`
+	Set      map[string]any `json:"set,omitempty" refdef:"amendment_set" jsonschema:"只用於 update，見工具描述的 amendments 欄位"`
 }
 
 type ProposeAmendmentArgs struct {
@@ -214,7 +214,7 @@ func normalizeSettingsOps(ops []map[string]any, now time.Time) []map[string]any 
 type ProposeSettingsArgs struct {
 	OccurredOn string           `json:"occurred_on,omitempty" jsonschema:"提案日期，格式 YYYY-MM-DD；省略時為今天（台北）"`
 	Note       string           `json:"note,omitempty" jsonschema:"變更原因，最多 500 字"`
-	Ops        []map[string]any `json:"ops" jsonschema:"設定變更清單，格式見工具描述"`
+	Ops        []map[string]any `json:"ops" refdef:"ops" jsonschema:"設定變更清單，格式見工具描述"`
 }
 
 // ProposeSettingsChange 建立 kind=settings_change 的設定變更草稿；使用者在介面確認後才依序套用。

@@ -18,6 +18,7 @@ import (
 
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
+	"keel/internal/agent/refs"
 	"keel/internal/agent/tools"
 	"keel/internal/blob"
 	"keel/internal/chat"
@@ -93,10 +94,11 @@ func (f *fixture) setTitle(convID uuid.UUID, title string) {
 	testdb.Require(f.t, err == nil, "set title: %v", err)
 }
 
-func lunchArgs(food uuid.UUID, occurredOn string) map[string]any {
+// lunchArgs 是模型送出的 create_draft 參數；food 為分類代號（見 fixture.code）。
+func lunchArgs(food, occurredOn string) map[string]any {
 	return map[string]any{
 		"kind": "general", "occurred_on": occurredOn, "note": "午餐",
-		"finance": map[string]any{"expenses": []any{map[string]any{"amount": "120", "merchant": "午餐", "category_id": food.String()}}},
+		"finance": map[string]any{"expenses": []any{map[string]any{"amount": "120", "merchant": "午餐", "category_id": food}}},
 	}
 }
 
@@ -141,7 +143,7 @@ func TestReply_CreatesDraftAndStoresMessages(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
 	f.model.Steps = []agenttest.Step{
-		call("create_draft", lunchArgs(food, "2026-11-19")),
+		call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19")),
 		{Text: "已建立草稿"},
 		{Text: "午餐記帳"},
 	}
@@ -170,7 +172,7 @@ func TestReply_DraftStaysDraft(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
 	f.model.Steps = []agenttest.Step{
-		call("create_draft", lunchArgs(food, "2026-11-19")),
+		call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19")),
 		call("confirm_event", map[string]any{"id": uuid.NewString()}),
 		{Text: "請在畫面上確認"},
 	}
@@ -192,10 +194,10 @@ func TestReply_DraftStaysDraft(t *testing.T) {
 func TestReply_ParallelToolCalls(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
-	dinner := lunchArgs(food, "2026-11-19")
+	dinner := lunchArgs(f.code(f.conv.ID, food), "2026-11-19")
 	dinner["note"] = "晚餐"
 	f.model.Steps = []agenttest.Step{
-		{Calls: []genai.FunctionCall{{Name: "create_draft", Args: lunchArgs(food, "2026-11-19")}, {Name: "create_draft", Args: dinner}}},
+		{Calls: []genai.FunctionCall{{Name: "create_draft", Args: lunchArgs(f.code(f.conv.ID, food), "2026-11-19")}, {Name: "create_draft", Args: dinner}}},
 		{Text: "已建立兩筆草稿"},
 	}
 	f.setTitle(f.conv.ID, "兩餐")
@@ -211,7 +213,7 @@ func TestReply_ToolErrorIsReportedNotFatal(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
 	f.model.Steps = []agenttest.Step{
-		call("create_draft", lunchArgs(food, "2026/11/19")),
+		call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026/11/19")),
 		{Text: "日期格式不對，我再試一次"},
 	}
 	f.setTitle(f.conv.ID, "午餐")
@@ -320,7 +322,7 @@ func TestReply_ModelErrorKeepsUserMessageOnly(t *testing.T) {
 
 	food := f.category("伙食")
 	conv := f.newConv(f.uid)
-	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026/11/19")), {Err: errors.New("model down")}}
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(f.code(conv.ID, food), "2026/11/19")), {Err: errors.New("model down")}}
 	res, err := f.svc.Reply(f.ctx, f.uid, conv.ID, "記午餐", nil, func(agent.Delta) {})
 	testdb.Require(t, err != nil && res.AssistantMessage.ID == uuid.Nil, "want error mid-way: %v %+v", err, res.AssistantMessage)
 	ms = f.messages(conv.ID)
@@ -487,7 +489,7 @@ func TestReply_AssistantStoredWhenClientDisconnects(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
 	f.setTitle(f.conv.ID, "午餐")
-	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}}
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19")), {Text: "已建立草稿"}}
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
 	f.svc.Models = agent.NewModels(&cancelAfter{Scripted: f.model, n: 2, cancel: cancel})
@@ -539,7 +541,7 @@ func TestReply_FailureAfterDraftLinksDrafts(t *testing.T) {
 	food := f.category("伙食")
 	f.setTitle(f.conv.ID, "午餐")
 	f.model.Steps = []agenttest.Step{
-		{Text: "部分文字", Calls: []genai.FunctionCall{{Name: "create_draft", Args: lunchArgs(food, "2026-11-19")}}},
+		{Text: "部分文字", Calls: []genai.FunctionCall{{Name: "create_draft", Args: lunchArgs(f.code(f.conv.ID, food), "2026-11-19")}}},
 		{Err: errors.New("model down")},
 	}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
@@ -625,7 +627,7 @@ func TestReply_SeparatesTurns(t *testing.T) {
 	food := f.category("伙食")
 	f.setTitle(f.conv.ID, "午餐")
 	f.model.Steps = []agenttest.Step{
-		{Text: "我先建立草稿", Calls: []genai.FunctionCall{{Name: "create_draft", Args: lunchArgs(food, "2026-11-19")}}},
+		{Text: "我先建立草稿", Calls: []genai.FunctionCall{{Name: "create_draft", Args: lunchArgs(f.code(f.conv.ID, food), "2026-11-19")}}},
 		{Text: "已建立草稿"},
 	}
 	var deltas []string
@@ -640,7 +642,7 @@ func TestReply_EmptyFinalText(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
 	f.setTitle(f.conv.ID, "午餐")
-	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {}}
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19")), {}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	testdb.Require(t, res.AssistantMessage.Content == "已完成。請到草稿頁確認。" && len(res.AssistantMessage.EventIDs) == 1, "assistant %+v", res.AssistantMessage)
@@ -728,7 +730,7 @@ func (f *fixture) draftFromFirstReply(t *testing.T) uuid.UUID {
 	t.Helper()
 	food := f.category("伙食")
 	f.setTitle(f.conv.ID, "午餐")
-	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}}
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19")), {Text: "已建立草稿"}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil && len(res.AssistantMessage.EventIDs) == 1, "first reply: %v %+v", err, res.AssistantMessage)
 	return res.AssistantMessage.EventIDs[0]
@@ -738,7 +740,7 @@ func (f *fixture) draftFromFirstReply(t *testing.T) uuid.UUID {
 func TestReply_DiscardNotStoredOnMessage(t *testing.T) {
 	f := setup(t)
 	id := f.draftFromFirstReply(t)
-	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": id.String()}), {Text: "已捨棄"}}
+	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": f.code(f.conv.ID, id)}), {Text: "已捨棄"}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "不要了", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	testdb.Require(t, len(res.AssistantMessage.EventIDs) == 0, "event ids %v", res.AssistantMessage.EventIDs)
@@ -749,7 +751,7 @@ func TestReply_DiscardNotStoredOnMessage(t *testing.T) {
 func TestReply_DiscardOnlyFailureNoInterruptedMessage(t *testing.T) {
 	f := setup(t)
 	id := f.draftFromFirstReply(t)
-	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": id.String()}), {Err: errors.New("model down")}}
+	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": f.code(f.conv.ID, id)}), {Err: errors.New("model down")}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "不要了", nil, func(agent.Delta) {})
 	testdb.Require(t, err != nil, "want error")
 	testdb.Require(t, res.AssistantMessage.ID == uuid.Nil, "assistant %+v", res.AssistantMessage)
@@ -761,7 +763,7 @@ func TestReply_HistoryDraftStatusIsCurrent(t *testing.T) {
 	f := setup(t)
 	food := f.category("伙食")
 	f.setTitle(f.conv.ID, "午餐")
-	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}, {Text: "好"}}
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19")), {Text: "已建立草稿"}, {Text: "好"}}
 	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "記午餐", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil && len(res.AssistantMessage.EventIDs) == 1, "reply 1: %v %+v", err, res.AssistantMessage)
 	id := res.AssistantMessage.EventIDs[0]
@@ -810,7 +812,7 @@ func TestReply_HistoryShowsImageDescription(t *testing.T) {
 	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
 	testdb.Require(t, err == nil, "upload: %v", err)
 	f.model.Steps = []agenttest.Step{
-		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": att.ID.String(), "description": "雞腿便當"}}}),
+		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": f.code(f.conv.ID, att.ID), "description": "雞腿便當"}}}),
 		{Text: "好的"},
 		{Text: "第二輪"},
 	}
@@ -864,7 +866,7 @@ func TestReply_NoBackfillWhenNoted(t *testing.T) {
 	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
 	testdb.Require(t, err == nil, "upload: %v", err)
 	f.model.Steps = []agenttest.Step{
-		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": att.ID.String(), "description": "雞腿便當"}}}),
+		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": f.code(f.conv.ID, att.ID), "description": "雞腿便當"}}}),
 		{Text: "好的"},
 		{Text: "不應被使用"},
 	}
@@ -931,9 +933,9 @@ func TestReply_ViewImagesAttachesToNextCall(t *testing.T) {
 	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
 	testdb.Require(t, err == nil, "upload: %v", err)
 	f.model.Steps = []agenttest.Step{
-		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": att.ID.String(), "description": "雞腿便當"}}}),
+		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": f.code(f.conv.ID, att.ID), "description": "雞腿便當"}}}),
 		{Text: "好的"},
-		call("view_images", map[string]any{"attachment_ids": []any{att.ID.String()}}),
+		call("view_images", map[string]any{"attachment_ids": []any{f.code(f.conv.ID, att.ID)}}),
 		{Text: "重看後是雞腿便當"},
 		{Text: "第三輪"},
 	}
@@ -959,4 +961,19 @@ func TestReply_ViewImagesAttachesToNextCall(t *testing.T) {
 	prev := req.Contents[len(req.Contents)-2]
 	testdb.Require(t, len(prev.Parts) > 0 && prev.Parts[0].FunctionResponse != nil && prev.Parts[0].FunctionResponse.Name == "view_images", "圖片應接在工具結果之後 %+v", prev)
 	testdb.Require(t, !hasImagePart(f.model.Requests[4]), "下一則訊息不應帶圖片")
+}
+
+// code 把 id 換成對話 convID 中的代號並記為已輸出，等同先前的工具輸出列過這筆記錄；模型送出的參數用它。
+func (f *fixture) code(convID, id uuid.UUID) string { return f.codeFor(f.uid, convID, id) }
+
+// codeFor 與 code 相同，用於 f.uid 以外的使用者（例如 HTTP 測試的登入者）。
+func (f *fixture) codeFor(uid, convID, id uuid.UUID) string {
+	f.t.Helper()
+	var out any
+	err := db.WithUserTx(f.ctx, f.pool, uid, func(tx pgx.Tx) (err error) {
+		out, err = refs.New(convID, uid).Encode(f.ctx, tx, id.String())
+		return err
+	})
+	testdb.Require(f.t, err == nil, "encode %s: %v", id, err)
+	return out.(string)
 }

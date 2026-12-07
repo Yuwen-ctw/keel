@@ -184,7 +184,7 @@ func TestReply_ToolContextNotSavedWhenInterrupted(t *testing.T) {
 	food := f.category("伙食")
 	f.model.Steps = []agenttest.Step{
 		call("search_records", map[string]any{"from": "2026-11-01", "to": "2026-11-30"}),
-		call("create_draft", lunchArgs(food, "2026-11-19")),
+		call("create_draft", lunchArgs(f.code(f.conv.ID, food), "2026-11-19")),
 		{Err: errors.New("model down")},
 	}
 	f.setTitle(f.conv.ID, "中斷")

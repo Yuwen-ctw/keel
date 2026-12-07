@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"keel/internal/agent/tools"
 	"keel/internal/diet"
 	"keel/internal/finance/categories"
@@ -89,9 +91,10 @@ func TestReplaceMealDraft_RoundTripsGetEvent(t *testing.T) {
 	before, err := f.tb.GetEvent(f.ctx, tools.GetEventArgs{ID: id})
 	testdb.Require(t, err == nil, "get: %v", err)
 
-	entries, foods := readBack(t, f, id)
+	code := f.code(uuid.MustParse(id)) // 模型看到的是代號
+	entries, foods := readBack(t, f, code)
 	replace := f.tool("replace_draft")
-	_, err = replace.Run(fakeCtx{}, map[string]any{"id": id, "entries": entries, "new_foods": foods})
+	_, err = replace.Run(fakeCtx{}, map[string]any{"id": code, "entries": entries, "new_foods": foods})
 	testdb.Require(t, err == nil, "replace unchanged: %v", err)
 	after, err := f.tb.GetEvent(f.ctx, tools.GetEventArgs{ID: id})
 	testdb.Require(t, err == nil, "get: %v", err)
@@ -99,10 +102,10 @@ func TestReplaceMealDraft_RoundTripsGetEvent(t *testing.T) {
 		"round trip changed content:\nbefore %s\nafter  %s", shape(dietOf(t, before.Event)), shape(dietOf(t, after.Event)))
 
 	// 拆解紀錄的衛福部食材減半：紀錄熱量變少，其他紀錄不變。
-	entries, foods = readBack(t, f, id)
+	entries, foods = readBack(t, f, code)
 	comp := entries[2].(map[string]any)["components"].([]any)[0].(map[string]any)
 	comp["quantity"] = "100"
-	_, err = replace.Run(fakeCtx{}, map[string]any{"id": id, "entries": entries, "new_foods": foods})
+	_, err = replace.Run(fakeCtx{}, map[string]any{"id": code, "entries": entries, "new_foods": foods})
 	testdb.Require(t, err == nil, "replace halved: %v", err)
 	halved, err := f.tb.GetEvent(f.ctx, tools.GetEventArgs{ID: id})
 	testdb.Require(t, err == nil, "get: %v", err)
@@ -111,9 +114,9 @@ func TestReplaceMealDraft_RoundTripsGetEvent(t *testing.T) {
 		h.Entries[0].Nutrients.Energy.Equal(b.Entries[0].Nutrients.Energy), "energy before %s after %s", shape(b), shape(h))
 
 	// 同一筆拆解紀錄刻意改了營養（不是照抄的舊加總）：擋下，不默默忽略。
-	entries, foods = readBack(t, f, id)
+	entries, foods = readBack(t, f, code)
 	entries[2].(map[string]any)["nutrients"].(map[string]any)["energy"] = "300"
-	_, err = replace.Run(fakeCtx{}, map[string]any{"id": id, "entries": entries, "new_foods": foods})
+	_, err = replace.Run(fakeCtx{}, map[string]any{"id": code, "entries": entries, "new_foods": foods})
 	wantCode(t, err, "invalid")
 }
 

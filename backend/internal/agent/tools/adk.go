@@ -29,6 +29,8 @@ type builder struct {
 }
 
 // add 以 functiontool.New 包裝一個方法：參數的 JSON Schema 由 A 推導（欄位說明來自 jsonschema tag）。
+// 模型看到與送出的記錄 ID 都是代號：呼叫 fn 前以 ResolveArgs 把參數中的代號換回 UUID，
+// 呼叫後把結果中的 UUID 換成代號，模型與查詢紀錄（tool_context）都只看到代號；Toolbox 方法本身照舊收送 UUID。
 // 結果型別含 uuid、decimal 等自訂 JSON 編碼的欄位，推導出的 schema 與實際輸出不符，
 // 因此輸出 schema 只限定為 object，模型看到的是 encoding/json 的實際輸出。
 // 錯誤經 forModel 把欄位名稱放進訊息，因為 ADK 只把 err.Error() 交給模型。
@@ -48,20 +50,41 @@ func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R
 		return
 	}
 	tb := b.tb
-	t, err := functiontool.New(cfg, func(ctx agent.Context, args A) (R, error) {
+	t, err := functiontool.New(cfg, func(ctx agent.Context, args A) (any, error) {
 		start := time.Now()
-		r, err := fn(ctx, args)
+		// 查詢紀錄存模型送出的參數（代號），在解析前複製；解析會就地改寫參數中的 map。
+		var sent A
+		if queryTools[name] {
+			sent = copyArgs(args)
+		}
+		var out any
+		err := tb.ResolveArgs(ctx, &args)
+		if err == nil {
+			var r R
+			if r, err = fn(ctx, args); err == nil {
+				out, err = tb.encodeOutput(ctx, r)
+			}
+		}
 		tb.logCall(name, err, time.Since(start))
 		if err == nil && queryTools[name] {
-			tb.recordQuery(name, args, r)
+			tb.recordQuery(name, sent, out)
 		}
-		return r, tb.limitRepeats(name, forModel(err))
+		return out, tb.limitRepeats(name, forModel(err))
 	})
 	if err != nil {
 		b.err = fmt.Errorf("build tool %s: %w", name, err)
 		return
 	}
 	b.tools = append(b.tools, t)
+}
+
+// copyArgs 以 JSON 來回複製參數（參數來自模型的 JSON，來回不失真），之後改寫原參數不影響複本。
+func copyArgs[A any](args A) A {
+	var out A
+	if b, err := json.Marshal(args); err == nil {
+		_ = json.Unmarshal(b, &out)
+	}
+	return out
 }
 
 // withFieldDescription 以推導出的 schema 為基礎改寫某個參數欄位的說明，
@@ -123,6 +146,9 @@ func forModel(err error) error {
 // ADKTools 把查詢與寫入工具包成 ADK function tool；工具描述為繁體中文。
 // 寫入工具只能產生草稿與提案，沒有任何確認入帳或直接儲存的工具。
 func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
+	if tb.Refs == nil {
+		return nil, errors.New("tools: 未設定代號登錄（Toolbox.Refs）")
+	}
 	b := &builder{tb: tb}
 	add(b, "list_categories", "列出分類（支出、收入、預算、標籤），含上層分類 parent_id、狀態 status 與合併目標 merged_into。記帳前用來找分類 ID。", tb.ListCategories)
 	add(b, "list_accounts", "列出帳戶（現金、證券、估值資產、貸款、信用卡），含幣別與狀態。", tb.ListAccounts)

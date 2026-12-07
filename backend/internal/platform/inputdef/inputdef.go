@@ -135,6 +135,36 @@ func (d *Def) collectIDPaths(prefix Path, out *[]Path) {
 	}
 }
 
+// RefAt 回傳路徑 p（IDPaths 的格式）所指欄位的代號種類；路徑不存在或不是 ID 欄位時回空字串。
+func (d *Def) RefAt(p Path) string {
+	cur := d
+	for i := 0; i < len(p); i++ {
+		var f *Field
+		for j := range cur.Fields {
+			if cur.Fields[j].Name == p[i] {
+				f = &cur.Fields[j]
+				break
+			}
+		}
+		if f == nil {
+			return ""
+		}
+		rest := p[i+1:]
+		if f.Kind == KindArray && len(rest) > 0 && rest[0] == ArrayElem {
+			rest = rest[1:]
+			i++
+		}
+		if len(rest) == 0 {
+			return f.Ref
+		}
+		if f.Elem == nil {
+			return ""
+		}
+		cur = f.Elem
+	}
+	return ""
+}
+
 // VisitStrings 沿路徑走訪 raw 中的字串值，以 fn 的回傳值取代；路徑上缺少或型別不符的部分略過。
 func VisitStrings(raw map[string]any, p Path, fn func(string) string) {
 	visit(raw, p, fn)

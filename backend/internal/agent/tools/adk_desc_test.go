@@ -59,7 +59,7 @@ func TestToolDescriptionsGenerated(t *testing.T) {
 	c := desc["create_draft"]
 	for _, w := range []string{"expenses", "incomes", "budget_entries", "transfers", "balances", "trades",
 		"budget_override_id", "basket_account_id", "from_account_id", "amount_to", "fx_rate", "delta", "asset_class", "symbol",
-		"配息收入一律台幣", "只限現金帳戶", "十進位字串", "ID 為 UUID 字串", "不得有其他欄位"} {
+		"配息收入一律台幣", "只限現金帳戶", "十進位字串", "ID 欄位填代號（例如分類 c3、帳戶 a2）", "不得有其他欄位"} {
 		testdb.Require(t, strings.Contains(c, w), "create_draft 缺少 %q：%s", w, c)
 	}
 	testdb.Require(t, !strings.Contains(c, "amendments"), "create_draft 不含修改項目：%s", c)
@@ -101,10 +101,10 @@ func TestGeneratedSectionsEmbedded(t *testing.T) {
 	// 唯讀欄位不列在說明中
 	testdb.Require(t, !strings.Contains(a, "food_name（"), "唯讀欄位 food_name 不應列出：%s", a)
 	r := desc["replace_draft"]
-	for _, w := range []string{"entries 每筆", "new_foods 每項", "expenses（支出）", "category_create（新增分類）", "food_id 為 UUID 字串"} {
+	for _, w := range []string{"entries 每筆", "new_foods 每項", "expenses（支出）", "category_create（新增分類）", "food_id 填食品代號（例如 f21）"} {
 		testdb.Require(t, strings.Contains(r, w), "replace_draft 缺少 %q", w)
 	}
 	m := desc["create_meal_draft"]
 	testdb.Require(t, !strings.Contains(m[strings.Index(m, "new_foods 每項"):], "ingredients"), "new_foods 不應列 ingredients：%s", m)
-	testdb.Require(t, strings.Contains(m, "food_id 為 UUID 字串"), "create_meal_draft 缺 ID 附註")
+	testdb.Require(t, strings.Contains(m, "food_id 填食品代號（例如 f21）"), "create_meal_draft 缺 ID 附註")
 }

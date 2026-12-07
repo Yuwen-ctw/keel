@@ -183,7 +183,7 @@ func TestSSE_ErrorEventCarriesEventIDs(t *testing.T) {
 	uid := userID(t, f, h)
 	food, err := (&categories.Service{Pool: f.pool}).Create(f.ctx, uid, categories.CreateInput{Kind: categories.KindExpense, Name: "伙食"})
 	testdb.Require(t, err == nil, "category: %v", err)
-	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food.ID, "2026-11-19")), {Err: errors.New("model down")}}
+	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(f.codeFor(uid, uuid.MustParse(conv), food.ID), "2026-11-19")), {Err: errors.New("model down")}}
 	rec := post(h, conv, "test:alice", `{"text":"記午餐"}`)
 	evs := parseSSE(t, rec.Body.String())
 	last := evs[len(evs)-1]
@@ -246,14 +246,15 @@ func TestSSE_DailyTokenLimit(t *testing.T) {
 }
 
 // 先經 HTTP 建立草稿，回傳對話與草稿 ID。
-func draftViaHTTP(t *testing.T, f *fixture, h http.Handler) (conv, id string, food uuid.UUID) {
+// draftViaHTTP 經 HTTP 建立一筆草稿，回傳對話、草稿 ID（UUID）與分類在該對話的代號。
+func draftViaHTTP(t *testing.T, f *fixture, h http.Handler) (conv, id, food string) {
 	t.Helper()
 	conv = createConv(t, h)
 	// 先設標題：否則第一次回覆後會在背景產生標題，可能晚於下一輪才呼叫假模型、吃掉測試排好的步驟。
 	title := "記帳"
 	_, err := f.svc.Chat.UpdateConversation(f.ctx, userID(t, f, h), uuid.MustParse(conv), &title, nil)
 	testdb.Require(t, err == nil, "set title: %v", err)
-	food = f.userCategory(t, h)
+	food = f.codeFor(userID(t, f, h), uuid.MustParse(conv), f.userCategory(t, h))
 	f.model.Steps = []agenttest.Step{call("create_draft", lunchArgs(food, "2026-11-19")), {Text: "已建立草稿"}}
 	evs := parseSSE(t, post(h, conv, "test:alice", `{"text":"記午餐"}`).Body.String())
 	done := evs[len(evs)-1]
@@ -267,7 +268,7 @@ func draftViaHTTP(t *testing.T, f *fixture, h http.Handler) (conv, id string, fo
 func TestStream_DoneCarriesAffected(t *testing.T) {
 	f, h := devFixture(t)
 	conv, id, _ := draftViaHTTP(t, f, h)
-	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": id}), {Text: "已捨棄"}}
+	f.model.Steps = []agenttest.Step{call("discard_draft", map[string]any{"id": f.codeFor(userID(t, f, h), uuid.MustParse(conv), uuid.MustParse(id))}), {Text: "已捨棄"}}
 	evs := parseSSE(t, post(h, conv, "test:alice", `{"text":"不要了"}`).Body.String())
 	last := evs[len(evs)-1]
 	testdb.Require(t, last.Name == "done", "last %v", last)
@@ -282,7 +283,7 @@ func TestStream_ErrorCarriesShownAndAffected(t *testing.T) {
 	f, h := devFixture(t)
 	conv, id, food := draftViaHTTP(t, f, h)
 	f.model.Steps = []agenttest.Step{
-		call("discard_draft", map[string]any{"id": id}),
+		call("discard_draft", map[string]any{"id": f.codeFor(userID(t, f, h), uuid.MustParse(conv), uuid.MustParse(id))}),
 		call("create_draft", lunchArgs(food, "2026-11-20")),
 		{Err: errors.New("model down")},
 	}
