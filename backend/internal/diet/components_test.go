@@ -233,27 +233,28 @@ func TestComponentErrorMessagesAreActionable(t *testing.T) {
 // 草稿內容無法解碼時，訊息指出未知欄位、型別不符或無法解析的值，且不回傳整份內容。
 func TestDraftDecodeErrorMessages(t *testing.T) {
 	e := newMealEnv(t)
-	msgOf := func(payload string) string {
+	errOf := func(payload string) *apperr.Error {
 		_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", payload))
-		invalidField(t, err, "payload.diet")
 		var ae *apperr.Error
-		errors.As(err, &ae)
-		return ae.Message
+		if !errors.As(err, &ae) || ae.Code != "invalid" {
+			t.Fatalf("payload %s: want invalid, got %v", payload, err)
+		}
+		return ae
 	}
-	for payload, want := range map[string]string{
-		`{"entries":[{"\"name\"":"x"}]}`:      `未知欄位 "\"name\""`,
-		`{"entries":"x"}`:                     "entries 的型別不對（需要陣列）",
-		`{"entries":[{"food_id":"ref:abc"}]}`: "food_id 必須是 UUID；引用新食物",
-		`{"entries":[{"quantity":"abc"}]}`:    "有欄位的值無法解析",
-		`{"entries":[{"name":"x"}`:            "不是合法的 JSON",
-		`{"entries":[]} {"entries":[]}`:       "後面有多餘的內容",
+	for payload, want := range map[string][2]string{
+		`{"entries":[{"\"name\"":"x"}]}`:   {"payload.diet.entries[0].\"name\"", "不支援的欄位"},
+		`{"entries":"x"}`:                  {"payload.diet.entries", "型別不符，應為陣列"},
+		`{"entries":[{"quantity":"abc"}]}`: {"payload.diet.entries[0].quantity", ""},
+		`{"entries":[{"name":"x"}`:         {"payload.diet", "JSON 格式錯誤"},
+		`{"entries":[]} {"entries":[]}`:    {"payload.diet", "多餘的內容"},
 	} {
-		if got := msgOf(payload); !strings.Contains(got, want) {
-			t.Errorf("payload %s: message %q lacks %q", payload, got, want)
+		ae := errOf(payload)
+		if ae.Field != want[0] || !strings.Contains(ae.Message, want[1]) {
+			t.Errorf("payload %s: got field %q message %q, want %q / %q", payload, ae.Field, ae.Message, want[0], want[1])
 		}
 	}
-	long := msgOf(`{"entries":[{"` + strings.Repeat("長", 500) + `":"x"}]}`)
-	if n := len([]rune(long)); n > 200 {
+	long := errOf(`{"entries":[{"` + strings.Repeat("長", 500) + `":"x"}]}`)
+	if n := len([]rune(long.Message)) + len([]rune(long.Field)); n > 200 {
 		t.Errorf("message too long: %d runes", n)
 	}
 }
@@ -274,7 +275,7 @@ func TestDraftDecodeErrorMessagesNeutral(t *testing.T) {
 	_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", `{"entries":{}}`))
 	var ae *apperr.Error
 	errors.As(err, &ae)
-	if !strings.Contains(ae.Message, "需要陣列") {
+	if !strings.Contains(ae.Message, "應為陣列") {
 		t.Errorf("message %q", ae.Message)
 	}
 }

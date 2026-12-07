@@ -91,3 +91,25 @@ func TestWriteList(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeJSONTrailing(t *testing.T) {
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"a":1} xyz`))
+	var v struct{ A int }
+	err := httpx.DecodeJSON(req, &v)
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Message != "多餘的內容" || ae.Field != "body" {
+		t.Fatalf("err = %#v", err)
+	}
+}
+
+func TestDecodeJSONTypeField(t *testing.T) {
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"name":1}`))
+	var v struct {
+		Name string `json:"name"`
+	}
+	err := httpx.DecodeJSON(req, &v)
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Field != "name" || ae.Message != "型別不符，應為字串" {
+		t.Fatalf("err = %#v", err)
+	}
+}

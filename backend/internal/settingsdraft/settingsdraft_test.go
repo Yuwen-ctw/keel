@@ -320,7 +320,7 @@ func TestValidation(t *testing.T) {
 	wantApp(t, err, "invalid", "ops[0].id")
 
 	_, err = f.propose(fmt.Sprintf(`[{"op":"category_rename","id":%q,"name":"X","bogus":1}]`, a.ID))
-	wantApp(t, err, "invalid", "ops[0]")
+	wantApp(t, err, "invalid", "ops[0].bogus")
 
 	// 服務本身的驗證錯誤也帶上 op 位置。
 	_, err = f.propose(`[{"op":"category_create","kind":"expense","name":"  "}]`)
@@ -434,7 +434,7 @@ func TestSettings_FoodRefErrors(t *testing.T) {
 	wantApp(t, err, "invalid", "ops[1].id")
 	// food 格式錯誤帶欄位路徑
 	_, err = f.propose(`[{"op":"food_create","food":{"kind":"packaged","bogus":1}}]`)
-	wantApp(t, err, "invalid", "ops[0].food")
+	wantApp(t, err, "invalid", "ops[0].food.bogus")
 	// 缺 food
 	_, err = f.propose(`[{"op":"food_create"}]`)
 	wantApp(t, err, "invalid", "ops[0].food")
@@ -547,4 +547,10 @@ func TestConfirm_CreatedCategoriesAppendInDraftOrder(t *testing.T) {
 		names = append(names, c.Name)
 	}
 	testdb.Require(t, strings.Join(names, ",") == "餐飲,甲,丙,乙", "order %v", names)
+}
+
+func TestParseUnknownFoodField(t *testing.T) {
+	f := setup(t)
+	_, err := f.propose(`[{"op":"food_create","food":{"kind":"food","name":"a","base_amount":"1","base_unit":"g","save":true}}]`)
+	wantApp(t, err, "invalid", "ops[0].food.save")
 }

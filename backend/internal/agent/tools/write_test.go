@@ -69,7 +69,7 @@ func TestCreateDraft_RejectsAmendmentKindAndUnknownFields(t *testing.T) {
 	bad["bogus"] = []any{}
 	_, err = f.tb.CreateDraft(f.ctx, tools.DraftArgs{Kind: "general", OccurredOn: "2026-03-02", Finance: bad})
 	wantCode(t, err, "invalid")
-	testdb.Require(t, err.(*apperr.Error).Field == "finance", "field %v", err)
+	testdb.Require(t, err.(*apperr.Error).Field == "finance.bogus", "field %v", err)
 
 	inLine := expenseLines(food, "350")
 	inLine["expenses"].([]any)[0].(map[string]any)["status"] = "confirmed"

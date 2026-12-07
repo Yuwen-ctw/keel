@@ -160,7 +160,7 @@ func TestRevisionIgnoresClientNumbers(t *testing.T) {
 	testdb.Require(t, err == nil, "propose: %v", err)
 	deq(t, "after", revisionOf(t, ev).After.NetWorth, "800")
 	_, err = f.proposeRaw(KindRevision, `{"date":"2026-10-31","net_worth":"1"}`)
-	wantInvalid(t, err, "payload")
+	wantInvalid(t, err, "payload.analytics.net_worth")
 }
 
 func TestRevisionKindPayloadMismatch(t *testing.T) {

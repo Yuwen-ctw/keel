@@ -67,7 +67,7 @@ func FieldPath(prefix string, ptr jsontext.Pointer) string {
 		if sb.Len() > 0 {
 			sb.WriteByte('.')
 		}
-		sb.WriteString(tok)
+		sb.WriteString(clip(tok, 60))
 	}
 	return sb.String()
 }
@@ -90,9 +90,17 @@ func convert(err error, prefix string) error {
 	if errors.As(err, &serr) {
 		field := FieldPath(prefix, serr.JSONPointer)
 		if errors.Is(serr.Err, jsonv2.ErrUnknownName) {
-			return apperr.Invalid(field, "不支援的欄位 "+serr.JSONPointer.LastToken())
+			return apperr.Invalid(field, "不支援的欄位 "+clip(serr.JSONPointer.LastToken(), 40))
 		}
 		if errors.As(serr.Err, &ae) {
+			// 自訂 UnmarshalJSON 回的 Field 視為相對於該值的子路徑，接在本文內路徑之後。
+			if ae.Field != "" {
+				if field == "" {
+					field = ae.Field
+				} else {
+					field += "." + ae.Field
+				}
+			}
 			return &apperr.Error{Code: "invalid", Message: ae.Message, Field: field, Cause: err}
 		}
 		return &apperr.Error{Code: "invalid", Message: semanticMessage(serr), Field: field, Cause: err}
@@ -135,4 +143,12 @@ func semanticMessage(serr *jsonv2.SemanticError) string {
 		}
 	}
 	return "型別不符"
+}
+
+// clip 把名稱截成最多 n 個字，避免錯誤訊息與欄位路徑回傳過長的使用者輸入。
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }

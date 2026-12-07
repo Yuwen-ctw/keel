@@ -121,3 +121,13 @@ func TestDecodeAcceptsV1Semantics(t *testing.T) {
 		t.Fatalf("got %+v want %+v", got, want)
 	}
 }
+
+func TestDecodeClipsLongUnknownName(t *testing.T) {
+	var v struct{}
+	name := strings.Repeat("長", 500)
+	err := jsonx.DecodeBytes([]byte(`{"`+name+`":1}`), &v, "p")
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || len([]rune(ae.Message)) > 60 || len([]rune(ae.Field)) > 70 {
+		t.Fatalf("got %#v", err)
+	}
+}

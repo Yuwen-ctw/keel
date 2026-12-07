@@ -174,7 +174,7 @@ func TestDietAPI_TargetPutStrict(t *testing.T) {
 	for _, c := range []struct{ body, field string }{
 		{`{"min":"1"}`, "max"},
 		{`{"max":"1"}`, "min"},
-		{`{"min":null,"max":"1","extra":1}`, "body"},
+		{`{"min":null,"max":"1","extra":1}`, "extra"},
 		{`{"min":null,"max":"1"} {}`, "body"},
 		{`{"min":1,"max":null}`, "min"},
 		{`{"min":"abc","max":null}`, "min"},

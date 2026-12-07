@@ -87,12 +87,12 @@ func (n Nutrients) MarshalJSON() ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// UnmarshalJSON 以 "nutrients" 為欄位前綴解碼，見 Parse。
+// UnmarshalJSON 解碼營養素；錯誤的欄位為相對路徑（例如 energy），由 jsonx 接在本文內路徑之後。
 func (n *Nutrients) UnmarshalJSON(b []byte) error {
 	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
 		return nil // null 視同未提供，全為 0
 	}
-	v, err := Parse(b, "nutrients")
+	v, err := Parse(b, "")
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,10 @@ func Parse(raw []byte, prefix string) (Nutrients, error) {
 				break
 			}
 		}
-		field := prefix + "." + key
+		field := key
+		if prefix != "" {
+			field = prefix + "." + key
+		}
 		if idx < 0 {
 			return Nutrients{}, apperr.Invalid(field, "不支援的營養素")
 		}

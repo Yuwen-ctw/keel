@@ -1,14 +1,15 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -114,20 +115,6 @@ func (tb *Toolbox) source() events.Source {
 	return events.Source{Type: "chat", Ref: tb.MessageID.String()}
 }
 
-// decodeStrict 把模型給的物件轉成 v；未知欄位或型別不符回 invalid（field）。
-func decodeStrict(field, msg string, in any, v any) error {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return apperr.Invalid(field, msg)
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return apperr.Invalid(field, msg)
-	}
-	return nil
-}
-
 // financePayload 驗證 finance 只含 finance.Lines 的欄位，回傳事件 payload。
 func financePayload(in map[string]any) (map[string]json.RawMessage, error) {
 	clean, err := decimalStrings("finance", in)
@@ -143,12 +130,32 @@ func financePayload(in map[string]any) (map[string]json.RawMessage, error) {
 	}
 	l, err := finance.DecodeLines(raw)
 	if err != nil {
-		return nil, apperr.Invalid("finance", "財務明細格式錯誤：只能包含 expenses、incomes、budget_entries、transfers、balances、trades，且不得有其他欄位")
+		return nil, linesError(err, "finance", "")
 	}
 	if len(l.Amendments) > 0 {
 		return nil, apperr.Invalid("finance", "修改已入帳的紀錄請改用 propose_amendment")
 	}
 	return map[string]json.RawMessage{"finance": raw}, nil
+}
+
+// linesError 把 DecodeLines 的錯誤（欄位以 payload.finance 開頭）改成工具參數的欄位：
+// root 非空時接在 root 之後，為空時只留 payload.finance 之後的路徑（空路徑用 fallback）。訊息照舊。
+func linesError(err error, root, fallback string) error {
+	var ae *apperr.Error
+	if !errors.As(err, &ae) {
+		return err
+	}
+	rest, _ := strings.CutPrefix(ae.Field, "payload.finance")
+	rest = strings.TrimPrefix(rest, ".")
+	switch {
+	case root != "" && rest != "":
+		rest = root + "." + rest
+	case root != "":
+		rest = root
+	case rest == "":
+		rest = fallback
+	}
+	return apperr.Invalid(rest, ae.Message)
 }
 
 func draftInput(kind, on, note string, fin map[string]any, src events.Source) (events.CreateInput, error) {
@@ -413,7 +420,7 @@ func (tb *Toolbox) ProposeAmendment(ctx context.Context, args ProposeAmendmentAr
 		return DraftResult{}, appErr(err)
 	}
 	if _, err := finance.DecodeLines(raw); err != nil {
-		return DraftResult{}, apperr.Invalid("amendments", "修改提案格式錯誤")
+		return DraftResult{}, linesError(err, "", "amendments")
 	}
 	return tb.createAmendment(ctx, "amendment", "finance", args, raw)
 }

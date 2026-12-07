@@ -302,19 +302,12 @@ func (h *Handler) SetTarget(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
-	if err != nil {
-		httpx.WriteError(w, apperr.Invalid("body", "請求內容格式錯誤"))
-		return
-	}
 	var body struct {
 		Min json.RawMessage `json:"min"`
 		Max json.RawMessage `json:"max"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil || dec.More() {
-		httpx.WriteError(w, apperr.Invalid("body", "請求內容格式錯誤"))
+	if err := httpx.DecodeJSON(r, &body); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	t := Target{Nutrient: r.PathValue("nutrient")}

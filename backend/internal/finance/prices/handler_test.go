@@ -46,7 +46,7 @@ func TestQuotes_Handler(t *testing.T) {
 
 	// 本文不接受 date：解碼器拒絕未知欄位，不會寫入。
 	rec = do("PUT", "/v1/quotes", `{"kind":"fx","symbol":"USDTWD","value":"33","date":"2020-01-01"}`)
-	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"body"`), "put date = %d %s", rec.Code, rec.Body)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"field":"date"`), "put date = %d %s", rec.Code, rec.Body)
 	rec = do("GET", "/v1/quotes", "")
 	testdb.Require(t, strings.Contains(rec.Body.String(), `"value":"32"`), "after rejected put %s", rec.Body)
 

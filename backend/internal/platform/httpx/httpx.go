@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/jsonx"
 )
 
 const maxBodyBytes = 1 << 20
@@ -57,14 +58,10 @@ func WriteError(w http.ResponseWriter, err error) {
 	WriteJSON(w, http.StatusInternalServerError, errBody{errPayload{Code: "internal", Message: "系統錯誤"}})
 }
 
-// DecodeJSON 解碼請求本文，拒絕未知欄位，本文上限 1 MiB。
+// DecodeJSON 解碼請求本文，拒絕未知欄位與多餘內容，本文上限 1 MiB；
+// 錯誤指出欄位（語法錯誤為 body，其餘為本文內路徑）。
 func DecodeJSON(r *http.Request, v any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return apperr.Invalid("body", "請求內容格式錯誤")
-	}
-	return nil
+	return jsonx.Decode(http.MaxBytesReader(nil, r.Body, maxBodyBytes), v, "")
 }
 
 type statusWriter struct {

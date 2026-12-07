@@ -22,6 +22,7 @@ import (
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/jsonx"
 )
 
 const (
@@ -219,10 +220,8 @@ func parse(payload json.RawMessage) ([]Op, error) {
 	var in struct {
 		Ops []json.RawMessage `json:"ops"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || dec.More() {
-		return nil, apperr.Invalid("payload", "設定變更格式錯誤：只能包含 ops")
+	if err := jsonx.DecodeBytes(payload, &in, "payload"); err != nil {
+		return nil, err
 	}
 	if len(in.Ops) == 0 {
 		return nil, apperr.Invalid("ops", "請提供至少一項設定變更")
@@ -238,18 +237,17 @@ func parse(payload json.RawMessage) ([]Op, error) {
 		var head struct {
 			Op string `json:"op"`
 		}
-		if err := json.Unmarshal(raw, &head); err != nil {
-			return nil, apperr.Invalid(opField(i, ""), "設定變更格式錯誤（含未知欄位或型別不符）")
-		}
+		headErr := json.Unmarshal(raw, &head)
 		spec, ok := opSpecs[head.Op]
-		if !ok {
+		if headErr == nil && !ok {
 			return nil, apperr.Invalid(opField(i, "op"), "未知的設定變更種類")
 		}
 		var o Op
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.DisallowUnknownFields()
-		if err := d.Decode(&o); err != nil || d.More() {
-			return nil, apperr.Invalid(opField(i, ""), "設定變更格式錯誤（含未知欄位或型別不符）")
+		if err := jsonx.DecodeBytes(raw, &o, opField(i, "")); err != nil {
+			return nil, err
+		}
+		if headErr != nil {
+			return nil, apperr.Invalid(opField(i, ""), "設定變更格式錯誤")
 		}
 		allowed := map[string]bool{}
 		for _, f := range append(append([]string{}, spec.required...), spec.optional...) {

@@ -191,7 +191,7 @@ func TestLines_RejectsAmendmentsAndUnknownFields(t *testing.T) {
 	_, err := f.draft(`{"amendments":[{}]}`)
 	wantApp(t, err, "invalid", "amendments")
 	_, err = f.draft(`{"bogus":[]}`)
-	wantApp(t, err, "invalid", "payload.finance")
+	wantApp(t, err, "invalid", "payload.finance.bogus")
 }
 
 func TestLines_OtherUsersCategoryIsInvalid(t *testing.T) {
@@ -511,4 +511,15 @@ func TestReadLines_BudgetEntryCurrencyFromBudget(t *testing.T) {
 	testdb.Require(t, err == nil, "draft: %v", err)
 	l := readLines(t, ev)
 	testdb.Require(t, len(l.BudgetEntries) == 2 && l.BudgetEntries[0].Currency == "TWD" && l.BudgetEntries[1].Currency == "USD", "entries %+v", l.BudgetEntries)
+}
+
+func TestDecodeLinesUnknownNestedField(t *testing.T) {
+	_, err := finance.DecodeLines(json.RawMessage(`{"expenses":[{},{},{"foo":1}]}`))
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Field != "payload.finance.expenses[2].foo" {
+		t.Fatalf("want invalid/payload.finance.expenses[2].foo, got %#v", err)
+	}
+	if ae.Message != "不支援的欄位 foo" {
+		t.Fatalf("message: %s", ae.Message)
+	}
 }

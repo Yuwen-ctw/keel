@@ -17,6 +17,7 @@ import (
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
+	"keel/internal/platform/jsonx"
 )
 
 // 修改提案：已確認入帳的飲食紀錄不直接修改，而是以 kind=meal_amendment 的事件提出修改項目，
@@ -138,10 +139,8 @@ func parsePatch(set map[string]json.RawMessage, field string) (patch, error) {
 			}
 		case "components":
 			var cs []ComponentInput
-			dec := json.NewDecoder(bytes.NewReader(raw))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&cs); err != nil || dec.More() {
-				return p, apperr.Invalid(f, "明細格式錯誤")
+			if err := jsonx.DecodeBytes(raw, &cs, f); err != nil {
+				return p, err
 			}
 			p.components = &cs
 		}
@@ -423,10 +422,8 @@ func parseAmendments(in []json.RawMessage) ([]AmendmentInput, []patch, error) {
 	for i, raw := range in {
 		field := "amendments[" + itoa(i) + "]"
 		var a AmendmentInput
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&a); err != nil || dec.More() {
-			return nil, nil, apperr.Invalid(field, "修改項目格式錯誤")
+		if err := jsonx.DecodeBytes(raw, &a, field); err != nil {
+			return nil, nil, err
 		}
 		if a.TargetID == uuid.Nil {
 			return nil, nil, apperr.Invalid(field+".target_id", "必須指定要修改的飲食紀錄")

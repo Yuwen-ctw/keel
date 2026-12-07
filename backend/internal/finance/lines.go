@@ -16,6 +16,7 @@ import (
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/investments"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/jsonx"
 )
 
 // Lines 是事件 payload 中 "finance" 的內容。
@@ -133,10 +134,8 @@ func DecodeLines(payload json.RawMessage) (Lines, error) {
 	if len(bytes.TrimSpace(payload)) == 0 || string(bytes.TrimSpace(payload)) == "null" {
 		return l, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&l); err != nil || dec.More() {
-		return l, apperr.Invalid("payload.finance", "財務明細格式錯誤")
+	if err := jsonx.DecodeBytes(payload, &l, "payload.finance"); err != nil {
+		return l, err
 	}
 	if n := l.count(); n > MaxLinesPerEvent {
 		return Lines{}, apperr.Invalid("payload.finance", fmt.Sprintf("單一事件的明細最多 %d 筆，目前 %d 筆", MaxLinesPerEvent, n))

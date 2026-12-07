@@ -25,7 +25,7 @@ func TestNutrients_DecodeRejectsNegative(t *testing.T) {
 	var n nutrient.Nutrients
 	err := json.Unmarshal([]byte(`{"sodium":"-1"}`), &n)
 	var ae *apperr.Error
-	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Field != "nutrients.sodium" {
+	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Field != "sodium" {
 		t.Fatalf("got %v", err)
 	}
 }

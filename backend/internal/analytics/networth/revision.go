@@ -13,6 +13,7 @@ import (
 
 	"keel/internal/core/events"
 	"keel/internal/platform/apperr"
+	"keel/internal/platform/jsonx"
 )
 
 // 快照修正：使用者確認後，以目前已入帳資料的重算結果改寫一筆排程計算的月底淨值快照。
@@ -86,10 +87,8 @@ func (m RevisionModule) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID 
 		return apperr.Invalid("date", "請指定要修正的月底快照日期")
 	}
 	var in revisionInput
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		return apperr.Invalid("payload", "快照修正格式錯誤")
+	if err := jsonx.DecodeBytes(payload, &in, "payload.analytics"); err != nil {
+		return err
 	}
 	if _, err := validDate("date", in.Date); err != nil {
 		return err

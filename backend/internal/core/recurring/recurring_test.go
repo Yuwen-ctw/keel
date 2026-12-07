@@ -495,7 +495,7 @@ func TestHandler_CreateRejectsPayloadField(t *testing.T) {
 	rec := do("alice", "POST", "/v1/recurring", `{"from_event_id":"`+draftID+`","name":"房租","every_months":1,"day_of_month":5,
 		"next_on":"2026-11-05","payload":{"finance":{}}}`)
 	testdb.Require(t, rec.Code == http.StatusBadRequest && strings.Contains(rec.Body.String(), `"invalid"`) &&
-		strings.Contains(rec.Body.String(), `"body"`), "payload field: %d %s", rec.Code, rec.Body)
+		strings.Contains(rec.Body.String(), `"field":"payload"`), "payload field: %d %s", rec.Code, rec.Body)
 	rec = do("alice", "GET", "/v1/recurring", "")
 	testdb.Require(t, rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), "房租"), "template stored: %s", rec.Body)
 }
