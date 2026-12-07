@@ -185,7 +185,7 @@ func (s *Service) ConversationStats(ctx context.Context, uid, id uuid.UUID) (Con
 	return out, err
 }
 
-// DeleteConversation 刪除對話與其所有訊息；對話中仍是草稿的事件不擋刪除，也不會被動到。
+// DeleteConversation 刪除對話與其所有訊息、代號登錄；對話中仍是草稿的事件不擋刪除，也不會被動到。
 // 事件（含 finance）與用量不在刪除範圍：用量列的對話與訊息 ID 由外鍵清為 NULL，每日 token 上限照常計入。
 // 草稿本身永不刪除，仍留在草稿頁可確認、捨棄或修改；對話刪除後訊息已不存在，
 // 沒有對話能再透過 AI 的 replace_draft／discard_draft 改動它們（來源訊息不屬於任何對話）。
@@ -200,8 +200,11 @@ func (s *Service) DeleteConversation(ctx context.Context, uid, id uuid.UUID) err
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM chat.messages WHERE conversation_id = $1`, id); err != nil {
-			return err
+		// 代號只在所屬對話內有意義，隨對話一併刪除。
+		for _, table := range []string{"chat.ref_codes", "chat.ref_lists", "chat.messages"} {
+			if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE conversation_id = $1`, id); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM chat.conversations WHERE id = $1`, id)
 		return err
