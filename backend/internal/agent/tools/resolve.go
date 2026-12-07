@@ -120,8 +120,7 @@ func (tb *Toolbox) encodeOutput(ctx context.Context, v any) (any, error) {
 
 // atField 為 Resolve 的錯誤填上欄位路徑。
 func atField(err error, path string) error {
-	var ae *apperr.Error
-	if errors.As(err, &ae) && ae.Field == "" {
+	if ae, ok := errors.AsType[*apperr.Error](err); ok && ae.Field == "" {
 		return &apperr.Error{Code: ae.Code, Message: ae.Message, Field: path, Cause: ae.Cause}
 	}
 	return err
@@ -273,8 +272,8 @@ const maskedRecord = "（記錄）"
 
 // maskUUIDs 從結構上保證交給模型的錯誤訊息不含 UUID：命中時以 maskedRecord 取代並記錄日誌（不記內容）。
 func (tb *Toolbox) maskUUIDs(name string, err error) error {
-	var ae *apperr.Error
-	if err == nil || !errors.As(err, &ae) || (!uuidText.MatchString(ae.Message) && !uuidText.MatchString(ae.Field)) {
+	ae, ok := errors.AsType[*apperr.Error](err)
+	if !ok || (!uuidText.MatchString(ae.Message) && !uuidText.MatchString(ae.Field)) {
 		return err
 	}
 	log.Printf("agent tool conversation=%s tool=%s masked_uuid_in_error code=%s", tb.ConversationID, name, ae.Code)

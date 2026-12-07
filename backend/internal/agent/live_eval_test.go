@@ -571,7 +571,7 @@ func TestLiveEval(t *testing.T) {
 				testdb.Require(t, err == nil, "上傳圖片 %s：%v", img, err)
 				attIDs = append(attIDs, att.ID)
 			}
-			h := &harness{t: t, pool: pool, uid: uid, convo: conv.ID}
+			h := &harness{pool: pool, uid: uid, convo: conv.ID}
 			rec.reset()
 			res, err := svc.Reply(ctx, uid, conv.ID, c.Text, attIDs, func(agent.Delta) {})
 			steps := rec.takeSteps()
@@ -1053,7 +1053,6 @@ func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.U
 
 // harness 是一個評估使用者在一個對話中的代號對照；模型送出的工具參數是代號，比對前要換回 UUID。
 type harness struct {
-	t     *testing.T
 	pool  *pgxpool.Pool
 	uid   uuid.UUID
 	convo uuid.UUID
@@ -1080,14 +1079,6 @@ func (h *harness) lookup(code string) (uuid.UUID, bool) {
 		return tx.QueryRow(ctx, `SELECT target FROM chat.ref_codes WHERE conversation_id = $1 AND code = $2`, h.convo, code).Scan(&id)
 	})
 	return id, err == nil
-}
-
-// uuidOf 把代號換回 UUID；找不到時讓測試失敗。
-func (h *harness) uuidOf(code string) uuid.UUID {
-	h.t.Helper()
-	id, ok := h.lookup(code)
-	testdb.Require(h.t, ok, "代號 %s 找不到對應的記錄", code)
-	return id
 }
 
 // withUUIDs 回傳每筆參數後面附上換成 UUID 的版本，讓 args_contain 與 args_not_contain 的字串寫代號或 UUID 都能比對。

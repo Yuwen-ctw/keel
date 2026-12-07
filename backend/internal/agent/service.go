@@ -702,14 +702,19 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 			older = append(older, m)
 		}
 	}
-	// 摘要的輸入同樣是代號化的歷史；配發代號時第一個鎖是對話列（見 encodeInputs）。
+	// 摘要的輸入（先前摘要與較早的訊息）同樣換成代號；配發代號時第一個鎖是對話列（見 encodeInputs）。
 	var entries []historyEntry
+	var prev string
 	err = db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		hc, err := loadHistoryContext(ctx, tx, older)
 		if err != nil {
 			return err
 		}
-		entries, err = encodeHistory(ctx, tx, refs.New(conv.ID, uid), older, hc)
+		reg := refs.New(conv.ID, uid)
+		if prev, err = reg.EncodeText(ctx, tx, conv.Summary); err != nil {
+			return err
+		}
+		entries, err = encodeHistory(ctx, tx, reg, older, hc)
 		return err
 	})
 	if err != nil {
@@ -718,8 +723,8 @@ func (s *Service) summarize(ctx context.Context, uid uuid.UUID, conv chat.Conver
 	}
 	var sb strings.Builder
 	sb.WriteString("先前摘要：\n")
-	if conv.Summary != "" {
-		sb.WriteString(conv.Summary)
+	if prev != "" {
+		sb.WriteString(prev)
 	} else {
 		sb.WriteString("（無）")
 	}

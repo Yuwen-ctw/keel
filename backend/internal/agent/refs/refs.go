@@ -82,6 +82,7 @@ func (r *Registry) PreShow(codes ...string) {
 
 // Encode 把 v 序列化為 JSON 後走訪，整個字串值或整個物件鍵為 UUID 者換成代號並記為已輸出；
 // 字串中夾帶的 UUID 與 nil UUID 不動。分類不到種類的 UUID 配發 r 代號。回傳的值可再序列化為 JSON。
+// 同一物件的兩個鍵換成代號後相同時回錯誤（見 walk）。
 func (r *Registry) Encode(ctx context.Context, tx pgx.Tx, v any) (any, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -95,13 +96,15 @@ func (r *Registry) Encode(ctx context.Context, tx pgx.Tx, v any) (any, error) {
 	}
 	var ids []uuid.UUID
 	seen := map[uuid.UUID]bool{}
-	walk(tree, func(s string) string {
+	if _, err := walk(tree, func(s string) string {
 		if id, ok := wholeUUID(s); ok && !seen[id] {
 			seen[id] = true
 			ids = append(ids, id)
 		}
 		return s
-	})
+	}); err != nil {
+		return nil, err
+	}
 	codes, err := r.assign(ctx, tx, ids, true)
 	if err != nil {
 		return nil, err
@@ -111,7 +114,7 @@ func (r *Registry) Encode(ctx context.Context, tx pgx.Tx, v any) (any, error) {
 			return codes[id]
 		}
 		return s
-	}), nil
+	})
 }
 
 var uuidInText = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
@@ -381,22 +384,36 @@ func wholeUUID(s string) (uuid.UUID, bool) {
 }
 
 // walk 走訪 JSON 樹，以 f 的結果取代每個字串值與物件鍵；物件依鍵名排序走訪（先鍵後值），配發順序因此固定。
-func walk(v any, f func(string) string) any {
+// 同一物件中兩個鍵取代後相同（例如大小寫不同的同一 UUID，或 UUID 換成的代號與既有的字面鍵相同）時回錯誤，
+// 不讓其中一個值被靜默覆蓋。這是工具輸出形狀的程式錯誤（非模型輸入造成），所以不是 apperr。
+func walk(v any, f func(string) string) (any, error) {
 	switch t := v.(type) {
 	case string:
-		return f(t)
+		return f(t), nil
 	case []any:
 		for i := range t {
-			t[i] = walk(t[i], f)
+			w, err := walk(t[i], f)
+			if err != nil {
+				return nil, err
+			}
+			t[i] = w
 		}
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for _, k := range slices.Sorted(maps.Keys(t)) {
-			out[f(k)] = walk(t[k], f)
+			nk := f(k)
+			if _, dup := out[nk]; dup {
+				return nil, fmt.Errorf("refs: 物件鍵換成代號後重複（%s）", nk)
+			}
+			w, err := walk(t[k], f)
+			if err != nil {
+				return nil, err
+			}
+			out[nk] = w
 		}
-		return out
+		return out, nil
 	}
-	return v
+	return v, nil
 }
 
 // errKind 用於程式內部的種類誤用（非模型輸入造成）。

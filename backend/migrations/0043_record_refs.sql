@@ -115,7 +115,7 @@ CREATE TABLE chat.ref_lists (
     code            text NOT NULL,
     -- 清單成員的種類；分類、帳戶、標的由系統提示列出，不成清單。
     kind            text NOT NULL CHECK (kind IN ('e', 'x', 'm', 'f', 'p', 'r')),
-    filter         jsonb,
+    filter          jsonb,
     total           int,
     pages_shown     int[] NOT NULL DEFAULT '{}',
     created_at      timestamptz NOT NULL DEFAULT now(),

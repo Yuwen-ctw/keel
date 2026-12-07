@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -80,8 +81,8 @@ func (f fixture) resolve(r *refs.Registry, code string, want refs.Kind) (uuid.UU
 
 func requireInvalid(t *testing.T, err error, msg string) {
 	t.Helper()
-	var ae *apperr.Error
-	testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Message == msg, "want invalid %q, got %v", msg, err)
+	ae, ok := errors.AsType[*apperr.Error](err)
+	testdb.Require(t, ok && ae.Code == "invalid" && ae.Message == msg, "want invalid %q, got %v", msg, err)
 }
 
 func TestEncodeReplacesOnlyWholeUUIDStrings(t *testing.T) {
@@ -290,8 +291,8 @@ func TestResolveErrors(t *testing.T) {
 	_, err = f.resolve(r, info.Code, refs.Event)
 	requireInvalid(t, err, "代號種類不符，應為事件")
 	_, err = f.resolve(r, info.Code, refs.List)
-	var ae *apperr.Error
-	testdb.Require(t, err != nil && !errors.As(err, &ae), "want List should be a programming error, got %v", err)
+	_, isApp := errors.AsType[*apperr.Error](err)
+	testdb.Require(t, err != nil && !isApp, "want List should be a programming error, got %v", err)
 }
 
 func TestPreShownCategoriesResolvable(t *testing.T) {
@@ -502,4 +503,43 @@ func TestSelectionFullWidthComma(t *testing.T) {
 		return
 	}()
 	testdb.Require(t, err == nil && info.Code == "L1" && info.Total == 6 && info.Pages == 1 && info.Kind == refs.Line, "lookup %+v %v", info, err)
+}
+
+// 物件鍵換成代號後與同一物件的其他鍵相同時回程式錯誤，不靜默覆蓋其中一個值。
+func TestEncodeKeyCollision(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	encodeErr := func(v any) error {
+		var err error
+		_ = db.WithUserTx(ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+			_, err = refs.New(f.conv, f.uid).Encode(ctx, tx, v)
+			return err
+		})
+		return err
+	}
+	// 大小寫不同的同一 UUID
+	id := uuid.New()
+	err := encodeErr(map[string]any{id.String(): 1, strings.ToUpper(id.String()): 2})
+	_, isApp := errors.AsType[*apperr.Error](err)
+	testdb.Require(t, err != nil && !isApp, "case collision: want programming error, got %v", err)
+
+	// UUID 換成的代號 x1 與既有的字面鍵 x1 相同
+	var line uuid.UUID
+	f.tx(t, func(tx pgx.Tx) error {
+		var acc, ev uuid.UUID
+		if err := tx.QueryRow(ctx, `INSERT INTO finance.accounts (user_id, name, type, currency) VALUES ($1, '現金', 'cash', 'TWD') RETURNING id`, f.uid).Scan(&acc); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO core.events (user_id, kind, status, occurred_on) VALUES ($1, 'general', 'draft', '2026-12-01') RETURNING id`, f.uid).Scan(&ev); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO finance.balance_snapshots (user_id, event_id, account_id, amount) VALUES ($1, $2, $3, 1) RETURNING id`, f.uid, ev, acc).Scan(&line)
+	})
+	err = encodeErr(map[string]any{"x1": "literal", line.String(): "record"})
+	_, isApp = errors.AsType[*apperr.Error](err)
+	testdb.Require(t, err != nil && !isApp, "literal collision: want programming error, got %v", err)
+
+	// 不重複時照常換成代號
+	out := f.encode(t, refs.New(f.conv, f.uid), map[string]any{"y1": "literal", line.String(): "record"}).(map[string]any)
+	testdb.Require(t, len(out) == 2 && out["y1"] == "literal" && out["x1"] == "record", "out = %v", out)
 }

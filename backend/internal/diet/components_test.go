@@ -235,8 +235,8 @@ func TestDraftDecodeErrorMessages(t *testing.T) {
 	e := newMealEnv(t)
 	errOf := func(payload string) *apperr.Error {
 		_, err := e.ev.CreateDraft(e.ctx, e.uid, e.input("meal", payload))
-		var ae *apperr.Error
-		if !errors.As(err, &ae) || ae.Code != "invalid" {
+		ae, ok := errors.AsType[*apperr.Error](err)
+		if !ok || ae.Code != "invalid" {
 			t.Fatalf("payload %s: want invalid, got %v", payload, err)
 		}
 		return ae

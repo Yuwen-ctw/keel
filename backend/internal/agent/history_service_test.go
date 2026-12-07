@@ -410,3 +410,34 @@ func TestReply_HistoryDraftSummaryBatch(t *testing.T) {
 	got = f.historyLines()
 	testdb.Require(t, len(got) == 1 && got[0] == "- e1｜批次修改｜待確認｜批次修改 已選 1/2 筆｜+外食", "got %q", got)
 }
+
+// 先前摘要（上線前保存、含 UUID）送去濃縮前同樣換成代號。
+func TestSummaryInputEncodesPreviousSummary(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "長對話")
+	ev := &events.Service{Pool: f.pool, Modules: []events.Module{finance.Module{}, diet.Module{}}}
+	a := f.mealDraft(ev, "滷肉飯")
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		for i := 1; i <= 29; i++ {
+			role := "user"
+			if i%2 == 0 {
+				role = "assistant"
+			}
+			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, role, fmt.Sprintf("舊訊息%02d", i), nil, nil, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	testdb.Require(t, err == nil, "seed: %v", err)
+	err = (&chat.Service{Pool: f.pool}).SetSummary(f.ctx, f.uid, f.conv.ID, "使用者建立了草稿 "+a.String(), 1)
+	testdb.Require(t, err == nil, "set summary: %v", err)
+	f.model.Steps = []agenttest.Step{{Text: "回覆"}, {Text: "摘要"}}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 30 則", nil, func(agent.Delta) {})
+	f.svc.WaitIdle()
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
+	sum := requestText(f.model.Requests[1])
+	testdb.Require(t, strings.Contains(sum, "先前摘要：\n使用者建立了草稿 e1"), "summary input %q", sum)
+	testdb.Require(t, !uuidRe.MatchString(sum), "summary input has UUID: %q", sum)
+}

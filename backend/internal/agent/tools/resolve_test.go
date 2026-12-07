@@ -49,8 +49,8 @@ func (f *fixture) shownCode(code, kind string, target uuid.UUID) string {
 
 func wantInvalidAt(t *testing.T, err error, field, msg string) {
 	t.Helper()
-	var ae *apperr.Error
-	testdb.Require(t, errors.As(err, &ae) && ae.Code == "invalid" && ae.Field == field && strings.Contains(ae.Message, msg),
+	ae, ok := errors.AsType[*apperr.Error](err)
+	testdb.Require(t, ok && ae.Code == "invalid" && ae.Field == field && strings.Contains(ae.Message, msg),
 		"want invalid %s %q, got %#v", field, msg, err)
 }
 

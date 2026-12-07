@@ -142,8 +142,8 @@ func financePayload(in map[string]any) (map[string]json.RawMessage, error) {
 // linesError 把 DecodeLines 的錯誤（欄位以 payload.finance 開頭）改成工具參數的欄位：
 // root 非空時接在 root 之後，為空時只留 payload.finance 之後的路徑（空路徑用 fallback）。訊息照舊。
 func linesError(err error, root, fallback string) error {
-	var ae *apperr.Error
-	if !errors.As(err, &ae) {
+	ae, ok := errors.AsType[*apperr.Error](err)
+	if !ok {
 		return err
 	}
 	rest, _ := strings.CutPrefix(ae.Field, "payload.finance")

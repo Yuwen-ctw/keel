@@ -515,8 +515,8 @@ func TestReadLines_BudgetEntryCurrencyFromBudget(t *testing.T) {
 
 func TestDecodeLinesUnknownNestedField(t *testing.T) {
 	_, err := finance.DecodeLines(json.RawMessage(`{"expenses":[{},{},{"foo":1}]}`))
-	var ae *apperr.Error
-	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Field != "payload.finance.expenses[2].foo" {
+	ae, ok := errors.AsType[*apperr.Error](err)
+	if !ok || ae.Code != "invalid" || ae.Field != "payload.finance.expenses[2].foo" {
 		t.Fatalf("want invalid/payload.finance.expenses[2].foo, got %#v", err)
 	}
 	if ae.Message != "不支援的欄位 foo" {

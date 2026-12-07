@@ -116,14 +116,12 @@ func (tb *Toolbox) logCall(name string, err error, d time.Duration) {
 	if err != nil {
 		code = "internal"
 		cause := err
-		var ae *apperr.Error
-		if errors.As(err, &ae) {
+		if ae, ok := errors.AsType[*apperr.Error](err); ok {
 			code, cause = ae.Code, ae.Cause
 		}
 		if cause != nil {
 			detail = fmt.Sprintf(" error_type=%T", cause)
-			var pg *pgconn.PgError
-			if errors.As(cause, &pg) {
+			if pg, ok := errors.AsType[*pgconn.PgError](cause); ok {
 				detail += " sqlstate=" + pg.Code
 			}
 		}
@@ -137,8 +135,8 @@ func forModel(err error) error {
 	if err == nil {
 		return nil
 	}
-	var ae *apperr.Error
-	if !errors.As(err, &ae) {
+	ae, ok := errors.AsType[*apperr.Error](err)
+	if !ok {
 		return appErr(err)
 	}
 	if ae.Field == "" {

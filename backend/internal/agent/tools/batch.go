@@ -230,15 +230,17 @@ var candidateField = regexp.MustCompile(`^candidates\[(\d+)\]`)
 // batchError 把財務模組的錯誤欄位改成工具參數：指到某一列時改為 selection 並帶出該列的成員代號，
 // 其餘去掉 payload.finance 前綴（例如 changes.category_id）。
 func batchError(err error, members []refs.Member) error {
-	var ae *apperr.Error
-	if !errors.As(err, &ae) {
+	ae, ok := errors.AsType[*apperr.Error](err)
+	if !ok {
 		return appErr(err)
 	}
 	if ae.Code != "invalid" {
 		return ae
 	}
 	err = linesError(err, "", "changes")
-	errors.As(err, &ae)
+	if le, ok := errors.AsType[*apperr.Error](err); ok {
+		ae = le
+	}
 	if m := candidateField.FindStringSubmatch(ae.Field); m != nil {
 		if i, _ := strconv.Atoi(m[1]); i < len(members) {
 			return apperr.Invalid("selection", fmt.Sprintf("%s：%s", members[i].Code, ae.Message))
