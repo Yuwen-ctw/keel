@@ -223,7 +223,7 @@ KEEL_EVAL_GROUPS=finance,diet,image go test -tags=live ./internal/agent/ -run Te
 - `component_qty`：食材名稱對應 `[最小, 最大]` 克數，例如 `{"雞": [145, 155]}`。名稱或引用食品名含這個字、帶用量的 component（或沒有拆解的紀錄）至少一筆單位是 `g` 且用量在範圍內。模型自行估算整道料理時紀錄沒有用量，這時略過檢查並在報表記一行。
 - `protein_range`：飲食草稿的蛋白質合計（g）要在 `[最小, 最大]` 內。用來確認生熟換算：模型常自行估算營養而不給用量，所以換算是否正確要看營養。
 - `component_qty`、`protein_range` 都要寫成兩個值、最小不大於最大，否則載入案例時直接失敗。
-- `args_contain`、`args_not_contain`：工具名稱對應字串清單。這則回覆中該工具至少一次呼叫的參數（JSON）要包含每個字串；任何一次呼叫的參數都不得包含另一組字串。例如 `{"propose_settings_change": ["food_update"]}`。
+- `args_contain`、`args_not_contain`：工具名稱對應字串清單。這則回覆中該工具至少一次呼叫的參數（JSON）要包含每個字串；任何一次呼叫的參數都不得包含另一組字串。例如 `{"propose_settings_change": ["food_update"]}`。模型送出的參數是記錄代號，比對時另附上代號換回 UUID 的版本，所以字串寫代號或 UUID 都能比對。
 
 有圖片案例時，報表多印兩行：`note_images 第一步呼叫 x/y`，以及 `補漏 x/y`（附件有描述，但該輪模型沒呼叫 `note_images`，由背景補上）。
 
