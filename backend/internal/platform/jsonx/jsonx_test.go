@@ -183,9 +183,42 @@ type taggedA struct {
 	Val foodT `json:"val"`
 }
 
-type sameDepthTagged struct {
+type shallowerWinsEmbedded struct {
 	taggedA
 	Other []foodT `json:"val"`
+}
+
+// 同深度的兩個內嵌結構：一個有 tag、一個靠欄位名稱，鍵都是 Val。
+type embTagged struct {
+	X []foodT `json:"Val"`
+}
+
+type embUntagged struct {
+	Val foodT
+}
+
+type sameDepthOneTagged struct {
+	embUntagged
+	embTagged
+}
+
+// 同深度兩個都有 tag 或都沒有 tag，互相衝突。
+type embTaggedB struct {
+	Y foodT `json:"Val"`
+}
+
+type embUntaggedB struct {
+	Val []foodT
+}
+
+type sameDepthBothTagged struct {
+	embTagged
+	embTaggedB
+}
+
+type sameDepthBothUntagged struct {
+	embUntagged
+	embUntaggedB
 }
 
 func TestDecodeEmbeddedFieldPriority(t *testing.T) {
@@ -197,7 +230,12 @@ func TestDecodeEmbeddedFieldPriority(t *testing.T) {
 		// 外層欄位比內嵌結構的同名欄位淺，錯誤路徑依外層欄位（slice）
 		{`{"name":[{"name":1}]}`, &shallowOuter{}, "name[0].name"},
 		// 外層欄位（深度 0）勝過內嵌欄位
-		{`{"val":[{"name":1}]}`, &sameDepthTagged{}, "val[0].name"},
+		{`{"val":[{"name":1}]}`, &shallowerWinsEmbedded{}, "val[0].name"},
+		// 同深度的內嵌結構，有 tag 的優先（slice），錯誤路徑往元素內走
+		{`{"Val":[{"name":1}]}`, &sameDepthOneTagged{}, "Val[0].name"},
+		// 同深度都有 tag 或都沒有 tag 即衝突，欄位視為找不到，路徑停在該欄位
+		{`{"Val":[{"name":1}]}`, &sameDepthBothTagged{}, "Val"},
+		{`{"Val":[{"name":1}]}`, &sameDepthBothUntagged{}, "Val"},
 	}
 	for _, c := range cases {
 		err := jsonx.DecodeBytes([]byte(c.in), c.v, "")
