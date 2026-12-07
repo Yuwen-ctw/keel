@@ -365,7 +365,15 @@ var deleteChecks = []struct{ sql, msg string }{
 	{`SELECT EXISTS (SELECT 1 FROM finance.budget_rules WHERE expense_category_id = $1 OR budget_id = $1)`, "預算規則使用此分類，無法刪除"},
 	{refsWhere(`'confirmed'`), "已有紀錄使用此分類，無法刪除"},
 	{refsWhere(`'draft'`), "有草稿使用此分類，請先確認或捨棄草稿"},
+	{draftContentRefs, "有草稿使用此分類，請先確認或捨棄草稿"},
 }
+
+// draftContentRefs 查詢草稿中以 JSON 保存、沒有外鍵的分類引用：修改提案的修改欄位（set_fields）
+// 與批次修改的變更（changes）。任何位置的字串值等於此分類 ID 都算引用。
+const draftContentRefs = `SELECT EXISTS (SELECT 1 FROM finance.amendments a JOIN core.events e ON e.id = a.event_id
+		WHERE e.status = 'draft' AND jsonb_path_exists(a.set_fields, '$.** ? (@ == $id)', jsonb_build_object('id', $1::text)))
+	OR EXISTS (SELECT 1 FROM finance.batch_edits b JOIN core.events e ON e.id = b.event_id
+		WHERE e.status = 'draft' AND jsonb_path_exists(b.changes, '$.** ? (@ == $id)', jsonb_build_object('id', $1::text)))`
 
 // refsWhere 回傳「指定狀態的事件中有明細引用此分類」的查詢。
 func refsWhere(status string) string {

@@ -430,3 +430,86 @@ func TestBatchReplaceKindSwitch(t *testing.T) {
 	_, err = f.draft(batchPayload(fmt.Sprintf(`{"category_id":"%s"}`, life), a))
 	wantApp(t, err, "invalid", "payload.finance.target")
 }
+
+// 確認因某列不能套用而失敗後，重新讀取即把該列存為不勾選；不改勾選再確認，其餘列成功套用。
+func TestBatchReloadAfterFailedConfirm(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	life := f.category(categories.KindExpense, "生活")
+	a := f.expense("2026-11-01", "100", f.food, "")
+	b := f.expense("2026-11-02", "200", f.food, "")
+	ev := f.mustBatchDraft(batchPayload(fmt.Sprintf(`{"category_id":"%s"}`, life), a, b))
+
+	f.voidLine(b)
+	_, err := f.ev.Confirm(ctx, f.uid, ev.ID)
+	wantApp(t, err, "invalid", "candidates[1]")
+
+	rows := f.batchRows(ev.ID)
+	testdb.Require(t, rows[0].Selected && !rows[1].Selected && rows[1].Reason == "已作廢", "rows %+v", rows)
+	_, err = f.ev.Confirm(ctx, f.uid, ev.ID)
+	testdb.Require(t, err == nil, "second confirm: %v", err)
+	cat, _ := f.lineState(a)
+	testdb.Require(t, cat == life, "row a not applied: %s", cat)
+	testdb.Require(t, len(f.changes(ev.ID)) == 1, "record_changes %d", len(f.changes(ev.ID)))
+}
+
+// tagPositions 回傳支出未作廢標籤的 tag → position。
+func (f *fixture) tagPositions(line uuid.UUID) map[uuid.UUID]int {
+	f.t.Helper()
+	out := map[uuid.UUID]int{}
+	err := db.WithUserTx(context.Background(), f.ev.Pool, f.uid, func(tx pgx.Tx) error {
+		rows, err := tx.Query(context.Background(),
+			`SELECT tag_id, position FROM finance.expense_line_tags WHERE expense_line_id=$1 AND voided_at IS NULL`, line)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			var pos int
+			if err := rows.Scan(&id, &pos); err != nil {
+				return err
+			}
+			out[id] = pos
+		}
+		return rows.Err()
+	})
+	testdb.Require(f.t, err == nil, "tag positions: %v", err)
+	return out
+}
+
+// 批次只加上、移除指定的標籤：其他標籤的順序不變，新標籤排在最後。
+func TestBatchTagsKeepOthersInPlace(t *testing.T) {
+	f := setup(t)
+	keep := f.category(categories.KindTag, "保留")
+	late := f.category(categories.KindTag, "宵夜")
+	eatOut := f.category(categories.KindTag, "外食")
+	a := f.expense("2026-11-01", "100", f.food, "", keep, late, f.tag)
+
+	ev := f.mustBatchDraft(batchPayload(fmt.Sprintf(`{"add_tag_ids":["%s"],"remove_tag_ids":["%s"]}`, eatOut, late), a))
+	_, err := f.ev.Confirm(context.Background(), f.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got := f.tagPositions(a)
+	want := map[uuid.UUID]int{keep: 0, f.tag: 2, eatOut: 3}
+	testdb.Require(t, reflect.DeepEqual(got, want), "positions %v, want %v", got, want)
+}
+
+// 草稿中以 JSON 保存的分類引用（批次修改的變更、修改提案的修改欄位）也擋下刪除分類。
+func TestDeleteCategoryReferencedByDraftContent(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	a := f.expense("2026-11-01", "100", f.food, "")
+
+	life := f.category(categories.KindExpense, "生活")
+	f.mustBatchDraft(batchPayload(fmt.Sprintf(`{"category_id":"%s"}`, life), a))
+	err := f.cat.Delete(ctx, f.uid, life)
+	wantApp(t, err, "conflict", "")
+
+	tag := f.category(categories.KindTag, "外食")
+	f.mustAmendDraft("2026-12-01", one("expense_line", a, "update", fmt.Sprintf(`{"tag_ids":["%s"]}`, tag)))
+	err = f.cat.Delete(ctx, f.uid, tag)
+	wantApp(t, err, "conflict", "")
+
+	unused := f.category(categories.KindTag, "未使用")
+	testdb.Require(t, f.cat.Delete(ctx, f.uid, unused) == nil, "unused category should be deletable")
+}

@@ -660,12 +660,15 @@ type expenseWrite struct {
 	id, eventID uuid.UUID
 	occurredOn  string            // 支出所屬事件的日期，重新決定扣款預算時使用
 	line        ExpenseInput      // 修改後的完整內容（白名單欄位全部寫入）
-	tagsChanged bool              // 標籤有變更時，整組換成 line.TagIDs
+	tagsChanged bool              // 修改提案：標籤有變更時，整組換成 line.TagIDs
+	addTags     []uuid.UUID       // 批次修改：只加上這些標籤（排在既有標籤之後）
+	removeTags  []uuid.UUID       // 批次修改：只移除這些標籤
 	changed     func(string) bool // 哪些欄位有變更，決定預算扣款如何重算
 }
 
-// writeExpenses 以修改後的內容更新支出的白名單欄位、換成新的標籤，並重算預算自動扣款；
-// 不論筆數，都以固定次數的批次 SQL 完成。
+// writeExpenses 以修改後的內容更新支出的白名單欄位、變更標籤，並重算預算自動扣款。
+// 欄位更新、標籤與重新產生扣款都是批次 SQL，筆數不影響往返次數；
+// 只改金額的扣款（只有修改提案會發生）逐筆以 reamountDeduction 處理。
 // 分類或預算指定變更時，作廢舊的自動扣款，並以支出原本的日期重新查規則產生；
 // 只改金額時沿用原扣款的預算與規則（扣款仍掛在支出所屬的事件）。
 func writeExpenses(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ws []expenseWrite) error {
@@ -692,11 +695,18 @@ func writeExpenses(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ws []expenseWr
 		return err
 	}
 	var tagSets []lineTags
+	var adds, removes []lineTags
 	var redo []deductionTarget
 	var redoIDs []uuid.UUID
 	for _, w := range ws {
 		if w.tagsChanged {
 			tagSets = append(tagSets, lineTags{w.eventID, w.id, w.line.TagIDs})
+		}
+		if len(w.addTags) > 0 {
+			adds = append(adds, lineTags{w.eventID, w.id, w.addTags})
+		}
+		if len(w.removeTags) > 0 {
+			removes = append(removes, lineTags{w.eventID, w.id, w.removeTags})
 		}
 		switch {
 		case w.changed("category_id") || w.changed("budget_override_id"):
@@ -711,6 +721,12 @@ func writeExpenses(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ws []expenseWr
 		}
 	}
 	if err := replaceTags(ctx, tx, uid, tagSets); err != nil {
+		return err
+	}
+	if err := removeTags(ctx, tx, removes); err != nil {
+		return err
+	}
+	if err := addTags(ctx, tx, uid, adds); err != nil {
 		return err
 	}
 	if len(redo) == 0 {
@@ -735,14 +751,10 @@ func replaceTags(ctx context.Context, tx pgx.Tx, uid uuid.UUID, sets []lineTags)
 		return nil
 	}
 	lineIDs := make([]uuid.UUID, len(sets))
-	var evs, lines, tags []uuid.UUID
-	var positions []int
 	for i, s := range sets {
 		lineIDs[i] = s.lineID
-		for j, tag := range s.tags {
-			evs, lines, tags, positions = append(evs, s.eventID), append(lines, s.lineID), append(tags, tag), append(positions, j)
-		}
 	}
+	evs, lines, tags, positions := flattenTags(sets)
 	if _, err := tx.Exec(ctx,
 		`UPDATE finance.expense_line_tags t SET voided_at = now()
 		 WHERE t.expense_line_id = ANY($1) AND t.voided_at IS NULL
@@ -758,6 +770,47 @@ func replaceTags(ctx context.Context, tx pgx.Tx, uid uuid.UUID, sets []lineTags)
 		 SELECT $1, k.ev, k.line, k.tag, k.pos FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::int[]) AS k(ev, line, tag, pos)
 		 ON CONFLICT (expense_line_id, tag_id) DO UPDATE SET voided_at = NULL, position = EXCLUDED.position`,
 		uid, evs, lines, tags, positions)
+	return err
+}
+
+// flattenTags 把每筆支出的標籤展開成平行陣列（事件、明細、標籤、在該筆中的順序，從 0 起）。
+func flattenTags(sets []lineTags) (evs, lines, tags []uuid.UUID, ord []int) {
+	for _, s := range sets {
+		for j, tag := range s.tags {
+			evs, lines, tags, ord = append(evs, s.eventID), append(lines, s.lineID), append(tags, tag), append(ord, j)
+		}
+	}
+	return evs, lines, tags, ord
+}
+
+// removeTags 只作廢指定的標籤（一次更新），其他標籤與順序不動。
+func removeTags(ctx context.Context, tx pgx.Tx, sets []lineTags) error {
+	if len(sets) == 0 {
+		return nil
+	}
+	_, lines, tags, _ := flattenTags(sets)
+	_, err := tx.Exec(ctx,
+		`UPDATE finance.expense_line_tags t SET voided_at = now()
+		 FROM unnest($1::uuid[], $2::uuid[]) AS k(line, tag)
+		 WHERE t.expense_line_id = k.line AND t.tag_id = k.tag AND t.voided_at IS NULL`, lines, tags)
+	return err
+}
+
+// addTags 只加上指定的標籤（一次寫入），依序排在該筆目前標籤之後；曾被作廢的同一標籤重新啟用。
+// 呼叫端保證加上的標籤目前不在該筆支出上，既有標籤的列與順序不動。
+func addTags(ctx context.Context, tx pgx.Tx, uid uuid.UUID, sets []lineTags) error {
+	if len(sets) == 0 {
+		return nil
+	}
+	evs, lines, tags, ord := flattenTags(sets)
+	_, err := tx.Exec(ctx,
+		`INSERT INTO finance.expense_line_tags (user_id, event_id, expense_line_id, tag_id, position)
+		 SELECT $1, k.ev, k.line, k.tag, coalesce(m.top, -1) + 1 + k.ord
+		 FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::int[]) AS k(ev, line, tag, ord)
+		 LEFT JOIN LATERAL (SELECT max(position) AS top FROM finance.expense_line_tags t
+		                    WHERE t.expense_line_id = k.line AND t.voided_at IS NULL) m ON true
+		 ON CONFLICT (expense_line_id, tag_id) DO UPDATE SET voided_at = NULL, position = EXCLUDED.position`,
+		uid, evs, lines, tags, ord)
 	return err
 }
 

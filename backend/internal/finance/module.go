@@ -579,7 +579,7 @@ func (b budgetInfo) check(currency, field string) error {
 		currency, b.name, *b.currency))
 }
 
-// loadBudgetInfo 一次查出結果中所有預算的名稱與幣別。
+// loadBudgetInfo 一次查出結果中所有預算的名稱與幣別；任一預算查不到時回錯誤（與單筆查詢一致）。
 func loadBudgetInfo(ctx context.Context, tx pgx.Tx, rs []budgetResult) (map[uuid.UUID]budgetInfo, error) {
 	var ids []uuid.UUID
 	for _, r := range rs {
@@ -604,7 +604,15 @@ func loadBudgetInfo(ctx context.Context, tx pgx.Tx, rs []budgetResult) (map[uuid
 		}
 		out[id] = b
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if _, ok := out[id]; !ok {
+			return nil, fmt.Errorf("budget %s: %w", id, pgx.ErrNoRows)
+		}
+	}
+	return out, nil
 }
 
 // checkBudgetCurrency 檢查支出幣別與扣款預算的幣別相同，不同時回 field 上的 Invalid。
@@ -613,11 +621,7 @@ func checkBudgetCurrency(ctx context.Context, tx pgx.Tx, budgetID uuid.UUID, cur
 	if err != nil {
 		return err
 	}
-	b, ok := info[budgetID]
-	if !ok {
-		return pgx.ErrNoRows
-	}
-	return b.check(currency, field)
+	return info[budgetID].check(currency, field)
 }
 
 // checkExpenseBudgetCurrency 找出支出的扣款預算（同 applyAutoDeductions 的規則），有預算且幣別不同時回 Invalid；

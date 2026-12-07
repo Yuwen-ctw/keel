@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"keel/internal/core/events"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/jsonx"
 	"keel/internal/platform/limits"
@@ -44,7 +46,8 @@ type BatchCandidate struct {
 }
 
 // BatchRowView 是讀回批次修改時的每一列：明細目前的內容、能否套用與原因（只有草稿檢查）；
-// 已確認時另附確認當下的修改前後內容（取自修改紀錄，沒有實際變化的勾選列兩者相同）。
+// 已確認時勾選的列另附修改前後內容：有變化的列取自確認當下寫入的修改紀錄；
+// 沒有實際變化的列不產生修改紀錄，兩者相同、皆為讀取時的目前內容。
 type BatchRowView struct {
 	LineID     uuid.UUID      `json:"line_id"`
 	Selected   bool           `json:"selected"` // 不能套用的列一律為 false
@@ -321,13 +324,21 @@ func storedBatch(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (p BatchPayl
 	return p, status, true, nil
 }
 
-// readBatch 回傳批次修改的內容；草稿逐列檢查能否套用，已確認則附上確認當下的修改前後內容。
+// readBatch 回傳批次修改的內容；草稿逐列檢查能否套用，已確認則附上修改前後內容。
+// 草稿中存為勾選、但已不能套用的列，在確認流程以外的讀取時寫回為不勾選，
+// 讓確認因某列不能套用而失敗後，重新讀取（卡片重新載入）即可再確認其餘的列；
+// 確認流程中的讀取不寫回，確認只依確認前存下的勾選判斷（全部成功或全部不套用）。
 func readBatch(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, p BatchPayload, status string) (json.RawMessage, error) {
 	v := batchView{Target: p.Target, Changes: p.Changes}
 	var err error
 	if status == "draft" {
 		if v.Rows, err = checkBatchRows(ctx, tx, p, false); err != nil {
 			return nil, err
+		}
+		if !events.Confirming(ctx) {
+			if err := unselectStale(ctx, tx, eventID, p, v.Rows); err != nil {
+				return nil, err
+			}
 		}
 		return json.Marshal(v)
 	}
@@ -337,8 +348,27 @@ func readBatch(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, p BatchPayload
 	return json.Marshal(v)
 }
 
+// unselectStale 把存為勾選、但讀取時已不能套用的列寫回為不勾選。只改這些明細的 selected，
+// 不以讀到的整份內容覆蓋，所以同時寫回的勾選不會被舊內容蓋掉；草稿已不是草稿時（政策限制）不更新。
+func unselectStale(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, p BatchPayload, rows []BatchRowView) error {
+	var stale []uuid.UUID
+	for i, c := range p.Candidates {
+		if c.Selected && !rows[i].Selected {
+			stale = append(stale, c.LineID)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE finance.batch_edits SET candidates = (
+			SELECT jsonb_agg(CASE WHEN (c->>'line_id')::uuid = ANY($2) THEN jsonb_set(c, '{selected}', 'false') ELSE c END ORDER BY o)
+			FROM jsonb_array_elements(candidates) WITH ORDINALITY AS t(c, o))
+		WHERE event_id = $1`, eventID, stale)
+	return err
+}
+
 // confirmedBatchRows 以目前內容列出已確認或已捨棄的批次修改（不再檢查能否套用）；withChanges 時
-// 勾選的列附上修改紀錄的前後內容，沒有修改紀錄（沒有實際變化）的勾選列前後皆為目前內容。
+// 勾選的列附上修改紀錄的前後內容，沒有修改紀錄（沒有實際變化）的勾選列前後皆為讀取時的目前內容。
 func confirmedBatchRows(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, p BatchPayload, withChanges bool) ([]BatchRowView, error) {
 	ids := make([]uuid.UUID, len(p.Candidates))
 	for i, c := range p.Candidates {
@@ -429,10 +459,13 @@ func applyBatch(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID, p BatchP
 			continue
 		}
 		set := r.set
-		_, tagsChanged := set["tag_ids"]
+		// 標籤只加上或移除實際有變化的，其他標籤的列與順序不動（不整組取代）。
+		cur, next := r.row.Line.TagIDs, r.merged.TagIDs
 		ws = append(ws, expenseWrite{
 			id: r.row.ID, eventID: r.row.EventID, occurredOn: r.row.OccurredOn, line: r.merged,
-			tagsChanged: tagsChanged, changed: func(f string) bool { _, ok := set[f]; return ok },
+			addTags:    slices.DeleteFunc(slices.Clone(next), func(t uuid.UUID) bool { return slices.Contains(cur, t) }),
+			removeTags: slices.DeleteFunc(slices.Clone(cur), func(t uuid.UUID) bool { return slices.Contains(next, t) }),
+			changed:    func(f string) bool { _, ok := set[f]; return ok },
 		})
 		before, err := snapshot("expense_line", r.row.target())
 		if err != nil {

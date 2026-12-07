@@ -372,8 +372,18 @@ func (s *Service) Confirm(ctx context.Context, uid, id uuid.UUID) (Event, error)
 	return out, err
 }
 
+type confirmingKey struct{}
+
+// Confirming 回傳 ctx 是否在確認流程中。模組的 ReadDraft 在確認流程中被呼叫時不可改寫草稿
+// （例如批次修改讀取時自動取消勾選），確認的結果必須只取決於確認前存下的內容。
+func Confirming(ctx context.Context) bool {
+	v, _ := ctx.Value(confirmingKey{}).(bool)
+	return v
+}
+
 // confirmTx 是 Confirm 在呼叫端交易中的內容。
 func (s *Service) confirmTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID) (Event, error) {
+	ctx = context.WithValue(ctx, confirmingKey{}, true)
 	ev, err := scan(tx.QueryRow(ctx, `SELECT `+cols+` FROM core.events WHERE id=$1 FOR UPDATE`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Event{}, notFound()
