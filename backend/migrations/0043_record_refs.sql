@@ -20,6 +20,7 @@ ALTER TABLE finance.accounts ADD COLUMN ref_no int;
 ALTER TABLE finance.instruments ADD COLUMN ref_no int;
 
 -- 回填跨所有使用者：暫時解除 FORCE，讓資料表擁有者略過 RLS。依 (user_id, created_at, id) 從 1 起編號。
+-- 回填路徑由 TestRefNoMigrationBackfill 保證：測試在有資料的資料庫上重跑本檔 Down 與 Up，驗證編號與計數表。
 ALTER TABLE finance.categories NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE finance.accounts NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE finance.instruments NO FORCE ROW LEVEL SECURITY;
@@ -75,13 +76,29 @@ CREATE TRIGGER accounts_assign_ref_no BEFORE INSERT ON finance.accounts
 CREATE TRIGGER instruments_assign_ref_no BEFORE INSERT ON finance.instruments
     FOR EACH ROW EXECUTE FUNCTION finance.assign_ref_no('i');
 
+-- 流水號一經配發不可改：回填完成後才建立此保護，所以不影響上面的回填。
+-- +goose StatementBegin
+CREATE FUNCTION finance.ref_no_immutable() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '代號流水號不可修改' USING ERRCODE = 'integrity_constraint_violation';
+END
+$$;
+-- +goose StatementEnd
+CREATE TRIGGER categories_ref_no_immutable BEFORE UPDATE OF ref_no ON finance.categories
+    FOR EACH ROW WHEN (OLD.ref_no IS DISTINCT FROM NEW.ref_no) EXECUTE FUNCTION finance.ref_no_immutable();
+CREATE TRIGGER accounts_ref_no_immutable BEFORE UPDATE OF ref_no ON finance.accounts
+    FOR EACH ROW WHEN (OLD.ref_no IS DISTINCT FROM NEW.ref_no) EXECUTE FUNCTION finance.ref_no_immutable();
+CREATE TRIGGER instruments_ref_no_immutable BEFORE UPDATE OF ref_no ON finance.instruments
+    FOR EACH ROW WHEN (OLD.ref_no IS DISTINCT FROM NEW.ref_no) EXECUTE FUNCTION finance.ref_no_immutable();
+
 -- 對話層級的代號登錄：code 在對話內唯一；kind 為代號前綴（c、a、i、e、x、m、f、p、L、r）。
 -- 使用者層級代號（c、a、i）在工具輸出時寫一列 shown = true，記錄本對話已輸出。
 CREATE TABLE chat.ref_codes (
     conversation_id uuid NOT NULL REFERENCES chat.conversations (id),
     user_id         uuid NOT NULL REFERENCES core.users (id),
     code            text NOT NULL,
-    kind            text NOT NULL,
+    kind            text NOT NULL CHECK (kind IN ('c', 'a', 'i', 'e', 'x', 'm', 'f', 'p', 'L', 'r')),
     target          uuid NOT NULL,
     list_code       text,
     position        int,
@@ -96,8 +113,9 @@ CREATE TABLE chat.ref_lists (
     conversation_id uuid NOT NULL REFERENCES chat.conversations (id),
     user_id         uuid NOT NULL REFERENCES core.users (id),
     code            text NOT NULL,
-    kind            text NOT NULL,
-    filter          jsonb,
+    -- 清單成員的種類；分類、帳戶、標的由系統提示列出，不成清單。
+    kind            text NOT NULL CHECK (kind IN ('e', 'x', 'm', 'f', 'p', 'r')),
+    filter         jsonb,
     total           int,
     pages_shown     int[] NOT NULL DEFAULT '{}',
     created_at      timestamptz NOT NULL DEFAULT now(),
@@ -121,6 +139,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON chat.ref_codes, chat.ref_lists TO keel_a
 -- +goose Down
 DROP TABLE chat.ref_lists;
 DROP TABLE chat.ref_codes;
+DROP TRIGGER instruments_ref_no_immutable ON finance.instruments;
+DROP TRIGGER accounts_ref_no_immutable ON finance.accounts;
+DROP TRIGGER categories_ref_no_immutable ON finance.categories;
+DROP FUNCTION finance.ref_no_immutable();
 DROP TRIGGER instruments_assign_ref_no ON finance.instruments;
 DROP TRIGGER accounts_assign_ref_no ON finance.accounts;
 DROP TRIGGER categories_assign_ref_no ON finance.categories;
