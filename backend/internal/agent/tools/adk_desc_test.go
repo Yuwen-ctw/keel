@@ -1,9 +1,12 @@
 package tools_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+
+	"google.golang.org/genai"
 
 	"keel/internal/diet"
 	"keel/internal/platform/limits"
@@ -65,4 +68,40 @@ func TestToolDescriptionsGenerated(t *testing.T) {
 	for _, w := range []string{"target_id", "expense_line", "balance_snapshot", "meal_entry", "eaten_at、meal_tag、name、quantity、unit、nutrients、note、components"} {
 		testdb.Require(t, strings.Contains(a, w), "propose_amendment 缺少 %q：%s", w, a)
 	}
+}
+
+// 所有工具說明與參數說明（jsonschema）都不依賴「格式同另一個工具」。
+func TestNoToolSaysSameFormatAs(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	for _, tl := range ts {
+		testdb.Require(t, !strings.Contains(tl.Description(), "格式同"), "%s 說明含「格式同」", tl.Name())
+		if d, ok := tl.(interface {
+			Declaration() *genai.FunctionDeclaration
+		}); ok {
+			b, _ := json.Marshal(d.Declaration())
+			testdb.Require(t, !strings.Contains(string(b), "格式同"), "%s 參數說明含「格式同」：%s", tl.Name(), b)
+		}
+	}
+}
+
+// 修改提案與取代草稿的欄位段落都由定義產生；飲食新食物不含只用於組合的 ingredients。
+func TestGeneratedSectionsEmbedded(t *testing.T) {
+	desc := toolDescriptions(t)
+	a := desc["propose_amendment"]
+	for _, w := range []string{"meal_entry", "components 每項欄位", "food_name", "只在修改已入帳紀錄時用來對應目前的明細"} {
+		if w == "food_name" {
+			testdb.Require(t, !strings.Contains(a, w+"（"), "唯讀欄位不應列出：%s", a)
+			continue
+		}
+		testdb.Require(t, strings.Contains(a, w), "propose_amendment 缺少 %q：%s", w, a)
+	}
+	r := desc["replace_draft"]
+	for _, w := range []string{"entries 每筆", "new_foods 每項", "expenses（支出）", "category_create（新增分類）", "food_id 為 UUID 字串"} {
+		testdb.Require(t, strings.Contains(r, w), "replace_draft 缺少 %q", w)
+	}
+	m := desc["create_meal_draft"]
+	testdb.Require(t, !strings.Contains(m[strings.Index(m, "new_foods 每項"):], "ingredients"), "new_foods 不應列 ingredients：%s", m)
+	testdb.Require(t, strings.Contains(m, "food_id 為 UUID 字串"), "create_meal_draft 缺 ID 附註")
 }

@@ -47,9 +47,9 @@ type ReplaceDraftArgs struct {
 	OccurredOn string           `json:"occurred_on,omitempty" jsonschema:"選填：發生日期，格式 YYYY-MM-DD；省略時沿用草稿目前的日期，飲食草稿不看這個欄位"`
 	Note       string           `json:"note,omitempty" jsonschema:"事件備註，最多 500 字"`
 	Finance    map[string]any   `json:"finance,omitempty" jsonschema:"記帳草稿必填：完整的新財務明細（物件），會整份取代原本的明細；欄位說明見工具描述"`
-	Ops        []map[string]any `json:"ops,omitempty" jsonschema:"設定變更草稿必填：完整的新設定變更清單，會整份取代原本的清單；格式同 propose_settings_change"`
-	Entries    []map[string]any `json:"entries,omitempty" jsonschema:"飲食草稿必填：完整的新紀錄清單，格式同 create_meal_draft"`
-	NewFoods   []map[string]any `json:"new_foods,omitempty" jsonschema:"飲食草稿：完整的新食物清單，格式同 create_meal_draft"`
+	Ops        []map[string]any `json:"ops,omitempty" jsonschema:"設定變更草稿必填：完整的新設定變更清單，會整份取代原本的清單；格式見工具描述"`
+	Entries    []map[string]any `json:"entries,omitempty" jsonschema:"飲食草稿必填：完整的新紀錄清單，格式見工具描述"`
+	NewFoods   []map[string]any `json:"new_foods,omitempty" jsonschema:"飲食草稿：完整的新食物清單，格式見工具描述"`
 }
 
 type DiscardDraftArgs struct {
@@ -65,10 +65,10 @@ type DraftResult struct {
 
 // AmendmentArg 是修改提案中的一項修改。
 type AmendmentArg struct {
-	Target   string         `json:"target" jsonschema:"目標明細種類：expense_line、income_line、budget_entry、transfer、balance_snapshot、investment_trade；飲食紀錄為 meal_entry（id 由 search_meals 取得），不可與財務目標混在同一次提案"`
-	TargetID string         `json:"target_id" jsonschema:"目標明細 ID（UUID），由 get_event 的明細 id 取得"`
-	Action   string         `json:"action" jsonschema:"update（修改欄位）或 void（作廢）"`
-	Set      map[string]any `json:"set,omitempty" jsonschema:"只用於 update：要修改的欄位與新值（物件），例如 {\"amount\":\"380\"}；金額請用十進位字串"`
+	Target   string         `json:"target" jsonschema:"目標明細種類，可用值見工具描述的 amendments 欄位"`
+	TargetID string         `json:"target_id" jsonschema:"目標明細 ID，見工具描述的 amendments 欄位"`
+	Action   string         `json:"action" jsonschema:"update 或 void，見工具描述的 amendments 欄位"`
+	Set      map[string]any `json:"set,omitempty" jsonschema:"只用於 update，見工具描述的 amendments 欄位"`
 }
 
 type ProposeAmendmentArgs struct {

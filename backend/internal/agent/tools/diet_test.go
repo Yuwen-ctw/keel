@@ -552,7 +552,7 @@ func TestMealShapeMentionsComponents(t *testing.T) {
 	testdb.Require(t, strings.Contains(desc["lookup_food_nutrition"], "連鎖店") && strings.Contains(desc["lookup_food_nutrition"], "search_ingredients"), "lookup: %s", desc["lookup_food_nutrition"])
 }
 
-// propose_amendment 說明 meal_entry 的 components：格式同 mealShape、整份取代、改直接營養要同時給 nutrients 與 components: []、只改 quantity 時明細等比例縮放。
+// propose_amendment 說明 meal_entry 的 components：每項欄位由 ComponentDef 產生、整份取代、改直接營養要同時給 nutrients 與 components: []、只改 quantity 時明細等比例縮放。
 func TestProposeAmendmentMentionsComponents(t *testing.T) {
 	f := setup(t)
 	ts, err := f.tb.ADKTools()
@@ -563,7 +563,7 @@ func TestProposeAmendmentMentionsComponents(t *testing.T) {
 			d = tl.Description()
 		}
 	}
-	for _, s := range []string{"components", "格式同 create_meal_draft", "整份取代", "id", "沿用原本的營養", "components: []", "等比例"} {
+	for _, s := range []string{"components", "components 每項欄位", "整份取代", "id", "沿用原本的營養", "components: []", "等比例"} {
 		testdb.Require(t, strings.Contains(d, s), "propose_amendment 缺少 %q：%s", s, d)
 	}
 }
@@ -602,7 +602,7 @@ func TestMealShapeComponentRules(t *testing.T) {
 	}
 	d := desc["create_meal_draft"]
 	testdb.Require(t, strings.Contains(d, "只有兩種寫法") && strings.Contains(d, "不要再給 name、nutrients、source") && strings.Contains(d, "沒有 food_id 就一定要給 nutrients"), "create_meal_draft: %s", d)
-	testdb.Require(t, strings.Contains(desc["replace_draft"], "格式同 create_meal_draft"), "replace_draft: %s", desc["replace_draft"])
+	testdb.Require(t, strings.Contains(desc["replace_draft"], "new_foods 每項"), "replace_draft: %s", desc["replace_draft"])
 	// 飲食草稿的說明排在記帳前面，並說明讀出的推導欄位可以原樣帶回。
 	rd := desc["replace_draft"]
 	testdb.Require(t, strings.Index(rd, "飲食草稿：") < strings.Index(rd, "記帳草稿：") && strings.Contains(rd, "不要帶 kind、finance、ops、occurred_on") &&

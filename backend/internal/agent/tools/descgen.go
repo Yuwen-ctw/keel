@@ -49,7 +49,8 @@ var mealAmendFields = strings.Join(diet.AmendableFieldNames(), "、")
 
 // mealShape 是飲食草稿內容的格式說明，create_meal_draft 與 replace_draft 共用。
 var mealShape = "entries 每筆：\n" + indentLines(diet.MealEntryDef.Describe(), "  ") +
-	"\nnew_foods 每項：\n" + indentLines(diet.NewFoodDef.Describe(), "  ")
+	"\nnew_foods 每項：\n" + indentLines(diet.NewFoodDef.Describe(), "  ") +
+	"\nfood_id 為 UUID 字串"
 
 // settingsShape 是設定變更 ops 的格式說明，propose_settings_change 使用。
 var settingsShape = func() string {
@@ -62,3 +63,6 @@ var settingsShape = func() string {
 		"\n分類 ID 欄位（parent_id、分類 op 的 id、into、expense_category_id、budget_id）可寫成 ref:<代稱>，指向同一份清單中較前面 category_create 的 ref；" +
 		"同一份清單內，被改名、合併、封存的分類，後面的 op 仍要照該操作後的狀態成立。"
 }()
+
+// componentShape 是飲食紀錄拆解明細每一項的欄位說明（修改提案的 set.components 使用）。
+var componentShape = indentLines(diet.ComponentDef.Describe(), "  ")

@@ -93,9 +93,9 @@ var LineDefs = map[string]*inputdef.Def{
 		Name: "amendment", Desc: "修改項目",
 		Fields: []inputdef.Field{
 			{Name: "target", Kind: inputdef.KindString, Required: true,
-				Enum: []string{"expense_line", "income_line", "budget_entry", "transfer", "balance_snapshot", "investment_trade"},
+				Enum: []string{"expense_line", "income_line", "budget_entry", "transfer", "balance_snapshot", "investment_trade", "meal_entry"},
 				Desc: "目標明細種類；飲食紀錄為 meal_entry（id 由 search_meals 取得），不可與財務目標混在同一次提案"},
-			{Name: "target_id", Kind: inputdef.KindString, Required: true, Ref: "x", Desc: "目標明細 ID，由 get_event 的明細 id 取得"},
+			{Name: "target_id", Kind: inputdef.KindString, Required: true, Ref: "*", Desc: "目標明細 ID（財務明細或飲食紀錄），由 get_event 的明細 id 取得"},
 			{Name: "action", Kind: inputdef.KindString, Required: true, Enum: []string{"update", "void"}, Desc: "update 修改欄位，void 作廢"},
 			{Name: "set", Kind: inputdef.KindObject, Desc: "只用於 update：要修改的欄位與新值，例如 {\"amount\":\"380\"}；金額請用十進位字串"},
 			{Name: "current", Kind: inputdef.KindObject, ReadOnly: true},

@@ -41,7 +41,7 @@ type Field struct {
 	Required bool
 	Enum     []string
 	Desc     string
-	Ref      string // 記錄 ID 欄位的代號種類（"c" "a" "i" "e" "x" "m" "f" "p"），非 ID 為空
+	Ref      string // 記錄 ID 欄位的代號種類（"c" "a" "i" "e" "x" "m" "f" "p"，"*" 為任何種類），非 ID 為空
 	Elem     *Def   // array 的元素或 object 的內容
 	ReadOnly bool   // 唯讀欄位：讀取時才有、輸入時忽略；不出現在說明，但仍參與結構比對與 ID 欄位清單
 }

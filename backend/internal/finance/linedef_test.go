@@ -2,6 +2,7 @@ package finance_test
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,7 +41,7 @@ func TestLineDefsIDRefs(t *testing.T) {
 		"transfers":      {"id=x", "from_account_id=a", "to_account_id=a"},
 		"balances":       {"id=x", "account_id=a"},
 		"trades":         {"id=x", "account_id=a", "instrument_id=i"},
-		"amendments":     {"target_id=x"},
+		"amendments":     {"target_id=*"},
 	}
 	for key, paths := range want {
 		got := refsOf(finance.LineDefs[key])
@@ -89,4 +90,16 @@ func TestLineDefsDescribeKeepsRules(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestAmendmentTargetEnumIncludesMealEntry(t *testing.T) {
+	for _, f := range finance.LineDefs["amendments"].Fields {
+		if f.Name == "target" {
+			if !slices.Contains(f.Enum, "meal_entry") {
+				t.Fatalf("target 的可用值應含 meal_entry：%v", f.Enum)
+			}
+			return
+		}
+	}
+	t.Fatal("amendments 沒有 target 欄位")
 }

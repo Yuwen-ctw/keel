@@ -24,7 +24,7 @@ var nutrientsHelp = "鍵為 " + nutrientKeysText + "，未知為 0；數值一�
 var ComponentDef = &inputdef.Def{
 	Name: "component", Desc: "拆解明細",
 	Fields: []inputdef.Field{
-		{Name: "id", Kind: inputdef.KindString, Ref: "m", Desc: "只在修改已入帳紀錄時用來對應目前的明細"},
+		{Name: "id", Kind: inputdef.KindString, Ref: "*", Desc: "只在修改已入帳紀錄時用來對應目前的明細"},
 		{Name: "name", Kind: inputdef.KindString},
 		{Name: "food_id", Kind: inputdef.KindString, Ref: "f", Desc: "引用食品（我的或衛福部食品，衛福部用 g）"},
 		{Name: "food_name", Kind: inputdef.KindString, ReadOnly: true},
@@ -43,7 +43,7 @@ var NewFoodDef = &inputdef.Def{
 	Fields: []inputdef.Field{
 		{Name: "ref", Kind: inputdef.KindString, Desc: "代稱，紀錄以 food_ref=ref:<代稱> 引用"},
 		{Name: "save", Kind: inputdef.KindBool},
-		{Name: "food", Kind: inputdef.KindObject, Elem: FoodDef, Desc: "kind=food；looked_up_at 照抄查詢結果"},
+		{Name: "food", Kind: inputdef.KindObject, Elem: newFoodElem(), Desc: "kind=food；looked_up_at 照抄查詢結果"},
 	},
 }
 
@@ -80,4 +80,20 @@ func AmendableFieldNames() []string {
 		}
 	}
 	return out
+}
+
+// newFoodElem 是 new_foods[].food 的定義：重用食品定義的欄位與整理規則，
+// 但飲食草稿的新食物 kind 只能是 food，所以去掉只用於組合的 ingredients，kind 只列 food。
+func newFoodElem() *inputdef.Def {
+	d := &inputdef.Def{Name: FoodDef.Name, Desc: FoodDef.Desc, Normalize: FoodDef.Normalize, AINormalize: FoodDef.AINormalize}
+	for _, f := range FoodDef.Fields {
+		switch f.Name {
+		case "ingredients":
+			continue
+		case "kind":
+			f.Enum = []string{"food"}
+		}
+		d.Fields = append(d.Fields, f)
+	}
+	return d
 }
