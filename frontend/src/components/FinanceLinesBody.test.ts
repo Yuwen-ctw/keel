@@ -73,3 +73,28 @@ describe('FinanceLinesBody 餘額列', () => {
     expect(w.find('.line').classes()).not.toContain('neg')
   })
 })
+
+describe('FinanceLinesBody 分類目錄載入中', () => {
+  it('目錄尚未載入時不顯示「未分類」或標籤 id，載入後顯示名稱', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      await gate
+      if (path.startsWith('/v1/categories?kind=expense'))
+        return { items: [{ id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null }] }
+      if (path.startsWith('/v1/categories?kind=tag'))
+        return { items: [{ id: 'tag1', kind: 'tag', name: '外食', parent_id: null, status: 'active', merged_into: null }] }
+      return { items: [] }
+    })
+    const finance = { expenses: [{ amount: '180', merchant: '麥當勞', item: '', note: '', category_id: 'cat1', tag_ids: ['tag1'], budget_override_id: null }] }
+    const w = mount(FinanceLinesBody, { props: { finance: finance as never } })
+    await flushPromises()
+    expect(w.text()).not.toContain('未分類')
+    expect(w.text()).not.toContain('tag1')
+    expect(w.findAll('.chip').filter((c) => c.text() === '')).toHaveLength(0)
+    release()
+    await flushPromises()
+    expect(w.text()).toContain('餐飲')
+    expect(w.text()).toContain('外食')
+  })
+})

@@ -7,7 +7,7 @@ vi.mock('./api', async (orig) => ({
   api: (...a: unknown[]) => apiMock(...a),
 }))
 
-import { CATALOG_REFRESH_MS, initCatalogRefresh, refreshCatalog, reloadCatalog, resetCatalog, useCatalog } from './catalog'
+import { CATALOG_REFRESH_MS, categoryLabel, initCatalogRefresh, tagName, refreshCatalog, reloadCatalog, resetCatalog, useCatalog } from './catalog'
 
 const expenseCalls = () => apiMock.mock.calls.filter((c) => c[1] === '/v1/categories?kind=expense').length
 
@@ -108,5 +108,23 @@ describe('未登入時不重新載入', () => {
     await flushPromises()
     expect(expenseCalls()).toBe(1)
     stop()
+  })
+})
+
+describe('分類名稱', () => {
+  const cats = [
+    { id: 'p', kind: 'expense', name: '生活', parent_id: null, status: 'active', merged_into: null },
+    { id: 'c', kind: 'expense', name: '吃', parent_id: 'p', status: 'active', merged_into: null },
+  ]
+  it('categoryLabel：目錄尚未載入時為空字串，載入後找不到才是未分類', () => {
+    expect(categoryLabel(null, 'c')).toBe('')
+    expect(categoryLabel(undefined, 'c')).toBe('')
+    expect(categoryLabel([], 'c')).toBe('未分類')
+    expect(categoryLabel(cats, 'c')).toBe('生活／吃')
+  })
+  it('tagName：目錄尚未載入時為空字串，載入後找不到時沿用 id', () => {
+    expect(tagName(null, 't1')).toBe('')
+    expect(tagName([{ ...cats[0], id: 't1', kind: 'tag', name: '外食' }], 't1')).toBe('外食')
+    expect(tagName([], 't9')).toBe('t9')
   })
 })

@@ -14,12 +14,14 @@ const cat = (id: string, name: string, parent_id: string | null = null, kind = '
   id, kind, name, parent_id, status: 'active', merged_into: null,
 })
 
-function routeCatalog() {
-  apiMock.mockImplementation(async (_m: string, path: string) => {
-    if (path.startsWith('/v1/categories?kind=expense')) return { items: [cat('c-life', '生活'), cat('c-eat', '吃', 'c-life')] }
-    if (path.startsWith('/v1/categories?kind=tag')) return { items: [cat('t-out', '外食', null, 'tag'), cat('t-late', '宵夜', null, 'tag')] }
+function routeCatalogResult(path: string) {
+  if (path.startsWith('/v1/categories?kind=expense')) return { items: [cat('c-life', '生活'), cat('c-eat', '吃', 'c-life')] }
+  if (path.startsWith('/v1/categories?kind=tag')) return { items: [cat('t-out', '外食', null, 'tag'), cat('t-late', '宵夜', null, 'tag')] }
     return { items: [] }
-  })
+}
+
+function routeCatalog() {
+  apiMock.mockImplementation(async (_m: string, path: string) => routeCatalogResult(path))
 }
 
 const row = (id: string, over: Partial<BatchRow> = {}): BatchRow => ({
@@ -180,5 +182,40 @@ describe('BatchEditBody', () => {
     const w = await mountBody(event('draft', many))
     expect(w.findAll('[data-testid="batch-row"]')).toHaveLength(1000)
     expect(w.find('[data-testid="batch-list"]').classes()).toContain('scroll')
+  })
+})
+
+describe('BatchEditBody 已刪除與目錄載入中', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+  })
+
+  it('已刪除的列（沒有 category_id）只顯示原因，不顯示分類', async () => {
+    routeCatalog()
+    const gone = { ...row('z', { applicable: false, selected: false, reason: '已刪除', occurred_on: '', amount: '', currency: '' }) }
+    delete (gone as Partial<BatchRow>).category_id
+    const w = await mountBody(event('draft', [row('a'), gone]))
+    const r = w.findAll('[data-testid="batch-row"]')[1]
+    expect(r.find('.meta').text()).toBe('已刪除')
+    expect(r.text()).not.toContain('未分類')
+  })
+
+  it('分類目錄載入前不顯示「未分類」或 id，變更文字等載入後才顯示', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((res) => (release = res))
+    apiMock.mockImplementation(async (_m: string, path: string) => {
+      await gate
+      return routeCatalogResult(path)
+    })
+    const w = await mountBody()
+    expect(w.text()).not.toContain('未分類')
+    expect(w.text()).not.toContain('c-eat')
+    expect(w.text()).not.toContain('t-late')
+    expect(w.find('.changes').exists()).toBe(false)
+    release()
+    await flushPromises()
+    expect(w.text()).toContain('消費類型 → 生活／吃 ・ 加上標籤 外食 ・ 移除標籤 宵夜')
+    expect(w.findAll('[data-testid="batch-row"]')[1].text()).toContain('#宵夜')
   })
 })

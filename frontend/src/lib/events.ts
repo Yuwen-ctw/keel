@@ -71,7 +71,8 @@ export interface BatchRow {
   note: string
   amount: string
   currency: string
-  category_id: string
+  // 找不到的明細（已刪除）沒有
+  category_id?: string
   tag_ids: string[]
   applicable: boolean
   reason?: string

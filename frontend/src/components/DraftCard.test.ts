@@ -1868,3 +1868,67 @@ describe('DraftCard 批次修改', () => {
     expect(w.text()).toContain('待確認')
   })
 })
+
+describe('DraftCard 批次修改 conflict', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+
+  it('勾選寫回回 conflict：重新讀取顯示目前內容並顯示訊息', async () => {
+    let status = 'draft'
+    const ev = () => ({
+      id: 'b2',
+      kind: 'batch_edit',
+      status,
+      occurred_on: '2026-12-06',
+      note: '',
+      source: { type: 'chat', ref: 'c1' },
+      payload: {
+        finance: {
+          target: 'expense_line',
+          changes: { category_id: 'cat1' },
+          rows: [{ line_id: 'a', selected: true, occurred_on: '2026-12-03', merchant: '全家', item: '', note: '', amount: '89', currency: 'TWD', category_id: 'cat1', tag_ids: [], applicable: status === 'draft' }],
+        },
+      },
+    })
+    route({
+      '/v1/events/b2': (m) => {
+        if (m === 'PUT') {
+          status = 'confirmed'
+          throw new ApiError(409, 'conflict', '事件不是草稿')
+        }
+        return ev()
+      },
+    })
+    const w = await mountCard('b2')
+    const gets = () => apiMock.mock.calls.filter((c) => c[0] === 'GET' && c[1] === '/v1/events/b2').length
+    const before = gets()
+    const box = w.find('[data-testid="batch-row"] input[type="checkbox"]')
+    ;(box.element as HTMLInputElement).checked = false
+    await box.trigger('change')
+    await flushPromises()
+    expect(gets()).toBe(before + 1)
+    expect(w.text()).toContain('已套用')
+    expect(w.find('[role="alert"]').text()).toContain('事件不是草稿')
+    expect(w.find('.actions').exists()).toBe(false)
+  })
+
+  it('分類目錄載入前，支出草稿不顯示「未分類」', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    route({ '/v1/events/e1': () => expenseEvent() })
+    const inner = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, body?: unknown) => {
+      if (path.startsWith('/v1/categories')) await gate
+      return inner(m, path, body)
+    })
+    const w = await mountCard()
+    expect(w.text()).toContain('麥當勞')
+    expect(w.text()).not.toContain('未分類')
+    release()
+    await flushPromises()
+    expect(w.text()).toContain('餐飲')
+  })
+})

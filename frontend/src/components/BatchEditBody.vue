@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { categoryLabel, useCatalog } from '../lib/catalog'
+import { categoryLabel, tagName as tagLabel, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
 import { formatMoney } from '../lib/money'
 import { changesText, rowDescription, rowDiff, selectedTotals, setAll, toggle, totalsText } from '../lib/batchEdit'
@@ -11,17 +11,19 @@ const props = defineProps<{ event: EventDoc<Record<string, unknown>>; editable: 
 const emit = defineEmits<{ update: [payload: Record<string, unknown>] }>()
 
 const catalog = useCatalog()
-const expenseCats = computed(() => catalog.expense.data.value ?? [])
-const tagCats = computed(() => catalog.tag.data.value ?? [])
+const expenseCats = computed(() => catalog.expense.data.value)
+const tagCats = computed(() => catalog.tag.data.value)
 const categoryName = (id: string) => categoryLabel(expenseCats.value, id)
-const tagName = (id: string) => tagCats.value.find((t) => t.id === id)?.name ?? id
+const tagName = (id: string) => tagLabel(tagCats.value, id)
+// 分類與標籤目錄都載入後才組變更文字與前後差異，避免顯示不完整的文字
+const named = computed(() => !!expenseCats.value && !!tagCats.value)
 
 const view = computed<BatchView>(() => (props.event.payload?.finance as BatchView | undefined) ?? { target: '', changes: {}, rows: [] })
 const rows = computed(() => view.value.rows)
 const isDraft = computed(() => props.event.status === 'draft')
 const isConfirmed = computed(() => props.event.status === 'confirmed')
 
-const changes = computed(() => changesText(view.value.changes, categoryName, tagName))
+const changes = computed(() => named.value ? changesText(view.value.changes, categoryName, tagName) : '')
 const totals = computed(() => totalsText(selectedTotals(rows.value)))
 
 const applicable = computed(() => rows.value.filter((r) => r.applicable))
@@ -68,8 +70,8 @@ const rowViews = computed<RowView[]>(() =>
     what: rowDescription(r),
     amount: r.amount ? formatMoney(r.amount, { currency: r.currency === 'USD' ? 'USD' : 'TWD' }) : '',
     category: r.category_id ? categoryName(r.category_id) : '',
-    tags: r.tag_ids.map(tagName),
-    diff: isConfirmed.value && r.selected ? rowDiff(r, categoryName, tagName) : null,
+    tags: r.tag_ids.map(tagName).filter(Boolean),
+    diff: named.value && isConfirmed.value && r.selected ? rowDiff(r, categoryName, tagName) : null,
   })),
 )
 </script>

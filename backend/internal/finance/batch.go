@@ -57,7 +57,7 @@ type BatchRowView struct {
 	Note       string         `json:"note"`
 	Amount     string         `json:"amount"`
 	Currency   string         `json:"currency"`
-	CategoryID uuid.UUID      `json:"category_id"`
+	CategoryID *uuid.UUID     `json:"category_id,omitempty"` // 找不到的明細（已刪除）沒有
 	TagIDs     []uuid.UUID    `json:"tag_ids"`
 	Applicable bool           `json:"applicable"`
 	Reason     string         `json:"reason,omitempty"` // 不能套用的原因
@@ -204,7 +204,7 @@ func evalBatch(ctx context.Context, tx pgx.Tx, p BatchPayload, lock bool) ([]bat
 func rowView(r ExpenseRow) BatchRowView {
 	return BatchRowView{
 		LineID: r.ID, OccurredOn: r.OccurredOn, Merchant: r.Line.Merchant, Item: r.Line.Item, Note: r.Line.Note,
-		Amount: r.Line.Amount.String(), Currency: r.Line.Currency, CategoryID: r.Line.CategoryID, TagIDs: r.Line.TagIDs,
+		Amount: r.Line.Amount.String(), Currency: r.Line.Currency, CategoryID: &r.Line.CategoryID, TagIDs: r.Line.TagIDs,
 	}
 }
 

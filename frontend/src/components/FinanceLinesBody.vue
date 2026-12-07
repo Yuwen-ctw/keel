@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { categoryLabel, useCatalog } from '../lib/catalog'
+import { categoryLabel, tagName as tagLabel, useCatalog } from '../lib/catalog'
 import { formatMoney } from '../lib/money'
 import { tradeSymbol, useFinanceDisplay } from '../lib/financeDisplay'
 import { balanceText, type Finance } from '../lib/financeLines'
@@ -8,16 +8,20 @@ import { balanceText, type Finance } from '../lib/financeLines'
 const props = defineProps<{ finance: Finance; deltaOnly?: boolean }>()
 
 const catalog = useCatalog()
-const expenseCats = computed(() => catalog.expense.data.value ?? [])
-const budgetCats = computed(() => catalog.budget.data.value ?? [])
-const tagCats = computed(() => catalog.tag.data.value ?? [])
+const expenseCats = computed(() => catalog.expense.data.value)
+const budgetCats = computed(() => catalog.budget.data.value)
+const tagCats = computed(() => catalog.tag.data.value)
 const { accountName, acctMoney, acctPrice, budgetCurrency } = useFinanceDisplay()
 
-function tagName(id: string): string {
-  return tagCats.value.find((t) => t.id === id)?.name ?? id
-}
-
-const expenses = computed(() => props.finance.expenses ?? [])
+// 分類、標籤、預算名稱；目錄尚未載入時為空字串，不顯示該標籤
+const expenses = computed(() =>
+  (props.finance.expenses ?? []).map((x) => ({
+    ...x,
+    category: categoryLabel(expenseCats.value, x.category_id),
+    tags: x.tag_ids.map((t) => tagLabel(tagCats.value, t)).filter(Boolean),
+    budget: x.budget_override_id ? categoryLabel(budgetCats.value, String(x.budget_override_id)) : '',
+  })),
+)
 
 interface OtherLine {
   text: string
@@ -50,9 +54,9 @@ const otherLines = computed<OtherLine[]>(() => {
       <span class="amount">{{ formatMoney(x.amount, { currency: x.currency }) }}</span>
     </div>
     <div class="chips">
-      <span class="chip">{{ categoryLabel(expenseCats, x.category_id) }}</span>
-      <span v-for="t in x.tag_ids" :key="t" class="chip">{{ tagName(t) }}</span>
-      <span v-if="x.budget_override_id" class="chip">預算：{{ categoryLabel(budgetCats, String(x.budget_override_id)) }}</span>
+      <span v-if="x.category" class="chip">{{ x.category }}</span>
+      <span v-for="(t, ti) in x.tags" :key="ti" class="chip">{{ t }}</span>
+      <span v-if="x.budget" class="chip">預算：{{ x.budget }}</span>
     </div>
     <p v-if="x.note" class="note">{{ x.note }}</p>
   </div>

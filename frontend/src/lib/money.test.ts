@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatMoney, formatPercent, formatPrice, isZeroMoney, negateMoney, signedMoney, sumMoney } from './money'
+import { formatCurrencyAmount, formatMoney, formatPercent, formatPrice, isZeroMoney, negateMoney, signedMoney, sumMoney } from './money'
 
 describe('formatMoney', () => {
   it('四捨五入到整數並加千分位，不帶前綴', () => {
@@ -87,5 +87,19 @@ describe('signedMoney', () => {
     expect(signedMoney('50', fmt)).toBe('+50')
     expect(signedMoney('-2500', fmt)).toBe('−2,500')
     expect(signedMoney('0', fmt)).toBe('0')
+  })
+})
+
+describe('formatCurrencyAmount', () => {
+  it('幣別代號加金額，依幣別小數位：台幣整數、美元固定兩位', () => {
+    expect(formatCurrencyAmount('12340', 'TWD')).toBe('TWD 12,340')
+    expect(formatCurrencyAmount('12339.5', 'TWD')).toBe('TWD 12,340')
+    expect(formatCurrencyAmount('25', 'USD')).toBe('USD 25.00')
+    expect(formatCurrencyAmount('1234.567', 'USD')).toBe('USD 1,234.57')
+    expect(formatCurrencyAmount('-0.5', 'USD')).toBe('USD −0.50')
+    expect(formatCurrencyAmount('-0.004', 'USD')).toBe('USD 0.00')
+  })
+  it('未列出的幣別以兩位小數顯示', () => {
+    expect(formatCurrencyAmount('7.1', 'EUR')).toBe('EUR 7.10')
   })
 })

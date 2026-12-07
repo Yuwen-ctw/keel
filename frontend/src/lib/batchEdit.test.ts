@@ -103,3 +103,10 @@ describe('batchEdit', () => {
     expect(rowDiff(row('c', { before: { tag_ids: [] }, after: { tag_ids: ['t-out'] } }), names, names)).toEqual(['標籤：— → 外食'])
   })
 })
+
+describe('batchEdit 修正', () => {
+  it('rowDiff 以集合比較標籤：順序不同但內容相同時不算變更', () => {
+    const r = row('a', { before: { category_id: 'c-eat', tag_ids: ['t-out', 't-late'] }, after: { category_id: 'c-eat', tag_ids: ['t-late', 't-out'] } })
+    expect(rowDiff(r, names, names)).toEqual([])
+  })
+})

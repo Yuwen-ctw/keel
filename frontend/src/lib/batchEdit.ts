@@ -1,4 +1,4 @@
-import { formatMoney, group, sumMoney } from './money'
+import { formatCurrencyAmount, group, sumMoney } from './money'
 import type { BatchChanges, BatchInput, BatchRow, BatchView } from './events'
 
 // 批次修改卡片的計算：合計、勾選寫回的內容、標題與變更文字。
@@ -17,16 +17,9 @@ export function selectedTotals(rows: BatchRow[]): { currency: string; amount: st
     .map((currency) => ({ currency, amount: sumMoney(by.get(currency)!) }))
 }
 
-// 合計文字：幣別代號加金額，台幣為整數、其他幣別到分，例如「TWD 12,340 ・ USD 25.00」
+// 合計文字：幣別代號加金額（依幣別小數位），例如「TWD 12,340 ・ USD 25.00」
 export function totalsText(totals: { currency: string; amount: string }[]): string {
-  return totals
-    .map(({ currency, amount }) => {
-      if (currency === 'TWD') return `TWD ${formatMoney(amount)}`
-      const s = formatMoney(amount, { currency: 'USD' }).replace('US$', '')
-      const [int, cents = ''] = s.split('.')
-      return `${currency} ${int}.${cents.padEnd(2, '0')}`
-    })
-    .join(' ・ ')
+  return totals.map(({ currency, amount }) => formatCurrencyAmount(amount, currency)).join(' ・ ')
 }
 
 // 寫回內容：只送 target、changes 與每列的勾選（rows 是讀取時附上的顯示資料）
@@ -82,7 +75,8 @@ export function rowDiff(r: Pick<BatchRow, 'before' | 'after'>, categoryName: Nam
   }
   const bt = tagsOf(b.tag_ids)
   const at = tagsOf(a.tag_ids)
-  if (bt.join() !== at.join()) {
+  // 標籤以集合比較：只有順序不同不算變更
+  if (bt.length !== at.length || bt.some((t) => !at.includes(t))) {
     const names = (ids: string[]) => ids.map(tagName).join('、') || '—'
     out.push(`標籤：${names(bt)} → ${names(at)}`)
   }

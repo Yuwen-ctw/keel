@@ -2,7 +2,7 @@
 import Icon from './Icon.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../lib/api'
-import { categoryLabel, reloadCatalog, useCatalog } from '../lib/catalog'
+import { categoryLabel, reloadCatalog, tagName as tagLabel, useCatalog } from '../lib/catalog'
 import { formatDate } from '../lib/dates'
 import type { Food } from '../lib/diet'
 import { formatMoney, formatPrice, type Currency } from '../lib/money'
@@ -52,10 +52,10 @@ interface Revision {
 type EventDoc = BaseEventDoc<Record<string, unknown> & { finance?: Finance; analytics?: Revision; settings?: SettingsPayload; diet?: DietPayload }>
 
 const catalog = useCatalog()
-const expenseCats = computed(() => catalog.expense.data.value ?? [])
-const incomeCats = computed(() => catalog.income.data.value ?? [])
-const budgetCats = computed(() => catalog.budget.data.value ?? [])
-const tagCats = computed(() => catalog.tag.data.value ?? [])
+const expenseCats = computed(() => catalog.expense.data.value)
+const incomeCats = computed(() => catalog.income.data.value)
+const budgetCats = computed(() => catalog.budget.data.value)
+const tagCats = computed(() => catalog.tag.data.value)
 const { accountName, accountCurrency } = useFinanceDisplay()
 
 const ev = ref<EventDoc | null>(null)
@@ -128,7 +128,7 @@ const headTitle = computed(() => {
 })
 
 function tagName(id: string): string {
-  return tagCats.value.find((t) => t.id === id)?.name ?? id
+  return tagLabel(tagCats.value, id)
 }
 
 const TARGET_LABEL: Record<string, string> = {
@@ -175,7 +175,7 @@ function fmtValue(target: string, key: string, v: unknown, accountId = '', curre
     return categoryLabel(target === 'income_line' ? incomeCats.value : expenseCats.value, String(v))
   if (key === 'account_id' || key === 'basket_account_id') return accountName(String(v))
   if (key === 'budget_override_id' || key === 'budget_id') return categoryLabel(budgetCats.value, String(v))
-  if (key === 'tag_ids' && Array.isArray(v)) return v.map((x) => tagName(String(x))).join('、') || '—'
+  if (key === 'tag_ids' && Array.isArray(v)) return tagCats.value ? v.map((x) => tagName(String(x))).join('、') || '—' : ''
   return String(v)
 }
 
@@ -192,7 +192,7 @@ const priorOf = (a: Amendment): Record<string, unknown> => a.current ?? a.before
 function amendCurrency(a: Amendment, vals: Record<string, unknown>): Currency {
   const pick = (k: string) => vals[k] ?? priorOf(a)[k]
   if (a.target === 'budget_entry')
-    return budgetCats.value.find((c) => c.id === String(pick('budget_id') ?? ''))?.currency === 'USD' ? 'USD' : 'TWD'
+    return budgetCats.value?.find((c) => c.id === String(pick('budget_id') ?? ''))?.currency === 'USD' ? 'USD' : 'TWD'
   return pick('currency') === 'USD' ? 'USD' : 'TWD'
 }
 const amendRows = computed<AmendRow[]>(() =>

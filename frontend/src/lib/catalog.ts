@@ -76,12 +76,19 @@ export function initCatalogRefresh(doc: Document = document, signedIn: () => boo
   return () => doc.removeEventListener('visibilitychange', onVisible)
 }
 
-// 「上層／子類」；沒有上層就只有名稱
-export function categoryLabel(list: Category[] | null, id: string): string {
-  const c = list?.find((x) => x.id === id)
+// 「上層／子類」；沒有上層就只有名稱。目錄尚未載入（list 為 null）時為空字串，載入後找不到才是「未分類」
+export function categoryLabel(list: Category[] | null | undefined, id: string): string {
+  if (!list) return ''
+  const c = list.find((x) => x.id === id)
   if (!c) return '未分類'
-  const parent = c.parent_id ? list?.find((x) => x.id === c.parent_id) : undefined
+  const parent = c.parent_id ? list.find((x) => x.id === c.parent_id) : undefined
   return parent ? `${parent.name}／${c.name}` : c.name
+}
+
+// 標籤名稱：目錄尚未載入時為空字串，載入後找不到時沿用 id
+export function tagName(list: Category[] | null | undefined, id: string): string {
+  if (!list) return ''
+  return list.find((t) => t.id === id)?.name ?? id
 }
 
 // 設定頁異動分類或帳戶後呼叫，讓已載入的快取（草稿卡片的選項）保持最新

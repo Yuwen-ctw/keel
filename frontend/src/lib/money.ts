@@ -104,3 +104,18 @@ export function sumMoney(values: string[]): string {
   const frac = digits.slice(digits.length - scale).replace(/0+$/, '')
   return `${neg ? '-' : ''}${int}${frac ? '.' + frac : ''}`
 }
+
+// 各幣別顯示的小數位數；未列出的幣別為 2 位
+const CURRENCY_DECIMALS: Record<string, number> = { TWD: 0, USD: 2 }
+
+// 幣別代號加金額，依幣別小數位四捨五入（half away from zero）並補足小數位，例如「TWD 12,340」「USD 25.00」
+export function formatCurrencyAmount(s: string, currency: string): string {
+  const digits = CURRENCY_DECIMALS[currency] ?? 2
+  const { negative, int, frac } = parse(s)
+  const scaled = BigInt(int + frac.padEnd(digits, '0').slice(0, digits)) + ((frac[digits] ?? '0') >= '5' ? 1n : 0n)
+  const text = scaled.toString().padStart(digits + 1, '0')
+  const whole = text.slice(0, text.length - digits)
+  const cents = digits > 0 ? '.' + text.slice(text.length - digits) : ''
+  const sign = negative && scaled !== 0n ? MINUS : ''
+  return `${currency} ${sign}${group(whole)}${cents}`
+}

@@ -1,6 +1,7 @@
 package finance
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -50,5 +51,34 @@ func TestDiffBatchRow(t *testing.T) {
 	_, set = diffBatchRow(row, BatchChanges{CategoryID: &food, AddTagIDs: []uuid.UUID{a}, RemoveTagIDs: []uuid.UUID{c}})
 	if len(set) != 0 {
 		t.Errorf("沒有實際變化卻有變更：%v", set)
+	}
+}
+
+// 找不到的明細（已刪除）只輸出 line_id、勾選、能否套用與原因，不輸出零值的 category_id；
+// 找得到的明細照常輸出 category_id。
+func TestBatchRowViewOmitsMissingCategory(t *testing.T) {
+	missing, err := json.Marshal(BatchRowView{LineID: uuid.New(), TagIDs: []uuid.UUID{}, Reason: reasonDeleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(missing, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["category_id"]; ok {
+		t.Errorf("已刪除的列不應輸出 category_id：%s", missing)
+	}
+	cat := uuid.New()
+	v := rowView(ExpenseRow{ID: uuid.New(), Line: ExpenseInput{CategoryID: cat, TagIDs: []uuid.UUID{}}})
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = nil
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["category_id"] != cat.String() {
+		t.Errorf("category_id = %v，應為 %s", m["category_id"], cat)
 	}
 }

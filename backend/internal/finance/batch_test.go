@@ -167,7 +167,7 @@ func TestBatchVoidedRowNotApplicable(t *testing.T) {
 	testdb.Require(t, len(rows) == 2 && rows[0].LineID == a && rows[1].LineID == b, "rows %+v", rows)
 	testdb.Require(t, !rows[0].Applicable && rows[0].Reason == "已作廢" && !rows[0].Selected, "voided row %+v", rows[0])
 	testdb.Require(t, rows[1].Applicable && rows[1].Reason == "" && rows[1].Selected, "live row %+v", rows[1])
-	testdb.Require(t, rows[1].Amount == "200" && rows[1].Currency == "TWD" && rows[1].OccurredOn == "2026-11-02" && rows[1].CategoryID == f.food,
+	testdb.Require(t, rows[1].Amount == "200" && rows[1].Currency == "TWD" && rows[1].OccurredOn == "2026-11-02" && rows[1].CategoryID != nil && *rows[1].CategoryID == f.food,
 		"row content %+v", rows[1])
 }
 
