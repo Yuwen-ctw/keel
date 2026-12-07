@@ -133,7 +133,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "search_records", "依日期區間、金額範圍、關鍵字（店家、品項、備註）與類型搜尋既有的支出、收入與轉帳明細，結果依日期由新到舊。用來查詢既有紀錄（記帳時的重複檢查由 create_draft 負責）。"+
 		"rows 最多 limit 筆，每列依 columns 的順序；line_id 可作為修改提案的 target_id，event_id 可給 get_event；totals 是所有符合條件明細的筆數與原幣金額合計（依類型、狀態、幣別分組，不受 limit 影響），truncated 為 true 表示 rows 沒有列出全部。"+
 		"回答筆數或總額時一律以 totals 為準，不要自己加總 rows，也不要為了補齊而分段重查。"+dateHint, tb.SearchRecords,
-		withFieldDescription[SearchRecordsArgs]("limit", fmt.Sprintf("最多幾筆，預設 20、上限 %d", limits.SearchRecords)))
+		withFieldDescription[SearchRecordsArgs]("limit", fmt.Sprintf("最多幾筆，預設 20、上限 %d，超過請縮小日期區間或關鍵字條件", limits.SearchRecords)))
 	add(b, "pivot", "樞紐分析：依年、月、日（day）、分類、子分類、預算等維度彙總期間內已入帳的支出（退款為負數，外幣以當天匯率換算台幣）；可用 keyword 只計入店家、品項或備註符合的明細，例如依月份統計某個品項的花費；同期間的草稿另列於 excluded，不計入數字。結果超過 500 格時回 invalid，請縮小期間或減少維度後重查。"+dateHint, tb.Pivot)
 	add(b, "budget_balances", "截止日當天各預算的餘額：每個預算的 currency 為其幣別，餘額與期間撥入、支出（period_in、period_out，期間為截止日所在月）都以該幣別計，依幣別分列、不跨幣別相加，也不做換算（需要台幣等值時另以 fx_rate 換算並說明匯率）；截止日以前的草稿另列於 excluded，筆數為 draft_count，金額影響依幣別分列於 draft_amounts（[{currency, amount}]），不計入餘額。"+dateHint, tb.BudgetBalances)
 	add(b, "account_balances", "每個啟用中帳戶（不含證券帳戶）的最新已入帳餘額與最後更新日期。", tb.AccountBalances)
@@ -150,7 +150,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 		"(2) 記帳草稿：帶 kind 與 finance，格式同 create_draft；occurred_on 省略時沿用原本的日期。"+currencyGuidance+balanceGuidance+investmentTradeGuidance+
 		"(3) 設定變更草稿：只帶 ops（整份取代，格式同 propose_settings_change）。"+dateHint, tb.ReplaceDraft)
 	add(b, "discard_draft", "捨棄一筆本對話中由你建立的草稿；其他草稿（手動建立、週期性排程產生、其他對話建立）會被拒絕，請使用者到介面上自行捨棄。", tb.DiscardDraft)
-	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。單一提案最多 "+strconv.Itoa(limits.EventLines)+" 項。回傳的提案含各目標目前的值 current。budget_entry 的 budget_id 只能改到同幣別的預算；要改到不同幣別請作廢後重新記錄。balance_snapshot（含扣款快照）只能改 amount 或作廢；快照的 amount 是扣款後的結果餘額，使用者更正扣款金額時，先用 get_event 讀出該快照的 prev_amount，把 amount 設為 prev_amount 加上更正後的增減額，並在回覆中說明原本 → 改為。meal_entry 可改 eaten_at、meal_tag、name、quantity、unit、nutrients、note、components（每項格式同 create_meal_draft 的 components）；set.components 整份取代明細，保留的項目帶 current 中的 id（food_id、quantity、unit 沒變時沿用原本的營養）；有明細的紀錄改為直接營養時，nutrients 要與 components: [] 一起給；只改 quantity 不給 components 時，明細的用量與營養依份數等比例縮放。"+dateHint, tb.ProposeAmendment)
+	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。單一提案最多 "+strconv.Itoa(limits.EventLines)+" 項，超過請分成多份提案。回傳的提案含各目標目前的值 current。budget_entry 的 budget_id 只能改到同幣別的預算；要改到不同幣別請作廢後重新記錄。balance_snapshot（含扣款快照）只能改 amount 或作廢；快照的 amount 是扣款後的結果餘額，使用者更正扣款金額時，先用 get_event 讀出該快照的 prev_amount，把 amount 設為 prev_amount 加上更正後的增減額，並在回覆中說明原本 → 改為。meal_entry 可改 eaten_at、meal_tag、name、quantity、unit、nutrients、note、components（每項格式同 create_meal_draft 的 components）；set.components 整份取代明細，保留的項目帶 current 中的 id（food_id、quantity、unit 沒變時沿用原本的營養）；有明細的紀錄改為直接營養時，nutrients 要與 components: [] 一起給；只改 quantity 不給 components 時，明細的用量與營養依份數等比例縮放。"+dateHint, tb.ProposeAmendment)
 	add(b, "propose_settings_change", "建立設定變更草稿（分類、預算規則、營養素門檻、食品資料庫），草稿由使用者在介面確認後才依序套用，不會直接生效；只在使用者要求調整這些設定或建立組合時使用。"+settingsShape+" 回傳的事件含各 op 與名稱對照；格式錯誤時錯誤訊息會指出 ops[i] 的欄位。"+dateHint, tb.ProposeSettingsChange)
 	add(b, "propose_snapshot_revision", "建立月底淨值快照修正草稿：只指定日期，程式以目前已入帳的資料重算該月底淨值，回傳修正前（before）、修正後（after）、淨值差額（change）與各項目差異（diff），不會改寫快照；由使用者在介面按「確認更新」才改寫。只有排程計算的快照（source=computed）可以修正；重算結果相同或缺價格、匯率時回傳錯誤。"+snapshotRevisionGuidance+dateHint, tb.ProposeSnapshotRevision)
 	add(b, "note_images", "記錄這則訊息中圖片的文字描述（客觀列出品項、估計份量、參照物與容器的估計尺寸、看得到的文字與價格；看不到價格時寫明「沒有看得到的價格」，每張最多 1000 字）。使用者附圖時，第一步就與其他工具同一步呼叫；每張圖片只能記錄一次。", tb.NoteImages)

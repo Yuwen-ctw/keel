@@ -28,7 +28,10 @@ func TestAPIDocMentionsLimits(t *testing.T) {
 		t.Fatal("docs/api.md 沒有「資源上限」段落")
 	}
 	section := doc[i:]
-	for _, want := range []string{limits.Format(limits.EventLines) + " 筆", limits.Format(limits.BatchLines) + " 筆"} {
+	for _, want := range []string{
+		limits.Format(limits.EventLines) + " 筆", limits.Format(limits.BatchLines) + " 筆",
+		limits.Format(limits.SettingsOps) + " 項", limits.Format(limits.SearchRecords) + " 筆", limits.Format(limits.ReplyLLMCalls) + " 次",
+	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("資源上限段落缺少 %q", want)
 		}

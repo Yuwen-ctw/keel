@@ -439,7 +439,7 @@ func (tb *Toolbox) createAmendment(ctx context.Context, kind, module string, arg
 	return DraftResult{Event: ev}, nil
 }
 
-var settingsShape = fmt.Sprintf("ops 為依序套用的變更清單（最多 %d 項），每項為物件，op 為種類，只能含該種類列出的欄位："+
+var settingsShape = fmt.Sprintf("ops 為依序套用的變更清單（最多 %d 項，超過請分成多次提案），每項為物件，op 為種類，只能含該種類列出的欄位："+
 	"category_create（新增分類：kind=expense|income|budget|tag、name、選填 ref、parent_id、nature；預算可選填 currency=TWD|USD，預設 TWD，子預算沿用上層、不可另給）、"+
 	"category_rename（id、name）、category_merge（id、into）、category_archive（id）、"+
 	"budget_rule_create（新增預算規則：expense_category_id、budget_id、effective_from=YYYY-MM-DD）、"+

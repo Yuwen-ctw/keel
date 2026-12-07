@@ -641,10 +641,10 @@ func TestTools_LimitsInDescriptions(t *testing.T) {
 			schema[tl.Name()] = string(b)
 		}
 	}
-	want := fmt.Sprintf("單一提案最多 %d 項", limits.EventLines)
+	want := fmt.Sprintf("單一提案最多 %d 項，超過請分成多份提案", limits.EventLines)
 	testdb.Require(t, strings.Contains(desc["propose_amendment"], want), "propose_amendment lacks %q", want)
-	want = fmt.Sprintf("最多 %d 項", limits.SettingsOps)
+	want = fmt.Sprintf("最多 %d 項，超過請分成多次提案", limits.SettingsOps)
 	testdb.Require(t, strings.Contains(desc["propose_settings_change"], want), "propose_settings_change lacks %q", want)
-	want = fmt.Sprintf("上限 %d", limits.SearchRecords)
+	want = fmt.Sprintf("上限 %d，超過請縮小日期區間或關鍵字條件", limits.SearchRecords)
 	testdb.Require(t, strings.Contains(schema["search_records"], want), "search_records schema lacks %q: %s", want, schema["search_records"])
 }
