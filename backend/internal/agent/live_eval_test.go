@@ -27,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1066,8 +1065,6 @@ var userLevelTables = map[byte]string{'c': "finance.categories", 'a': "finance.a
 // codeToken 是整個字串值恰為一個代號（c3、e7、f12…）的樣子。
 var codeToken = regexp.MustCompile(`^[caiexmfprL][1-9][0-9]*$`)
 
-var quotedCode = regexp.MustCompile(`"[caiexmfprL][1-9][0-9]*"`)
-
 // lookup 把代號換回 UUID，不檢查是否已輸出；清單代號（L）與不存在的代號回傳 false。
 func (h *harness) lookup(code string) (uuid.UUID, bool) {
 	if !codeToken.MatchString(code) || code[0] == 'L' {
@@ -1092,47 +1089,16 @@ func (h *harness) uuidOf(code string) uuid.UUID {
 	testdb.Require(h.t, ok, "代號 %s 找不到對應的記錄", code)
 	return id
 }
-
-// expandCodes 把 s（工具參數的 JSON 文字）中整個字串值為代號者換成 UUID；找不到的代號保持原樣。
-func expandCodes(s string, resolve func(string) (uuid.UUID, bool)) string {
-	return quotedCode.ReplaceAllStringFunc(s, func(m string) string {
-		if id, ok := resolve(m[1 : len(m)-1]); ok {
-			return `"` + id.String() + `"`
-		}
-		return m
-	})
-}
-
 // withUUIDs 回傳每筆參數後面附上換成 UUID 的版本，讓 args_contain 與 args_not_contain 的字串寫代號或 UUID 都能比對。
 func (h *harness) withUUIDs(args map[string][]string) map[string][]string {
-	out := make(map[string][]string, len(args))
-	for name, list := range args {
-		for _, a := range list {
-			out[name] = append(out[name], a+"\n"+expandCodes(a, h.lookup))
-		}
-	}
-	return out
+	return withResolved(args, h.lookup)
 }
 
-// checkArgs 檢查 args_contain 與 args_not_contain，回傳未通過的原因（依工具名稱排序）。
+// checkArgs 檢查案例的 args_contain 與 args_not_contain，回傳未通過的原因（依工具名稱排序）。
 func checkArgs(c liveCase, args map[string][]string) []string {
-	var why []string
-	for _, name := range slices.Sorted(maps.Keys(c.ArgsContain)) {
-		for _, want := range c.ArgsContain[name] {
-			if !slices.ContainsFunc(args[name], func(a string) bool { return strings.Contains(a, want) }) {
-				why = append(why, fmt.Sprintf("%s 參數缺少 %q", name, want))
-			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.ArgsNotContain)) {
-		for _, bad := range c.ArgsNotContain[name] {
-			if slices.ContainsFunc(args[name], func(a string) bool { return strings.Contains(a, bad) }) {
-				why = append(why, fmt.Sprintf("%s 參數不得包含 %q", name, bad))
-			}
-		}
-	}
-	return why
+	return checkArgMaps(c.ArgsContain, c.ArgsNotContain, args)
 }
+
 
 // checkCase 檢查 require／forbid 以外的條件，回傳未通過的原因。
 func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.UUID, c liveCase, called []string, res agent.ReplyResult) []string {
@@ -1289,34 +1255,6 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	return why
 }
 
-// checkArgs：args_contain 要有至少一次呼叫的參數含每個字串；args_not_contain 任何一次都不得包含。
-func TestCheckArgs(t *testing.T) {
-	c := liveCase{
-		ArgsContain:    map[string][]string{"propose_settings_change": {"food_update"}},
-		ArgsNotContain: map[string][]string{"propose_settings_change": {"food_archive"}},
-	}
-	ok := map[string][]string{"propose_settings_change": {`{"ops":[{"op":"food_update"}]}`}}
-	testdb.Require(t, len(checkArgs(c, ok)) == 0, "ok: %v", checkArgs(c, ok))
-	missing := map[string][]string{"propose_settings_change": {`{"ops":[{"op":"food_create"}]}`}}
-	testdb.Require(t, slices.Equal(checkArgs(c, missing), []string{`propose_settings_change 參數缺少 "food_update"`}), "missing: %v", checkArgs(c, missing))
-	notCalled := map[string][]string{}
-	testdb.Require(t, slices.Equal(checkArgs(c, notCalled), []string{`propose_settings_change 參數缺少 "food_update"`}), "not called: %v", checkArgs(c, notCalled))
-	both := map[string][]string{"propose_settings_change": {`{"op":"food_archive"}`, `{"op":"food_update"}`}}
-	testdb.Require(t, slices.Equal(checkArgs(c, both), []string{`propose_settings_change 參數不得包含 "food_archive"`}), "both: %v", checkArgs(c, both))
-}
-
-// expandCodes 只換整個字串值為代號者；withUUIDs 的結果同時保留代號與 UUID 兩種寫法。
-func TestExpandCodes(t *testing.T) {
-	id := uuid.MustParse("11111111-1111-1111-1111-111111111111")
-	resolve := func(c string) (uuid.UUID, bool) { return id, c == "c3" }
-	got := expandCodes(`{"category_id":"c3","note":"c3 好","x":"c4","id":"f12abc"}`, resolve)
-	want := `{"category_id":"` + id.String() + `","note":"c3 好","x":"c4","id":"f12abc"}`
-	testdb.Require(t, got == want, "expandCodes: %s", got)
-	c := liveCase{ArgsContain: map[string][]string{"t": {`"c3"`, id.String()}}, ArgsNotContain: map[string][]string{"t": {"c4"}}}
-	raw := `{"a":"c3"}`
-	args := map[string][]string{"t": {raw + "\n" + expandCodes(raw, resolve)}}
-	testdb.Require(t, len(checkArgs(c, args)) == 0, "code or uuid: %v", checkArgs(c, args))
-}
 
 // 案例檔能解析；discard_before 為 true 時是全部，字串時是比對字，其他型別或空字串報錯。
 func TestLiveCasesParse(t *testing.T) {
