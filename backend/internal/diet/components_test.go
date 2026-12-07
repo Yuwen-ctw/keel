@@ -244,7 +244,7 @@ func TestDraftDecodeErrorMessages(t *testing.T) {
 	for payload, want := range map[string][2]string{
 		`{"entries":[{"\"name\"":"x"}]}`:   {"payload.diet.entries[0].\"name\"", "不支援的欄位"},
 		`{"entries":"x"}`:                  {"payload.diet.entries", "型別不符，應為陣列"},
-		`{"entries":[{"quantity":"abc"}]}`: {"payload.diet.entries[0].quantity", ""},
+		`{"entries":[{"quantity":"abc"}]}`: {"payload.diet.entries[0].quantity", "格式不符，應為數字"},
 		`{"entries":[{"name":"x"}`:         {"payload.diet", "JSON 格式錯誤"},
 		`{"entries":[]} {"entries":[]}`:    {"payload.diet", "多餘的內容"},
 	} {

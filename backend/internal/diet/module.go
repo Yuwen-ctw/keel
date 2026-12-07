@@ -225,7 +225,7 @@ func parseFood(raw json.RawMessage, field string) (FoodInput, error) {
 		return FoodInput{}, err
 	}
 	if in.Ingredients != nil {
-		return FoodInput{}, apperr.Invalid(field, "食物定義格式錯誤")
+		return FoodInput{}, apperr.Invalid(field+".ingredients", "草稿只能新增食品（food），不可包含 ingredients")
 	}
 	in.Source = normalizeSource(in.Source)
 	if in.Kind = normalizeKind(in.Kind); in.Kind != "food" {

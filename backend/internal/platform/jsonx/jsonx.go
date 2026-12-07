@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
+
 	"keel/internal/platform/apperr"
 )
 
@@ -116,15 +119,24 @@ func convert(err error, prefix string) error {
 	return &apperr.Error{Code: "invalid", Message: "JSON 格式錯誤", Field: whole, Cause: err}
 }
 
-var timeType = reflect.TypeFor[time.Time]()
+var (
+	timeType    = reflect.TypeFor[time.Time]()
+	uuidType    = reflect.TypeFor[uuid.UUID]()
+	decimalType = reflect.TypeFor[decimal.Decimal]()
+)
 
 func semanticMessage(serr *jsonv2.SemanticError) string {
 	t := serr.GoType
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if t == timeType {
+	switch t {
+	case timeType:
 		return "時間格式應為 RFC 3339"
+	case uuidType:
+		return "格式不符，應為 UUID"
+	case decimalType:
+		return "格式不符，應為數字"
 	}
 	if t != nil {
 		switch t.Kind() {

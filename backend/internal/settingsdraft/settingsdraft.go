@@ -246,7 +246,7 @@ func parse(payload json.RawMessage) ([]Op, error) {
 		if err := jsonx.DecodeBytes(raw, &o, opField(i, "")); err != nil {
 			return nil, err
 		}
-		if headErr != nil {
+		if headErr != nil { // 防禦性：jsonx 已通過時 head 不應失敗
 			return nil, apperr.Invalid(opField(i, ""), "設定變更格式錯誤")
 		}
 		allowed := map[string]bool{}

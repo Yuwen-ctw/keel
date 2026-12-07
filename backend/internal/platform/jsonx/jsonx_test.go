@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/platform/apperr"
@@ -31,6 +32,8 @@ type target struct {
 	At    *time.Time      `json:"at"`
 	Price decimal.Decimal `json:"price"`
 	Tags  []string        `json:"tags"`
+	ID    uuid.UUID       `json:"id"`
+	PID   *uuid.UUID      `json:"pid"`
 }
 
 func TestDecodeErrors(t *testing.T) {
@@ -46,6 +49,10 @@ func TestDecodeErrors(t *testing.T) {
 		{`{"name":[1]}`, "", "name", "型別不符，應為字串"},
 		{`{"ops":{}}`, "", "ops", "型別不符，應為陣列"},
 		{`{"ops":[1]}`, "", "ops[0]", "型別不符，應為物件"},
+		{`{"id":"ref:abc"}`, "", "id", "格式不符，應為 UUID"},
+		{`{"pid":"bad"}`, "", "pid", "格式不符，應為 UUID"},
+		{`{"price":"abc"}`, "", "price", "格式不符，應為數字"},
+		{`{"price":true}`, "", "price", "格式不符，應為數字"},
 	}
 	for _, c := range cases {
 		for _, viaReader := range []bool{false, true} {
