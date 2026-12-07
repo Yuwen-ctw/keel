@@ -159,7 +159,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "list_instruments", "列出曾經記過的投資標的（代號、市場、幣別、股債類別、名稱）。", tb.ListInstruments)
 	add(b, "list_budget_rules", "列出預算規則：哪個支出分類自哪天起從哪個預算扣款。", tb.ListBudgetRules)
 	add(b, "list_events", "依建立時間由新到舊列出事件摘要（不含明細），可依狀態與類型篩選。", tb.ListEvents)
-	add(b, "get_event", "取得單一事件與全部明細；明細的 id 為唯讀，可作為修改提案的目標。", tb.GetEvent)
+	add(b, "get_event", "取得單一事件與全部明細；明細的 id 為唯讀，可作為修改提案的目標。批次修改草稿不列明細，只回 batch（changes、change_labels、total、selected 與不能套用的列 unavailable）。", tb.GetEvent)
 	add(b, "search_records", "依日期區間、金額範圍、關鍵字（店家、品項、備註）與類型搜尋既有的支出、收入與轉帳明細，結果依日期由新到舊。用來查詢既有紀錄（記帳時的重複檢查由 create_draft 負責）。"+
 		"rows 最多 limit 筆，每列依 columns 的順序；line_id 可作為修改提案的 target_id，event_id 可給 get_event；totals 是所有符合條件明細的筆數與原幣金額合計（依類型、狀態、幣別分組，不受 limit 影響），truncated 為 true 表示 rows 沒有列出全部。"+
 		"回答筆數或總額時一律以 totals 為準，不要自己加總 rows，也不要為了補齊而分段重查。"+dateHint, tb.SearchRecords,
@@ -179,12 +179,12 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 		"get_event 讀出的 id、food_name、owner、引用食品換算出的營養、拆解紀錄的加總營養與 source=breakdown 可以原樣帶回；拆解紀錄要直接改營養時給 nutrients 並把 components 設為 []。"+
 		"(2) 記帳草稿：帶 kind 與 finance，finance 格式如下：\n"+financeShape+"\noccurred_on 省略時沿用原本的日期。"+currencyGuidance+balanceGuidance+investmentTradeGuidance+
 		"(3) 設定變更草稿：只帶 ops（整份取代），格式如下：\n"+settingsShape+"\n"+
-		"(4) 批次修改草稿：只帶 list、selection、mode、changes（可加 occurred_on、note），可換成新的清單；替換會覆蓋使用者在卡片上調整過的勾選。"+batchSelectionGuidance+"\n"+batchShape+"\n"+dateHint, tb.ReplaceDraft)
+		"(4) 批次修改草稿：不需先 get_event，直接以新的 list、selection（必要時先用 find_batch_candidates 重新查詢）替換；只帶 list、selection、mode、changes（可加 occurred_on、note），替換會覆蓋使用者在卡片上調整過的勾選。"+batchSelectionGuidance+"\n"+batchShape+"\n"+dateHint, tb.ReplaceDraft)
 	add(b, "discard_draft", "捨棄一筆本對話中由你建立的草稿；其他草稿（手動建立、週期性排程產生、其他對話建立）會被拒絕，請使用者到介面上自行捨棄。", tb.DiscardDraft)
 	add(b, "propose_amendment", "針對已入帳的明細建立修改提案草稿（修改白名單內的欄位或作廢），使用者確認後才生效。單一提案最多 "+strconv.Itoa(limits.EventLines)+" 項，超過請分成多份提案；要把多筆已入帳支出改成同一個消費類型、或加上／移除同一個標籤，改用 find_batch_candidates + propose_batch_edit。回傳的提案含各目標目前的值 current。"+amendmentShape+"\nbudget_entry 的 budget_id 只能改到同幣別的預算；要改到不同幣別請作廢後重新記錄。balance_snapshot（含扣款快照）只能改 amount 或作廢；快照的 amount 是扣款後的結果餘額，使用者更正扣款金額時，先用 get_event 讀出該快照的 prev_amount，把 amount 設為 prev_amount 加上更正後的增減額，並在回覆中說明原本 → 改為。meal_entry 可改 "+mealAmendFields+"；其中 components 每項欄位如下：\n"+componentShape+"\nset.components 整份取代明細，保留的項目帶 current 中的 id（food_id、quantity、unit 沒變時沿用原本的營養）；有明細的紀錄改為直接營養時，nutrients 要與 components: [] 一起給；只改 quantity 不給 components 時，明細的用量與營養依份數等比例縮放。"+dateHint, tb.ProposeAmendment)
 	add(b, "find_batch_candidates", "查詢批次修改的候選明細：依條件列出已入帳且未作廢的支出（草稿中的明細不列），依發生日由新到舊、同日依明細 ID 排序，建立一份清單（代號 L…）並回傳第 1 頁。"+
 		fmt.Sprintf("每頁 %d 列，rows 每列依 columns 的順序，ref 為清單成員代號（同一份清單內連續，可寫成範圍 x101-x140），category 為「上層/子分類」；total 為總筆數、pages 為總頁數，", limits.ListPageRows)+
-		"提案前必須以 list 加 page 讀完每一頁（不重新查詢）。條件皆選填、至少一項：category_ids 預設只比對指定的分類本身，include_children=true 才包含子分類；tag_ids 任一符合即列出；起訖日期不受 366 天限制。"+
+		"提案前必須以 list 加 page 讀完每一頁（不重新查詢；帶 list 時不能同時給篩選條件）。條件皆選填、至少一項：category_ids 預設只比對指定的分類本身，include_children=true 才包含子分類；tag_ids 任一符合即列出；起訖日期不受 366 天限制。"+
 		fmt.Sprintf("符合超過 %s 筆時回 invalid 並帶出筆數，請縮小條件；0 筆時只回 total=0，不建立清單。", limits.Format(limits.ListMembers))+dateHint, tb.FindBatchCandidates)
 	add(b, "propose_batch_edit", "建立批次修改草稿：一份清單中選取的已入帳支出套用同一組變更（改消費類型、加上或移除標籤），使用者在卡片逐列檢查、調整勾選後確認才套用。"+
 		batchSelectionGuidance+"\n"+batchShape+"\n"+dateHint, tb.ProposeBatchEdit)

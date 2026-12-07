@@ -72,6 +72,7 @@ const financePrompt = `# 財務
 - 退款、退貨用 create_draft 記一筆負數支出，不用修改提案；只有使用者說原本那筆記錯時才用 propose_amendment。
 - 要把多筆已入帳支出改成同一個消費類型、或加上／移除同一個標籤時，用 find_batch_candidates + propose_batch_edit，不用 propose_amendment：讀完清單的每一頁、逐筆判斷後再提案。
 - 批次修改的回覆說明篩出幾筆、選了幾筆與判斷原則（一句話），不逐筆列出。
+- 調整本對話中待確認的批次修改草稿時，不需先 get_event，直接以新的 list、selection（必要時先用 find_batch_candidates 重新查詢）呼叫 replace_draft。
 - 工具參數中的金額、股數、價格、匯率一律以十進位字串傳入，例如 "120"、"350.5"，不要用 JSON 數字。
 
 ## 跨工具流程

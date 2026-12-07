@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"keel/internal/agent/refs"
@@ -58,6 +59,10 @@ const batchTarget = "expense_line"
 // FindBatchCandidates 查出符合條件的已入帳支出並建立清單，回傳第 1 頁；帶 list 時回傳該清單的第 page 頁。
 func (tb *Toolbox) FindBatchCandidates(ctx context.Context, args FindBatchArgs) (FindBatchResult, error) {
 	if args.List != "" {
+		if len(args.CategoryIDs) > 0 || args.IncludeChildren || len(args.TagIDs) > 0 || args.From != "" || args.To != "" ||
+			args.Keyword != "" || args.MinAmount != "" || args.MaxAmount != "" {
+			return FindBatchResult{}, apperr.Invalid("list", "帶 list 時只讀該清單的其他頁，不能同時給篩選條件；要換條件請不帶 list 重新查詢")
+		}
 		return tb.batchPage(ctx, args.List, max(args.Page, 1))
 	}
 	if args.Target != batchTarget {
@@ -148,12 +153,14 @@ type ProposeBatchArgs struct {
 	Note       string         `json:"note,omitempty" jsonschema:"修改原因，最多 500 字"`
 }
 
-// BatchSummary 是寫入批次修改草稿後回給模型的精簡結果（不列全部明細）：
+// BatchSummary 是批次修改草稿給模型看的精簡內容（不列全部明細）：變更（代號與可讀文字）、
 // 總筆數、勾選筆數（不能套用的列不計），以及不能套用的列與原因。
 type BatchSummary struct {
-	Total       int              `json:"total"`
-	Selected    int              `json:"selected"`
-	Unavailable []BatchRowReason `json:"unavailable,omitempty"`
+	Changes      finance.BatchChanges `json:"changes"`
+	ChangeLabels []string             `json:"change_labels"`
+	Total        int                  `json:"total"`
+	Selected     int                  `json:"selected"`
+	Unavailable  []BatchRowReason     `json:"unavailable,omitempty"`
 }
 
 // BatchRowReason 是一列不能套用的成員代號與原因。
@@ -177,7 +184,7 @@ func (tb *Toolbox) ProposeBatchEdit(ctx context.Context, args ProposeBatchArgs) 
 		return DraftResult{}, batchError(err, members)
 	}
 	tb.show(ev.ID)
-	return batchResult(ev, members)
+	return tb.batchResult(ctx, ev, members)
 }
 
 // batchInput 解析清單與選取，組出批次修改草稿的輸入；members 是清單成員（依清單順序），供錯誤與結果對回代號。
@@ -240,24 +247,48 @@ func batchError(err error, members []refs.Member) error {
 	return err
 }
 
-// batchResult 把寫入後的批次修改草稿整理成給模型的結果：事件不帶內容（全部明細可能上千列），
-// 另附總筆數、勾選筆數與不能套用的列（以成員代號表示）。
-func batchResult(ev events.Event, members []refs.Member) (DraftResult, error) {
+// batchResult 把寫入後的批次修改草稿整理成給模型的結果（見 summarizeBatch），不能套用的列以清單成員代號表示。
+func (tb *Toolbox) batchResult(ctx context.Context, ev events.Event, members []refs.Member) (DraftResult, error) {
+	ev, sum, err := tb.summarizeBatch(ctx, ev, func(i int, _ uuid.UUID) string {
+		if i < len(members) {
+			return members[i].Code
+		}
+		return ""
+	})
+	if err != nil {
+		return DraftResult{}, err
+	}
+	return DraftResult{Event: ev, Batch: sum}, nil
+}
+
+// summarizeBatch 是批次修改草稿給模型看的唯一形式（propose_batch_edit、replace_draft、get_event 共用）：
+// 事件不帶內容（全部明細可能上千列），改附變更（代號與可讀文字）、總筆數、勾選筆數與不能套用的列。
+// ref 回傳第 i 列的代號；回傳 UUID 字串時由輸出編碼換成代號。
+func (tb *Toolbox) summarizeBatch(ctx context.Context, ev events.Event, ref func(i int, id uuid.UUID) string) (events.Event, *BatchSummary, error) {
 	var view struct {
-		Rows []finance.BatchRowView `json:"rows"`
+		Changes finance.BatchChanges   `json:"changes"`
+		Rows    []finance.BatchRowView `json:"rows"`
 	}
 	if err := json.Unmarshal(ev.Payload["finance"], &view); err != nil {
-		return DraftResult{}, appErr(err)
+		return ev, nil, appErr(err)
 	}
-	sum := &BatchSummary{Total: len(view.Rows)}
+	var briefs map[uuid.UUID]finance.BatchBrief
+	err := db.WithUserTx(ctx, tb.Pool, tb.UserID, func(tx pgx.Tx) (err error) {
+		briefs, err = finance.BatchBriefs(ctx, tx, []uuid.UUID{ev.ID}, strings.TrimSpace)
+		return err
+	})
+	if err != nil {
+		return ev, nil, appErr(err)
+	}
+	sum := &BatchSummary{Changes: view.Changes, ChangeLabels: briefs[ev.ID].Changes, Total: len(view.Rows)}
 	for i, r := range view.Rows {
 		if r.Selected {
 			sum.Selected++
 		}
-		if !r.Applicable && i < len(members) {
-			sum.Unavailable = append(sum.Unavailable, BatchRowReason{Ref: members[i].Code, Reason: r.Reason})
+		if !r.Applicable {
+			sum.Unavailable = append(sum.Unavailable, BatchRowReason{Ref: ref(i, r.LineID), Reason: r.Reason})
 		}
 	}
 	ev.Payload = nil
-	return DraftResult{Event: ev, Batch: sum}, nil
+	return ev, sum, nil
 }

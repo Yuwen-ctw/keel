@@ -7,12 +7,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
 	"keel/internal/analytics/networth"
 	"keel/internal/analytics/pivot"
 	"keel/internal/core/events"
+	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/budgetrules"
 	"keel/internal/finance/categories"
@@ -123,6 +125,8 @@ type GetEventArgs struct {
 
 type GetEventResult struct {
 	Event events.Event `json:"event"`
+	// Batch 只有批次修改會填：此時 Event 不帶內容（形狀同 propose_batch_edit 的結果，見 summarizeBatch）。
+	Batch *BatchSummary `json:"batch,omitempty"`
 }
 
 // GetEvent 回傳事件與明細；明細的 id 為唯讀，可作為修改提案的目標。
@@ -134,6 +138,11 @@ func (tb *Toolbox) GetEvent(ctx context.Context, args GetEventArgs) (GetEventRes
 	ev, err := tb.Events.Get(ctx, tb.UserID, id)
 	if err != nil {
 		return GetEventResult{}, appErr(err)
+	}
+	if ev.Kind == finance.BatchKind {
+		// 不能套用的列以明細 UUID 表示，由輸出編碼換成代號。
+		ev, sum, err := tb.summarizeBatch(ctx, ev, func(_ int, id uuid.UUID) string { return id.String() })
+		return GetEventResult{Event: ev, Batch: sum}, err
 	}
 	return GetEventResult{Event: ev}, nil
 }

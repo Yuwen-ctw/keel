@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"keel/internal/core/events"
+	"keel/internal/finance"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
@@ -187,16 +189,37 @@ func batchSetup(t *testing.T, f *fixture) (list string, refs []string, target st
 	return res["list"].(string), refsOf(t, res), f.code(life)
 }
 
+// eventID 把事件代號換回 UUID。
+func (f *fixture) eventID(code string) uuid.UUID {
+	f.t.Helper()
+	var id uuid.UUID
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) (err error) {
+		id, err = f.tb.Refs.Resolve(f.ctx, tx, code, "e")
+		return err
+	})
+	testdb.Require(f.t, err == nil, "resolve %s: %v", code, err)
+	return id
+}
+
+// storedCandidates 直接讀出草稿存下的候選（明細 UUID 與勾選，依清單順序）。
+func (f *fixture) storedCandidates(eventCode string) []finance.BatchCandidate {
+	f.t.Helper()
+	id := f.eventID(eventCode)
+	var out []finance.BatchCandidate
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(f.ctx, `SELECT candidates FROM finance.batch_edits WHERE event_id = $1`, id).Scan(&out)
+	})
+	testdb.Require(f.t, err == nil, "read candidates: %v", err)
+	return out
+}
+
 // selectedLines 讀出草稿存下的候選勾選狀態（依清單順序）。
 func (f *fixture) selectedLines(eventCode string) []bool {
 	f.t.Helper()
-	got, err := f.run("get_event", map[string]any{"id": eventCode})
-	testdb.Require(f.t, err == nil, "get_event: %v", err)
-	ev := got["event"].(map[string]any)
-	rows := ev["payload"].(map[string]any)["finance"].(map[string]any)["rows"].([]any)
-	out := make([]bool, len(rows))
-	for i, r := range rows {
-		out[i] = r.(map[string]any)["selected"].(bool)
+	cs := f.storedCandidates(eventCode)
+	out := make([]bool, len(cs))
+	for i, c := range cs {
+		out[i] = c.Selected
 	}
 	return out
 }
@@ -246,12 +269,7 @@ func TestReplaceBatchDraft(t *testing.T) {
 	code := out["event"].(map[string]any)["id"].(string)
 
 	// 使用者在卡片全選。
-	var id uuid.UUID
-	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) (err error) {
-		id, err = f.tb.Refs.Resolve(f.ctx, tx, code, "e")
-		return err
-	})
-	testdb.Require(t, err == nil, "resolve: %v", err)
+	id := f.eventID(code)
 	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
 		_, err := tx.Exec(f.ctx, `UPDATE finance.batch_edits SET candidates = (
 			SELECT jsonb_agg(jsonb_set(c, '{selected}', 'true') ORDER BY o) FROM jsonb_array_elements(candidates) WITH ORDINALITY AS t(c, o))
@@ -306,8 +324,54 @@ func TestAmendmentDescMentionsBatch(t *testing.T) {
 	for _, w := range []string{"category_id", "add_tag_ids", "remove_tag_ids", "已有的略過，其他標籤不動", limits.Format(limits.BatchLines)} {
 		testdb.Require(t, strings.Contains(p, w), "propose_batch_edit 缺少 %q：%s", w, p)
 	}
+	testdb.Require(t, strings.Contains(desc["replace_draft"], "批次修改草稿：不需先 get_event"), "replace_draft 缺批次替換說明")
+	testdb.Require(t, strings.Contains(desc["get_event"], "批次修改草稿不列明細"), "get_event 缺批次說明")
 	fb := desc["find_batch_candidates"]
-	for _, w := range []string{limits.Format(limits.ListMembers), fmt.Sprint(limits.ListPageRows)} {
+	for _, w := range []string{limits.Format(limits.ListMembers), fmt.Sprint(limits.ListPageRows), "不能同時給篩選條件"} {
 		testdb.Require(t, strings.Contains(fb, w), "find_batch_candidates 缺少 %q：%s", w, fb)
 	}
+}
+
+// get_event 讀批次修改草稿不輸出逐列資料，只回與 propose_batch_edit 結果同形的 batch；不能套用的列以代號列出。
+func TestGetEventBatchSummary(t *testing.T) {
+	f := setup(t)
+	list, refs, target := batchSetup(t, f)
+	out, err := f.run("propose_batch_edit", map[string]any{"list": list, "selection": refs[0] + "-" + refs[2], "changes": map[string]any{"category_id": target}})
+	testdb.Require(t, err == nil, "propose: %v", err)
+	code := out["event"].(map[string]any)["id"].(string)
+
+	got, err := f.run("get_event", map[string]any{"id": code})
+	testdb.Require(t, err == nil, "get_event: %v", err)
+	_, hasPayload := got["event"].(map[string]any)["payload"]
+	testdb.Require(t, !hasPayload, "批次修改不應輸出 payload：%v", got)
+	testdb.Require(t, jsonOf(t, got["batch"]) == jsonOf(t, out["batch"]), "get_event %s\npropose %s", jsonOf(t, got["batch"]), jsonOf(t, out["batch"]))
+	batch := got["batch"].(map[string]any)
+	testdb.Require(t, jsonOf(t, batch["changes"]) == `{"category_id":"`+target+`"}` && jsonOf(t, batch["change_labels"]) == `["消費類型→生活"]` &&
+		numOf(batch["total"]) == "10" && numOf(batch["selected"]) == "3", "batch %v", batch)
+
+	// 第 1 列作廢後：勾選取消，以代號列出原因；輸出沒有任何 UUID。
+	line := f.storedCandidates(code)[0].LineID
+	am, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "amendment", OccurredOn: "2026-03-05",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"amendments":[{"target":"expense_line","target_id":"%s","action":"void"}]}`, line))}})
+	testdb.Require(t, err == nil, "amendment: %v", err)
+	_, err = f.ev.Confirm(f.ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "void: %v", err)
+	got, err = f.run("get_event", map[string]any{"id": code})
+	testdb.Require(t, err == nil, "get_event: %v", err)
+	batch = got["batch"].(map[string]any)
+	un := batch["unavailable"].([]any)
+	testdb.Require(t, numOf(batch["selected"]) == "2" && len(un) == 1, "batch %v", batch)
+	u := un[0].(map[string]any)
+	testdb.Require(t, strings.HasPrefix(u["ref"].(string), "x") && u["reason"] == "已作廢", "unavailable %v", u)
+	testdb.Require(t, !anyUUID.MatchString(jsonOf(t, got)), "輸出含 UUID：%s", jsonOf(t, got))
+}
+
+// 帶 list 讀其他頁時不能同時給篩選條件。
+func TestFindBatchListWithFilter(t *testing.T) {
+	f := setup(t)
+	list, _, _ := batchSetup(t, f)
+	_, err := f.run("find_batch_candidates", map[string]any{"list": list, "page": 1, "keyword": "全聯"})
+	wantInvalidAt(t, err, "list", "不能同時給篩選條件")
+	res := f.findBatch(map[string]any{"list": list, "target": "expense_line"})
+	testdb.Require(t, numOf(res["total"]) == "10", "list only %v", res)
 }

@@ -372,7 +372,7 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 			return DraftResult{}, batchError(err, members)
 		}
 		tb.show(ev.ID)
-		return batchResult(ev, members)
+		return tb.batchResult(ctx, ev, members)
 	}
 	if batchArgs {
 		return DraftResult{}, apperr.Invalid("list", "list、selection、mode、changes 只用於批次修改草稿；其他草稿的種類不能換成批次修改，請捨棄後以 propose_batch_edit 重建")

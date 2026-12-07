@@ -266,3 +266,10 @@ func TestPromptBatchRule(t *testing.T) {
 		}
 	}
 }
+
+// 調整批次修改草稿不需先 get_event。
+func TestPromptBatchReplaceRule(t *testing.T) {
+	if !strings.Contains(basePrompt, "批次修改草稿時，不需先 get_event") {
+		t.Error("系統提示缺少批次修改替換規則")
+	}
+}
