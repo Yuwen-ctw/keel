@@ -3,7 +3,6 @@ package diet
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -20,8 +19,6 @@ import (
 	"keel/internal/platform/httpx"
 	"keel/internal/platform/upcoming"
 )
-
-const maxBodyBytes = 1 << 20
 
 // Handler 提供飲食模組的 HTTP 端點。
 type Handler struct {
@@ -63,9 +60,9 @@ func userAndID(w http.ResponseWriter, r *http.Request) (u, id uuid.UUID, ok bool
 
 // foodInputOf 讀取並解碼請求本文為 FoodInput。
 func foodInputOf(r *http.Request) (FoodInput, error) {
-	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
+	raw, err := httpx.ReadBody(r)
 	if err != nil {
-		return FoodInput{}, apperr.Invalid("body", "請求內容格式錯誤")
+		return FoodInput{}, err
 	}
 	// 與草稿一致：web 缺查詢日期時補上現在（HTTP 只套 Normalize，不做 AI 整理）
 	return DecodeFoodInput(NormalizeFoodJSON(raw, time.Now()), "")
@@ -146,8 +143,8 @@ func (h *Handler) CreateFoodFromComponents(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var in FromComponentsInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&in); err != nil {
-		httpx.WriteError(w, apperr.Invalid("body", "請求內容格式錯誤"))
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteError(w, err)
 		return
 	}
 	f, err := h.Foods.CreateFromComponents(r.Context(), u, in)

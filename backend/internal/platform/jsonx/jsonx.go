@@ -10,8 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,27 +24,47 @@ import (
 var opts = jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false), jsonv2.RejectUnknownMembers(true))
 
 // Decode 從 r 讀出單一 JSON 值並解到 v。
-// 語法錯誤與多餘內容的 Field 為 prefix（prefix 為空時為 "body"）；
+// 語法錯誤、多餘內容與本文過大的 Field 為 prefix（prefix 為空時為 "body"）；
 // 語意錯誤的 Field 為 prefix 加上本文內路徑。
 func Decode(r io.Reader, v any, prefix string) error {
-	b, err := io.ReadAll(r)
+	b, err := Read(r, prefix)
 	if err != nil {
-		return convert(err, prefix)
+		return err
 	}
 	return DecodeBytes(b, v, prefix)
 }
 
+// Read 讀出 r 的全部內容；r 是 http.MaxBytesReader 且超過上限時回「請求內容超過 N MiB」，
+// Field 與語法錯誤相同。
+func Read(r io.Reader, prefix string) ([]byte, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		if mbe, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return nil, invalid(wholeField(prefix), fmt.Sprintf("請求內容超過 %d MiB", mbe.Limit>>20), err)
+		}
+		return nil, invalid(wholeField(prefix), "JSON 格式錯誤", err)
+	}
+	return b, nil
+}
+
 // DecodeBytes 與 Decode 相同，來源為位元組切片。
 func DecodeBytes(b []byte, v any, prefix string) error {
+	if len(bytes.TrimSpace(b)) == 0 {
+		return invalid(wholeField(prefix), syntaxMessage(int64(len(b))), io.ErrUnexpectedEOF)
+	}
 	// 先驗證語法與尾端內容，讓語法錯誤優先於未知欄位等語意錯誤回報。
 	dec := jsontext.NewDecoder(bytes.NewReader(b), opts)
 	if _, err := dec.ReadValue(); err != nil {
-		return convert(err, prefix)
+		return convert(err, prefix, nil)
 	}
 	if _, err := dec.ReadToken(); err != io.EOF {
 		return invalid(wholeField(prefix), "多餘的內容", err)
 	}
-	return convert(jsonv2.Unmarshal(b, v, opts), prefix)
+	return convert(jsonv2.Unmarshal(b, v, opts), prefix, reflect.TypeOf(v))
+}
+
+func syntaxMessage(offset int64) string {
+	return fmt.Sprintf("JSON 格式錯誤（第 %d 個位元組附近）", offset)
 }
 
 func wholeField(prefix string) string {
@@ -59,11 +79,28 @@ func invalid(field, msg string, cause error) *apperr.Error {
 }
 
 // FieldPath 把 JSON Pointer 轉成欄位路徑：/ops/0/food/save 加前綴 payload 為 payload.ops[0].food.save。
-func FieldPath(prefix string, ptr jsontext.Pointer) string {
+// t 是解碼目標的型別，沿路走訪以分辨陣列索引與物件鍵：只有 slice、array 寫成 [i]，
+// map 鍵與結構欄位一律以 . 連接。走到無法得知型別的位置（t 為 nil、interface、自訂解碼）
+// 之後，純數字的 token 視為陣列索引。
+func FieldPath(prefix string, t reflect.Type, ptr jsontext.Pointer) string {
 	var sb strings.Builder
 	sb.WriteString(prefix)
 	for tok := range ptr.Tokens() {
-		if _, err := strconv.Atoi(tok); err == nil && isIndex(tok) {
+		t = deref(t)
+		index := false
+		switch {
+		case t == nil:
+			index = isIndex(tok)
+		case t.Kind() == reflect.Slice || t.Kind() == reflect.Array:
+			index, t = true, t.Elem()
+		case t.Kind() == reflect.Map:
+			t = t.Elem()
+		case t.Kind() == reflect.Struct:
+			t = fieldType(t, tok)
+		default:
+			index, t = isIndex(tok), nil
+		}
+		if index {
 			sb.WriteString("[" + tok + "]")
 			continue
 		}
@@ -75,6 +112,61 @@ func FieldPath(prefix string, ptr jsontext.Pointer) string {
 	return sb.String()
 }
 
+var (
+	unmarshalerV1   = reflect.TypeFor[json.Unmarshaler]()
+	unmarshalerV2   = reflect.TypeFor[jsonv2.Unmarshaler]()
+	unmarshalerFrom = reflect.TypeFor[jsonv2.UnmarshalerFrom]()
+)
+
+// deref 去掉指標；自訂解碼的型別無法得知內部結構，回 nil。
+func deref(t reflect.Type) reflect.Type {
+	for t != nil {
+		if pt := reflect.PointerTo(t); pt.Implements(unmarshalerV1) || pt.Implements(unmarshalerV2) || pt.Implements(unmarshalerFrom) {
+			return nil
+		}
+		if t.Kind() != reflect.Pointer {
+			return t
+		}
+		t = t.Elem()
+	}
+	return nil
+}
+
+// fieldType 依 JSON 名稱找結構欄位的型別：與 v1 相同，完全相符優先、其次不分大小寫，含內嵌結構；找不到回 nil。
+func fieldType(t reflect.Type, name string) reflect.Type {
+	var fold reflect.Type
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tagFull := f.Tag.Get("json")
+		if tagFull == "-" {
+			continue
+		}
+		tag, _, _ := strings.Cut(tagFull, ",")
+		if f.Anonymous && tag == "" {
+			if et := deref(f.Type); et != nil && et.Kind() == reflect.Struct {
+				if ft := fieldType(et, name); ft != nil {
+					return ft
+				}
+				continue
+			}
+		}
+		if !f.IsExported() {
+			continue
+		}
+		key := f.Name
+		if tag != "" {
+			key = tag
+		}
+		if key == name {
+			return f.Type
+		}
+		if fold == nil && strings.EqualFold(key, name) {
+			fold = f.Type
+		}
+	}
+	return fold
+}
+
 func isIndex(tok string) bool {
 	for _, c := range tok {
 		if c < '0' || c > '9' {
@@ -84,18 +176,16 @@ func isIndex(tok string) bool {
 	return tok != ""
 }
 
-func convert(err error, prefix string) error {
+func convert(err error, prefix string, t reflect.Type) error {
 	if err == nil {
 		return nil
 	}
-	var ae *apperr.Error
-	var serr *jsonv2.SemanticError
-	if errors.As(err, &serr) {
-		field := FieldPath(prefix, serr.JSONPointer)
+	if serr, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+		field := FieldPath(prefix, t, serr.JSONPointer)
 		if errors.Is(serr.Err, jsonv2.ErrUnknownName) {
 			return apperr.Invalid(field, "不支援的欄位 "+clip(serr.JSONPointer.LastToken(), 40))
 		}
-		if errors.As(serr.Err, &ae) {
+		if ae, ok := errors.AsType[*apperr.Error](serr.Err); ok {
 			// 自訂 UnmarshalJSON 回的 Field 視為相對於該值的子路徑，接在本文內路徑之後。
 			if ae.Field != "" {
 				if field == "" {
@@ -109,11 +199,10 @@ func convert(err error, prefix string) error {
 		return &apperr.Error{Code: "invalid", Message: semanticMessage(serr), Field: field, Cause: err}
 	}
 	whole := wholeField(prefix)
-	var syn *jsontext.SyntacticError
-	if errors.As(err, &syn) {
-		return &apperr.Error{Code: "invalid", Message: fmt.Sprintf("JSON 格式錯誤（第 %d 個位元組附近）", syn.ByteOffset), Field: whole, Cause: err}
+	if syn, ok := errors.AsType[*jsontext.SyntacticError](err); ok {
+		return &apperr.Error{Code: "invalid", Message: syntaxMessage(syn.ByteOffset), Field: whole, Cause: err}
 	}
-	if errors.As(err, &ae) {
+	if ae, ok := errors.AsType[*apperr.Error](err); ok {
 		return &apperr.Error{Code: "invalid", Message: ae.Message, Field: whole, Cause: err}
 	}
 	return &apperr.Error{Code: "invalid", Message: "JSON 格式錯誤", Field: whole, Cause: err}

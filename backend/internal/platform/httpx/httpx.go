@@ -64,6 +64,11 @@ func DecodeJSON(r *http.Request, v any) error {
 	return jsonx.Decode(http.MaxBytesReader(nil, r.Body, maxBodyBytes), v, "")
 }
 
+// ReadBody 讀出請求本文供呼叫端先整理再交給 jsonx 解碼；上限與超過時的錯誤和 DecodeJSON 相同。
+func ReadBody(r *http.Request) ([]byte, error) {
+	return jsonx.Read(http.MaxBytesReader(nil, r.Body, maxBodyBytes), "")
+}
+
 type statusWriter struct {
 	http.ResponseWriter
 	status int

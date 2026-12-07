@@ -145,3 +145,57 @@ func TestHTTPFoodNotAINormalized(t *testing.T) {
 	rec = post(`{"kind":"food","name":"c","base_amount":"1","base_unit":"g","source":"web"}`)
 	testdb.Require(t, rec.Code == http.StatusCreated && !strings.Contains(rec.Body.String(), `"looked_up_at":null`), "web 無日期 = %d %s", rec.Code, rec.Body)
 }
+
+// errorOf 取出錯誤回應的 field 與 message。
+func errorOf(t *testing.T, rec *httptest.ResponseRecorder) (field, message string) {
+	t.Helper()
+	var body struct {
+		Error struct{ Field, Message string }
+	}
+	testdb.Require(t, json.Unmarshal(rec.Body.Bytes(), &body) == nil, "decode error body: %s", rec.Body)
+	return body.Error.Field, body.Error.Message
+}
+
+// 存成組合經共用解碼：前端送的明細形狀照舊接受；未知欄位、型別錯誤、多餘內容與過大本文都指出欄位。
+func TestFromComponentsDecode(t *testing.T) {
+	do := foodsTagHandler(t)
+	// 與前端 componentInput() 相同的鍵（food_id 為 null、nutrients 為物件）
+	rec := do("POST", "/v1/diet/foods/from-components", `{"name":"沙拉","components":[{"name":"生菜","food_id":null,"quantity":"50","unit":"g","nutrients":{"energy":"10"},"source":"estimate"}]}`)
+	testdb.Require(t, rec.Code == http.StatusCreated, "frontend shape = %d %s", rec.Code, rec.Body)
+
+	cases := []struct{ body, field, msg string }{
+		{`{"name":"x","components":[{"name":"a","quantity":"1","unit":"g","source":"estimate","foo":1}]}`, "components[0].foo", "不支援的欄位 foo"},
+		{`{"name":1,"components":[]}`, "name", "型別不符，應為字串"},
+		{`{"name":"x","components":[{"name":"a","unit":2}]}`, "components[0].unit", "型別不符，應為字串"},
+		{`{"name":"x","components":[]} {}`, "body", "多餘的內容"},
+		{`{"name":"` + strings.Repeat("x", 1<<20) + `"}`, "body", "請求內容超過 1 MiB"},
+	}
+	for _, c := range cases {
+		rec := do("POST", "/v1/diet/foods/from-components", c.body)
+		field, msg := errorOf(t, rec)
+		testdb.Require(t, rec.Code == http.StatusBadRequest && field == c.field && msg == c.msg, "%.60s = %d field=%q msg=%q", c.body, rec.Code, field, msg)
+	}
+}
+
+// 修改食品不接受舊來源 official 與已停用的 source_urls，錯誤指出欄位。
+func TestUpdateFoodRejectsLegacySource(t *testing.T) {
+	do := foodsTagHandler(t)
+	id := createFoodHTTP(t, do, "拿鐵", "web")
+	cases := []struct{ body, field string }{
+		{`{"kind":"food","name":"拿鐵","base_amount":"1","base_unit":"份","source":"official"}`, "source"},
+		{`{"kind":"food","name":"拿鐵","base_amount":"1","base_unit":"份","source":"web","source_urls":["https://example.com/"]}`, "source_urls"},
+	}
+	for _, c := range cases {
+		rec := do("PUT", "/v1/diet/foods/"+id, c.body)
+		field, _ := errorOf(t, rec)
+		testdb.Require(t, rec.Code == http.StatusBadRequest && field == c.field, "%s = %d %s", c.field, rec.Code, rec.Body)
+	}
+}
+
+// 建立食品本文過大時與共用解碼相同，回「請求內容超過 1 MiB」。
+func TestCreateFoodBodyTooLarge(t *testing.T) {
+	do := foodsTagHandler(t)
+	rec := do("POST", "/v1/diet/foods", `{"name":"`+strings.Repeat("x", 1<<20)+`"}`)
+	field, msg := errorOf(t, rec)
+	testdb.Require(t, rec.Code == http.StatusBadRequest && field == "body" && msg == "請求內容超過 1 MiB", "too large = %d %s", rec.Code, rec.Body)
+}

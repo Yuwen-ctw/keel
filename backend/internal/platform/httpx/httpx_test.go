@@ -96,8 +96,7 @@ func TestDecodeJSONTrailing(t *testing.T) {
 	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"a":1} xyz`))
 	var v struct{ A int }
 	err := httpx.DecodeJSON(req, &v)
-	var ae *apperr.Error
-	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Message != "多餘的內容" || ae.Field != "body" {
+	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != "invalid" || ae.Message != "多餘的內容" || ae.Field != "body" {
 		t.Fatalf("err = %#v", err)
 	}
 }
@@ -108,8 +107,18 @@ func TestDecodeJSONTypeField(t *testing.T) {
 		Name string `json:"name"`
 	}
 	err := httpx.DecodeJSON(req, &v)
-	var ae *apperr.Error
-	if !errors.As(err, &ae) || ae.Code != "invalid" || ae.Field != "name" || ae.Message != "型別不符，應為字串" {
+	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != "invalid" || ae.Field != "name" || ae.Message != "型別不符，應為字串" {
+		t.Fatalf("err = %#v", err)
+	}
+}
+
+func TestDecodeJSONBodyTooLarge(t *testing.T) {
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"`+strings.Repeat("x", 1<<20)+`"}`))
+	var v struct {
+		Name string `json:"name"`
+	}
+	err := httpx.DecodeJSON(req, &v)
+	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != "invalid" || ae.Field != "body" || ae.Message != "請求內容超過 1 MiB" {
 		t.Fatalf("err = %#v", err)
 	}
 }

@@ -21,8 +21,9 @@
   | 時間格式錯誤 | `ops[0].food.looked_up_at` | 時間格式應為 RFC 3339 |
   | JSON 語法錯誤 | `body` | JSON 格式錯誤（第 N 個位元組附近） |
   | 一個 JSON 值之後還有其他內容 | `body` | 多餘的內容 |
+  | 本文超過 1 MiB | `body` | 請求內容超過 1 MiB |
 
-  - 路徑寫法：物件鍵以 `.` 連接、陣列以 `[i]`。請求本文的錯誤為本文內的路徑（例如 `name`、`items[1].foo`），語法錯誤與多餘內容為 `body`。事件內容的解碼錯誤接在內容的前綴之後：記帳與批次修改為 `payload.finance`、飲食為 `payload.diet`、設定變更為 `payload`（op 為 `ops[i]`，其中的食品為 `ops[i].food`）、快照修正為 `payload.analytics`、飲食草稿新食品為 `new_foods[i].food`。解碼之後的內容驗證沿用各模組的欄位寫法（例如 `expenses[0].amount`、`candidates[3].line_id`）。
+  - 路徑寫法：物件鍵以 `.` 連接（鍵是數字也一樣）、陣列以 `[i]`。請求本文的錯誤為本文內的路徑（例如 `name`、`items[1].foo`），語法錯誤、多餘內容與本文過大為 `body`；空本文是語法錯誤（第 0 個位元組附近）。事件內容的解碼錯誤接在內容的前綴之後：記帳與批次修改為 `payload.finance`、飲食為 `payload.diet`、設定變更為 `payload`（op 為 `ops[i]`，其中的食品為 `ops[i].food`）、快照修正為 `payload.analytics`、飲食草稿新食品為 `new_foods[i].food`。解碼之後的內容驗證沿用各模組的欄位寫法（例如 `expenses[0].amount`、`candidates[3].line_id`）。
   - 型別描述為字串、數字、布林、物件、陣列；UUID 欄位為「格式不符，應為 UUID」，金額等十進位欄位為「格式不符，應為數字」；金額、營養素等自訂格式的錯誤保留各自的訊息，只補上完整路徑。
 - **速率限制**：服務內建限流（權杖桶，記憶體內、單一執行個體）：每個 IP 每分鐘 600 次；沒帶或驗證失敗的 token 每個 IP 每分鐘 30 次；每位使用者每分鐘 120 次；傳送訊息與上傳附件每位使用者每分鐘 10 次。超過時回 429 `rate_limited`。
 - **資源上限**：超過時回 `invalid`，訊息帶出上限數字。
@@ -84,6 +85,7 @@
 | --- | --- |
 | `GET /api/v1/diet/foods?q=&limit=&offset=&scope=&tag=&archived=` | 搜尋食品資料庫：自己的食品名稱含關鍵字時排在衛福部前，名稱開頭符合的優先；`scope` 為 `mine`（預設）、`all`、`tfda`；`tag` 依來源篩選：`web`（網路查詢）、`label`、`estimate`、`user`、`recipe`（只比對自訂組合，其他標籤只比對單一食品）、`tfda`（等同 `scope=tfda`），除 `tfda` 外只查自己的食品並忽略 `scope`，不合法回 400 `invalid`；`archived=1` 列出已封存的食品，忽略 `tag`；`offset` 為起始筆數，回傳 `has_more` 表示還有下一頁。食品的 `source` 為 `label`、`web`（網路查詢）、`estimate`、`user`、`tfda`；寫入時只接受 `label`、`web`、`estimate`、`user`，其他值與 `source_urls` 回 400 `invalid` 並指出欄位 |
 | `POST /api/v1/diet/foods` | 新增食物 |
+| `POST /api/v1/diet/foods/from-components` | 把拆解明細存成組合。body：`{"name", "base_amount", "base_unit", "components": [{"name", "food_id", "quantity", "unit", "nutrients", "source"}]}`，`base_amount` 省略為 1、`base_unit` 省略為「份」，`components` 至少一項；有 `food_id` 的明細直接成為食材，沒有的先建立為我的食品再成為食材，任一步失敗都不留下資料。拒絕未知欄位，錯誤指出欄位（例如 `components[0].foo`） |
 | `GET /api/v1/diet/foods/{id}` | 取得單筆食物 |
 | `PUT /api/v1/diet/foods/{id}` | 更新食物 |
 | `POST /api/v1/diet/foods/{id}/archive` | 封存食物 |

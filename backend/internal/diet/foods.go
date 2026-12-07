@@ -406,6 +406,10 @@ func nutrientValues(n Nutrients) []any {
 // fromLookup 為 false 時來源一律設為 user；為 true 時保留輸入的來源。
 func UpdateFoodTx(ctx context.Context, tx pgx.Tx, uid, id uuid.UUID, in FoodInput, fromLookup bool) (Food, error) {
 	if !fromLookup {
+		// 手動修改一律記為 user；送來的來源仍須是有效值（舊來源 official、database 不再接受）。
+		if in.Source != "" && !foodSources[in.Source] {
+			return Food{}, apperr.Invalid("source", "來源不正確")
+		}
 		in.Source = "user"
 	}
 	in.Kind = normalizeKind(in.Kind)
