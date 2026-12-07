@@ -239,6 +239,9 @@ func (tb *Toolbox) mealInput(note string, entries, newFoods []map[string]any, pr
 	normalized := make([]map[string]any, len(newFoods))
 	for i, f := range newFoods {
 		normalized[i] = normalizeNewFood(f)
+		if food, ok := normalized[i]["food"].(map[string]any); ok {
+			diet.FoodDefAt(tb.now()).Apply(food, true)
+		}
 		foods[i] = normalized[i]
 	}
 	normalizeEntryRefs(list, normalized)

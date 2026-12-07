@@ -175,16 +175,45 @@ const msgKindSwitch = "記帳草稿與設定變更草稿的種類不能互換，
 
 // settingsInput 組出設定變更草稿；ops 內容由設定變更模組驗證。
 // 不經過 decimalStrings：ops 沒有金額，數字欄位由設定變更模組自行驗證。
-func settingsInput(on, note string, ops []map[string]any, src events.Source) (events.CreateInput, error) {
+// food_create、food_update 的 food 套食品定義的整理規則（AI 入口，now 為補寫查詢日期的寫入時間）。
+func settingsInput(on, note string, ops []map[string]any, src events.Source, now time.Time) (events.CreateInput, error) {
 	if on == "" {
 		on = clock.TodayTaipei(time.Now())
 	}
-	raw, err := json.Marshal(map[string]any{"ops": ops})
+	raw, err := json.Marshal(map[string]any{"ops": normalizeSettingsOps(ops, now)})
 	if err != nil {
 		return events.CreateInput{}, apperr.Invalid("ops", "設定變更格式錯誤")
 	}
 	return events.CreateInput{Kind: settingsdraft.Kind, OccurredOn: on, Note: note, Source: src,
 		Payload: map[string]json.RawMessage{settingsdraft.ModuleName: raw}}, nil
+}
+
+// normalizeSettingsOps 複製 ops，並對 food_create、food_update 的 food 套 diet.FoodDefAt 的 AI 整理規則；
+// 不修改呼叫端傳入的內容。food 不是物件時原樣保留，交給設定變更模組回報。
+func normalizeSettingsOps(ops []map[string]any, now time.Time) []map[string]any {
+	if ops == nil {
+		return nil
+	}
+	def := diet.FoodDefAt(now)
+	out := make([]map[string]any, len(ops))
+	for i, o := range ops {
+		c := make(map[string]any, len(o))
+		for k, v := range o {
+			c[k] = v
+		}
+		if op, _ := c["op"].(string); op == "food_create" || op == "food_update" {
+			if food, ok := c["food"].(map[string]any); ok {
+				f := make(map[string]any, len(food))
+				for k, v := range food {
+					f[k] = v
+				}
+				def.Apply(f, true)
+				c["food"] = f
+			}
+		}
+		out[i] = c
+	}
+	return out
 }
 
 // ProposeSettingsArgs 是 propose_settings_change 的參數。
@@ -196,7 +225,7 @@ type ProposeSettingsArgs struct {
 
 // ProposeSettingsChange 建立 kind=settings_change 的設定變更草稿；使用者在介面確認後才依序套用。
 func (tb *Toolbox) ProposeSettingsChange(ctx context.Context, args ProposeSettingsArgs) (DraftResult, error) {
-	in, err := settingsInput(args.OccurredOn, args.Note, args.Ops, tb.source())
+	in, err := settingsInput(args.OccurredOn, args.Note, args.Ops, tb.source(), tb.now())
 	if err != nil {
 		return DraftResult{}, err
 	}
@@ -335,7 +364,7 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 		if on == "" {
 			on = cur.OccurredOn
 		}
-		in, err = settingsInput(on, args.Note, args.Ops, tb.source())
+		in, err = settingsInput(on, args.Note, args.Ops, tb.source(), tb.now())
 	} else {
 		if args.Ops != nil {
 			return DraftResult{}, apperr.Invalid("ops", msgKindSwitch)

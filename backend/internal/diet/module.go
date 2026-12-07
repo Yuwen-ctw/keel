@@ -192,7 +192,7 @@ type draftFood struct {
 }
 
 // parseNewFoods 驗證 new_foods，回傳依輸入順序排列的新食物與 ref 對照。
-func parseNewFoods(in []newFoodInput) ([]*draftFood, map[string]*draftFood, error) {
+func parseNewFoods(in []newFoodInput, now time.Time) ([]*draftFood, map[string]*draftFood, error) {
 	list := make([]*draftFood, 0, len(in))
 	byRef := map[string]*draftFood{}
 	for i, nf := range in {
@@ -204,7 +204,7 @@ func parseNewFoods(in []newFoodInput) ([]*draftFood, map[string]*draftFood, erro
 		if byRef[ref] != nil {
 			return nil, nil, apperr.Invalid(field+".ref", "代稱重複")
 		}
-		def, err := parseFood(nf.Food, field+".food")
+		def, err := parseFood(nf.Food, field+".food", now)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -216,7 +216,8 @@ func parseNewFoods(in []newFoodInput) ([]*draftFood, map[string]*draftFood, erro
 }
 
 // parseFood 解碼並驗證一個新食物定義；接受 packaged、dish、food 並統一為 food，且不可有 ingredients。
-func parseFood(raw json.RawMessage, field string) (FoodInput, error) {
+// 網路查詢（web）而缺查詢日期時，以 now 補上（見 FoodDefAt）。
+func parseFood(raw json.RawMessage, field string, now time.Time) (FoodInput, error) {
 	if emptyJSON(raw) {
 		return FoodInput{}, apperr.Invalid(field, "缺少食物定義")
 	}
@@ -228,6 +229,9 @@ func parseFood(raw json.RawMessage, field string) (FoodInput, error) {
 		return FoodInput{}, apperr.Invalid(field+".ingredients", "草稿只能新增食品（food），不可包含 ingredients")
 	}
 	in.Source = normalizeSource(in.Source)
+	if in, err = normalizeFoodInput(in, now); err != nil {
+		return FoodInput{}, prefixed(err, field)
+	}
 	if in.Kind = normalizeKind(in.Kind); in.Kind != "food" {
 		return FoodInput{}, apperr.Invalid(field+".kind", "草稿只能新增食品（food）")
 	}
@@ -466,14 +470,10 @@ func (Module) WriteDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if len(p.Amendments) > 0 {
 		return apperr.Invalid("amendments", "飲食紀錄不可包含修改項目，請改用飲食修改提案")
 	}
-	list, byRef, err := parseNewFoods(p.NewFoods)
+	// 網路查詢的食品缺查詢日期時，以寫入草稿的時間補上（查詢與寫入草稿在同一次回覆，替換草稿時也是）
+	list, byRef, err := parseNewFoods(p.NewFoods, time.Now())
 	if err != nil {
 		return err
-	}
-	// 網路查詢的食品缺查詢日期時，以寫入草稿的時間補上（查詢與寫入草稿在同一次回覆，替換草稿時也是）
-	now := time.Now()
-	for _, d := range list {
-		fillLookedUpAt(&d.def, now)
 	}
 	existing, err := draftFoodIDs(ctx, tx, eventID)
 	if err != nil {
@@ -659,9 +659,11 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 		if !newFoods[i].Save {
 			continue
 		}
-		in := s.FoodInput
 		// 寫入草稿時已補上查詢日期；這裡只補較早寫入、仍缺日期的草稿
-		fillLookedUpAt(&in, ev.CreatedAt)
+		in, err := normalizeFoodInput(s.FoodInput, ev.CreatedAt)
+		if err != nil {
+			return prefixed(err, "new_foods["+itoa(i)+"].food")
+		}
 		id, err := CreateFoodTx(ctx, tx, uid, in)
 		if err != nil {
 			return prefixed(err, "new_foods["+itoa(i)+"].food")
@@ -680,11 +682,3 @@ func (Module) OnConfirm(ctx context.Context, tx pgx.Tx, uid uuid.UUID, ev events
 
 // msgQuantityPositive 是份量不為正數時的訊息；模型常在無法估計時給 0，所以指示它改給最小合理用量。
 const msgQuantityPositive = "份量必須大於 0；無法估計時給最小合理用量（例如調味料 5 g）"
-
-// fillLookedUpAt 在網路查詢的食品（web）沒有查詢日期時補上 at（UTC，截到秒）。
-func fillLookedUpAt(in *FoodInput, at time.Time) {
-	if in.Source == "web" && in.LookedUpAt == nil {
-		t := at.UTC().Truncate(time.Second)
-		in.LookedUpAt = &t
-	}
-}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -15,6 +16,7 @@ import (
 	"keel/internal/agent/tools"
 	"keel/internal/chat"
 	"keel/internal/core/events"
+	"keel/internal/diet"
 	"keel/internal/finance"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
@@ -647,4 +649,76 @@ func TestTools_LimitsInDescriptions(t *testing.T) {
 	testdb.Require(t, strings.Contains(desc["propose_settings_change"], want), "propose_settings_change lacks %q", want)
 	want = fmt.Sprintf("上限 %d，超過請縮小日期區間或關鍵字條件", limits.SearchRecords)
 	testdb.Require(t, strings.Contains(schema["search_records"], want), "search_records schema lacks %q: %s", want, schema["search_records"])
+}
+
+func foodOpsOf(t *testing.T, f *fixture, food map[string]any) ([]map[string]any, error) {
+	t.Helper()
+	res, err := f.tb.ProposeSettingsChange(f.ctx, tools.ProposeSettingsArgs{OccurredOn: "2026-03-02",
+		Ops: []map[string]any{{"op": "food_create", "food": food}}})
+	if err != nil {
+		return nil, err
+	}
+	return settingsOpsOf(t, res.Event), nil
+}
+
+func baseFood(extra map[string]any) map[string]any {
+	m := map[string]any{"kind": "food", "name": "豆漿", "base_amount": "100", "base_unit": "ml", "source": "label",
+		"nutrients": map[string]any{"energy": "40"}}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+func TestProposeSettingsFoodAINormalize(t *testing.T) {
+	f := setup(t)
+	f.tb.Now = func() time.Time { return time.Date(2026, 12, 6, 3, 4, 5, 0, time.UTC) }
+
+	ops, err := foodOpsOf(t, f, baseFood(map[string]any{"save": true, "ref": "x"}))
+	testdb.Require(t, err == nil, "save/ref: %v", err)
+	food := ops[0]["food"].(map[string]any)
+	_, hasSave := food["save"]
+	_, hasRef := food["ref"]
+	testdb.Require(t, !hasSave && !hasRef, "save/ref 應被移除：%v", food)
+
+	ops, err = foodOpsOf(t, f, baseFood(map[string]any{"looked_up_at": ""}))
+	testdb.Require(t, err == nil, "label + 空日期: %v", err)
+	_, has := ops[0]["food"].(map[string]any)["looked_up_at"]
+	testdb.Require(t, !has, "label 不應有查詢日期")
+
+	ops, err = foodOpsOf(t, f, baseFood(map[string]any{"source": "web", "looked_up_at": "2026-12-06"}))
+	testdb.Require(t, err == nil, "web 日期: %v", err)
+	testdb.Require(t, ops[0]["food"].(map[string]any)["looked_up_at"] == "2026-12-06T00:00:00+08:00", "web 日期 %v", ops[0]["food"])
+
+	ops, err = foodOpsOf(t, f, baseFood(map[string]any{"source": "web"}))
+	testdb.Require(t, err == nil, "web 無日期: %v", err)
+	testdb.Require(t, ops[0]["food"].(map[string]any)["looked_up_at"] == "2026-12-06T03:04:05Z", "web 無日期 %v", ops[0]["food"])
+
+	_, err = foodOpsOf(t, f, baseFood(map[string]any{"serving_size": 1}))
+	wantCode(t, err, "invalid")
+	testdb.Require(t, err.(*apperr.Error).Field == "ops[0].food.serving_size", "field %v", err)
+}
+
+func TestMealAndSettingsFoodNormalizeSame(t *testing.T) {
+	f := setup(t)
+	f.tb.Now = func() time.Time { return time.Date(2026, 12, 6, 3, 4, 5, 0, time.UTC) }
+	mk := func() map[string]any {
+		return baseFood(map[string]any{"source": "web", "looked_up_at": "2026-12-06", "save": true, "ref": "x"})
+	}
+	ops, err := foodOpsOf(t, f, mk())
+	testdb.Require(t, err == nil, "settings: %v", err)
+	res, err := f.tb.CreateMealDraft(f.ctx, tools.MealDraftArgs{
+		Entries:  []map[string]any{{"eaten_at": "2026-12-06T08:00:00+08:00", "name": "豆漿", "food_ref": "soy", "quantity": "100", "unit": "ml"}},
+		NewFoods: []map[string]any{{"ref": "soy", "save": false, "food": mk()}}})
+	testdb.Require(t, err == nil, "meal: %v", err)
+	var raw struct {
+		NewFoods []struct {
+			Food map[string]any `json:"food"`
+		} `json:"new_foods"`
+	}
+	testdb.Require(t, json.Unmarshal(res.Event.Payload[diet.ModuleName], &raw) == nil, "decode")
+	got := raw.NewFoods[0].Food
+	want := ops[0]["food"].(map[string]any)
+	testdb.Require(t, got["looked_up_at"] == want["looked_up_at"] && got["source"] == want["source"] &&
+		got["name"] == want["name"], "meal %v settings %v", got, want)
 }
