@@ -233,3 +233,24 @@ func TestDirectoryCodesMatchPrompt(t *testing.T) {
 		}
 	}
 }
+
+// codeList：Encode 結果的形狀、數量或元素型別不符時回錯誤，不 panic。
+func TestCodeList(t *testing.T) {
+	got, err := codeList([]any{"p1", "p2"}, 2)
+	if err != nil || strings.Join(got, ",") != "p1,p2" {
+		t.Fatalf("got %v %v", got, err)
+	}
+	for name, c := range map[string]struct {
+		v any
+		n int
+	}{
+		"not list":  {"p1", 1},
+		"count":     {[]any{"p1"}, 2},
+		"elem type": {[]any{"p1", 3}, 2},
+		"nil":       {nil, 0},
+	} {
+		if _, err := codeList(c.v, c.n); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}

@@ -319,20 +319,27 @@ func (s *Service) encodeInputs(ctx context.Context, uid uuid.UUID, reg *refs.Reg
 		if err != nil {
 			return err
 		}
-		list, ok := v.([]any)
-		if !ok || len(list) != len(ids) {
-			return fmt.Errorf("agent: 附件代號形狀不符 %T", v)
-		}
-		for _, c := range list {
-			code, ok := c.(string)
-			if !ok {
-				return fmt.Errorf("agent: 附件代號型別不符 %T", c)
-			}
-			in.attachments = append(in.attachments, code)
-		}
-		return nil
+		in.attachments, err = codeList(v, len(ids))
+		return err
 	})
 	return in, err
+}
+
+// codeList 把 Encode 字串清單的結果轉成代號清單；形狀、數量或元素型別不符時回錯誤。
+func codeList(v any, n int) ([]string, error) {
+	list, ok := v.([]any)
+	if !ok || len(list) != n {
+		return nil, fmt.Errorf("agent: 附件代號形狀不符 %T", v)
+	}
+	out := make([]string, len(list))
+	for i, c := range list {
+		code, ok := c.(string)
+		if !ok {
+			return nil, fmt.Errorf("agent: 附件代號型別不符 %T", c)
+		}
+		out[i] = code
+	}
+	return out, nil
 }
 
 // goBackground 啟動一個背景工作；關機已開始時不啟動，回傳 false。
