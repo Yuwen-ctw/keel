@@ -325,6 +325,7 @@ func TestAmendmentDescMentionsBatch(t *testing.T) {
 		testdb.Require(t, strings.Contains(p, w), "propose_batch_edit 缺少 %q：%s", w, p)
 	}
 	testdb.Require(t, strings.Contains(desc["replace_draft"], "批次修改草稿：不需先 get_event"), "replace_draft 缺批次替換說明")
+	testdb.Require(t, !strings.Contains(desc["replace_draft"], "替換前先用 get_event") && strings.Contains(desc["replace_draft"], "批次修改草稿不在此限"), "replace_draft 開頭不可無條件要求先 get_event")
 	testdb.Require(t, strings.Contains(desc["get_event"], "批次修改草稿不列明細"), "get_event 缺批次說明")
 	fb := desc["find_batch_candidates"]
 	for _, w := range []string{limits.Format(limits.ListMembers), fmt.Sprint(limits.ListPageRows), "不能同時給篩選條件"} {

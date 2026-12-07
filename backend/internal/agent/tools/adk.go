@@ -173,7 +173,7 @@ func (tb *Toolbox) ADKTools() ([]tool.Tool, error) {
 	add(b, "fx_rate", "查詢外幣對台幣的匯率：回傳 as_of 當天或之前最近一筆（含該筆的日期與來源），as_of 省略為今天；currency 目前只支援 USD（不可為 TWD）；沒有匯率資料時回傳找不到。換算外幣金額時用它，並向使用者說明用的匯率與日期。"+dateHint, tb.FxRate)
 	add(b, "create_draft", "建立記帳草稿（不會入帳，使用者在介面確認後才入帳）。finance 為"+financeShape+"。回傳的事件含各明細 id。"+draftCreateGuidance+currencyGuidance+balanceGuidance+investmentTradeGuidance+dateHint, tb.CreateDraft)
 	add(b, "replace_draft", "以新內容整份替換一筆本對話中由你建立的草稿；手動建立、週期性排程產生、其他對話建立的草稿會被拒絕，請使用者到介面上自行修改。"+
-		"替換前先用 get_event 讀出目前內容，只改需要改的部分，未變動的項目照原樣帶入。修改提案與快照修正草稿不能替換；已入帳的紀錄請用 propose_amendment。"+
+		"替換記帳、飲食、設定變更草稿前，先用 get_event 讀出目前內容，只改需要改的部分，未變動的項目照原樣帶入（批次修改草稿不在此限，見 (4)）。修改提案與快照修正草稿不能替換；已入帳的紀錄請用 propose_amendment。"+
 		"記帳、飲食、設定變更、批次修改四種草稿不能互換，要換種類請捨棄後重建。"+
 		"(1) 飲食草稿：只帶 entries、new_foods（可加 note），格式如下：\n"+mealShape+"\n不要帶 kind、finance、ops、occurred_on。"+
 		"get_event 讀出的 id、food_name、owner、引用食品換算出的營養、拆解紀錄的加總營養與 source=breakdown 可以原樣帶回；拆解紀錄要直接改營養時給 nutrients 並把 components 設為 []。"+
