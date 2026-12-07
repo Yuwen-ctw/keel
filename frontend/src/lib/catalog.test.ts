@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent } from 'vue'
 
 const apiMock = vi.fn()
 vi.mock('./api', async (orig) => ({
@@ -174,5 +175,26 @@ describe('目錄載入失敗', () => {
     await flushPromises()
     expect(catalogList(useCatalog().expense)).toEqual([])
     expect(notice.value).toBeNull()
+  })
+})
+
+describe('目錄載入失敗提示不隨元件卸載停止', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    clearNotice()
+  })
+
+  it('在元件內首次呼叫 useCatalog、卸載後才載入失敗仍會提示一次', async () => {
+    apiMock.mockRejectedValue(new ApiError(503, 'unavailable', '服務暫時無法使用'))
+    const w = mount(defineComponent({ setup() { useCatalog(); return () => null } }))
+    w.unmount()
+    await flushPromises()
+    expect(notice.value).toBe('服務暫時無法使用')
+
+    clearNotice()
+    useCatalog()
+    await flushPromises()
+    expect(notice.value).toBe('服務暫時無法使用')
   })
 })

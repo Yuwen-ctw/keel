@@ -1,4 +1,4 @@
-import { watch, type WatchStopHandle } from 'vue'
+import { effectScope, watch, type EffectScope } from 'vue'
 import { api } from './api'
 import { showError } from './notice'
 import { useResource } from './useResource'
@@ -29,8 +29,8 @@ let cache: {
   budget: ReturnType<typeof useResource<Category[]>>
   accounts: ReturnType<typeof useResource<Account[]>>
 } | null = null
-// 監看載入失敗的停止函式（resetCatalog 時停止）
-let stopWatches: WatchStopHandle[] = []
+// 監看載入失敗的獨立 effect scope：不掛在呼叫 useCatalog 的元件上，resetCatalog 時才停止
+let watchScope: EffectScope | null = null
 
 // 回到前景、進入報表或紀錄頁時重新載入的最短間隔
 export const CATALOG_REFRESH_MS = 30_000
@@ -48,19 +48,23 @@ export function useCatalog() {
       accounts: useResource(async () => (await api<{ items: Account[] }>('GET', '/v1/accounts')).items),
     }
     // 載入失敗且沒有可用的舊資料時以全域提示顯示一次；之後再呼叫 useCatalog、回到前景或進入報表時重新載入
-    stopWatches = [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts].map((r) =>
-      watch(r.error, (e) => {
-        if (e && !r.data.value) showError(e)
-      }),
-    )
+    const resources = [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts]
+    watchScope = effectScope(true)
+    watchScope.run(() => {
+      for (const r of resources) {
+        watch(r.error, (e) => {
+          if (e && !r.data.value) showError(e)
+        })
+      }
+    })
   }
   else for (const r of [cache.expense, cache.income, cache.tag, cache.budget, cache.accounts]) if (r.error.value) void r.reload()
   return cache
 }
 
 export function resetCatalog(): void {
-  for (const stop of stopWatches) stop()
-  stopWatches = []
+  watchScope?.stop()
+  watchScope = null
   cache = null
   lastLoad = null
 }
