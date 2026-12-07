@@ -223,7 +223,7 @@ func (tb *Toolbox) limitRepeats(name string, err error) error {
 }
 
 // msgWriteDone 是寫入已完成、但結果換成代號時失敗的固定訊息：讓模型不要重試，避免重複建立。
-const msgWriteDone = "這個操作已完成，但結果無法顯示；請勿重試，建立或修改的草稿請使用者到草稿頁確認"
+const msgWriteDone = "這個操作已完成，但結果無法顯示；請勿重試。"
 
 // writeTools 是會寫入資料的工具：輸出編碼失敗時改回 msgWriteDone；其餘工具（查詢）照常回錯誤，重試無害。
 var writeTools = map[string]bool{

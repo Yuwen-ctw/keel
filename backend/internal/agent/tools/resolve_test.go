@@ -238,7 +238,7 @@ func TestWriteToolEncodeFailureSaysDone(t *testing.T) {
 	f.tb.Refs = refs.New(uuid.New(), f.uid) // 不存在的對話：Encode 鎖不到對話列而失敗
 
 	_, err := f.tool("create_meal_draft").Run(fakeCtx{}, map[string]any{"entries": []any{mealEntry("2026-11-26T12:30:00+08:00", "牛肉麵", "650")}})
-	testdb.Require(t, err != nil && strings.Contains(err.Error(), "這個操作已完成") && strings.Contains(err.Error(), "請勿重試"), "write: %v", err)
+	testdb.Require(t, err != nil && strings.HasSuffix(err.Error(), "這個操作已完成，但結果無法顯示；請勿重試。"), "write: %v", err)
 	testdb.Require(t, len(f.tb.Shown) == 1, "草稿應已建立：%v", f.tb.Shown)
 
 	_, err = f.tool("search_records").Run(fakeCtx{}, map[string]any{"from": "2026-03-01", "to": "2026-03-31"})
