@@ -293,6 +293,8 @@ type encodedInputs struct {
 // 對話摘要與歷史（上線前保存的 UUID 即時換成代號，見 encodeHistory），以及本次訊息的附件（p 代號，記為已輸出）。
 // 在自己的短交易中執行：配發代號時第一個鎖是對話列（refs），之後不再鎖其他列，
 // 與 AppendMessage、DeleteConversation 等先鎖對話列的交易順序一致。
+// 使用者本輪輸入的文字與自訂指示照原樣送出、不轉換：前者是使用者自己輸入的（下一輪起經歷史轉換），
+// 後者跨對話共用，放入對話層級代號會破壞系統提示的共用快取。
 func (s *Service) encodeInputs(ctx context.Context, uid uuid.UUID, reg *refs.Registry, dir *directory, summary string, history []chat.Message, hc historyContext, atts []chat.LoadedAttachment) (encodedInputs, error) {
 	var in encodedInputs
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
@@ -317,8 +319,16 @@ func (s *Service) encodeInputs(ctx context.Context, uid uuid.UUID, reg *refs.Reg
 		if err != nil {
 			return err
 		}
-		for _, c := range v.([]any) {
-			in.attachments = append(in.attachments, c.(string))
+		list, ok := v.([]any)
+		if !ok || len(list) != len(ids) {
+			return fmt.Errorf("agent: 附件代號形狀不符 %T", v)
+		}
+		for _, c := range list {
+			code, ok := c.(string)
+			if !ok {
+				return fmt.Errorf("agent: 附件代號型別不符 %T", c)
+			}
+			in.attachments = append(in.attachments, code)
 		}
 		return nil
 	})
