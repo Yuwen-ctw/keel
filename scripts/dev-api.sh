@@ -17,6 +17,9 @@ set -a
 . "$root/.env"
 set +a
 
+# 後端使用實驗性的 encoding/json/v2，go run 與 go test 都需要此旗標。
+export GOEXPERIMENT=jsonv2
+
 cd "$root/backend"
 go run ./cmd/migrate
 # API 不需要也不應持有擁有者的連線字串。

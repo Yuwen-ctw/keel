@@ -75,6 +75,12 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/events
 
 ### 3. 執行測試
 
+後端使用實驗性的 `encoding/json/v2`，建置與測試都需要 `GOEXPERIMENT=jsonv2`。`./scripts/dev-api.sh` 與 Dockerfile 已設定；直接執行 `go` 指令時，先一次性設定到 Go 環境（之後不需再加前綴）：
+
+```bash
+go env -w GOEXPERIMENT=jsonv2
+```
+
 ```bash
 cd backend
 go test ./...

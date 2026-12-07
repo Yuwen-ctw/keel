@@ -15,6 +15,8 @@ RUN pnpm build
 
 # 階段 2：建置後端（API、排程工作與 migration）
 FROM golang:1.27 AS server
+# 後端使用實驗性的 encoding/json/v2；建置與測試都需要此旗標。
+ENV GOEXPERIMENT=jsonv2
 WORKDIR /src/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
