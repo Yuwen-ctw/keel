@@ -30,6 +30,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -571,6 +572,7 @@ func TestLiveEval(t *testing.T) {
 				testdb.Require(t, err == nil, "上傳圖片 %s：%v", img, err)
 				attIDs = append(attIDs, att.ID)
 			}
+			h := &harness{t: t, pool: pool, uid: uid, convo: conv.ID}
 			rec.reset()
 			res, err := svc.Reply(ctx, uid, conv.ID, c.Text, attIDs, func(agent.Delta) {})
 			steps := rec.takeSteps()
@@ -601,7 +603,7 @@ func TestLiveEval(t *testing.T) {
 			}
 			// 有後續輪次時，案例層級的斷言改檢查最後一輪。
 			if err == nil && len(c.Turns) == 0 {
-				for _, why := range append(checkCase(ctx, t, ev, uid, c, r.tools, res), checkArgs(c, args)...) {
+				for _, why := range append(checkCase(ctx, t, ev, uid, c, r.tools, res), checkArgs(c, h.withUUIDs(args))...) {
 					t.Logf("[%s #%d] 未通過：%s", c.Name, i+1, why)
 					r.ok = false
 				}
@@ -692,7 +694,7 @@ func TestLiveEval(t *testing.T) {
 					t.Logf("[%s #%d] 未通過：工具=%v require=%v require_any=%v forbid=%v", tc.Name, i+1, tr.tools, tn.Require, tn.RequireAny, tn.Forbid)
 				}
 				if err == nil {
-					why := checkArgs(tc, targs)
+					why := checkArgs(tc, h.withUUIDs(targs))
 					if u := usageProblem(tres); u != "" {
 						why = append(why, u)
 					}
@@ -1050,6 +1052,68 @@ func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.U
 	}
 }
 
+// harness 是一個評估使用者在一個對話中的代號對照；模型送出的工具參數是代號，比對前要換回 UUID。
+type harness struct {
+	t     *testing.T
+	pool  *pgxpool.Pool
+	uid   uuid.UUID
+	convo uuid.UUID
+}
+
+// userLevelTables 是使用者層級代號（c、a、i）對應的資料表，其餘代號查對話代號表。
+var userLevelTables = map[byte]string{'c': "finance.categories", 'a': "finance.accounts", 'i': "finance.instruments"}
+
+// codeToken 是整個字串值恰為一個代號（c3、e7、f12…）的樣子。
+var codeToken = regexp.MustCompile(`^[caiexmfprL][1-9][0-9]*$`)
+
+var quotedCode = regexp.MustCompile(`"[caiexmfprL][1-9][0-9]*"`)
+
+// lookup 把代號換回 UUID，不檢查是否已輸出；清單代號（L）與不存在的代號回傳 false。
+func (h *harness) lookup(code string) (uuid.UUID, bool) {
+	if !codeToken.MatchString(code) || code[0] == 'L' {
+		return uuid.Nil, false
+	}
+	n, _ := strconv.Atoi(code[1:])
+	var id uuid.UUID
+	ctx := context.Background()
+	err := db.WithUserTx(ctx, h.pool, h.uid, func(tx pgx.Tx) error {
+		if table, ok := userLevelTables[code[0]]; ok {
+			return tx.QueryRow(ctx, `SELECT id FROM `+table+` WHERE user_id = $1 AND ref_no = $2`, h.uid, n).Scan(&id)
+		}
+		return tx.QueryRow(ctx, `SELECT target FROM chat.ref_codes WHERE conversation_id = $1 AND code = $2`, h.convo, code).Scan(&id)
+	})
+	return id, err == nil
+}
+
+// uuidOf 把代號換回 UUID；找不到時讓測試失敗。
+func (h *harness) uuidOf(code string) uuid.UUID {
+	h.t.Helper()
+	id, ok := h.lookup(code)
+	testdb.Require(h.t, ok, "代號 %s 找不到對應的記錄", code)
+	return id
+}
+
+// expandCodes 把 s（工具參數的 JSON 文字）中整個字串值為代號者換成 UUID；找不到的代號保持原樣。
+func expandCodes(s string, resolve func(string) (uuid.UUID, bool)) string {
+	return quotedCode.ReplaceAllStringFunc(s, func(m string) string {
+		if id, ok := resolve(m[1 : len(m)-1]); ok {
+			return `"` + id.String() + `"`
+		}
+		return m
+	})
+}
+
+// withUUIDs 回傳每筆參數後面附上換成 UUID 的版本，讓 args_contain 與 args_not_contain 的字串寫代號或 UUID 都能比對。
+func (h *harness) withUUIDs(args map[string][]string) map[string][]string {
+	out := make(map[string][]string, len(args))
+	for name, list := range args {
+		for _, a := range list {
+			out[name] = append(out[name], a+"\n"+expandCodes(a, h.lookup))
+		}
+	}
+	return out
+}
+
 // checkArgs 檢查 args_contain 與 args_not_contain，回傳未通過的原因（依工具名稱排序）。
 func checkArgs(c liveCase, args map[string][]string) []string {
 	var why []string
@@ -1239,6 +1303,19 @@ func TestCheckArgs(t *testing.T) {
 	testdb.Require(t, slices.Equal(checkArgs(c, notCalled), []string{`propose_settings_change 參數缺少 "food_update"`}), "not called: %v", checkArgs(c, notCalled))
 	both := map[string][]string{"propose_settings_change": {`{"op":"food_archive"}`, `{"op":"food_update"}`}}
 	testdb.Require(t, slices.Equal(checkArgs(c, both), []string{`propose_settings_change 參數不得包含 "food_archive"`}), "both: %v", checkArgs(c, both))
+}
+
+// expandCodes 只換整個字串值為代號者；withUUIDs 的結果同時保留代號與 UUID 兩種寫法。
+func TestExpandCodes(t *testing.T) {
+	id := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	resolve := func(c string) (uuid.UUID, bool) { return id, c == "c3" }
+	got := expandCodes(`{"category_id":"c3","note":"c3 好","x":"c4","id":"f12abc"}`, resolve)
+	want := `{"category_id":"` + id.String() + `","note":"c3 好","x":"c4","id":"f12abc"}`
+	testdb.Require(t, got == want, "expandCodes: %s", got)
+	c := liveCase{ArgsContain: map[string][]string{"t": {`"c3"`, id.String()}}, ArgsNotContain: map[string][]string{"t": {"c4"}}}
+	raw := `{"a":"c3"}`
+	args := map[string][]string{"t": {raw + "\n" + expandCodes(raw, resolve)}}
+	testdb.Require(t, len(checkArgs(c, args)) == 0, "code or uuid: %v", checkArgs(c, args))
 }
 
 // 案例檔能解析；discard_before 為 true 時是全部，字串時是比對字，其他型別或空字串報錯。
