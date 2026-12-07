@@ -1,11 +1,15 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -57,7 +61,7 @@ var refDefs = map[string]func(obj map[string]any, parent reflect.Value) *inputde
 		return settingsdraft.OpDefs[op]
 	},
 	"amendment_set": func(_ map[string]any, parent reflect.Value) *inputdef.Def {
-		return amendSetDefs[parent.FieldByName("Target").String()]
+		return amendSetDefs[jsonField(parent, "target").String()]
 	},
 }
 
@@ -93,11 +97,21 @@ func (tb *Toolbox) ResolveArgs(ctx context.Context, args any) error {
 }
 
 // encodeOutput 把工具結果中的 UUID 換成代號。在自己的短交易中進行：
-// Encode 會鎖住對話列，不與工具本身的交易交錯持有鎖。
+// Encode 會鎖住對話列，不與工具本身的交易交錯持有鎖。結果沒有整字串的 UUID（值或物件鍵）時不開交易。
 func (tb *Toolbox) encodeOutput(ctx context.Context, v any) (any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if !quotedUUID.Match(b) {
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.UseNumber() // 與 Encode 相同，數字保留原樣
+		var tree any
+		return tree, dec.Decode(&tree)
+	}
 	var out any
-	err := db.WithUserTx(ctx, tb.Pool, tb.UserID, func(tx pgx.Tx) (err error) {
-		out, err = tb.Refs.Encode(ctx, tx, v)
+	err = db.WithUserTx(ctx, tb.Pool, tb.UserID, func(tx pgx.Tx) (err error) {
+		out, err = tb.Refs.Encode(ctx, tx, json.RawMessage(b))
 		return err
 	})
 	return out, err
@@ -135,12 +149,9 @@ func collectRefs(v reflect.Value, path string, out *[]idRef) {
 			if !sf.IsExported() {
 				continue
 			}
-			name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+			name := jsonName(sf)
 			if name == "-" {
 				continue
-			}
-			if name == "" {
-				name = sf.Name
 			}
 			fv, p := v.Field(i), joinPath(path, name)
 			if kind, ok := sf.Tag.Lookup("ref"); ok {
@@ -206,7 +217,11 @@ func collectDef(name string, v reflect.Value, parent reflect.Value, path string,
 // collectMap 沿定義的每條 ID 路徑走訪 obj，收集字串值；路徑上缺少或型別不符的部分略過，交給後續驗證。
 func collectMap(d *inputdef.Def, obj map[string]any, path string, out *[]idRef) {
 	for _, p := range d.IDPaths() {
-		collectPath(obj, p, path, refs.Kind(d.RefAt(p)), out)
+		kind := d.RefAt(p)
+		if kind == "" {
+			panic(fmt.Sprintf("tools: 定義 %s 的 ID 路徑 %s 沒有代號種類", d.Name, p))
+		}
+		collectPath(obj, p, path, refs.Kind(kind), out)
 	}
 }
 
@@ -243,5 +258,115 @@ func collectPath(node any, p inputdef.Path, path string, kind refs.Kind, out *[]
 		collectPath(m[p[0]], p[1:], at, kind, out)
 	} else if s, ok := m[p[0]].(string); ok {
 		add(s, at, func(v string) { m[p[0]] = v })
+	}
+}
+
+// quotedUUID 比對 JSON 中整個字串（值或物件鍵）為 UUID 者；uuidText 比對文字中任何位置的 UUID。
+var (
+	quotedUUID = regexp.MustCompile(`(?i)"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"`)
+	uuidText   = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+)
+
+// maskedRecord 取代錯誤訊息中的 UUID。
+const maskedRecord = "（記錄）"
+
+// maskUUIDs 從結構上保證交給模型的錯誤訊息不含 UUID：命中時以 maskedRecord 取代並記錄日誌（不記內容）。
+func (tb *Toolbox) maskUUIDs(name string, err error) error {
+	var ae *apperr.Error
+	if err == nil || !errors.As(err, &ae) || (!uuidText.MatchString(ae.Message) && !uuidText.MatchString(ae.Field)) {
+		return err
+	}
+	log.Printf("agent tool conversation=%s tool=%s masked_uuid_in_error code=%s", tb.ConversationID, name, ae.Code)
+	return &apperr.Error{Code: ae.Code, Message: uuidText.ReplaceAllString(ae.Message, maskedRecord),
+		Field: uuidText.ReplaceAllString(ae.Field, maskedRecord), Cause: ae.Cause}
+}
+
+// jsonName 回傳欄位的 JSON 名稱；沒有 json tag 時為 Go 欄位名稱，"-" 表示不序列化。
+func jsonName(sf reflect.StructField) string {
+	name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+	if name == "" {
+		return sf.Name
+	}
+	return name
+}
+
+// jsonField 依 JSON 名稱取結構欄位；取不到時 panic（refdef 的對應關係寫錯，應在 checkRefTags 擋下）。
+func jsonField(v reflect.Value, name string) reflect.Value {
+	t := v.Type()
+	for i := range t.NumField() {
+		if sf := t.Field(i); sf.IsExported() && jsonName(sf) == name {
+			return v.Field(i)
+		}
+	}
+	panic(fmt.Sprintf("tools: %s 沒有 JSON 欄位 %s", t, name))
+}
+
+// refKinds 是 ref tag 可用的種類：記錄代號與 "*"（任何種類）；清單 L 不經 Resolve，r 不是欄位種類。
+var refKinds = map[refs.Kind]bool{
+	refs.Category: true, refs.Account: true, refs.Instrument: true, refs.Event: true, refs.Line: true,
+	refs.Meal: true, refs.Food: true, refs.Attachment: true, refs.AnyKind: true,
+}
+
+// refdefParents 是需要讀取同一結構其他欄位的 refdef 與該欄位的 JSON 名稱（須為 string）。
+var refdefParents = map[string]string{"amendment_set": "target"}
+
+var (
+	stringsType = reflect.TypeFor[[]string]()
+	mapType     = reflect.TypeFor[map[string]any]()
+	mapsType    = reflect.TypeFor[[]map[string]any]()
+)
+
+// checkRefTags 在建置工具時檢查參數型別 t 的 ref／refdef tag：ref 只用在 string／[]string 且種類已知，
+// refdef 只用在 map[string]any／[]map[string]any 且名稱已知；寫錯時 panic，不留到模型呼叫時才發現。
+func checkRefTags(t reflect.Type) { checkTypeTags(t, map[reflect.Type]bool{}) }
+
+func checkTypeTags(t reflect.Type, seen map[reflect.Type]bool) {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || seen[t] {
+		return
+	}
+	seen[t] = true
+	for i := range t.NumField() {
+		sf := t.Field(i)
+		if !sf.IsExported() || jsonName(sf) == "-" {
+			continue
+		}
+		where := t.String() + "." + sf.Name
+		kind, isRef := sf.Tag.Lookup("ref")
+		def, isDef := sf.Tag.Lookup("refdef")
+		switch {
+		case isRef && isDef:
+			panic("tools: " + where + " 不能同時有 ref 與 refdef tag")
+		case isRef:
+			if sf.Type.Kind() != reflect.String && sf.Type != stringsType {
+				panic(fmt.Sprintf("tools: %s 的 ref tag 只能用在 string 或 []string（實際 %s）", where, sf.Type))
+			}
+			if !refKinds[refs.Kind(kind)] {
+				panic(fmt.Sprintf("tools: %s 的 ref 種類 %q 不存在", where, kind))
+			}
+		case isDef:
+			if sf.Type != mapType && sf.Type != mapsType {
+				panic(fmt.Sprintf("tools: %s 的 refdef tag 只能用在 map[string]any 或 []map[string]any（實際 %s）", where, sf.Type))
+			}
+			if _, ok := refDefs[def]; !ok {
+				panic(fmt.Sprintf("tools: %s 的 refdef %q 不存在", where, def))
+			}
+			if p, ok := refdefParents[def]; ok {
+				func() {
+					defer func() {
+						if recover() != nil {
+							panic(fmt.Sprintf("tools: %s 的 refdef %q 需要同一結構有 string 欄位 %s", where, def, p))
+						}
+					}()
+					if jsonField(reflect.New(t).Elem(), p).Kind() != reflect.String {
+						panic("not string")
+					}
+				}()
+			}
+		default:
+			checkTypeTags(sf.Type, seen)
+		}
 	}
 }

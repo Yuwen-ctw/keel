@@ -15,3 +15,7 @@ func BalanceGuidance() string { return balanceGuidance }
 
 // RecordQuery 供測試直接記錄一筆查詢。
 func (tb *Toolbox) RecordQuery(name string, args, result any) { tb.recordQuery(name, args, result) }
+
+// IsWriteTool、IsQueryTool 供測試檢查工具分類。
+func IsWriteTool(name string) bool { return writeTools[name] }
+func IsQueryTool(name string) bool { return queryTools[name] }

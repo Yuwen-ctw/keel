@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -38,6 +39,7 @@ func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R
 	if b.err != nil {
 		return
 	}
+	checkRefTags(reflect.TypeFor[A]())
 	cfg := functiontool.Config{Name: name, Description: desc}
 	for _, opt := range opts {
 		if err := opt(&cfg); err != nil {
@@ -62,14 +64,16 @@ func add[A, R any](b *builder, name, desc string, fn func(context.Context, A) (R
 		if err == nil {
 			var r R
 			if r, err = fn(ctx, args); err == nil {
-				out, err = tb.encodeOutput(ctx, r)
+				if out, err = tb.encodeOutput(ctx, r); err != nil && writeTools[name] {
+					err = writeDoneErr(tb, name, err)
+				}
 			}
 		}
 		tb.logCall(name, err, time.Since(start))
 		if err == nil && queryTools[name] {
 			tb.recordQuery(name, sent, out)
 		}
-		return out, tb.limitRepeats(name, forModel(err))
+		return out, tb.limitRepeats(name, tb.maskUUIDs(name, forModel(err)))
 	})
 	if err != nil {
 		b.err = fmt.Errorf("build tool %s: %w", name, err)
@@ -216,4 +220,20 @@ func (tb *Toolbox) limitRepeats(name string, err error) error {
 		return err
 	}
 	return &apperr.Error{Code: "invalid", Message: fmt.Sprintf("同樣的錯誤已出現 %d 次（%s），請停止重試，向使用者說明無法完成的原因", n, err.Error())}
+}
+
+// msgWriteDone 是寫入已完成、但結果換成代號時失敗的固定訊息：讓模型不要重試，避免重複建立。
+const msgWriteDone = "這個操作已完成，但結果無法顯示；請勿重試，建立或修改的草稿請使用者到草稿頁確認"
+
+// writeTools 是會寫入資料的工具：輸出編碼失敗時改回 msgWriteDone；其餘工具（查詢）照常回錯誤，重試無害。
+var writeTools = map[string]bool{
+	"create_draft": true, "replace_draft": true, "discard_draft": true, "propose_amendment": true,
+	"propose_settings_change": true, "propose_snapshot_revision": true, "create_meal_draft": true,
+	"note_images": true, "view_images": true,
+}
+
+// writeDoneErr 在寫入工具已成功、只有輸出編碼失敗時改回固定訊息，原始錯誤只記在日誌與 Cause。
+func writeDoneErr(tb *Toolbox, name string, err error) error {
+	log.Printf("agent tool conversation=%s tool=%s encode_output_failed error_type=%T", tb.ConversationID, name, err)
+	return &apperr.Error{Code: "internal", Message: msgWriteDone, Cause: err}
 }

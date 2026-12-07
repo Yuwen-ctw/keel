@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"keel/internal/agent/refs"
 	"keel/internal/agent/tools"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
@@ -227,4 +228,32 @@ func TestADKToolsRejectUUIDAndRequireRefs(t *testing.T) {
 	f.tb.Refs = nil
 	_, err = f.tb.ADKTools()
 	testdb.Require(t, err != nil, "沒有代號登錄應失敗")
+}
+
+// 寫入工具已成功、只有輸出換成代號時失敗：回固定訊息要模型不要重試，草稿仍在；查詢工具照常回錯誤。
+func TestWriteToolEncodeFailureSaysDone(t *testing.T) {
+	f := setup(t)
+	food := f.category(f.uid, categories.KindExpense, "伙食")
+	f.record(f.uid, "2026-03-02", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s","tag_ids":[]}]}`, food), true)
+	f.tb.Refs = refs.New(uuid.New(), f.uid) // 不存在的對話：Encode 鎖不到對話列而失敗
+
+	_, err := f.tool("create_meal_draft").Run(fakeCtx{}, map[string]any{"entries": []any{mealEntry("2026-11-26T12:30:00+08:00", "牛肉麵", "650")}})
+	testdb.Require(t, err != nil && strings.Contains(err.Error(), "這個操作已完成") && strings.Contains(err.Error(), "請勿重試"), "write: %v", err)
+	testdb.Require(t, len(f.tb.Shown) == 1, "草稿應已建立：%v", f.tb.Shown)
+
+	_, err = f.tool("search_records").Run(fakeCtx{}, map[string]any{"from": "2026-03-01", "to": "2026-03-31"})
+	testdb.Require(t, err != nil && !strings.Contains(err.Error(), "請勿重試"), "query: %v", err)
+	testdb.Require(t, f.tb.ToolContext() == "", "失敗的查詢不記錄")
+}
+
+// 會寫入的工具都列在 writeTools，其餘是查詢或清單工具。
+func TestEveryToolClassified(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	for _, tl := range ts {
+		n := tl.Name()
+		testdb.Require(t, tools.IsWriteTool(n) || tools.IsQueryTool(n) || strings.HasPrefix(n, "list_"), "工具 %s 沒有分類", n)
+		testdb.Require(t, !(tools.IsWriteTool(n) && tools.IsQueryTool(n)), "工具 %s 同時是寫入與查詢", n)
+	}
 }
