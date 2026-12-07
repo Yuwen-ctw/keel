@@ -189,7 +189,7 @@ type shallowerWinsEmbedded struct {
 }
 
 // 同深度的兩個內嵌結構：一個有 tag、一個靠欄位名稱，鍵都是 Val。
-type embTagged struct {
+type EmbTagged struct {
 	X []foodT `json:"Val"`
 }
 
@@ -199,11 +199,11 @@ type embUntagged struct {
 
 type sameDepthOneTagged struct {
 	embUntagged
-	embTagged
+	EmbTagged
 }
 
 // 同深度兩個都有 tag 或都沒有 tag，互相衝突。
-type embTaggedB struct {
+type EmbTaggedB struct {
 	Y foodT `json:"Val"`
 }
 
@@ -211,9 +211,13 @@ type embUntaggedB struct {
 	Val []foodT
 }
 
-type sameDepthBothTagged struct {
-	embTagged
-	embTaggedB
+// sameDepthBothTagged 在執行期組出（兩個內嵌欄位各帶 json:"Val"），
+// 避免 go vet 的 structtag 靜態檢查報重複 tag。
+func sameDepthBothTagged() any {
+	return reflect.New(reflect.StructOf([]reflect.StructField{
+		{Name: "EmbTagged", Type: reflect.TypeFor[EmbTagged](), Anonymous: true},
+		{Name: "EmbTaggedB", Type: reflect.TypeFor[EmbTaggedB](), Anonymous: true},
+	})).Interface()
 }
 
 type sameDepthBothUntagged struct {
@@ -234,7 +238,7 @@ func TestDecodeEmbeddedFieldPriority(t *testing.T) {
 		// 同深度的內嵌結構，有 tag 的優先（slice），錯誤路徑往元素內走
 		{`{"Val":[{"name":1}]}`, &sameDepthOneTagged{}, "Val[0].name"},
 		// 同深度都有 tag 或都沒有 tag 即衝突，欄位視為找不到，路徑停在該欄位
-		{`{"Val":[{"name":1}]}`, &sameDepthBothTagged{}, "Val"},
+		{`{"Val":[{"name":1}]}`, sameDepthBothTagged(), "Val"},
 		{`{"Val":[{"name":1}]}`, &sameDepthBothUntagged{}, "Val"},
 	}
 	for _, c := range cases {
