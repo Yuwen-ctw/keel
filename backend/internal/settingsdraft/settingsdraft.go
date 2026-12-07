@@ -87,21 +87,10 @@ var _ events.Module = Module{}
 
 func (Module) Name() string { return ModuleName }
 
-// opSpec 列出一種 op 的必填與選填欄位；其餘欄位不可出現。
+// opSpec 列出一種 op 的必填與選填欄位；其餘欄位不可出現。由 OpDefs 產生。
 type opSpec struct{ required, optional []string }
 
-var opSpecs = map[string]opSpec{
-	"category_create":    {required: []string{"kind", "name"}, optional: []string{"ref", "parent_id", "nature", "currency"}},
-	"category_rename":    {required: []string{"id", "name"}},
-	"category_merge":     {required: []string{"id", "into"}},
-	"category_archive":   {required: []string{"id"}},
-	"budget_rule_create": {required: []string{"expense_category_id", "budget_id", "effective_from"}},
-
-	"nutrient_target_set": {required: []string{"nutrient"}, optional: []string{"min", "max"}},
-	"food_create":         {required: []string{"food"}, optional: []string{"ref"}},
-	"food_update":         {required: []string{"id", "food"}, optional: []string{"from_lookup"}},
-	"food_archive":        {required: []string{"id"}},
-}
+var opSpecs = opSpecsFromDefs()
 
 // fields 回傳 op 中有值的欄位（op 本身除外），依固定順序。
 func (o Op) fields() []string {

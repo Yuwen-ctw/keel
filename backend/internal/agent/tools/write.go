@@ -25,17 +25,11 @@ import (
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
-	"keel/internal/platform/limits"
 	"keel/internal/settingsdraft"
 )
 
 // 寫入工具只能建立、替換、捨棄草稿，以及建立修改提案、快照修正與設定變更草稿；
 // Toolbox 沒有任何會確認事件、直接修改已入帳明細或直接變更設定的方法。
-
-const financeShape = "財務明細（物件），只能包含這些陣列欄位：expenses（支出：amount、currency（TWD 或 USD，預設 TWD；須與扣款預算同幣別）、merchant、item、note、category_id、tag_ids、budget_override_id）、" +
-	"incomes（收入：amount、currency（TWD 或 USD，預設為帳戶幣別，須與帳戶同幣別；配息收入一律台幣）、category_id、account_id、note、basket_account_id）、budget_entries（預算異動：budget_id、amount、kind=allocation|withdrawal|move、note；跨幣別移轉時台幣與美元兩邊金額都要明確給：移出的幣別各筆全為負數、移入的幣別各筆全為正數）、" +
-	"transfers（轉移：from_account_id、to_account_id、amount_from、amount_to、fx_rate、note）、balances（餘額：account_id，以及 amount（新餘額）或 delta（增減，正數為增加、負數為減少；只限現金帳戶）擇一）、" +
-	"trades（投資交易：account_id、symbol、asset_class、name、quantity、price、fee、tax、note；symbol 為代號，市場依證券帳戶幣別決定；asset_class=equity|bond 一律填寫（新代號必填；已入帳過的標的沿用原類別），name 選填）。金額請用十進位字串（例如 \"350\"），ID 為 UUID 字串；不得有其他欄位"
 
 // DraftArgs 是 create_draft 的參數。
 type DraftArgs struct {
@@ -467,15 +461,6 @@ func (tb *Toolbox) createAmendment(ctx context.Context, kind, module string, arg
 	tb.show(ev.ID)
 	return DraftResult{Event: ev}, nil
 }
-
-var settingsShape = fmt.Sprintf("ops 為依序套用的變更清單（最多 %d 項，超過請分成多次提案），每項為物件，op 為種類，只能含該種類列出的欄位："+
-	"category_create（新增分類：kind=expense|income|budget|tag、name、選填 ref、parent_id、nature；預算可選填 currency=TWD|USD，預設 TWD，子預算沿用上層、不可另給）、"+
-	"category_rename（id、name）、category_merge（id、into）、category_archive（id）、"+
-	"budget_rule_create（新增預算規則：expense_category_id、budget_id、effective_from=YYYY-MM-DD）、"+
-	"nutrient_target_set（營養素門檻：nutrient、選填 min、max，字串）、food_create（food、選填 ref）、food_update（修改既有的自己的食品：id、food、選填 from_lookup）、food_archive（id）；"+
-	"food 格式同 create_meal_draft 的 new_foods[].food，組合 kind=recipe 另給 ingredients=[{food_id, quantity, unit}]，food_id 可寫 ref:<較前面 food_create 的 ref>。"+
-	"分類 ID 欄位（parent_id、分類 op 的 id、into、expense_category_id、budget_id）可寫成 ref:<代稱>，指向同一份清單中較前面 category_create 的 ref；"+
-	"同一份清單內，被改名、合併、封存的分類，後面的 op 仍要照該操作後的狀態成立。", limits.SettingsOps)
 
 const msgNumber = "金額、股數、價格、匯率須以十進位字串傳入，例如 \"350.5\""
 

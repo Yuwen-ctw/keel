@@ -189,3 +189,22 @@ func TestCheckMatchesDashTag(t *testing.T) {
 	d := &inputdef.Def{Fields: []inputdef.Field{{Name: "-", Kind: inputdef.KindString}}}
 	inputdef.CheckMatches(t, d, reflect.TypeFor[dashTag]())
 }
+
+func TestDescribeSkipsReadOnlyButKeepsIDPaths(t *testing.T) {
+	d := &inputdef.Def{Name: "line", Desc: "明細", Fields: []inputdef.Field{
+		{Name: "id", Kind: inputdef.KindString, Ref: "x", ReadOnly: true},
+		{Name: "note", Kind: inputdef.KindString},
+	}}
+	if got := d.Describe(); got != "note（字串）" {
+		t.Fatalf("Describe = %q，唯讀欄位不應列出", got)
+	}
+	paths := d.IDPaths()
+	if len(paths) != 1 || paths[0].String() != "id" {
+		t.Fatalf("唯讀的 ID 欄位仍要在 IDPaths：%v", paths)
+	}
+	type line struct {
+		ID   string `json:"id"`
+		Note string `json:"note"`
+	}
+	inputdef.CheckMatches(t, d, reflect.TypeOf(line{}))
+}

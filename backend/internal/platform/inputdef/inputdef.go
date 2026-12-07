@@ -43,11 +43,13 @@ type Field struct {
 	Desc     string
 	Ref      string // 記錄 ID 欄位的代號種類（"c" "a" "i" "e" "x" "m" "f" "p"），非 ID 為空
 	Elem     *Def   // array 的元素或 object 的內容
+	ReadOnly bool   // 唯讀欄位：讀取時才有、輸入時忽略；不出現在說明，但仍參與結構比對與 ID 欄位清單
 }
 
 // Def 是一種輸入內容的定義。
 type Def struct {
 	Name        string
+	Desc        string // 這種內容的簡短中文名稱（例如「支出」），供說明分段標題使用
 	Fields      []Field
 	Normalize   func(map[string]any) // HTTP 與 AI 都套用
 	AINormalize func(map[string]any) // 只在 AI 入口
@@ -75,7 +77,7 @@ func (p Path) String() string {
 	return b.String()
 }
 
-// Describe 產生工具說明用的欄位文字，每個欄位一行，巢狀內容縮排兩格。
+// Describe 產生工具說明用的欄位文字，每個欄位一行，巢狀內容縮排兩格；唯讀欄位不列出。
 func (d *Def) Describe() string {
 	var lines []string
 	d.describe(&lines, 0)
@@ -85,6 +87,9 @@ func (d *Def) Describe() string {
 func (d *Def) describe(lines *[]string, depth int) {
 	indent := strings.Repeat("  ", depth)
 	for _, f := range d.Fields {
+		if f.ReadOnly {
+			continue
+		}
 		attrs := []string{kindLabels[f.Kind]}
 		if f.Required {
 			attrs = append(attrs, "必填")
