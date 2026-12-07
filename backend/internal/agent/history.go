@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"keel/internal/agent/refs"
 	"keel/internal/chat"
 	"keel/internal/platform/clock"
 )
@@ -95,7 +96,7 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 }
 
 // draftItemsSQL 依顯示順序列出記帳明細（類型、名稱、原幣金額、幣別）與飲食紀錄的品名，只取未作廢的明細。
-// 名稱依序取商家、分類名稱、標的代號；轉移沒有名稱。餘額只有扣款快照（delta 有值）帶帳戶名稱，金額取增減（一般快照取新餘額）。投資交易的金額為數量乘價格。
+// 名稱依序取商家、分類名稱、標的代碼（symbol）；轉移沒有名稱。餘額只有扣款快照（delta 有值）帶帳戶名稱，金額取增減（一般快照取新餘額）。投資交易的金額為數量乘價格。
 const draftItemsSQL = `
 SELECT event_id, typ, name, amount::text, currency FROM (
 	SELECT e.event_id, 1 AS ord, e.position, e.id, '支出' AS typ, coalesce(nullif(e.merchant, ''), c.name, '') AS name, e.amount, e.currency
@@ -197,7 +198,30 @@ func draftSummary(items []string) string {
 	return s
 }
 
-// historyText 是訊息帶進模型的文字；助理訊息最後附上它是最後引用者的草稿目前狀態。
+// historyEntry 是送給模型的一則歷史訊息：角色（user／assistant）與代號化後的文字。
+type historyEntry struct{ Role, Text string }
+
+// encodeHistory 組出 history（由舊到新）每則訊息的文字，並把其中的記錄 ID 換成本對話的代號：
+// 草稿清單的事件、圖片描述標頭的附件，以及上線前保存、仍含 UUID 的訊息文字與 tool_context。
+// 換過的代號記為已輸出，模型之後沿用時可通過 Resolve；查不到種類的 UUID 原樣保留（見 refs.EncodeTexts）。
+// 有 UUID 時會鎖對話列（refs 的配發），呼叫端的交易在此之前不可持有其他列鎖。
+func encodeHistory(ctx context.Context, tx pgx.Tx, reg *refs.Registry, history []chat.Message, hc historyContext) ([]historyEntry, error) {
+	texts := make([]string, len(history))
+	for i, m := range history {
+		texts[i] = historyText(m, hc)
+	}
+	texts, err := reg.EncodeTexts(ctx, tx, texts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]historyEntry, len(history))
+	for i, m := range history {
+		out[i] = historyEntry{Role: m.Role, Text: texts[i]}
+	}
+	return out, nil
+}
+
+// historyText 是訊息帶進模型的文字（記錄 ID 仍是 UUID，由 encodeHistory 換成代號）；助理訊息最後附上它是最後引用者的草稿目前狀態。
 func historyText(m chat.Message, hc historyContext) string {
 	text := baseHistoryText(m)
 	if m.Role != "assistant" {
@@ -244,9 +268,9 @@ func historyText(m chat.Message, hc historyContext) string {
 // draftListMarker 是歷史中系統附加草稿清單的標頭。
 const draftListMarker = "［本則回覆的草稿（系統資料）］"
 
-var draftLineRe = regexp.MustCompile(`^- [0-9a-fA-F-]{36}｜`)
+var draftLineRe = regexp.MustCompile(`^- [a-zA-Z]+\d+｜`)
 
-// stripDraftList 移除模型模仿系統附加的草稿清單區塊（標頭與其後的「- <uuid>｜…」行）。
+// stripDraftList 移除模型模仿系統附加的草稿清單區塊（標頭與其後的「- <代號>｜…」行）。
 func stripDraftList(s string) string {
 	if !strings.Contains(s, draftListMarker) {
 		return s

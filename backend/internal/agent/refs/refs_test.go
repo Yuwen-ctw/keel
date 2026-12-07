@@ -187,6 +187,61 @@ func TestEncodeTextKeepsUnknownUUID(t *testing.T) {
 	testdb.Require(t, got == want, "got %q, want %q", got, want)
 }
 
+// EncodeTexts 依文字順序配發，同一 UUID 在不同段落用同一個代號；沒有 UUID 時不鎖對話列也不寫入。
+func TestEncodeTextsOrderAndReuse(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	var a, b uuid.UUID
+	f.tx(t, func(tx pgx.Tx) error {
+		for _, id := range []*uuid.UUID{&a, &b} {
+			if err := tx.QueryRow(ctx, `INSERT INTO core.events (user_id, kind, status, occurred_on) VALUES ($1, 'general', 'draft', '2026-12-01') RETURNING id`, f.uid).Scan(id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	r := refs.New(f.conv, f.uid)
+	var got []string
+	f.tx(t, func(tx pgx.Tx) error {
+		var err error
+		got, err = r.EncodeTexts(ctx, tx, []string{"沒有", b.String() + " " + a.String(), "再提 " + b.String()})
+		return err
+	})
+	testdb.Require(t, fmt.Sprint(got) == fmt.Sprint([]string{"沒有", "e1 e2", "再提 e1"}), "got %q", got)
+
+	// 對話不存在也不出錯：沒有 UUID 時不鎖對話列、不查資料庫。
+	other := refs.New(uuid.New(), f.uid)
+	f.tx(t, func(tx pgx.Tx) error {
+		out, err := other.EncodeTexts(ctx, tx, []string{"e1 與 x3"})
+		testdb.Require(t, err == nil && out[0] == "e1 與 x3", "got %q %v", out, err)
+		return nil
+	})
+}
+
+// UserCodes 只回使用者層級代號，不寫入對話代號表（未經 PreShow 的代號仍尚未查看）。
+func TestUserCodes(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	cat, cno := f.category(t, "甲", "active")
+	var ev uuid.UUID
+	var codes map[uuid.UUID]string
+	f.tx(t, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO core.events (user_id, kind, status, occurred_on) VALUES ($1, 'general', 'draft', '2026-12-01') RETURNING id`, f.uid).Scan(&ev); err != nil {
+			return err
+		}
+		var err error
+		codes, err = refs.UserCodes(ctx, tx, []uuid.UUID{cat, ev, uuid.New()})
+		return err
+	})
+	testdb.Require(t, len(codes) == 1 && codes[cat] == fmt.Sprintf("c%d", cno), "codes %v", codes)
+	r := refs.New(f.conv, f.uid)
+	_, err := f.resolve(r, codes[cat], refs.Category)
+	requireInvalid(t, err, "這些代號尚未查看")
+	r.PreShow(codes[cat])
+	id, err := f.resolve(r, codes[cat], refs.Category)
+	testdb.Require(t, err == nil && id == cat, "resolve after PreShow: %v %v", id, err)
+}
+
 func TestResolveErrors(t *testing.T) {
 	f := setup(t)
 	r := refs.New(f.conv, f.uid)

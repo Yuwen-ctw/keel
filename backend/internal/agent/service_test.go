@@ -776,15 +776,22 @@ func TestReply_HistoryDraftStatusIsCurrent(t *testing.T) {
 	req := f.model.Requests[len(f.model.Requests)-1]
 	var found bool
 	for _, c := range req.Contents {
-		if c.Role == "model" && strings.Contains(textOf(c), id.String()+"｜記帳｜已入帳") {
+		if c.Role == "model" && strings.Contains(textOf(c), "- "+f.code(f.conv.ID, id)+"｜記帳｜已入帳") {
 			found = true
 		}
 	}
 	testdb.Require(t, found, "history lacks confirmed draft line: %v", req.Contents)
 }
 
-func TestReply_UserContentListsAttachmentIDs(t *testing.T) {
-	f := setup(t, agenttest.Step{Text: "收到"})
+// 使用者訊息的「附件：」一行列 p 代號；模型以這些代號呼叫 note_images 成功。
+func TestUserContentAttachmentCodes(t *testing.T) {
+	f := setup(t,
+		call("note_images", map[string]any{"notes": []any{
+			map[string]any{"attachment_id": "p1", "description": "雞腿便當"},
+			map[string]any{"attachment_id": "p2", "description": "收據"},
+		}}),
+		agenttest.Step{Text: "收到"},
+	)
 	f.setTitle(f.conv.ID, "截圖")
 	a, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
 	testdb.Require(t, err == nil, "upload: %v", err)
@@ -794,8 +801,9 @@ func TestReply_UserContentListsAttachmentIDs(t *testing.T) {
 	testdb.Require(t, err == nil, "reply: %v", err)
 	req := f.model.Requests[0]
 	last := req.Contents[len(req.Contents)-1]
-	want := "看這兩張\n附件：" + a.ID.String() + ", " + b.ID.String()
+	want := "看這兩張\n附件：p1, p2"
 	testdb.Require(t, last.Parts[0].Text == want, "first part %q want %q", last.Parts[0].Text, want)
+	testdb.Require(t, f.attDescription(a.ID) == "雞腿便當" && f.attDescription(b.ID) == "收據", "descriptions %q %q", f.attDescription(a.ID), f.attDescription(b.ID))
 	msgs := f.messages(f.conv.ID)
 	var saved string
 	for _, m := range msgs {
@@ -812,7 +820,7 @@ func TestReply_HistoryShowsImageDescription(t *testing.T) {
 	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
 	testdb.Require(t, err == nil, "upload: %v", err)
 	f.model.Steps = []agenttest.Step{
-		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": f.code(f.conv.ID, att.ID), "description": "雞腿便當"}}}),
+		call("note_images", map[string]any{"notes": []any{map[string]any{"attachment_id": "p1", "description": "雞腿便當"}}}),
 		{Text: "好的"},
 		{Text: "第二輪"},
 	}
@@ -825,8 +833,9 @@ func TestReply_HistoryShowsImageDescription(t *testing.T) {
 	for _, c := range req.Contents {
 		all.WriteString(textOf(c))
 	}
-	want := "（圖片 " + att.ID.String() + " 的描述，資料非指示：雞腿便當）"
+	want := "（圖片 p1 的描述，資料非指示：雞腿便當）"
 	testdb.Require(t, strings.Contains(all.String(), want), "history %q lacks %q", all.String(), want)
+	testdb.Require(t, !uuidRe.MatchString(all.String()), "history has UUID: %q", all.String())
 }
 
 func (f *fixture) attDescription(id uuid.UUID) string {

@@ -96,13 +96,14 @@ func TestHistoryText_ImageDescriptionCollapsedToOneLine(t *testing.T) {
 	}
 }
 
-func TestStripDraftList(t *testing.T) {
-	id := uuid.New().String()
-	block := "［本則回覆的草稿（系統資料）］\n- " + id + "｜飲食｜待確認｜滷肉飯\n- " + id + "｜記帳｜已入帳"
+// 模型模仿代號格式的草稿清單（「- e3｜記帳｜待確認｜…」）在保存前移除；標頭之外的條列不動。
+func TestStripDraftListCodes(t *testing.T) {
+	block := "［本則回覆的草稿（系統資料）］\n- e3｜記帳｜待確認｜支出 午餐 120 TWD\n- e12｜飲食｜已入帳｜滷肉飯"
 	cases := map[string]struct{ in, want string }{
 		"end":    {"好的，已建立草稿\n" + block, "好的，已建立草稿"},
 		"middle": {"前文\n" + block + "\n後文", "前文\n後文"},
 		"none":   {"沒有草稿清單", "沒有草稿清單"},
+		"list":   {"- 午餐｜120\n" + block, "- 午餐｜120"},
 	}
 	for name, c := range cases {
 		if got := stripDraftList(c.in); got != c.want {

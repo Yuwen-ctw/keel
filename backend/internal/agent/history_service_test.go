@@ -9,9 +9,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/adk/v2/model"
 
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
+	"keel/internal/agent/refs"
 	"keel/internal/chat"
 	"keel/internal/core/events"
 	"keel/internal/diet"
@@ -83,7 +85,7 @@ func TestReply_HistoryDraftSummaryMeals(t *testing.T) {
 	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "新增高麗菜", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	got := f.historyLines()
-	want := []string{"- " + a.String() + "｜飲食｜已捨棄｜滷肉飯", "- " + b.String() + "｜飲食｜待確認｜燙青菜、貢丸湯"}
+	want := []string{"- e1｜飲食｜已捨棄｜滷肉飯", "- e2｜飲食｜待確認｜燙青菜、貢丸湯"}
 	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
 }
 
@@ -110,8 +112,8 @@ func TestReply_HistoryDraftSummaryFinance(t *testing.T) {
 	testdb.Require(t, err == nil, "reply: %v", err)
 	got := f.historyLines()
 	want := []string{
-		"- " + d.ID.String() + "｜記帳｜待確認｜支出 便當店 120 TWD、支出 伙食 3.5 USD、收入 薪資 60000 TWD",
-		"- " + replaced.ID.String() + "｜記帳｜待確認｜支出 新的 80 TWD",
+		"- e1｜記帳｜待確認｜支出 便當店 120 TWD、支出 伙食 3.5 USD、收入 薪資 60000 TWD",
+		"- e2｜記帳｜待確認｜支出 新的 80 TWD",
 	}
 	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
 }
@@ -134,8 +136,8 @@ func TestReply_HistoryDraftSummaryDeduction(t *testing.T) {
 	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "好", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	want := []string{
-		"- " + deduct.ID.String() + "｜記帳｜待確認｜餘額 中信活存 -2500 TWD",
-		"- " + plain.ID.String() + "｜記帳｜待確認｜餘額 52300 TWD",
+		"- e1｜記帳｜待確認｜餘額 中信活存 -2500 TWD",
+		"- e2｜記帳｜待確認｜餘額 52300 TWD",
 	}
 	got := f.historyLines()
 	testdb.Require(t, strings.Join(got, "\n") == strings.Join(want, "\n"), "got %q\nwant %q", got, want)
@@ -233,4 +235,132 @@ func TestReply_ToolContextOnlyLatestTwoRepliesInHistory(t *testing.T) {
 	for _, b := range blocks {
 		testdb.Require(t, !strings.Contains(b, "2026-01-01"), "最早一則的資料不該帶入：%q", b)
 	}
+}
+
+// 歷史中的草稿清單列代號、整個請求沒有 UUID；模型以清單中的代號讀取草稿成功。
+func TestHistoryDraftListCodes(t *testing.T) {
+	f := setup(t, call("get_event", map[string]any{"id": "e1"}), agenttest.Step{Text: "是便當店"})
+	f.setTitle(f.conv.ID, "午餐")
+	food := f.category("伙食")
+	d, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"120","merchant":"便當店","category_id":"%s"}]}`, food))}})
+	testdb.Require(t, err == nil, "draft: %v", err)
+	f.assistantWith(d.ID)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "剛剛那筆是什麼", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	req := f.model.Requests[0]
+	got := f.historyLinesOf(req)
+	testdb.Require(t, strings.Join(got, "\n") == "- e1｜記帳｜待確認｜支出 便當店 120 TWD", "got %q", got)
+	testdb.Require(t, !uuidRe.MatchString(requestText(req)), "request has UUID: %q", requestText(req))
+	resp := fmt.Sprint(functionResponse(f.model.Requests[1], "get_event"))
+	testdb.Require(t, !strings.Contains(resp, "error") && strings.Contains(resp, "便當店"), "get_event e1: %s", resp)
+}
+
+// historyLinesOf 回傳請求中助理歷史訊息的草稿清單行。
+func (f *fixture) historyLinesOf(req *model.LLMRequest) []string {
+	var out []string
+	for _, c := range req.Contents {
+		if c.Role != "model" {
+			continue
+		}
+		for _, l := range strings.Split(textOf(c), "\n") {
+			if strings.HasPrefix(l, "- ") {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// 上線前的舊對話：訊息文字與 tool_context 含 UUID。組歷史時換成代號，轉出的代號可 Resolve 回原記錄，
+// 模型沿用代號呼叫工具成功；查不到種類的 UUID 原樣保留。資料庫中的訊息不改寫。
+func TestLegacyHistoryConverted(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "舊對話")
+	food := f.category("伙食")
+	d, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(`{"expenses":[{"amount":"120","merchant":"便當店","category_id":"%s"}]}`, food))}})
+	testdb.Require(t, err == nil, "draft: %v", err)
+	var line uuid.UUID
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(f.ctx, `SELECT id FROM finance.expense_lines WHERE event_id = $1`, d.ID).Scan(&line)
+	})
+	testdb.Require(t, err == nil, "line: %v", err)
+	unknown := uuid.New()
+	content := fmt.Sprintf("已建立草稿 %s，分類 %s，參考 %s", d.ID, food, unknown)
+	toolCtx := fmt.Sprintf(`get_event {"id":"%s"}`+"\n"+`→ {"id":"%s","expenses":[{"id":"%s","category_id":"%s"}]}`, d.ID, d.ID, line, food)
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "user", "記午餐 "+d.ID.String(), nil, nil, ""); err != nil {
+			return err
+		}
+		_, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, "assistant", content, nil, []uuid.UUID{d.ID}, toolCtx)
+		return err
+	})
+	testdb.Require(t, err == nil, "append: %v", err)
+	testdb.Require(t, f.svc.Chat.SetSummary(f.ctx, f.uid, f.conv.ID, "先前建立了草稿 "+d.ID.String(), 1) == nil, "set summary")
+
+	f.model.Steps = []agenttest.Step{call("get_event", map[string]any{"id": "e1"}), {Text: "好"}}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "剛剛那筆是什麼", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+
+	hist := requestText(f.model.Requests[0])
+	for _, id := range []uuid.UUID{d.ID, food, line} {
+		testdb.Require(t, !strings.Contains(hist, id.String()), "history still has %s: %q", id, hist)
+	}
+	sys := systemText(f.model.Requests[0])
+	testdb.Require(t, strings.Contains(sys, "先前建立了草稿 e1") && !uuidRe.MatchString(sys), "摘要應代號化：%q", sys)
+	testdb.Require(t, strings.Contains(hist, unknown.String()), "unknown UUID should stay: %q", hist)
+	catCode := f.userCode("finance.categories", food)
+	for _, want := range []string{"記午餐 e1", "已建立草稿 e1，分類 " + catCode, `get_event {"id":"e1"}`, `"id":"x1"`, "- e1｜記帳｜待確認"} {
+		testdb.Require(t, strings.Contains(hist, want), "history lacks %q: %q", want, hist)
+	}
+	resp := fmt.Sprint(functionResponse(f.model.Requests[1], "get_event"))
+	testdb.Require(t, !strings.Contains(resp, "error") && strings.Contains(resp, "便當店"), "get_event e1: %s", resp)
+
+	r := refs.New(f.conv.ID, f.uid)
+	err = db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		for code, want := range map[string]uuid.UUID{"e1": d.ID, "x1": line, catCode: food} {
+			got, err := r.Resolve(f.ctx, tx, code, refs.AnyKind)
+			if err != nil || got != want {
+				return fmt.Errorf("resolve %s = %s, %v; want %s", code, got, err, want)
+			}
+		}
+		return nil
+	})
+	testdb.Require(t, err == nil, "%v", err)
+	ms := f.recentMessages()
+	testdb.Require(t, ms[1].Content == content && ms[1].ToolContext == toolCtx, "stored message rewritten: %+v", ms[1])
+}
+
+// 摘要的輸入同樣是代號化的歷史：舊訊息的草稿清單與 UUID 換成代號。
+func TestSummaryInputUsesCodes(t *testing.T) {
+	f := setup(t)
+	f.setTitle(f.conv.ID, "長對話")
+	ev := &events.Service{Pool: f.pool, Modules: []events.Module{finance.Module{}, diet.Module{}}}
+	a := f.mealDraft(ev, "滷肉飯")
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		for i := 1; i <= 28; i++ {
+			role, content, ids := "user", fmt.Sprintf("舊訊息%02d", i), []uuid.UUID(nil)
+			if i%2 == 0 {
+				role = "assistant"
+			}
+			if i == 2 {
+				content, ids = "已建立草稿 "+a.String(), []uuid.UUID{a}
+			}
+			if _, err := chat.AppendMessage(f.ctx, tx, f.uid, f.conv.ID, role, content, nil, ids, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	testdb.Require(t, err == nil, "seed: %v", err)
+	f.model.Steps = []agenttest.Step{{Text: "第 30 則"}, {Text: "摘要"}}
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "第 29 則", nil, func(agent.Delta) {})
+	f.svc.WaitIdle()
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
+	sum := requestText(f.model.Requests[1])
+	testdb.Require(t, strings.Contains(sum, "已建立草稿 e1") && strings.Contains(sum, "- e1｜飲食｜待確認｜滷肉飯"), "summary input %q", sum)
+	testdb.Require(t, !uuidRe.MatchString(sum), "summary input has UUID: %q", sum)
 }

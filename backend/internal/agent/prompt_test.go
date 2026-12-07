@@ -1,13 +1,19 @@
 package agent_test
 
 import (
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"keel/internal/agent"
 	"keel/internal/agent/agenttest"
 	"keel/internal/finance/accounts"
 	"keel/internal/finance/categories"
+	"keel/internal/platform/db"
 	"keel/internal/platform/testdb"
 )
 
@@ -30,19 +36,20 @@ func TestReply_PromptListsCategoriesAndAccounts(t *testing.T) {
 	testdb.Require(t, err == nil, "reply: %v", err)
 
 	sys := systemText(f.model.Requests[0])
-	for _, want := range []string{"## 分類", food.String(), sub.ID.String(), "早餐", "## 帳戶", "錢包", acct.ID.String()} {
+	foodCode, subCode, acctCode := f.userCode("finance.categories", food), f.userCode("finance.categories", sub.ID), f.userCode("finance.accounts", acct.ID)
+	for _, want := range []string{"## 分類", "｜" + foodCode + "\n", "｜" + subCode + "\n", "早餐", "## 帳戶", "錢包", "｜" + acctCode} {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q:\n%s", want, sys)
 	}
 	testdb.Require(t, !strings.Contains(sys, "舊分類"), "archived category listed:\n%s", sys)
 	// 子分類標出上層名稱。
 	line := ""
 	for _, l := range strings.Split(sys, "\n") {
-		if strings.Contains(l, sub.ID.String()) {
+		if strings.HasSuffix(l, "｜"+subCode) {
 			line = l
 		}
 	}
 	testdb.Require(t, strings.Contains(line, "伙食"), "sub category line lacks parent: %q", line)
-	// 跨工具規則：直接用清單 ID；重複檢查說明已搬進 create_draft 描述，系統提示不再要求先查。
+	// 跨工具規則：直接用清單代號；重複檢查說明已搬進 create_draft 描述，系統提示不再要求先查。
 	testdb.Require(t, strings.Contains(sys, "不需要再呼叫 list_categories") && !strings.Contains(sys, "possible_duplicates") && !strings.Contains(sys, "記帳前先用 search_records"), "rules:\n%s", sys)
 }
 
@@ -59,7 +66,64 @@ func TestReply_PromptOmitsMergedCategories(t *testing.T) {
 	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "午餐 120", nil, func(agent.Delta) {})
 	testdb.Require(t, err == nil, "reply: %v", err)
 	sys := systemText(f.model.Requests[0])
-	testdb.Require(t, strings.Contains(sys, food.String()) && !strings.Contains(sys, old.ID.String()), "merged category listed:\n%s", sys)
+	testdb.Require(t, strings.Contains(sys, "｜"+f.userCode("finance.categories", food)+"\n") && !strings.Contains(sys, "餐費舊"), "merged category listed:\n%s", sys)
+}
+
+// userCode 回傳分類（table 為 finance.categories）或帳戶（finance.accounts）的使用者層級代號：前綴加 ref_no。
+func (f *fixture) userCode(table string, id uuid.UUID) string {
+	f.t.Helper()
+	var n int
+	err := db.WithUserTx(f.ctx, f.pool, f.uid, func(tx pgx.Tx) error {
+		return tx.QueryRow(f.ctx, `SELECT ref_no FROM `+table+` WHERE id = $1`, id).Scan(&n)
+	})
+	testdb.Require(f.t, err == nil, "ref_no: %v", err)
+	prefix := "c"
+	if table == "finance.accounts" {
+		prefix = "a"
+	}
+	return fmt.Sprintf("%s%d", prefix, n)
+}
+
+var uuidRe = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// 系統提示的分類、帳戶列代號，沒有任何 UUID；同一天、都沒有摘要的兩個對話系統提示相同。
+// 列出的代號不經工具輸出就能使用；已封存的分類不在提示中，要先出現在工具輸出才能用。
+func TestSystemPromptUsesCodes(t *testing.T) {
+	f := setup(t)
+	f.category("伙食")
+	f.category("交通")
+	food := f.category("餐飲")
+	cs := &categories.Service{Pool: f.pool}
+	old, err := cs.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindExpense, Name: "舊分類"})
+	testdb.Require(t, err == nil, "old: %v", err)
+	_, err = cs.Archive(f.ctx, f.uid, old.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	acct, err := (&accounts.Service{Pool: f.pool}).Create(f.ctx, f.uid, accounts.Account{Name: "錢包", Type: accounts.TypeCash, Currency: "TWD"})
+	testdb.Require(t, err == nil, "account: %v", err)
+	foodCode, oldCode, acctCode := f.userCode("finance.categories", food), f.userCode("finance.categories", old.ID), f.userCode("finance.accounts", acct.ID)
+	testdb.Require(t, foodCode == "c3", "新使用者第三個分類應為 c3，got %s", foodCode)
+
+	other := f.newConv(f.uid)
+	f.setTitle(f.conv.ID, "記帳")
+	f.setTitle(other.ID, "記帳二")
+	f.model.Steps = []agenttest.Step{
+		call("create_draft", lunchArgs(foodCode, "2026-11-19")), {Text: "已建立草稿"},
+		call("create_draft", lunchArgs(oldCode, "2026-11-19")), {Text: "不行"},
+	}
+	res, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil && len(res.AssistantMessage.EventIDs) == 1, "reply 1: %v %+v", err, res.AssistantMessage)
+	_, err = f.svc.Reply(f.ctx, f.uid, other.ID, "午餐 120", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 4, "requests %d", len(f.model.Requests))
+
+	sys := systemText(f.model.Requests[0])
+	for _, want := range []string{"\n- expense｜餐飲｜c3\n", "\n- 錢包｜cash｜TWD｜" + acctCode} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q:\n%s", want, sys)
+	}
+	testdb.Require(t, !uuidRe.MatchString(sys), "system prompt has UUID %q", uuidRe.FindString(sys))
+	testdb.Require(t, sys == systemText(f.model.Requests[2]), "兩個對話的系統提示不同")
+	resp := fmt.Sprint(functionResponse(f.model.Requests[3], "create_draft"))
+	testdb.Require(t, strings.Contains(resp, "這些代號尚未查看"), "封存分類的代號應尚未查看：%s", resp)
 }
 
 // 飲食提示詞：拆解料理用 search_ingredients 與 components、以生重估計；連鎖店與包裝食品才用 lookup_food_nutrition。

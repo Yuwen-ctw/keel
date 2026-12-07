@@ -119,24 +119,59 @@ var uuidInText = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[
 // EncodeText 把舊歷史文字中的 UUID 子字串換成代號並記為已輸出（只用於既有對話轉換）；
 // 查不到種類、本對話也沒有代號的 UUID 原樣保留。
 func (r *Registry) EncodeText(ctx context.Context, tx pgx.Tx, s string) (string, error) {
+	out, err := r.EncodeTexts(ctx, tx, []string{s})
+	if err != nil {
+		return "", err
+	}
+	return out[0], nil
+}
+
+// EncodeTexts 同 EncodeText，一次處理多段文字：依文字順序與出現順序配發，只鎖一次對話列；
+// 文字中沒有 UUID 時不查資料庫。
+func (r *Registry) EncodeTexts(ctx context.Context, tx pgx.Tx, ss []string) ([]string, error) {
 	var ids []uuid.UUID
 	seen := map[uuid.UUID]bool{}
-	for _, m := range uuidInText.FindAllString(s, -1) {
-		if id, err := uuid.Parse(m); err == nil && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
+	for _, s := range ss {
+		for _, m := range uuidInText.FindAllString(s, -1) {
+			if id, err := uuid.Parse(m); err == nil && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
 		}
 	}
 	codes, err := r.assign(ctx, tx, ids, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return uuidInText.ReplaceAllStringFunc(s, func(m string) string {
-		if id, err := uuid.Parse(m); err == nil && codes[id] != "" {
-			return codes[id]
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = uuidInText.ReplaceAllStringFunc(s, func(m string) string {
+			if id, err := uuid.Parse(m); err == nil && codes[id] != "" {
+				return codes[id]
+			}
+			return m
+		})
+	}
+	return out, nil
+}
+
+// UserCodes 回傳 ids 中分類、帳戶、標的的使用者層級代號（前綴加 ref_no），不寫入對話代號表、不鎖對話列；
+// 其他種類與查不到的 UUID 不在結果中。用於系統提示的清單（之後以 PreShow 標記為已輸出）。
+func UserCodes(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	codes := map[uuid.UUID]string{}
+	if len(ids) == 0 {
+		return codes, nil
+	}
+	found, err := classify(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for id, c := range found {
+		if _, ok := userLevel[c.kind]; ok {
+			codes[id] = string(c.kind) + strconv.Itoa(c.refNo)
 		}
-		return m
-	}), nil
+	}
+	return codes, nil
 }
 
 // Resolve 把代號換回 UUID。want 為欄位要求的種類，AnyKind 不檢查種類。
