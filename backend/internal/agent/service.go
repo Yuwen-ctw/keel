@@ -26,6 +26,7 @@ import (
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/clock"
 	"keel/internal/platform/db"
+	"keel/internal/platform/limits"
 )
 
 const (
@@ -33,12 +34,12 @@ const (
 	agentName      = "keel"
 	maxTextRunes   = 4000
 	maxAttachments = 5
-	historySize    = 20  // 帶給模型的最近訊息數
-	titleRunes     = 20  // 自動標題長度上限
-	summaryEvery   = 10  // 移出上下文範圍、尚未濃縮的訊息累積到 10 則時濃縮一次摘要
-	summaryBatch   = 200 // 一次濃縮最多帶入的訊息數
-	summaryRunes   = 600 // 摘要長度上限（防止模型輸出過長）
-	maxLLMCalls    = 20  // 一次回覆最多的模型呼叫次數，避免模型一直呼叫工具
+	historySize    = 20                   // 帶給模型的最近訊息數
+	titleRunes     = 20                   // 自動標題長度上限
+	summaryEvery   = 10                   // 移出上下文範圍、尚未濃縮的訊息累積到 10 則時濃縮一次摘要
+	summaryBatch   = 200                  // 一次濃縮最多帶入的訊息數
+	summaryRunes   = 600                  // 摘要長度上限（防止模型輸出過長）
+	maxLLMCalls    = limits.ReplyLLMCalls // 一次回覆最多的模型呼叫次數，避免模型一直呼叫工具
 	sideCallTime   = 30 * time.Second
 	replyTimeout   = 3 * time.Minute // 一次回覆（含所有模型與工具呼叫）的時間上限
 )

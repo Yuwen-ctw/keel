@@ -146,7 +146,7 @@ type SearchRecordsArgs struct {
 	Keyword       string   `json:"keyword,omitempty" jsonschema:"比對店家、品項、備註的關鍵字（部分符合、不分大小寫，最多 50 字）"`
 	Types         []string `json:"types,omitempty" jsonschema:"明細類型：expense、income、transfer；省略為全部"`
 	IncludeDrafts bool     `json:"include_drafts,omitempty" jsonschema:"是否一併列出草稿中的明細"`
-	Limit         int      `json:"limit,omitempty" jsonschema:"最多幾筆，預設 20、上限 100"`
+	Limit         int      `json:"limit,omitempty" jsonschema:"最多幾筆，預設 20"`
 }
 
 type SearchRecordsResult struct {

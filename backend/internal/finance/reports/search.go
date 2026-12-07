@@ -12,13 +12,14 @@ import (
 
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
+	"keel/internal/platform/limits"
 )
 
 const (
 	searchMaxDays    = 366
 	searchMaxKeyword = 50
 	searchDefLimit   = 20
-	searchMaxLimit   = 100
+	searchMaxLimit   = limits.SearchRecords
 )
 
 var searchTypes = map[string]bool{"expense": true, "income": true, "transfer": true}
@@ -33,7 +34,7 @@ type SearchQuery struct {
 	Types     []string         `json:"types"`   // expense|income|transfer，空為全部
 	// IncludeDrafts 為 true 時另列出草稿中的明細（Status 為 draft）。
 	IncludeDrafts bool `json:"include_drafts"`
-	Limit         int  `json:"limit"` // 預設 20、上限 100
+	Limit         int  `json:"limit"` // 預設 20、上限見 limits.SearchRecords
 }
 
 // SearchHit 是一筆符合條件的明細。轉帳的 Amount、Currency 為轉出端，AccountName 為「轉出 → 轉入」。

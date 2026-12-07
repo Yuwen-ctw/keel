@@ -17,6 +17,7 @@ import (
 	"keel/internal/finance/investments"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/jsonx"
+	"keel/internal/platform/limits"
 )
 
 // Lines 是事件 payload 中 "finance" 的內容。
@@ -120,7 +121,7 @@ const (
 
 // MaxLinesPerEvent 是單一事件所有明細（含修改項目）的合計上限；每筆明細寫入時各需一次資料庫往返，
 // 週期性範本每期也會依同一份明細產生草稿。
-const MaxLinesPerEvent = 200
+const MaxLinesPerEvent = limits.EventLines
 
 // count 回傳所有陣列的明細合計。
 func (l Lines) count() int {

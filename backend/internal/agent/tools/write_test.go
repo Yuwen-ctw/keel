@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/genai"
 
 	"keel/internal/agent/tools"
 	"keel/internal/chat"
@@ -18,6 +20,7 @@ import (
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/db"
+	"keel/internal/platform/limits"
 	"keel/internal/platform/testdb"
 	"keel/internal/settingsdraft"
 )
@@ -620,4 +623,28 @@ func TestTools_BalanceGuidanceInDescriptions(t *testing.T) {
 	for _, want := range []string{"amount 是扣款後的結果餘額", "get_event 讀出該快照的 prev_amount", "prev_amount 加上更正後的增減額", "原本 → 改為"} {
 		testdb.Require(t, strings.Contains(desc["propose_amendment"], want), "propose_amendment lacks %q", want)
 	}
+}
+
+// 說明文字中的上限數字都來自 limits 常數：propose_amendment、propose_settings_change、search_records。
+func TestTools_LimitsInDescriptions(t *testing.T) {
+	f := setup(t)
+	ts, err := f.tb.ADKTools()
+	testdb.Require(t, err == nil, "ADKTools: %v", err)
+	desc := map[string]string{}
+	schema := map[string]string{}
+	for _, tl := range ts {
+		desc[tl.Name()] = tl.Description()
+		if d, ok := tl.(interface {
+			Declaration() *genai.FunctionDeclaration
+		}); ok {
+			b, _ := json.Marshal(d.Declaration())
+			schema[tl.Name()] = string(b)
+		}
+	}
+	want := fmt.Sprintf("單一提案最多 %d 項", limits.EventLines)
+	testdb.Require(t, strings.Contains(desc["propose_amendment"], want), "propose_amendment lacks %q", want)
+	want = fmt.Sprintf("最多 %d 項", limits.SettingsOps)
+	testdb.Require(t, strings.Contains(desc["propose_settings_change"], want), "propose_settings_change lacks %q", want)
+	want = fmt.Sprintf("上限 %d", limits.SearchRecords)
+	testdb.Require(t, strings.Contains(schema["search_records"], want), "search_records schema lacks %q: %s", want, schema["search_records"])
 }

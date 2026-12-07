@@ -23,6 +23,7 @@ import (
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
 	"keel/internal/platform/jsonx"
+	"keel/internal/platform/limits"
 )
 
 const (
@@ -31,7 +32,7 @@ const (
 	// Kind 是設定變更的事件類型。
 	Kind = "settings_change"
 
-	maxOps    = 20
+	maxOps    = limits.SettingsOps
 	maxRefLen = 50
 	refPrefix = "ref:"
 )
