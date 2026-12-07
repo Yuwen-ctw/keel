@@ -101,7 +101,9 @@ func FieldPath(prefix string, t reflect.Type, ptr jsontext.Pointer) string {
 			index, t = isIndex(tok), nil
 		}
 		if index {
-			sb.WriteString("[" + tok + "]")
+			sb.WriteByte('[')
+			sb.WriteString(tok)
+			sb.WriteByte(']')
 			continue
 		}
 		if sb.Len() > 0 {
@@ -132,36 +134,74 @@ func deref(t reflect.Type) reflect.Type {
 	return nil
 }
 
-// fieldType 依 JSON 名稱找結構欄位的型別：與 v1 相同，完全相符優先、其次不分大小寫，含內嵌結構；找不到回 nil。
+// fieldType 依 JSON 名稱找結構欄位的型別，規則與 encoding/json 相同：
+// 同名欄位取最淺的；同深度有 tag 的優先；仍有多個則視為衝突（找不到）。
+// 完全相符優先、其次不分大小寫；找不到回 nil。
 func fieldType(t reflect.Type, name string) reflect.Type {
-	var fold reflect.Type
-	for i := range t.NumField() {
-		f := t.Field(i)
-		tagFull := f.Tag.Get("json")
-		if tagFull == "-" {
-			continue
-		}
-		tag, _, _ := strings.Cut(tagFull, ",")
-		if f.Anonymous && tag == "" {
-			if et := deref(f.Type); et != nil && et.Kind() == reflect.Struct {
-				if ft := fieldType(et, name); ft != nil {
-					return ft
+	type cand struct {
+		key    string
+		typ    reflect.Type
+		depth  int
+		tagged bool
+	}
+	var cands []cand
+	level, seen := []reflect.Type{t}, map[reflect.Type]bool{t: true}
+	for depth := 0; len(level) > 0; depth++ {
+		var next []reflect.Type
+		for _, st := range level {
+			for f := range st.Fields() {
+				tagFull := f.Tag.Get("json")
+				if tagFull == "-" {
+					continue
 				}
-				continue
+				tag, _, _ := strings.Cut(tagFull, ",")
+				if f.Anonymous && tag == "" {
+					if et := deref(f.Type); et != nil && et.Kind() == reflect.Struct {
+						if !seen[et] {
+							seen[et] = true
+							next = append(next, et)
+						}
+						continue
+					}
+				}
+				if !f.IsExported() {
+					continue
+				}
+				key := f.Name
+				if tag != "" {
+					key = tag
+				}
+				cands = append(cands, cand{key, f.Type, depth, tag != ""})
 			}
 		}
-		if !f.IsExported() {
+		level = next
+	}
+	// 每個名稱只留下勝出的欄位
+	winners := map[string]*cand{}
+	conflict := map[string]bool{}
+	for i := range cands {
+		c := &cands[i]
+		w, ok := winners[c.key]
+		switch {
+		case !ok || c.depth < w.depth:
+			winners[c.key], conflict[c.key] = c, false
+		case c.depth == w.depth && c.tagged && !w.tagged:
+			winners[c.key], conflict[c.key] = c, false
+		case c.depth == w.depth && c.tagged == w.tagged:
+			conflict[c.key] = true
+		}
+	}
+	var fold reflect.Type
+	for i := range cands {
+		c := &cands[i]
+		if winners[c.key] != c || conflict[c.key] {
 			continue
 		}
-		key := f.Name
-		if tag != "" {
-			key = tag
+		if c.key == name {
+			return c.typ
 		}
-		if key == name {
-			return f.Type
-		}
-		if fold == nil && strings.EqualFold(key, name) {
-			fold = f.Type
+		if fold == nil && strings.EqualFold(c.key, name) {
+			fold = c.typ
 		}
 	}
 	return fold

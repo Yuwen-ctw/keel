@@ -170,6 +170,43 @@ func TestDecodeMapKeyPath(t *testing.T) {
 	}
 }
 
+type shallowBase struct {
+	Name foodT `json:"name"`
+}
+
+type shallowOuter struct {
+	shallowBase
+	Name []foodT `json:"name"`
+}
+
+type taggedA struct {
+	Val foodT `json:"val"`
+}
+
+type sameDepthTagged struct {
+	taggedA
+	Other []foodT `json:"val"`
+}
+
+func TestDecodeEmbeddedFieldPriority(t *testing.T) {
+	cases := []struct {
+		in    string
+		v     any
+		field string
+	}{
+		// 外層欄位比內嵌結構的同名欄位淺，錯誤路徑依外層欄位（slice）
+		{`{"name":[{"name":1}]}`, &shallowOuter{}, "name[0].name"},
+		// 外層欄位（深度 0）勝過內嵌欄位
+		{`{"val":[{"name":1}]}`, &sameDepthTagged{}, "val[0].name"},
+	}
+	for _, c := range cases {
+		err := jsonx.DecodeBytes([]byte(c.in), c.v, "")
+		if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Field != c.field {
+			t.Errorf("%s: got %#v, want field %q", c.in, err, c.field)
+		}
+	}
+}
+
 func TestDecodeBodyTooLarge(t *testing.T) {
 	body := `{"name":"` + strings.Repeat("x", 1<<20) + `"}`
 	for _, c := range []struct{ prefix, field string }{{"", "body"}, {"payload", "payload"}} {
