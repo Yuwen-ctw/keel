@@ -25,6 +25,8 @@ type batchOp struct {
 	Diff func(cur ExpenseRow, c BatchChanges) (set map[string]any, changed bool)
 	// Label 回傳卡片顯示的文字；沒有指定這項變更時回空字串。
 	Label func(names func(uuid.UUID) string, c BatchChanges) string
+	// Brief 回傳 AI 歷史草稿清單摘要中的精簡文字（例如「+外食」）；沒有指定這項變更時回空字串。
+	Brief func(names func(uuid.UUID) string, c BatchChanges) string
 }
 
 var batchOps = []batchOp{
@@ -50,6 +52,12 @@ var batchOps = []batchOp{
 			}
 			return "消費類型 → " + names(*c.CategoryID)
 		},
+		Brief: func(names func(uuid.UUID) string, c BatchChanges) string {
+			if c.CategoryID == nil {
+				return ""
+			}
+			return "消費類型→" + names(*c.CategoryID)
+		},
 	},
 	{
 		Name: "add_tags",
@@ -73,6 +81,9 @@ var batchOps = []batchOp{
 		Label: func(names func(uuid.UUID) string, c BatchChanges) string {
 			return tagLabel("加上標籤 ", names, c.AddTagIDs)
 		},
+		Brief: func(names func(uuid.UUID) string, c BatchChanges) string {
+			return tagBrief("+", names, c.AddTagIDs)
+		},
 	},
 	{
 		Name: "remove_tags",
@@ -91,6 +102,9 @@ var batchOps = []batchOp{
 		},
 		Label: func(names func(uuid.UUID) string, c BatchChanges) string {
 			return tagLabel("移除標籤 ", names, c.RemoveTagIDs)
+		},
+		Brief: func(names func(uuid.UUID) string, c BatchChanges) string {
+			return tagBrief("-", names, c.RemoveTagIDs)
 		},
 	},
 }
@@ -194,4 +208,98 @@ func diffBatchRow(cur ExpenseRow, c BatchChanges) (ExpenseInput, map[string]any)
 		}
 	}
 	return row.Line, set
+}
+
+// tagBrief 把每個標籤寫成 sign 加名稱，以「、」分隔，例如「+外食、+早餐」。
+func tagBrief(sign string, names func(uuid.UUID) string, ids []uuid.UUID) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = sign + names(id)
+	}
+	return strings.Join(parts, "、")
+}
+
+// BatchBrief 是一份批次修改的精簡內容：已選與總筆數（依存下的勾選），以及依註冊表順序的各項變更文字。
+type BatchBrief struct {
+	Selected, Total int
+	Changes         []string
+}
+
+// BatchBriefs 讀出多份批次修改的精簡內容（不是批次修改的事件不在結果中）。
+// 分類名稱為「上層/子分類」，經 clean 整理後才放進文字（例如整理成單行，供 AI 歷史使用）。
+func BatchBriefs(ctx context.Context, tx pgx.Tx, eventIDs []uuid.UUID, clean func(string) string) (map[uuid.UUID]BatchBrief, error) {
+	out := map[uuid.UUID]BatchBrief{}
+	if len(eventIDs) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT event_id, changes, candidates FROM finance.batch_edits WHERE event_id = ANY($1)`, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type stored struct {
+		changes BatchChanges
+		cands   []BatchCandidate
+	}
+	batches := map[uuid.UUID]stored{}
+	var catIDs []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		var s stored
+		if err := rows.Scan(&id, &s.changes, &s.cands); err != nil {
+			return nil, err
+		}
+		batches[id] = s
+		if s.changes.CategoryID != nil {
+			catIDs = append(catIDs, *s.changes.CategoryID)
+		}
+		catIDs = append(append(catIDs, s.changes.AddTagIDs...), s.changes.RemoveTagIDs...)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	names, err := categoryPaths(ctx, tx, catIDs)
+	if err != nil {
+		return nil, err
+	}
+	name := func(id uuid.UUID) string { return clean(names[id]) }
+	for id, s := range batches {
+		b := BatchBrief{Total: len(s.cands)}
+		for _, c := range s.cands {
+			if c.Selected {
+				b.Selected++
+			}
+		}
+		for _, op := range batchOps {
+			if t := op.Brief(name, s.changes); t != "" {
+				b.Changes = append(b.Changes, t)
+			}
+		}
+		out[id] = b
+	}
+	return out, nil
+}
+
+// categoryPaths 回傳分類的顯示名稱：有上層時為「上層/名稱」。
+func categoryPaths(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT c.id, coalesce(p.name || '/', '') || c.name
+		FROM finance.categories c LEFT JOIN finance.categories p ON p.id = c.parent_id WHERE c.id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		out[id] = name
+	}
+	return out, rows.Err()
 }

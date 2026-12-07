@@ -364,3 +364,49 @@ func TestSummaryInputUsesCodes(t *testing.T) {
 	testdb.Require(t, strings.Contains(sum, "已建立草稿 e1") && strings.Contains(sum, "- e1｜飲食｜待確認｜滷肉飯"), "summary input %q", sum)
 	testdb.Require(t, !uuidRe.MatchString(sum), "summary input has UUID: %q", sum)
 }
+
+// 批次修改草稿的摘要：已選／總筆數與各項變更（分類顯示上層/子分類）；替換後摘要更新。
+func TestReply_HistoryDraftSummaryBatch(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好"}, agenttest.Step{Text: "好"})
+	f.setTitle(f.conv.ID, "批次")
+	cats := &categories.Service{Pool: f.pool}
+	life := f.category("生活")
+	eat, err := cats.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindExpense, Name: "吃", ParentID: &life})
+	testdb.Require(t, err == nil, "child: %v", err)
+	eatOut, err := cats.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindTag, Name: "外食"})
+	testdb.Require(t, err == nil, "tag: %v", err)
+	late, err := cats.Create(f.ctx, f.uid, categories.CreateInput{Kind: categories.KindTag, Name: "宵夜"})
+	testdb.Require(t, err == nil, "tag: %v", err)
+	src, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: "general", OccurredOn: "2026-11-19",
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(fmt.Sprintf(
+			`{"expenses":[{"amount":"1","category_id":"%[1]s"},{"amount":"2","category_id":"%[1]s"},{"amount":"3","category_id":"%[1]s"}]}`, life))}})
+	testdb.Require(t, err == nil, "expenses: %v", err)
+	src, err = f.ev.Confirm(f.ctx, f.uid, src.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	var l finance.Lines
+	testdb.Require(t, json.Unmarshal(src.Payload["finance"], &l) == nil, "decode lines")
+	payload := func(changes string, selected ...bool) map[string]json.RawMessage {
+		var cs []string
+		for i, s := range selected {
+			cs = append(cs, fmt.Sprintf(`{"line_id":"%s","selected":%t}`, *l.Expenses[i].ID, s))
+		}
+		return map[string]json.RawMessage{"finance": json.RawMessage(`{"target":"expense_line","changes":` + changes + `,"candidates":[` + strings.Join(cs, ",") + `]}`)}
+	}
+	d, err := f.ev.CreateDraft(f.ctx, f.uid, events.CreateInput{Kind: finance.BatchKind, OccurredOn: "2026-11-19",
+		Payload: payload(fmt.Sprintf(`{"category_id":"%s","add_tag_ids":["%s"],"remove_tag_ids":["%s"]}`, eat.ID, eatOut.ID, late.ID), true, false, true)})
+	testdb.Require(t, err == nil, "batch draft: %v", err)
+	f.assistantWith(d.ID)
+
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "好", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	got := f.historyLines()
+	testdb.Require(t, strings.Join(got, "\n") == "- e1｜批次修改｜待確認｜批次修改 已選 2/3 筆｜消費類型→生活/吃｜+外食｜-宵夜", "got %q", got)
+
+	_, err = f.ev.ReplaceDraft(f.ctx, f.uid, d.ID, events.CreateInput{Kind: finance.BatchKind, OccurredOn: "2026-11-19",
+		Payload: payload(fmt.Sprintf(`{"add_tag_ids":["%s"]}`, eatOut.ID), false, true)})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "好", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	got = f.historyLines()
+	testdb.Require(t, len(got) == 1 && got[0] == "- e1｜批次修改｜待確認｜批次修改 已選 1/2 筆｜+外食", "got %q", got)
+}

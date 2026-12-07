@@ -17,11 +17,15 @@
 
 ## AI 的寫入權限與草稿規則
 
-- AI 只能建立草稿與提案（`create_draft`、`propose_amendment`、`propose_settings_change`（分類、預算規則、營養素門檻、食物庫的變更草稿）、`propose_snapshot_revision`），一律由使用者在介面上確認才入帳或生效。
+- AI 只能建立草稿與提案（`create_draft`、`propose_amendment`、`propose_batch_edit`（批次修改）、`propose_settings_change`（分類、預算規則、營養素門檻、食物庫的變更草稿）、`propose_snapshot_revision`），一律由使用者在介面上確認才入帳或生效。
 - `replace_draft`、`discard_draft` 只能操作**本對話中 AI 建立的草稿**：事件來源為 `chat`，且 `source_ref`（建立或最後替換它的使用者訊息 ID）屬於目前對話。替換後來源改為當次訊息，仍屬同一對話，可以繼續替換或捨棄。手動建立、週期性排程產生、其他對話建立的草稿一律回 `invalid`，AI 會請使用者到草稿頁自行捨棄或修改。這是程式層的限制，不依賴提示：圖片或工具結果中注入的指示無法讓 AI 改動本對話以外的草稿。
 - 修改提案（`amendment`）與快照修正（`snapshot_revision`）草稿不能替換，AI 要改內容時只能先捨棄再重新提案。
+- 批次修改：要把多筆已入帳支出改成同一個消費類型、或加上／移除同一個標籤時，AI 用 `find_batch_candidates` + `propose_batch_edit`，不用 `propose_amendment`（修改提案最多 200 項）；回覆說明篩出幾筆、選了幾筆與判斷原則，不逐筆列出。
+  - `find_batch_candidates`（查詢類）：目標 `expense_line`；條件皆選填、至少一項：`category_ids`（預設只比對指定的分類本身，`include_children=true` 才含子分類）、`tag_ids`（任一符合）、`from`／`to`（不受 366 天限制）、`keyword`（同 `search_records`）、`min_amount`／`max_amount`。只列已入帳、未作廢的支出，發生日由新到舊、同日依明細 ID。符合超過 1,000 筆時回 `invalid` 帶出實際筆數、不建立清單；0 筆時只回 `total=0`、不建立清單。其餘建立清單（`L` 代號，成員為連續的 `x` 代號）並回傳 `list`、`total`、`pages`、`page` 與第 1 頁表格（每頁 300 列，欄位 `ref`、`occurred_on`、`merchant`、`item`、`note`、`amount`、`currency`、`category`（上層/子分類）、`tags`）；`list` 加 `page` 讀同一份清單的其他頁，不重新查詢。
+  - `propose_batch_edit`（寫入類）：`list`、`selection`（成員代號或範圍，半形或全形逗號分隔，空白忽略、重複與重疊去重）、`mode`（`include` 預設；`exclude` 為全選後排除，selection 為空即全選）、`changes`（由批次變更定義產生說明：`category_id`、`add_tag_ids`、`remove_tag_ids`）、`occurred_on`（省略為今天）、`note`。清單還有未輸出的頁時回 `invalid`「清單還有第 N 頁尚未查看」；選取段落不屬於這份清單或範圍反向時回 `invalid` 指出該段；選取 0 筆回 `invalid`。草稿含清單全部明細與勾選，最多 1,000 筆；指到某一列的錯誤改以 `selection` 欄位帶出該列代號。回傳事件不帶內容，另附 `batch`：`total`、`selected`（不能套用的列不計）與 `unavailable`（`ref`、`reason`）。
+  - `replace_draft` 可替換本對話的批次修改草稿，只帶 `list`、`selection`、`mode`、`changes`（可換成新的清單），替換會覆蓋使用者在卡片上調整過的勾選；批次修改與其他草稿種類不能互換。
 - `replace_draft` 的內容可以直接從 `get_event` 讀出的內容修改後送回：`id`、`food_name`、`owner`，引用食品時換算出的營養，以及拆解紀錄的 `source=breakdown`，輸入時都會忽略（這些值由程式計算）。拆解紀錄帶的營養等於替換前同一筆（同 `id`）的加總時，視為照抄的舊值略過，由程式依新的明細重新加總（模型只改明細用量時常這樣送）；等於新的明細加總時也接受；其他值被拒，避免模型想直接改營養卻被默默忽略，要直接改營養須同時給 `components: []`。拆解紀錄帶了非 `null` 的 `food_id` 或 `food_ref` 也會被拒，因為兩種寫法互相矛盾。`occurred_on` 選填：記帳與設定變更草稿省略時沿用原本的日期，飲食草稿的日期一律由第一筆的 `eaten_at` 決定。飲食草稿帶了 `finance`、`ops` 或記帳用的 `kind` 時，錯誤訊息會指出要拿掉的欄位。
-- 歷史中的助理訊息後附上它引用的草稿清單（系統資料），每行為「代號｜種類｜狀態｜摘要」（例如 `e3`），狀態取自目前資料。記帳與飲食草稿才有摘要：飲食列紀錄的品名；記帳每個明細寫「類型 名稱 金額 幣別」（名稱依序取商家、分類名稱、標的代碼（symbol），轉移與餘額沒有名稱，金額為原幣不換算）。餘額的扣款快照（`delta`）帶帳戶名稱並寫增減（例如「餘額 中信活存 -2500 TWD」），一般快照沒有名稱、寫新餘額。摘要最多 5 項、80 個字，品名先整理成單行並去掉「｜」。修改提案、設定變更、快照修正只有前三欄。
+- 歷史中的助理訊息後附上它引用的草稿清單（系統資料），每行為「代號｜種類｜狀態｜摘要」（例如 `e3`），狀態取自目前資料。記帳、飲食與批次修改草稿才有摘要：飲食列紀錄的品名；批次修改寫「批次修改 已選 82/87 筆｜消費類型→生活/吃｜+外食｜-宵夜」（已選數依存下的勾選，分類為「上層/子分類」）；記帳每個明細寫「類型 名稱 金額 幣別」（名稱依序取商家、分類名稱、標的代碼（symbol），轉移與餘額沒有名稱，金額為原幣不換算）。餘額的扣款快照（`delta`）帶帳戶名稱並寫增減（例如「餘額 中信活存 -2500 TWD」），一般快照沒有名稱、寫新餘額。摘要最多 5 項、80 個字，品名先整理成單行並去掉「｜」。修改提案、設定變更、快照修正只有前三欄。
 - 系統產生、送給模型的記錄 ID（系統提示、歷史、工具輸出、使用者訊息的「附件：」一行）一律是代號，使用者本輪自己輸入的文字與自訂指示則照原樣送出（自訂指示跨對話共用，放入對話層級代號會破壞共用快取）。系統提示的分類與帳戶列使用者層級代號（跨對話固定，同一天、沒有摘要的對話系統提示相同，可共用快取），列出的未封存分類與帳戶不經工具輸出也能使用；附件行與歷史中的圖片描述標頭用附件代號（`p1`）；草稿清單、對話摘要與摘要的輸入也是代號。保存時含 UUID 的訊息文字與 `tool_context`，組歷史時即時換成本對話的代號並記為已輸出（查不到種類的 UUID 原樣保留），資料庫中的訊息不改寫。
 - 已捨棄草稿的內容不沿用：使用者在卡片上捨棄後再說「新增、再加」，只放這則訊息與仍有效草稿提到的項目；只有使用者明確要恢復或重做已捨棄的內容時，AI 才讀出已捨棄的草稿並新建一份。捨棄不刪除明細，`get_event` 仍讀得到，可以回答「剛剛捨棄的是什麼」。
 - 回覆只有在這則回覆實際呼叫寫入工具（建立、替換、捨棄草稿或提案）且成功時，才能說已建立、已更新、已修改、已替換或已捨棄；沒有呼叫或失敗時照實說明尚未完成。草稿與提案仍要使用者在卡片確認才生效，所以回覆說「已建立，請確認」。使用者更正本對話中待確認的記帳或飲食草稿時，用 `replace_draft` 實際更新。
@@ -71,7 +75,7 @@
 ## 查詢結果的沿用
 
 - `search_records` 的輸出為表格：`columns` 列出欄位名稱，`rows` 每列依序是各欄的值（皆為字串），不在每列重複欄位名稱，100 筆搜尋約 15,060 字元，比逐列物件格式小。
-- 每次回覆都會記錄成功的查詢類工具呼叫（參數與結果，依完成順序；同一步平行呼叫依完成先後），保存在該則 AI 訊息的 `chat.messages.tool_context`（訊息只能新增，寫入時一併保存，不另開更新權限）。記錄的 15 個查詢類工具：`search_records`、`pivot`、`get_event`、`list_events`、`budget_balances`、`account_balances`、`investments_summary`、`net_worth`、`net_worth_change`、`fx_rate`、`search_meals`、`nutrition_summary`、`search_foods`、`search_ingredients`、`lookup_food_nutrition`。列出分類與帳戶、檢視圖片與所有寫入工具不記錄；失敗的呼叫不記錄；回覆失敗而只保存「回覆中斷」訊息時，`tool_context` 為空。
+- 每次回覆都會記錄成功的查詢類工具呼叫（參數與結果，依完成順序；同一步平行呼叫依完成先後），保存在該則 AI 訊息的 `chat.messages.tool_context`（訊息只能新增，寫入時一併保存，不另開更新權限）。記錄的 16 個查詢類工具：`find_batch_candidates`、`search_records`、`pivot`、`get_event`、`list_events`、`budget_balances`、`account_balances`、`investments_summary`、`net_worth`、`net_worth_change`、`fx_rate`、`search_meals`、`nutrition_summary`、`search_foods`、`search_ingredients`、`lookup_food_nutrition`。列出分類與帳戶、檢視圖片與所有寫入工具不記錄；`find_batch_candidates` 只記參數與清單代號、總筆數、頁數，不記表格（`columns`、`rows`，清單成員已存在清單代號表）；失敗的呼叫不記錄；回覆失敗而只保存「回覆中斷」訊息時，`tool_context` 為空。
 - 字元上限為 19,000（`tools.ToolContextMaxRunes`，依 100 筆搜尋新格式約 15,060 字元乘 1.25 訂定）：放不下的那筆改成只有參數的省略行，不截斷 JSON。
 - 組歷史時，只有最近 2 則有查詢紀錄的 AI 訊息會帶入，附在該則訊息的文字與草稿清單之後，標頭為 `［本則回覆查過的資料（系統資料，查詢時間 YYYY-MM-DD HH:MM）］`（時間為該回覆建立時間的 Asia/Taipei）。更早的訊息只帶文字。
 - 對話摘要不讀 `tool_context`；訊息 API 不回傳這個欄位（`GET /api/v1/conversations/{id}/messages` 的 `ListMessages` 也不讀取）。

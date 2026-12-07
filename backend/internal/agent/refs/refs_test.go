@@ -465,3 +465,41 @@ func TestConcurrentAllocation(t *testing.T) {
 	}
 	testdb.Require(t, len(seen) == workers*per, "got %d codes", len(seen))
 }
+
+// 選取語法接受全形逗號與空白，重複與重疊的段落去重；SelectMembers 回傳全部成員與勾選狀態。
+func TestSelectionFullWidthComma(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	r := refs.New(f.conv, f.uid)
+	ids := make([]uuid.UUID, 6)
+	for i := range ids {
+		ids[i] = uuid.New()
+	}
+	var codes []string
+	f.tx(t, func(tx pgx.Tx) error {
+		info, err := r.NewList(ctx, tx, refs.Line, nil, ids)
+		if err != nil {
+			return err
+		}
+		codes, _, err = r.ListPage(ctx, tx, info.Code, 1)
+		return err
+	})
+	var members []refs.Member
+	var selected []bool
+	f.tx(t, func(tx pgx.Tx) error {
+		var err error
+		members, selected, err = r.SelectMembers(ctx, tx, "L1", fmt.Sprintf(" %s-%s，%s ， %s-%s,%s", codes[0], codes[2], codes[1], codes[4], codes[5], codes[5]), "")
+		return err
+	})
+	testdb.Require(t, len(members) == 6 && members[3].Code == codes[3] && members[3].ID == ids[3], "members %v", members)
+	want := []bool{true, true, true, false, true, true}
+	testdb.Require(t, fmt.Sprint(selected) == fmt.Sprint(want), "selected %v", selected)
+	info, err := func() (info refs.ListInfo, err error) {
+		err = db.WithUserTx(ctx, f.pool, f.uid, func(tx pgx.Tx) (err error) {
+			info, err = r.LookupList(ctx, tx, "L1")
+			return err
+		})
+		return
+	}()
+	testdb.Require(t, err == nil && info.Code == "L1" && info.Total == 6 && info.Pages == 1 && info.Kind == refs.Line, "lookup %+v %v", info, err)
+}

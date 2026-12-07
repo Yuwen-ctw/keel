@@ -190,3 +190,14 @@ func TestStripToolContext(t *testing.T) {
 		}
 	}
 }
+
+// 批次修改摘要：已選／總筆數接各項變更，以「｜」分隔，超過 80 字截斷。
+func TestBatchSummary(t *testing.T) {
+	if got, want := batchSummary(82, 87, []string{"消費類型→生活/吃", "+外食", "-宵夜"}), "批次修改 已選 82/87 筆｜消費類型→生活/吃｜+外食｜-宵夜"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	long := batchSummary(1, 2, []string{"+" + strings.Repeat("標", 100)})
+	if r := []rune(long); len(r) != 81 || !strings.HasSuffix(long, "…") {
+		t.Errorf("未截斷：%q", long)
+	}
+}

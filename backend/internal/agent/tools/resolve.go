@@ -53,9 +53,10 @@ var amendSetDefs = map[string]*inputdef.Def{
 
 // refDefs 依 refdef tag 取得每個物件適用的定義；parent 是欄位所在的結構，回傳 nil 表示不解析（交給後續驗證）。
 var refDefs = map[string]func(obj map[string]any, parent reflect.Value) *inputdef.Def{
-	"finance":  func(map[string]any, reflect.Value) *inputdef.Def { return financeDef },
-	"meal":     func(map[string]any, reflect.Value) *inputdef.Def { return diet.MealEntryDef },
-	"new_food": func(map[string]any, reflect.Value) *inputdef.Def { return diet.NewFoodDef },
+	"finance":       func(map[string]any, reflect.Value) *inputdef.Def { return financeDef },
+	"meal":          func(map[string]any, reflect.Value) *inputdef.Def { return diet.MealEntryDef },
+	"new_food":      func(map[string]any, reflect.Value) *inputdef.Def { return diet.NewFoodDef },
+	"batch_changes": func(map[string]any, reflect.Value) *inputdef.Def { return finance.BatchChangesDef },
 	"ops": func(obj map[string]any, _ reflect.Value) *inputdef.Def {
 		op, _ := obj["op"].(string)
 		return settingsdraft.OpDefs[op]

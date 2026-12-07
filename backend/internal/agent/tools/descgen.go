@@ -66,3 +66,12 @@ var settingsShape = func() string {
 
 // componentShape 是飲食紀錄拆解明細每一項的欄位說明（修改提案的 set.components 使用）。
 var componentShape = indentLines(diet.ComponentDef.Describe(), "  ")
+
+// batchShape 是批次修改 changes 的格式說明，由註冊表的定義產生；propose_batch_edit 與 replace_draft 共用。
+var batchShape = describeSection("changes", finance.BatchChangesDef) +
+	"\nchanges 至少一項；同一個標籤不可同時加上與移除；ID 欄位填分類代號（例如 c12）"
+
+// batchSelectionGuidance 是批次修改選取清單成員的說明，propose_batch_edit 與 replace_draft 共用。
+var batchSelectionGuidance = "list 為 find_batch_candidates 建立的清單代號，清單還有未讀的頁時回 invalid，須先以 list 加 page 讀完每一頁。" +
+	"selection 為這份清單的成員代號或範圍，以逗號分隔（例如 \"x101-x140, x145, x150-x187\"）；mode=exclude 時為全選後排除 selection，selection 為空字串即全選；選取結果不可為 0 筆。" +
+	fmt.Sprintf("草稿含清單的全部明細（最多 %s 筆），沒選的列預設不勾；回傳的 batch 含總筆數 total、勾選筆數 selected 與不能套用的列 unavailable（ref、reason）。", limits.Format(limits.BatchLines))

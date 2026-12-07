@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -19,16 +20,31 @@ var queryTools = map[string]bool{
 	"budget_balances": true, "account_balances": true, "investments_summary": true,
 	"net_worth": true, "net_worth_change": true, "fx_rate": true,
 	"search_meals": true, "nutrition_summary": true, "search_foods": true,
-	"search_ingredients": true, "lookup_food_nutrition": true,
+	"search_ingredients": true, "lookup_food_nutrition": true, "find_batch_candidates": true,
 }
+
+// contextOmitKeys 是查詢紀錄中不保留的結果欄位：find_batch_candidates 的表格可能遠超過字元上限，
+// 清單代號表已保存成員，紀錄只留參數、清單代號、總筆數與頁數。
+var contextOmitKeys = map[string][]string{"find_batch_candidates": {"columns", "rows"}}
 
 type queryRecord struct {
 	name, args, result string
 }
 
-// recordQuery 依完成順序記下一次成功的查詢（參數與結果以 encoding/json 編碼，與模型看到的一致）。
-// 同一步的工具呼叫會平行執行，受 mu 保護。
+// recordQuery 依完成順序記下一次成功的查詢（參數與結果以 encoding/json 編碼，與模型看到的一致；
+// contextOmitKeys 列出的結果欄位不記）。同一步的工具呼叫會平行執行，受 mu 保護。
 func (tb *Toolbox) recordQuery(name string, args, result any) {
+	if omit := contextOmitKeys[name]; omit != nil {
+		if m, ok := result.(map[string]any); ok {
+			kept := make(map[string]any, len(m))
+			for k, v := range m {
+				if !slices.Contains(omit, k) {
+					kept[k] = v
+				}
+			}
+			result = kept
+		}
+	}
 	a, err := marshalNoEscape(args)
 	if err != nil {
 		return

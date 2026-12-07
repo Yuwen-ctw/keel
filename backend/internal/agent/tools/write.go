@@ -50,6 +50,10 @@ type ReplaceDraftArgs struct {
 	Ops        []map[string]any `json:"ops,omitempty" refdef:"ops" jsonschema:"設定變更草稿必填：完整的新設定變更清單，會整份取代原本的清單；格式見工具描述"`
 	Entries    []map[string]any `json:"entries,omitempty" refdef:"meal" jsonschema:"飲食草稿必填：完整的新紀錄清單，格式見工具描述"`
 	NewFoods   []map[string]any `json:"new_foods,omitempty" refdef:"new_food" jsonschema:"飲食草稿：完整的新食物清單，格式見工具描述"`
+	List       string           `json:"list,omitempty" jsonschema:"批次修改草稿必填：find_batch_candidates 建立的清單代號，可換成新的清單"`
+	Selection  string           `json:"selection,omitempty" jsonschema:"批次修改草稿：選取的成員代號或範圍，以逗號分隔"`
+	Mode       string           `json:"mode,omitempty" jsonschema:"批次修改草稿：include（預設）或 exclude（全選後排除 selection）"`
+	Changes    map[string]any   `json:"changes,omitempty" refdef:"batch_changes" jsonschema:"批次修改草稿必填：完整的新批次變更（物件），格式見工具描述"`
 }
 
 type DiscardDraftArgs struct {
@@ -61,6 +65,8 @@ type DraftResult struct {
 	Event events.Event `json:"event"`
 	// PossibleDuplicates 只有 create_draft 會填：發生日前後一天內、金額相同的其他紀錄（含草稿）。
 	PossibleDuplicates []reports.SearchHit `json:"possible_duplicates,omitempty"`
+	// Batch 只有批次修改草稿會填（propose_batch_edit、replace_draft）：此時 Event 不帶內容。
+	Batch *BatchSummary `json:"batch,omitempty"`
 }
 
 // AmendmentArg 是修改提案中的一項修改。
@@ -163,6 +169,9 @@ func draftInput(kind, on, note string, fin map[string]any, src events.Source) (e
 	}
 	return events.CreateInput{Kind: kind, OccurredOn: on, Note: note, Source: src, Payload: payload}, nil
 }
+
+// msgBatchReplace 是替換批次修改草稿時參數不符的訊息：只帶批次修改的參數，種類不能互換。
+const msgBatchReplace = "批次修改草稿只能以 list、selection、mode、changes 替換（不帶 kind、finance、ops、entries、new_foods）；要換種類請捨棄後重建"
 
 // msgKindSwitch 是替換草稿時種類不符的訊息：記帳草稿與設定變更草稿不能互換。
 const msgKindSwitch = "記帳草稿與設定變更草稿的種類不能互換，請捨棄後重建（記帳草稿用 kind 與 finance，設定變更草稿只用 ops）"
@@ -344,6 +353,29 @@ func (tb *Toolbox) ReplaceDraft(ctx context.Context, args ReplaceDraftArgs) (Dra
 		return DraftResult{}, apperr.Invalid("id", "修改提案草稿不能替換，請捨棄後以 propose_amendment 重新提案")
 	case networth.KindRevision:
 		return DraftResult{}, apperr.Invalid("id", "快照修正草稿不能替換，請捨棄後以 propose_snapshot_revision 重新提案")
+	}
+	batchArgs := args.List != "" || args.Selection != "" || args.Mode != "" || args.Changes != nil
+	if cur.Kind == finance.BatchKind {
+		if args.List == "" || args.Kind != "" || args.Finance != nil || args.Ops != nil || args.Entries != nil || args.NewFoods != nil {
+			return DraftResult{}, apperr.Invalid("list", msgBatchReplace)
+		}
+		on := args.OccurredOn
+		if on == "" {
+			on = cur.OccurredOn
+		}
+		in, members, err := tb.batchInput(ctx, args.List, args.Selection, args.Mode, args.Changes, on, args.Note)
+		if err != nil {
+			return DraftResult{}, err
+		}
+		ev, err := tb.Events.ReplaceDraft(ctx, tb.UserID, id, in)
+		if err != nil {
+			return DraftResult{}, batchError(err, members)
+		}
+		tb.show(ev.ID)
+		return batchResult(ev, members)
+	}
+	if batchArgs {
+		return DraftResult{}, apperr.Invalid("list", "list、selection、mode、changes 只用於批次修改草稿；其他草稿的種類不能換成批次修改，請捨棄後以 propose_batch_edit 重建")
 	}
 	var in events.CreateInput
 	if cur.Kind == diet.KindMeal {

@@ -254,3 +254,15 @@ func TestCodeList(t *testing.T) {
 		}
 	}
 }
+
+// 系統提示含批次修改的兩條規則。
+func TestPromptBatchRule(t *testing.T) {
+	for _, w := range []string{
+		"用 find_batch_candidates + propose_batch_edit，不用 propose_amendment",
+		"說明篩出幾筆、選了幾筆與判斷原則",
+	} {
+		if !strings.Contains(basePrompt, w) {
+			t.Errorf("系統提示缺少 %q", w)
+		}
+	}
+}

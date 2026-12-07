@@ -11,10 +11,11 @@ import (
 
 	"keel/internal/agent/refs"
 	"keel/internal/chat"
+	"keel/internal/finance"
 	"keel/internal/platform/clock"
 )
 
-// draftBrief 是歷史訊息引用的事件目前的種類、狀態與內容摘要（只有記帳與飲食草稿有摘要）。
+// draftBrief 是歷史訊息引用的事件目前的種類、狀態與內容摘要（只有記帳、飲食與批次修改草稿有摘要）。
 type draftBrief struct{ Kind, Status, Summary string }
 
 // historyContext 是組裝歷史文字所需的資料，與訊息在同一個交易內讀取。
@@ -66,7 +67,7 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 		return hc, err
 	}
 	defer rows.Close()
-	var summarized []uuid.UUID
+	var summarized, batches []uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
 		var b draftBrief
@@ -77,6 +78,8 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 		switch b.Kind {
 		case "general", "salary", "meal":
 			summarized = append(summarized, id)
+		case finance.BatchKind:
+			batches = append(batches, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -90,6 +93,15 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 	for id, list := range items {
 		b := hc.drafts[id]
 		b.Summary = draftSummary(list)
+		hc.drafts[id] = b
+	}
+	briefs, err := finance.BatchBriefs(ctx, tx, batches, itemText)
+	if err != nil {
+		return hc, err
+	}
+	for id, bb := range briefs {
+		b := hc.drafts[id]
+		b.Summary = batchSummary(bb.Selected, bb.Total, bb.Changes)
 		hc.drafts[id] = b
 	}
 	return hc, nil
@@ -192,8 +204,18 @@ func draftSummary(items []string) string {
 	if n := len(kept) - summaryMaxItems; n > 0 {
 		s += fmt.Sprintf("…等 %d 項", n)
 	}
+	return capSummary(s)
+}
+
+// batchSummary 是批次修改的摘要：「批次修改 已選 82/87 筆｜消費類型→生活/吃｜+外食｜-宵夜」，上限同 draftSummary。
+func batchSummary(selected, total int, changes []string) string {
+	return capSummary(strings.Join(append([]string{fmt.Sprintf("批次修改 已選 %d/%d 筆", selected, total)}, changes...), "｜"))
+}
+
+// capSummary 在超過 summaryMaxRunes 字時截斷並加「…」。
+func capSummary(s string) string {
 	if r := []rune(s); len(r) > summaryMaxRunes {
-		s = string(r[:summaryMaxRunes]) + "…"
+		return string(r[:summaryMaxRunes]) + "…"
 	}
 	return s
 }
@@ -311,6 +333,8 @@ func kindLabel(kind string) string {
 		return "設定變更"
 	case "snapshot_revision":
 		return "快照修正"
+	case finance.BatchKind:
+		return "批次修改"
 	}
 	return kind
 }
@@ -321,7 +345,7 @@ func statusLabel(b draftBrief) string {
 		return "待確認"
 	case "confirmed":
 		switch b.Kind {
-		case "settings_change":
+		case "settings_change", finance.BatchKind:
 			return "已套用"
 		case "snapshot_revision":
 			return "已更新"
