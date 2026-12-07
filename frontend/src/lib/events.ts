@@ -52,3 +52,43 @@ export interface EventDoc<P = Record<string, unknown> & { diet?: DietPayload }> 
   source?: unknown
   payload?: P
 }
+
+// 批次修改（kind batch_edit）的變更：至少一項，同一標籤不可同時加上與移除
+export interface BatchChanges {
+  category_id?: string
+  add_tag_ids?: string[]
+  remove_tag_ids?: string[]
+}
+
+// 批次修改讀回的每一列：明細目前的內容、能否套用與原因（只有草稿檢查）；
+// 已確認時勾選的列另附修改前後內容（修改紀錄的格式）
+export interface BatchRow {
+  line_id: string
+  selected: boolean
+  occurred_on: string
+  merchant: string
+  item: string
+  note: string
+  amount: string
+  currency: string
+  category_id: string
+  tag_ids: string[]
+  applicable: boolean
+  reason?: string
+  before?: Record<string, unknown>
+  after?: Record<string, unknown>
+}
+
+// GET /v1/events/{id} 的 payload.finance（批次修改）
+export interface BatchView {
+  target: string
+  changes: BatchChanges
+  rows: BatchRow[]
+}
+
+// PUT /v1/events/{id} 送回的 payload.finance（批次修改）
+export interface BatchInput {
+  target: string
+  changes: BatchChanges
+  candidates: { line_id: string; selected: boolean }[]
+}

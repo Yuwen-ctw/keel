@@ -1753,3 +1753,118 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
     expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
   })
 })
+
+describe('DraftCard 批次修改', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    resetCatalog()
+    document.body.innerHTML = ''
+  })
+
+  const brow = (id: string, over: Record<string, unknown> = {}) => ({
+    line_id: id,
+    selected: true,
+    occurred_on: '2026-12-03',
+    merchant: '全家',
+    item: '',
+    note: '',
+    amount: '89',
+    currency: 'TWD',
+    category_id: 'cat1',
+    tag_ids: [],
+    applicable: true,
+    ...over,
+  })
+  const batchEv = (status = 'draft', rows = [brow('a'), brow('b'), brow('c', { selected: false })]) => ({
+    id: 'b1',
+    kind: 'batch_edit',
+    status,
+    occurred_on: '2026-12-06',
+    note: '',
+    source: { type: 'chat', ref: 'c1' },
+    payload: { finance: { target: 'expense_line', changes: { category_id: 'cat1' }, rows } },
+  })
+  const btn = (w: Awaited<ReturnType<typeof mountCard>>, text: string) => w.findAll('button').find((b) => b.text() === text)!
+  const boxes = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('[data-testid="batch-row"] input[type="checkbox"]')
+  const check = async (w: Awaited<ReturnType<typeof mountCard>>, i: number) => {
+    const b = boxes(w)[i]
+    ;(b.element as HTMLInputElement).checked = !(b.element as HTMLInputElement).checked
+    await b.trigger('change')
+  }
+
+  it('標題「批次修改 · N 筆（已選 M）」，按鈕為確認套用，沒有修改與存成範本', async () => {
+    route({ '/v1/events/b1': () => batchEv() })
+    const w = await mountCard('b1')
+    expect(w.find('.title').text()).toBe('批次修改 · 3 筆（已選 2）')
+    expect(btn(w, '確認套用')).toBeDefined()
+    expect(w.find('.actions').text()).not.toContain('修改')
+    expect(w.find('.actions').text()).not.toContain('存成範本')
+  })
+
+  it('載入中顯示載入狀態，不顯示空清單', async () => {
+    route({ '/v1/events/b1': () => new Promise(() => {}) })
+    const w = await mountCard('b1')
+    expect(w.text()).toContain('讀取中')
+    expect(w.find('[data-testid="batch-list"]').exists()).toBe(false)
+  })
+
+  it('勾選寫回中確認套用、捨棄停用；完成後重新讀取', async () => {
+    let release!: () => void
+    let selectedC = false
+    route({
+      '/v1/events/b1': (m, body) => {
+        if (m === 'PUT') {
+          selectedC = (body as { payload: { finance: { candidates: { selected: boolean }[] } } }).payload.finance.candidates[2].selected
+          return new Promise((r) => (release = () => r({})))
+        }
+        return batchEv('draft', [brow('a'), brow('b'), brow('c', { selected: selectedC })])
+      },
+    })
+    const w = await mountCard('b1')
+    await check(w, 2)
+    await flushPromises()
+    const put = apiMock.mock.calls.find((c) => c[0] === 'PUT')!
+    expect(put[2]).toMatchObject({ kind: 'batch_edit', payload: { finance: { target: 'expense_line', changes: { category_id: 'cat1' } } } })
+    expect(btn(w, '確認套用').attributes('disabled')).toBeDefined()
+    expect(btn(w, '捨棄').attributes('disabled')).toBeDefined()
+    release()
+    await flushPromises()
+    expect(btn(w, '確認套用').attributes('disabled')).toBeUndefined()
+    expect(w.find('.title').text()).toBe('批次修改 · 3 筆（已選 3）')
+    expect((boxes(w)[2].element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('寫回失敗：勾選回復並在卡片內顯示錯誤', async () => {
+    route({
+      '/v1/events/b1': (m) => {
+        if (m === 'PUT') throw new ApiError(422, 'invalid', '找不到這筆支出明細')
+        return batchEv()
+      },
+    })
+    const w = await mountCard('b1')
+    await check(w, 0)
+    await flushPromises()
+    expect((boxes(w)[0].element as HTMLInputElement).checked).toBe(true)
+    expect(w.find('[role="alert"]').text()).toContain('找不到這筆支出明細')
+    expect(w.find('.title').text()).toBe('批次修改 · 3 筆（已選 2）')
+  })
+
+  it('確認時某列不能套用：重新讀取後該列標示原因，並顯示錯誤', async () => {
+    let failed = false
+    route({
+      '/v1/events/b1/confirm': () => {
+        failed = true
+        throw new ApiError(422, 'invalid', '已作廢', 'candidates[1]')
+      },
+      '/v1/events/b1': () =>
+        batchEv('draft', [brow('a'), failed ? brow('b', { selected: false, applicable: false, reason: '已作廢' }) : brow('b'), brow('c')]),
+    })
+    const w = await mountCard('b1')
+    await btn(w, '確認套用').trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('已作廢')
+    expect(w.findAll('[data-testid="batch-row"]')[1].text()).toContain('已作廢')
+    expect(boxes(w)[1].attributes('disabled')).toBeDefined()
+    expect(w.text()).toContain('待確認')
+  })
+})

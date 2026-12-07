@@ -28,7 +28,9 @@ import SettingsOpEditor from './SettingsOpEditor.vue'
 import MealDraftBody from './MealDraftBody.vue'
 import MealForm from './MealForm.vue'
 import MealAmendEditor from './MealAmendEditor.vue'
-import type { DietAmendment, DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
+import BatchEditBody from './BatchEditBody.vue'
+import { batchTitle } from '../lib/batchEdit'
+import type { BatchView, DietAmendment, DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
 
 const props = defineProps<{ eventId: string }>()
 const emit = defineEmits<{ changed: [e: { id: string; status: string }] }>()
@@ -79,6 +81,7 @@ watch([() => props.eventId, () => eventRevision[props.eventId]], load, { immedia
 
 const finance = computed<Finance>(() => ev.value?.payload?.finance ?? {})
 const isAmendment = computed(() => ev.value?.kind === 'amendment')
+const isBatch = computed(() => ev.value?.kind === 'batch_edit')
 const revision = computed<Revision | null>(() =>
   ev.value?.kind === 'snapshot_revision' ? (ev.value.payload?.analytics ?? null) : null,
 )
@@ -101,7 +104,7 @@ const expandedRows = ref<Record<string, boolean>>({})
 const foodCache = reactive(new Map<string, Food | null>())
 const statusText = computed<Record<string, string>>(() => ({
   draft: '待確認',
-  confirmed: isRevision.value ? '已更新' : isSettings.value ? '已套用' : '已入帳',
+  confirmed: isRevision.value ? '已更新' : isSettings.value || isBatch.value ? '已套用' : '已入帳',
   discarded: '已捨棄',
 }))
 // 標題依明細種類：只有支出為支出草稿、只有收入為收入草稿，其他或混合為草稿
@@ -119,6 +122,7 @@ const headTitle = computed(() => {
     return `${k === 'meal' ? '飲食紀錄' : '飲食修改提案'} · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
   if (k === 'settings_change') return `設定變更 · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
   if (k === 'snapshot_revision') return `快照修正 · ${revision.value ? formatDate(revision.value.date) : ''}`
+  if (k === 'batch_edit') return batchTitle((finance.value as unknown as Partial<BatchView>).rows ?? [])
   const base = k === 'amendment' ? '修改提案' : k === 'salary' ? '薪資草稿' : lineTitle(finance.value)
   return `${base} · ${ev.value ? formatDate(ev.value.occurred_on) : ''}`
 })
@@ -253,6 +257,10 @@ async function act(path: 'confirm' | 'discard'): Promise<void> {
     } else if (isSettings.value && e instanceof ApiError && e.code === 'invalid') {
       // 設定變更確認失敗（422）：訊息指出哪一項有問題，顯示在卡片內
       actionError.value = e.message
+    } else if (isBatch.value && e instanceof ApiError && e.code === 'invalid') {
+      // 批次修改確認時某列已不能套用（整批不套用）：重新讀取讓該列標示原因，訊息顯示在卡片內
+      actionError.value = e.message
+      await load()
     } else {
       showError(e)
     }
@@ -279,7 +287,7 @@ const ownSaving = ref(false)
 const saving = computed(() => ownSaving.value || opPanel.saving.value || amendPanel.saving.value)
 const editError = ref<ApiError | null>(null)
 const canEdit = computed(
-  () => !isAmendment.value && !isRevision.value && !isSettings.value && editableLines(finance.value).length > 0,
+  () => !isAmendment.value && !isRevision.value && !isSettings.value && !isBatch.value && editableLines(finance.value).length > 0,
 )
 const canEditMeal = computed(() => mealEntries.value.length > 0)
 
@@ -298,6 +306,36 @@ async function putPayload(payload: Record<string, unknown>) {
     await mealSaved()
   } catch (e) {
     showError(e)
+  } finally {
+    ownSaving.value = false
+  }
+}
+
+// 批次修改的勾選即時寫回：成功後重新讀取；失敗時內容不變（勾選維持原狀），訊息顯示在卡片內
+async function putBatch(payload: Record<string, unknown>) {
+  const cur = ev.value
+  if (!cur || busy.value || saving.value) return
+  ownSaving.value = true
+  actionError.value = ''
+  try {
+    await api('PUT', `/v1/events/${props.eventId}`, {
+      kind: cur.kind,
+      occurred_on: cur.occurred_on,
+      note: cur.note,
+      source: cur.source,
+      payload,
+    })
+    await load()
+    await refreshDraftSummary()
+    emit('changed', { id: props.eventId, status: ev.value?.status ?? 'draft' })
+  } catch (e) {
+    if (e instanceof ApiError) {
+      actionError.value = e.message
+      // 草稿已被取代或已不是草稿：重新讀取顯示目前內容
+      if (e.code === 'conflict') await load()
+    } else {
+      showError(e)
+    }
   } finally {
     ownSaving.value = false
   }
@@ -503,6 +541,11 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
         <p v-if="ev.note" class="note">{{ ev.note }}</p>
       </template>
 
+      <template v-else-if="isBatch">
+        <BatchEditBody :event="ev" :editable="ev.status === 'draft' && !busy && !saving" @update="putBatch" />
+        <p v-if="ev.note" class="note">{{ ev.note }}</p>
+      </template>
+
       <template v-else-if="isAmendment">
         <ul class="rows">
           <li v-for="(r, i) in amendRows" :key="r.key" class="row">
@@ -527,7 +570,7 @@ async function save(v: { finance: Finance; occurred_on: string | null }) {
 
       <p v-if="actionError" class="err" role="alert">{{ actionError }}</p>
       <div v-if="ev.status === 'draft'" class="actions">
-        <Button :disabled="busy || saving" @click="act('confirm')">{{ isRevision ? '確認更新' : isSettings ? '確認套用' : '確認入帳' }}</Button>
+        <Button :disabled="busy || saving" @click="act('confirm')">{{ isRevision ? '確認更新' : isSettings || isBatch ? '確認套用' : '確認入帳' }}</Button>
         <Button v-if="canEdit || (ev.kind === 'meal' && canEditMeal)" variant="secondary" :disabled="busy" @click="openEdit">修改</Button>
         <Button v-if="canTemplate" variant="secondary" :disabled="busy" @click="savingTemplate = true">存成範本</Button>
         <Button variant="danger" :disabled="busy || saving" @click="confirmDiscard = true">捨棄</Button>
