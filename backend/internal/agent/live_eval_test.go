@@ -1089,6 +1089,7 @@ func (h *harness) uuidOf(code string) uuid.UUID {
 	testdb.Require(h.t, ok, "代號 %s 找不到對應的記錄", code)
 	return id
 }
+
 // withUUIDs 回傳每筆參數後面附上換成 UUID 的版本，讓 args_contain 與 args_not_contain 的字串寫代號或 UUID 都能比對。
 func (h *harness) withUUIDs(args map[string][]string) map[string][]string {
 	return withResolved(args, h.lookup)
@@ -1098,7 +1099,6 @@ func (h *harness) withUUIDs(args map[string][]string) map[string][]string {
 func checkArgs(c liveCase, args map[string][]string) []string {
 	return checkArgMaps(c.ArgsContain, c.ArgsNotContain, args)
 }
-
 
 // checkCase 檢查 require／forbid 以外的條件，回傳未通過的原因。
 func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.UUID, c liveCase, called []string, res agent.ReplyResult) []string {
@@ -1254,7 +1254,6 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	return why
 }
-
 
 // 案例檔能解析；discard_before 為 true 時是全部，字串時是比對字，其他型別或空字串報錯。
 func TestLiveCasesParse(t *testing.T) {
