@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { formatNutrient, type Food } from '../lib/diet'
-import type { FoodRefValue } from '../lib/mealForm'
+import type { FoodRefValue, NewFoodOption } from '../lib/mealForm'
 import { useFoodSearch } from '../lib/useFoodSearch'
 
 // @ 搜尋清單（飲食表單的品名欄與對話輸入框共用）：焦點留在輸入元件，鍵盤操作由輸入元件轉呼叫 move／pickCurrent。
 // active 為 false 時不搜尋、不顯示
-const props = defineProps<{ query: string; extra?: { ref: string; name: string }[]; active: boolean }>()
+const props = defineProps<{ query: string; extra?: NewFoodOption[]; active: boolean }>()
 const emit = defineEmits<{ pick: [FoodRefValue & { food?: Food }]; close: [] }>()
 
 const search = useFoodSearch({ pageSize: 8, scope: () => 'all', emptyQuery: 'none' })
@@ -29,7 +29,7 @@ const rows = computed<Row[]>(() => {
     .filter((n) => q !== '' && n.name.includes(q))
     .map<Row>((n) => ({
       key: `ref:${n.ref}`,
-      pick: { id: null, ref: n.ref, name: n.name, owner: 'new' },
+      pick: { id: null, ref: n.ref, name: n.name, owner: 'new', ...(n.food ? { food: n.food } : {}) },
       name: `${n.name}（新食品）`,
       brand: '',
       tag: '',

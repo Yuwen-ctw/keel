@@ -12,7 +12,7 @@ import MealFields from './fields/MealFields.vue'
 import type { Food } from '../lib/diet'
 import { rememberFood } from '../lib/foodCache'
 import { itemDef } from '../lib/items/registry'
-import { blankMealForm, type MealFormValue } from '../lib/mealForm'
+import { blankMealForm, newFoodOptions, type MealFormValue } from '../lib/mealForm'
 import NewFoodFields from './fields/NewFoodFields.vue'
 
 const nut = (energy: string) => ({
@@ -96,7 +96,7 @@ describe('FoodRefField', () => {
     await settle()
     await input.trigger('keydown', { key: 'ArrowDown' })
     await input.trigger('keydown', { key: 'Enter' })
-    expect(current(w).name).toBe('早餐豆漿B')
+    expect(current(w).name).toBe('豆漿B')
     expect(current(w).food).toMatchObject({ id: 'b', owner: 'tfda' })
     expect(w.find('[data-testid="food-chip"]').text()).toContain('引用 豆漿B（衛福部）')
   })
@@ -167,6 +167,73 @@ describe('FoodRefField', () => {
     await opts[0].trigger('click')
     expect(current(w).food).toEqual({ id: null, ref: 'n', name: '自製豆漿', owner: 'new' })
     expect(w.find('[data-testid="food-chip"]').text()).toContain('引用 自製豆漿（新食品）')
+  })
+
+  it('引用新食品：單位不在新食品中時改為基準量，營養依新食品換算', async () => {
+    searchMock.mockResolvedValue({ foods: [], hasMore: false })
+    const newFoods = newFoodOptions([
+      { ref: 'n', save: true, food: { name: '自製豆漿', brand: '', base_amount: '250', base_unit: 'ml', nutrients: nut('80'), units: [{ name: '杯', amount: '250' }] } },
+    ])
+    const w: VueWrapper = mount(MealFields, {
+      props: { modelValue: value({ quantity: '1', unit: '碗' }), newFoods, 'onUpdate:modelValue': (v: MealFormValue) => w.setProps({ modelValue: v }) } as never,
+    })
+    await w.find('input[name="name"]').setValue('@豆漿')
+    await settle()
+    await w.find('[role="option"]').trigger('click')
+    const v = (w.props() as { modelValue: MealFormValue }).modelValue
+    expect(v).toMatchObject({ quantity: '250', unit: 'ml', food: { id: null, ref: 'n', owner: 'new' } })
+    expect((w.find('[name="nutrient_energy"]').element as HTMLInputElement).value).toBe('80')
+    expect(w.find('select[name="unit"]').findAll('option').map((o) => o.text())).toEqual(['ml', '杯'])
+    await w.find('select[name="unit"]').setValue('杯')
+    await w.find('[name="quantity"]').setValue('2')
+    expect((w.find('[name="nutrient_energy"]').element as HTMLInputElement).value).toBe('160')
+  })
+
+  it('確認移除明細時外部換了值：確認消失，不套用到新的值', async () => {
+    searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
+    const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300'), source: 'user' }
+    const w = mountField({ modelValue: value({ components: [comp] }), hasComponents: true })
+    await w.find('input[name="name"]').setValue('@豆漿')
+    await settle()
+    await w.find('[role="option"]').trigger('click')
+    expect(w.text()).toContain('改為引用食品會移除拆解明細')
+    const other = value({ name: '另一筆', components: [comp] })
+    await w.setProps({ modelValue: other })
+    expect(w.text()).not.toContain('改為引用食品會移除拆解明細')
+    expect(current(w)).toBe(other)
+  })
+
+  it('確認列的按鈕隨欄位停用', async () => {
+    searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
+    const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300'), source: 'user' }
+    const w = mountField({ modelValue: value({ components: [comp] }), hasComponents: true })
+    await w.find('input[name="name"]').setValue('@豆漿')
+    await settle()
+    await w.find('[role="option"]').trigger('click')
+    await w.setProps({ disabled: true })
+    expect(w.findAll('button').find((b) => b.text() === '確定')!.attributes('disabled')).toBeDefined()
+    expect(w.findAll('button').find((b) => b.text() === '取消')!.attributes('disabled')).toBeDefined()
+  })
+
+  it('輸入法組字中不開清單，組字結束後才搜尋', async () => {
+    searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
+    const w = mountField({ modelValue: value() })
+    const input = w.find('input[name="name"]')
+    await input.trigger('compositionstart')
+    await input.setValue('@豆漿')
+    await settle()
+    expect(w.find('[role="listbox"]').exists()).toBe(false)
+    expect(searchMock).not.toHaveBeenCalled()
+    await input.trigger('compositionend')
+    await settle()
+    expect(searchMock).toHaveBeenCalledWith('豆漿', expect.anything())
+    expect(w.find('[role="listbox"]').exists()).toBe(true)
+  })
+
+  it('來源未知時晶片不顯示來源', () => {
+    const ref = { ...value({ name: '牛肉麵' }), food: { id: 'unknown-id', ref: null, name: '牛肉麵', owner: null } }
+    const w = mountField({ modelValue: ref })
+    expect(w.find('[data-testid="food-chip"]').text()).toBe('引用 牛肉麵')
   })
 
   it('停用時不開清單、✕ 停用；錯誤顯示在欄位下', async () => {

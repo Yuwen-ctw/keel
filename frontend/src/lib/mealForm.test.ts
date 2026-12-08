@@ -6,6 +6,7 @@ import {
   buildMealSet,
   draftEntryFromForm,
   mealFormValue,
+  newFoodOptions,
   refFood,
   scaleComponents,
   unrefFood,
@@ -41,7 +42,8 @@ const posted = (e: DietEntry, edit: (v: MealFormValue) => MealFormValue) => buil
 
 describe('mealFormValue', () => {
   it('引用食品、新食品與沒有引用', () => {
-    expect(mealFormValue(entry()).food).toEqual({ id: 'f1', ref: null, name: '牛肉麵', owner: 'me' })
+    // 紀錄沒附 food_owner 時來源未知
+    expect(mealFormValue(entry()).food).toEqual({ id: 'f1', ref: null, name: '牛肉麵', owner: null })
     expect(mealFormValue(entry({ food_id: null, food_ref: 'ref:n', food_name: '自製豆漿' })).food).toEqual({
       id: null, ref: 'n', name: '自製豆漿', owner: 'new',
     })
@@ -102,9 +104,9 @@ describe('buildMealSet', () => {
       })
     })
 
-    it('B：目前引用食物、提案已改成自訂營養：set 仍含 nutrients', () => {
+    it('B：目前引用食物、提案已改成自訂營養：set 含 food_id null 與 nutrients', () => {
       const set = amend({ food_id: null, food_name: null, source: 'user', nutrients: nut('999') }, (v) => ({ ...v, name: '雞肉麵' }), { nutrients: nut('999') }, entry())
-      expect(set).toMatchObject({ name: '雞肉麵', nutrients: nut('999') })
+      expect(set).toEqual({ name: '雞肉麵', food_id: null, nutrients: nut('999') })
     })
 
     it('C：有明細的目標、原本 set 為 components: [] 加 nutrients：改營養後 set 含 components: []', () => {
@@ -154,6 +156,37 @@ describe('buildMealSet', () => {
     const v = refFood(mealFormValue(e), { id: 'f2', ref: null, name: '無糖豆漿', owner: 'me' }, food({ units: [{ name: '盤', amount: '300' }] }))
     expect(v.components).toBeNull()
     expect(buildMealSet(v, e, e)).toEqual({ food_id: 'f2', components: [] })
+  })
+
+  it('拆解紀錄改引用後再取消引用：set 含 components: [] 與 nutrients', () => {
+    const e = dish()
+    const v = unrefFood(refFood(mealFormValue(e), { id: 'f2', ref: null, name: '無糖豆漿', owner: 'me' }, food({ units: [{ name: '盤', amount: '300' }] })))
+    const set = buildMealSet(v, e, e)
+    expect(set.components).toEqual([])
+    expect((set.nutrients as { energy: string }).energy).toBe('105')
+    expect('food_id' in set).toBe(false)
+  })
+})
+
+describe('newFoodOptions', () => {
+  const nf = (over: Record<string, unknown> = {}) => ({
+    ref: 'n', save: true,
+    food: { name: '自製豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut('40'), units: [{ name: '杯', amount: '250' }], ...over },
+  })
+
+  it('新食品內容可用於單位判斷與營養換算，與食品資料庫的食品相同', () => {
+    const [opt] = newFoodOptions([nf()])
+    expect(opt).toMatchObject({ ref: 'n', name: '自製豆漿' })
+    const v = refFood(mealFormValue(entry({ food_id: null, quantity: '1', unit: '碗' })), { id: null, ref: 'n', name: '自製豆漿', owner: 'new' }, opt.food)
+    // 原單位不在新食品中：改為基準量，營養依新食品換算
+    expect(v).toMatchObject({ quantity: '100', unit: 'ml' })
+    expect(v.nutrients.energy).toBe('40')
+    expect(withAmount(v, { quantity: '2', unit: '杯' }, opt.food).nutrients.energy).toBe('200')
+  })
+
+  it('缺基準量、單位或營養時沒有食品內容', () => {
+    expect(newFoodOptions([nf({ base_amount: undefined })])[0].food).toBeUndefined()
+    expect(newFoodOptions(undefined)).toEqual([])
   })
 })
 
@@ -231,7 +264,9 @@ describe('validateMealForm', () => {
     const e = entry()
     const errs = validateMealForm({ ...mealFormValue(e), quantity: '', unit: '' }, 'change', e)
     expect(errs).toEqual({ quantity: '請輸入數量', unit: '請輸入單位' })
-    expect(validateMealForm({ ...mealFormValue(e), quantity: '', unit: '' }, 'draft', e)).toEqual({})
+    // 草稿：沒有引用時數量、單位可清空；引用食品時必填
+    expect(validateMealForm({ ...mealFormValue(e), food: null, quantity: '', unit: '' }, 'draft', e)).toEqual({})
+    expect(validateMealForm({ ...mealFormValue(e), quantity: '', unit: '' }, 'draft', e)).toEqual({ quantity: '請輸入數量', unit: '請輸入單位' })
   })
   it('品名、時間必填；新增模式引用時數量、單位必填', () => {
     const v = blankMealForm([])

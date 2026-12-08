@@ -11,7 +11,7 @@ import {
   type MealComponent,
   type Nutrients,
 } from './diet'
-import type { DietEntry } from './events'
+import type { DietEntry, DietNewFood } from './events'
 
 // 飲食紀錄表單的值與規則：受控欄位區（MealFields）、外框（MealForm）與彈窗共用，規則只在這裡寫一份。
 
@@ -20,7 +20,8 @@ export interface FoodRefValue {
   id: string | null
   ref: string | null
   name: string
-  owner: 'me' | 'tfda' | 'new'
+  // 來源未知（紀錄沒附 food_owner、食品尚未讀到）時為 null，晶片不顯示來源
+  owner: 'me' | 'tfda' | 'new' | null
 }
 
 export interface MealFormValue {
@@ -37,13 +38,52 @@ export interface MealFormValue {
   custom: boolean // 取消引用後為 true
 }
 
-export const zeroNutrients = (): Nutrients => Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Nutrients
+// 同一張草稿的新食品（可在品名欄以 @ 引用）；food 為換算用的食品內容，缺基準量、單位或營養時為 undefined
+export interface NewFoodOption {
+  ref: string
+  name: string
+  food?: Food
+}
+
+// 草稿 new_foods → 可引用的選項；食品內容轉成與食品資料庫相同的形狀，單位選單與營養換算共用同一套函式
+export function newFoodOptions(list: DietNewFood[] | undefined): NewFoodOption[] {
+  return (list ?? []).map((n) => {
+    const f = n.food
+    const usable = !!f.base_amount && !!f.base_unit && !!f.nutrients
+    return {
+      ref: n.ref,
+      name: f.name,
+      food: usable
+        ? {
+            id: '',
+            kind: f.kind ?? 'food',
+            owner: 'me',
+            name: f.name,
+            aliases: '',
+            category: '',
+            description: '',
+            brand: f.brand ?? '',
+            base_amount: f.base_amount!,
+            base_unit: f.base_unit!,
+            nutrients: f.nutrients!,
+            source: f.source ?? 'user',
+            looked_up_at: f.looked_up_at ?? null,
+            status: 'active',
+            units: f.units ?? [],
+            ingredients: [],
+          }
+        : undefined,
+    }
+  })
+}
+
+export const zeroNutrients =(): Nutrients => Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Nutrients
 
 const REF_PREFIX = 'ref:'
 
 export function mealFormValue(e: DietEntry): MealFormValue {
   let food: FoodRefValue | null = null
-  if (e.food_id) food = { id: e.food_id, ref: null, name: e.food_name ?? '', owner: e.food_owner ?? 'me' }
+  if (e.food_id) food = { id: e.food_id, ref: null, name: e.food_name ?? '', owner: e.food_owner ?? null }
   else if (e.food_ref) {
     const ref = e.food_ref.startsWith(REF_PREFIX) ? e.food_ref.slice(REF_PREFIX.length) : e.food_ref
     food = { id: null, ref, name: e.food_name ?? '', owner: 'new' }
@@ -142,8 +182,9 @@ export function validateMealForm(v: MealFormValue, mode: 'new' | 'draft' | 'chan
   const errors: Record<string, string> = {}
   if (v.name.trim() === '') errors.name = '請輸入品名'
   if (v.eaten_at === '') errors.eaten_at = '請選擇時間'
-  if (mode === 'new') {
-    const locked = isRefLocked(v)
+  const locked = isRefLocked(v)
+  // 新增與草稿中引用食品時，後端依數量與單位換算營養，兩者必填
+  if (mode === 'new' || (mode === 'draft' && locked)) {
     const q = v.quantity.trim()
     if (locked && q === '') errors.quantity = '請輸入數量'
     else if (q !== '' && !isPositiveDecimal(q)) errors.quantity = '數量必須是正數'
@@ -245,8 +286,8 @@ export function buildMealSet(
     // 送出已換算好的整份明細（含份量變動造成的換算），畫面與後端結果一致
     if (componentsChanged(v.components, base)) set.components = v.components.map(amendComponentInput)
   } else if (!locked && (v.custom || nutrientsChanged(v, init))) set.nutrients = trimmedNutrients(v)
-  // 有明細的紀錄改為引用食品時，後端要求同時指定空陣列的 components
-  if (!hasComponents && locked && base.components?.length) set.components = []
+  // 有明細的紀錄改為引用食品（或引用後再取消）時，後端要求同時指定空陣列的 components
+  if (!hasComponents && base.components?.length) set.components = []
   if (originalSet) {
     if (!hasComponents && !locked) {
       if (originalSet.nutrients !== undefined) set.nutrients = trimmedNutrients(v)

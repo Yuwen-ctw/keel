@@ -468,7 +468,7 @@ describe('MealForm', () => {
         expect(w.emitted('submit-set')![0]).toEqual([{ name: '雞肉麵', nutrients: nut('999') }])
       })
 
-      it('B：目前引用食物、提案已改成自訂營養：不鎖定營養欄，set 仍含 nutrients', async () => {
+      it('B：目前引用食物、提案已改成自訂營養：不鎖定營養欄，set 含 food_id null 與 nutrients', async () => {
         const current = entry({ food_id: 'f1' })
         const preview = entry({ food_id: null, source: 'user', nutrients: nut('999') })
         const w = mount(MealForm, { props: { mode: 'amendment', current, entry: preview, originalSet: { nutrients: nut('999') } } })
@@ -476,7 +476,7 @@ describe('MealForm', () => {
         expect(field(w, 'nutrient_energy').attributes('disabled')).toBeUndefined()
         await field(w, 'name').setValue('雞肉麵')
         await submit(w)
-        expect(w.emitted('submit-set')![0][0]).toMatchObject({ name: '雞肉麵', nutrients: nut('999') })
+        expect(w.emitted('submit-set')![0][0]).toEqual({ name: '雞肉麵', food_id: null, nutrients: nut('999') })
       })
 
       it('C：有明細的目標、原本 set 為 components: [] 加 nutrients：改營養後 set 含 components: []', async () => {
@@ -550,10 +550,13 @@ describe('MealForm 新增模式', () => {
     expect(field(w, 'nutrient_energy').attributes('disabled')).toBeDefined()
   })
 
-  it('選取只替換 @關鍵字，品名其餘文字保留', async () => {
+  it('選取後品名改為食品名稱（@關鍵字移除），之後仍可修改', async () => {
     const { w } = mountNew()
     await pick(w, food(), '午餐@白')
+    expect((field(w, 'name').element as HTMLInputElement).value).toBe('白飯')
+    await field(w, 'name').setValue('午餐白飯')
     expect((field(w, 'name').element as HTMLInputElement).value).toBe('午餐白飯')
+    expect(w.find('[data-testid="food-chip"]').text()).toContain('引用 白飯（衛福部）')
   })
 
   it('取消引用後營養可編輯且初始為預覽值，送出帶 nutrients 與 source user', async () => {

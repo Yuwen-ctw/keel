@@ -24,6 +24,7 @@ import {
   draftEntryFromForm,
   mealFormValue,
   newEntryFromForm,
+  newFoodOptions,
   validateMealForm,
 } from '../lib/mealForm'
 import { showError, showNotice } from '../lib/notice'
@@ -63,7 +64,7 @@ const value = shallowRef<MealFormValue>(snap?.value ?? (init ? mealFormValue(ini
 
 // 草稿中可引用同一張草稿的新食品
 const newFoods = computed(() =>
-  props.mode === 'draft' ? props.event?.payload?.diet?.new_foods?.map((n) => ({ ref: n.ref, name: n.food.name })) : undefined,
+  props.mode === 'draft' ? newFoodOptions(props.event?.payload?.diet?.new_foods) : undefined,
 )
 
 const isBusy = computed(() => !!props.busy || !!props.manual?.busy.value)

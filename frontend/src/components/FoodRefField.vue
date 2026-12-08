@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, toRaw, watch } from 'vue'
 import type { Food } from '../lib/diet'
 import { cachedFood, rememberFood } from '../lib/foodCache'
-import { refFood, unrefFood, type FoodRefValue, type MealFormValue } from '../lib/mealForm'
+import { refFood, unrefFood, type FoodRefValue, type MealFormValue, type NewFoodOption } from '../lib/mealForm'
 import { mentionQuery } from '../lib/mention'
 import Button from './Button.vue'
 import FoodSearchList from './FoodSearchList.vue'
@@ -13,7 +13,7 @@ import Icon from './Icon.vue'
 // 受控：不保存表單值，每次變更都送出新的 MealFormValue
 const props = defineProps<{
   modelValue: MealFormValue
-  newFoods?: { ref: string; name: string }[]
+  newFoods?: NewFoodOption[]
   hasComponents: boolean
   disabled?: boolean
   error?: string
@@ -25,10 +25,25 @@ type Pick = FoodRefValue & { food?: Food }
 const input = ref<HTMLInputElement | null>(null)
 const list = ref<InstanceType<typeof FoodSearchList> | null>(null)
 const mention = ref<{ start: number; query: string } | null>(null)
-// 拆解紀錄改為引用時，確認前暫存的選取（name 為替換 @關鍵字 後的品名）
-const pending = ref<{ pick: Pick; name: string } | null>(null)
+// 拆解紀錄改為引用時，確認前暫存的選取
+const pending = ref<Pick | null>(null)
 // 輸入法組字中不觸發也不更新搜尋
 let composing = false
+
+// 外部換了值（例如彈窗切換項目、實例重用）時，搜尋清單與待確認的選取都屬於前一個值，一併清除
+let lastEmitted: MealFormValue | null = null
+watch(
+  () => props.modelValue,
+  (v) => {
+    if (toRaw(v) === toRaw(lastEmitted)) return
+    mention.value = null
+    pending.value = null
+  },
+)
+function update(v: MealFormValue) {
+  lastEmitted = v
+  emit('update:modelValue', v)
+}
 
 const open = computed(() => !!mention.value && !props.disabled)
 
@@ -39,7 +54,7 @@ function detect() {
 }
 
 function onInput(e: Event) {
-  emit('update:modelValue', { ...props.modelValue, name: (e.target as HTMLInputElement).value })
+  update({ ...props.modelValue, name: (e.target as HTMLInputElement).value })
   detect()
 }
 
@@ -74,34 +89,32 @@ function onKeyup(e: KeyboardEvent) {
   if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) detect()
 }
 
-function apply(p: Pick, name: string, caret: number) {
-  if (p.food) rememberFood(p.food)
-  emit('update:modelValue', refFood({ ...props.modelValue, name }, p, p.food))
-  void nextTick(() => input.value?.setSelectionRange(caret, caret))
+// 套用引用：品名改為食品名稱（之後仍可修改），游標放在品名最後
+function apply(p: Pick) {
+  if (p.food && p.id) rememberFood(p.food)
+  update(refFood({ ...props.modelValue, name: p.name }, p, p.food))
+  void nextTick(() => input.value?.setSelectionRange(p.name.length, p.name.length))
 }
 
-// 選取：@關鍵字 換成食品名稱；拆解紀錄先確認會移除明細
+// 選取：拆解紀錄先確認會移除明細
 function onPick(p: Pick) {
-  const m = mention.value
-  if (!m) return
-  const text = props.modelValue.name
-  const name = text.slice(0, m.start) + p.name + text.slice(m.start + 1 + m.query.length)
+  if (!mention.value) return
   mention.value = null
-  if (props.hasComponents) pending.value = { pick: p, name }
-  else apply(p, name, m.start + p.name.length)
+  if (props.hasComponents) pending.value = p
+  else apply(p)
 }
 
 function confirmPending() {
   const p = pending.value
   pending.value = null
-  if (p) apply(p.pick, p.name, p.name.length)
+  if (p) apply(p)
 }
 
 function unref() {
-  emit('update:modelValue', unrefFood(props.modelValue))
+  update(unrefFood(props.modelValue))
 }
 
-// 晶片：名稱與來源以紀錄附的資料為準，沒有時用讀到的食品
+// 晶片：名稱與來源以紀錄附的資料為準，沒有時用讀到的食品；來源未知時不顯示
 const OWNER_LABEL: Record<string, string> = { me: '我的食品', tfda: '衛福部', new: '新食品' }
 const chip = computed(() => {
   const f = props.modelValue.food
@@ -110,47 +123,51 @@ const chip = computed(() => {
   const newName = f.ref ? props.newFoods?.find((n) => n.ref === f.ref)?.name : undefined
   const name = f.name || loaded?.name || newName || '…'
   const owner = f.id && loaded ? loaded.owner : f.owner
-  return `引用 ${name}（${OWNER_LABEL[owner] ?? ''}）`
+  const label = owner ? OWNER_LABEL[owner] : undefined
+  return label ? `引用 ${name}（${label}）` : `引用 ${name}`
 })
 </script>
 
 <template>
   <div class="frf">
-    <FormField label="品名" :error="error">
-      <input
-        ref="input"
-        :value="modelValue.name"
-        type="text"
-        name="name"
-        autocomplete="off"
-        role="combobox"
-        aria-autocomplete="list"
-        :aria-expanded="open"
-        :aria-invalid="!!error"
-        :disabled="disabled"
-        @input="onInput"
-        @keydown="onKeydown"
-        @keyup="onKeyup"
-        @click="detect"
-        @blur="mention = null"
-        @compositionstart="composing = true"
-        @compositionend="onCompositionEnd"
+    <div class="anchor">
+      <FormField label="品名" :error="error">
+        <input
+          ref="input"
+          :value="modelValue.name"
+          type="text"
+          name="name"
+          autocomplete="off"
+          role="combobox"
+          aria-autocomplete="list"
+          :aria-expanded="open"
+          :aria-invalid="!!error"
+          :disabled="disabled"
+          @input="onInput"
+          @keydown="onKeydown"
+          @keyup="onKeyup"
+          @click="detect"
+          @blur="mention = null"
+          @compositionstart="composing = true"
+          @compositionend="onCompositionEnd"
+        />
+      </FormField>
+      <FoodSearchList
+        v-if="open"
+        ref="list"
+        class="pop"
+        :query="mention!.query"
+        :extra="newFoods"
+        :active="open"
+        @pick="onPick"
+        @close="mention = null"
       />
-    </FormField>
-    <FoodSearchList
-      v-if="open"
-      ref="list"
-      :query="mention!.query"
-      :extra="newFoods"
-      :active="open"
-      @pick="onPick"
-      @close="mention = null"
-    />
+    </div>
     <div v-if="pending" class="confirm" role="alert">
       <span>改為引用食品會移除拆解明細</span>
       <span class="confirm-actions">
-        <Button variant="secondary" @click="pending = null">取消</Button>
-        <Button @click="confirmPending">確定</Button>
+        <Button variant="secondary" :disabled="disabled" @click="pending = null">取消</Button>
+        <Button :disabled="disabled" @click="confirmPending">確定</Button>
       </span>
     </div>
     <p v-if="chip" class="chip" data-testid="food-chip">
@@ -167,6 +184,18 @@ const chip = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+/* 搜尋清單浮在品名欄上方，不佔版面 */
+.anchor {
+  position: relative;
+}
+.pop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  margin-bottom: 4px;
+  z-index: 10;
 }
 input {
   min-height: var(--tap);

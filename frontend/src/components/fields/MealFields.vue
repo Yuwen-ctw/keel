@@ -2,7 +2,7 @@
 import { computed, toRaw, watch } from 'vue'
 import { isPositiveDecimal, MEAL_TAG_LABEL, NUTRIENTS, type MealComponent, type NutrientKey } from '../../lib/diet'
 import { cachedFood, loadFood } from '../../lib/foodCache'
-import { isRefLocked, scaleComponents, withAmount, type MealFormValue } from '../../lib/mealForm'
+import { isRefLocked, scaleComponents, withAmount, type MealFormValue, type NewFoodOption } from '../../lib/mealForm'
 import FoodRefField from '../FoodRefField.vue'
 import FormField from '../FormField.vue'
 import MealComponentsEditor from '../MealComponentsEditor.vue'
@@ -14,7 +14,7 @@ const props = defineProps<{
   errors?: Record<string, string>
   disabled?: boolean
   // 同一張草稿的新食品，可在品名欄以 @ 引用
-  newFoods?: { ref: string; name: string }[]
+  newFoods?: NewFoodOption[]
   // 原值（比較基準）；品名清空時明細編輯器沿用原品名
   original?: Partial<MealFormValue>
 }>()
@@ -32,9 +32,12 @@ watch(
   },
   { immediate: true },
 )
+// 食品資料庫的食品讀快取；同一張草稿的新食品用草稿中的內容
 const food = computed(() => {
-  const id = v.value.food?.id
-  return id ? (cachedFood(id) ?? null) : null
+  const f = v.value.food
+  if (f?.id) return cachedFood(f.id) ?? null
+  if (f?.ref) return props.newFoods?.find((n) => n.ref === f.ref)?.food ?? null
+  return null
 })
 const unitOptions = computed(() => {
   const f = food.value
