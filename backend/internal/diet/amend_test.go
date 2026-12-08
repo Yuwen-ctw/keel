@@ -175,7 +175,7 @@ func TestAmend_DraftValidation(t *testing.T) {
 	e := newMealEnv(t)
 	_, en := spaghettiMeal(t, e)
 	cases := []struct{ name, body, field string }{
-		{"unknown key", fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":null}}]`, en.ID), "amendments[0].set.food_id"},
+		{"unknown key", fmt.Sprintf(`[{"target_id":%q,"set":{"source":"user"}}]`, en.ID), "amendments[0].set.source"},
 		{"unknown target", fmt.Sprintf(`[{"target_id":%q,"set":{"name":"x"}}]`, uuid.New()), "amendments[0].target_id"},
 		{"bad unit", fmt.Sprintf(`[{"target_id":%q,"set":{"unit":"盒"}}]`, en.ID), "amendments[0].set.unit"},
 		{"null name", fmt.Sprintf(`[{"target_id":%q,"set":{"name":null}}]`, en.ID), "amendments[0].set.name"},
@@ -834,4 +834,188 @@ func TestAmendConfirmAllowsFoodArchivedAfterDraft(t *testing.T) {
 	testdb.Require(t, err == nil, "confirm: %v", err)
 	r, _ := e.posted(en.ID)
 	testdb.Require(t, dec(r.energy).Equal(dec("45")), "energy %s", r.energy)
+}
+
+// foodEntryOf 建立並確認一筆引用 foodID、100 g 的紀錄。
+func foodEntryOf(e *mealEnv, foodID uuid.UUID, qty, unit string) entryOut {
+	return e.confirmedMeal(fmt.Sprintf(`{"entries":[%s]}`,
+		entry(fmt.Sprintf(`"name":"早餐","food_id":%q,"quantity":%q,"unit":%q`, foodID, qty, unit))))[0]
+}
+
+// draftPreview 建立修改提案草稿，回傳確認前的預覽。
+func (e *mealEnv) draftPreview(amendments string) (events.Event, map[string]any) {
+	e.t.Helper()
+	ev, err := e.amendDraft(amendments)
+	testdb.Require(e.t, err == nil, "draft: %v", err)
+	return ev, readAmendView(e.t, ev).Amendments[0].Preview
+}
+
+// 換成另一個食品：營養依新食品與原份量重算，來源跟著新食品，預覽與確認一致。
+func TestAmend_FoodIDSwitch(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	cabbage := tfdaFood(t, e.pool, "高麗菜", "", "23")
+	en := foodEntryOf(e, nd.ID, "100", "g")
+	ev, pre := e.draftPreview(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q}}]`, en.ID, cabbage))
+	testdb.Require(t, dec(energyOf(pre)).Equal(dec("23")) && pre["source"] == "tfda" && pre["food_id"] == cabbage.String(), "preview %+v", pre)
+	_, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.foodID != nil && *r.foodID == cabbage && r.source == "tfda" && dec(r.energy).Equal(dec("23")), "posted %+v", r)
+}
+
+// 同時給份量與單位：依新食品的單位換算。
+func TestAmend_FoodIDWithQuantity(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	en := foodEntryOf(e, nd.ID, "100", "g")
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q,"quantity":"2","unit":"份"}}]`, en.ID, can.ID))
+	r, ok := e.posted(en.ID)
+	// 2 份 × 85 g × 210 / 100 = 357
+	testdb.Require(t, ok && r.foodID != nil && *r.foodID == can.ID && r.source == "label" && dec(r.energy).Equal(dec("357")), "posted %+v", r)
+}
+
+// food_id 為 null：取消引用，營養保留，來源為 user。
+func TestAmend_FoodIDNull(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	en := foodEntryOf(e, nd.ID, "100", "g")
+	_, pre := e.draftPreview(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":null}}]`, en.ID))
+	testdb.Require(t, dec(energyOf(pre)).Equal(dec("350")) && pre["source"] == "user" && pre["food_id"] == nil, "preview %+v", pre)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":null}}]`, en.ID))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.foodID == nil && r.source == "user" && dec(r.energy).Equal(dec("350")), "posted %+v", r)
+}
+
+func TestAmend_FoodIDNullWithNutrients(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	en := foodEntryOf(e, nd.ID, "100", "g")
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":null,"nutrients":{"energy":"500"}}}]`, en.ID))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.foodID == nil && r.source == "user" && dec(r.energy).Equal(dec("500")), "posted %+v", r)
+}
+
+// 引用食品又指定 nutrients 互相矛盾。
+func TestAmend_FoodIDAndNutrientsConflict(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	en := foodEntryOf(e, nd.ID, "100", "g")
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q,"nutrients":{"energy":"1"}}}]`, en.ID, can.ID))
+	invalidField(t, err, "amendments[0].set.food_id")
+}
+
+// 目標有拆解明細時，換引用食品必須同時給 components: []。
+func TestAmend_FoodIDNeedsClearComponents(t *testing.T) {
+	e := newMealEnv(t)
+	en, _, _ := breakdownEntry(t, e)
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q,"quantity":"100","unit":"g"}}]`, en.ID, can.ID))
+	invalidMsg(t, err, "amendments[0].set.components", clearMsg)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q,"quantity":"100","unit":"g","components":[]}}]`, en.ID, can.ID))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.foodID != nil && *r.foodID == can.ID && dec(r.energy).Equal(dec("210")), "posted %+v", r)
+	testdb.Require(t, len(e.currentComponents(en.ID)) == 0 && e.replacedComponents(en.ID) == 3, "components not cleared")
+}
+
+// 取消引用有明細的紀錄也要同時清空明細。
+func TestAmend_FoodIDNullNeedsClearComponents(t *testing.T) {
+	e := newMealEnv(t)
+	en, _, _ := breakdownEntry(t, e)
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":null}}]`, en.ID))
+	invalidMsg(t, err, "amendments[0].set.components", clearMsg)
+}
+
+// 食品已封存、不存在或屬於他人都回「食品不存在」。
+func TestAmend_FoodIDArchivedOrInvisible(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	other := testdb.NewUser(t, e.pool)
+	theirs := mustCreate(t, e.fs, e.ctx, other, canned())
+	en := foodEntryOf(e, nd.ID, "100", "g")
+	_, err := testdb.Superuser(t, e.pool).Exec(e.ctx, `UPDATE diet.foods SET status = 'archived' WHERE id = $1`, can.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	for name, id := range map[string]uuid.UUID{"封存": can.ID, "他人": theirs.ID, "不存在": uuid.New()} {
+		_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q}}]`, en.ID, id))
+		t.Run(name, func(t *testing.T) { invalidMsg(t, err, "amendments[0].set.food_id", "食品不存在") })
+	}
+}
+
+// 原本引用的食品被封存後，只改份量或指定同一個食品仍可接受。
+func TestAmend_OriginalArchivedFoodQuantityOnly(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	en := foodEntryOf(e, nd.ID, "100", "g")
+	_, err := testdb.Superuser(t, e.pool).Exec(e.ctx, `UPDATE diet.foods SET status = 'archived' WHERE id = $1`, nd.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"200"}}]`, en.ID))
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && dec(r.energy).Equal(dec("700")), "posted %+v", r)
+	e.amend(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q}}]`, en.ID, nd.ID))
+	r, ok = e.posted(en.ID)
+	testdb.Require(t, ok && r.foodID != nil && *r.foodID == nd.ID && dec(r.energy).Equal(dec("700")), "posted %+v", r)
+}
+
+// 新食品沒有目前的單位。
+func TestAmend_FoodIDUnknownUnit(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	en := foodEntryOf(e, nd.ID, "1", "把")
+	_, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q}}]`, en.ID, can.ID))
+	invalidField(t, err, "amendments[0].set.unit")
+}
+
+// 草稿建立後被引用的新食品才被封存，確認仍可套用。
+func TestAmend_FoodIDConfirmAllowsArchivedAfterDraft(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	en := foodEntryOf(e, nd.ID, "100", "g")
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q}}]`, en.ID, can.ID))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, err = testdb.Superuser(t, e.pool).Exec(e.ctx, `UPDATE diet.foods SET status = 'archived' WHERE id = $1`, can.ID)
+	testdb.Require(t, err == nil, "archive: %v", err)
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+}
+
+// 讀修改提案：current／before 附引用食品的名稱與來源。
+func TestReadAmendments_FoodNameOwner(t *testing.T) {
+	e := newMealEnv(t)
+	soy := noodle()
+	soy.Name = "無糖豆漿"
+	mine := mustCreate(t, e.fs, e.ctx, e.uid, soy)
+	cabbage := tfdaFood(t, e.pool, "高麗菜", "", "23")
+	free := freeMeal(e)
+	en := foodEntryOf(e, mine.ID, "100", "g")
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"200"}},{"target_id":%q,"set":{"quantity":"2"}}]`, en.ID, free.ID))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	var v amendView
+	testdb.Require(t, json.Unmarshal(ev.Payload["diet"], &v) == nil && len(v.Amendments) == 2, "payload %s", ev.Payload["diet"])
+	c0, c1 := v.Amendments[0].Current, v.Amendments[1].Current
+	testdb.Require(t, c0["food_name"] == "無糖豆漿" && c0["food_owner"] == "me", "mine %+v", c0)
+	_, hasName := c1["food_name"]
+	testdb.Require(t, hasName && c1["food_name"] == nil && c1["food_owner"] == nil, "free %+v", c1)
+
+	// 衛福部食品
+	tf := foodEntryOf(e, cabbage, "100", "g")
+	ev2, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"quantity":"200"}}]`, tf.ID))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	c := readAmendView(t, ev2).Amendments[0].Current
+	testdb.Require(t, c["food_name"] == "高麗菜" && c["food_owner"] == "tfda", "tfda %+v", c)
+
+	// 確認後 before 同樣附上。
+	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	b := []map[string]any{}
+	for _, a := range func() amendView { var v amendView; _ = json.Unmarshal(got.Payload["diet"], &v); return v }().Amendments {
+		b = append(b, a.Before)
+	}
+	testdb.Require(t, b[0]["food_name"] == "無糖豆漿" && b[0]["food_owner"] == "me" && b[1]["food_name"] == nil && b[1]["food_owner"] == nil, "before %+v", b)
+	_, hasName = b[1]["food_name"]
+	testdb.Require(t, hasName, "before 沒引用時也要有 food_name 欄位 %+v", b[1])
 }

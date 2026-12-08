@@ -54,7 +54,7 @@ func TestMealDefsDescribeNutrientKeysAndRules(t *testing.T) {
 
 func TestAmendableFieldNames(t *testing.T) {
 	got := AmendableFieldNames()
-	want := []string{"eaten_at", "meal_tag", "name", "quantity", "unit", "nutrients", "note", "components"}
+	want := []string{"eaten_at", "meal_tag", "name", "food_id", "quantity", "unit", "nutrients", "note", "components"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("AmendableFieldNames = %v，應為 %v", got, want)
 	}

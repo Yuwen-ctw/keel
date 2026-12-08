@@ -65,7 +65,7 @@ func TestToolDescriptionsGenerated(t *testing.T) {
 	testdb.Require(t, !strings.Contains(c, "amendments"), "create_draft 不含修改項目：%s", c)
 
 	a := desc["propose_amendment"]
-	for _, w := range []string{"target_id", "expense_line", "balance_snapshot", "meal_entry", "eaten_at、meal_tag、name、quantity、unit、nutrients、note、components"} {
+	for _, w := range []string{"target_id", "expense_line", "balance_snapshot", "meal_entry", "eaten_at、meal_tag、name、food_id、quantity、unit、nutrients、note、components", "set.food_id 換成另一個食品"} {
 		testdb.Require(t, strings.Contains(a, w), "propose_amendment 缺少 %q：%s", w, a)
 	}
 }

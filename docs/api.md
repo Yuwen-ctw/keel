@@ -97,6 +97,20 @@
 | `GET /api/v1/diet/drafts/summary` | 飲食草稿摘要 |
 | `GET /api/v1/nutrition/summary?from=&to=&period=` | 營養彙總；`period` 為 `day`、`week` 或 `month` |
 
+## 修改提案
+
+修改提案（`kind=amendment`、`kind=meal_amendment`）的 `payload` 每個修改項目有 `target_id`、`set`、`void`，讀回時另附：
+
+- `current`（草稿）：目標目前的內容，找不到或已作廢的目標不附；`before`（已確認）：確認當下修改前的內容；飲食修改項目另有 `preview`：套用修改後的內容。
+- **唯讀的顯示欄位**（輸入時忽略、不進修改紀錄）：
+  - 記帳修改項目的 `current`／`before` 附 `occurred_on`，為目標明細所屬事件的日期。
+  - 飲食修改項目的 `current`／`before` 附 `food_name`（引用食品目前的名稱）與 `food_owner`（`me` 為我的食品、`tfda` 為衛福部食品）；沒有引用食品、或食品已無法讀取時兩者為 `null`。
+- 飲食修改的 `set` 可用欄位：`eaten_at`、`meal_tag`、`name`、`food_id`、`quantity`、`unit`、`nutrients`、`note`、`components`。`set.food_id` 的規則：
+  - 給食品 ID：紀錄改為引用該食品，營養依 `set` 後的份量與單位（沒有時沿用原值，原本沒有則用食品的基準量與基準單位）以目前食品資料庫重算，`source` 沿用食品的來源。食品須可見且使用中，否則回 `invalid`（`field` 為 `…set.food_id`，「食品不存在」）；目標原本引用的食品即使已封存也接受。新食品沒有目前的單位時回 `invalid`（`field` 為 `…set.unit`）。
+  - 給 `null`：取消引用，營養保留目前值（或採用同時給的 `nutrients`），`source` 為 `user`。
+  - 非空的 `food_id` 不可同時給 `nutrients` 或非空的 `components`，違反回 `invalid`（`field` 為 `…set.food_id`）。
+  - 目標有拆解明細時，換引用或取消引用都必須同時給 `components: []`，否則回 `invalid`（`field` 為 `…set.components`）。
+
 ## 未來日期的紀錄
 
 `GET /api/v1/expenses`、`GET /api/v1/incomes`、`GET /api/v1/diet/meals` 可額外回傳日期晚於今天（Asia/Taipei）的紀錄，這些紀錄到那天才計入統計：

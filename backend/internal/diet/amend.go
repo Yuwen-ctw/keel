@@ -34,7 +34,7 @@ type AmendmentInput struct {
 // amendableFields 是 set 可使用的欄位（白名單）。
 var amendableFields = map[string]bool{
 	"eaten_at": true, "meal_tag": true, "name": true, "quantity": true, "unit": true, "nutrients": true, "note": true,
-	"components": true,
+	"components": true, "food_id": true,
 }
 
 // patch 是解碼並驗證後的 set；指標為 nil 代表沒有指定該欄位。
@@ -46,13 +46,20 @@ type patch struct {
 	unit       *string
 	nutrients  *Nutrients
 	note       optString
-	components *[]ComponentInput // 整份取代明細；空陣列表示移除明細（必須同時給 nutrients）
+	components *[]ComponentInput // 整份取代明細；空陣列表示移除明細（必須同時給 nutrients，或同時指定 food_id）
+	foodID     optUUID
 }
 
 // optString 區分「沒指定」與「設為 null」。
 type optString struct {
 	set bool
 	v   *string
+}
+
+// optUUID 區分「沒指定」與「設為 null」（取消引用食品）。
+type optUUID struct {
+	set bool
+	v   *uuid.UUID
 }
 
 func isNull(raw json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(raw), []byte("null")) }
@@ -65,7 +72,7 @@ func parsePatch(set map[string]json.RawMessage, field string) (patch, error) {
 			return p, apperr.Invalid(field+"."+key, "不支援修改這個欄位")
 		}
 		f := field + "." + key
-		if isNull(raw) && key != "meal_tag" && key != "note" {
+		if isNull(raw) && key != "meal_tag" && key != "note" && key != "food_id" {
 			return p, apperr.Invalid(f, "這個欄位不可設為 null")
 		}
 		var err error
@@ -137,6 +144,15 @@ func parsePatch(set map[string]json.RawMessage, field string) (patch, error) {
 					p.note.v = &s
 				}
 			}
+		case "food_id":
+			p.foodID.set = true
+			if !isNull(raw) {
+				var id uuid.UUID
+				if err := json.Unmarshal(raw, &id); err != nil || id == uuid.Nil {
+					return p, apperr.Invalid(f, "食品代號格式不正確")
+				}
+				p.foodID.v = &id
+			}
 		case "components":
 			var cs []ComponentInput
 			if err := jsonx.DecodeBytes(raw, &cs, f); err != nil {
@@ -145,11 +161,19 @@ func parsePatch(set map[string]json.RawMessage, field string) (patch, error) {
 			p.components = &cs
 		}
 	}
+	if p.foodID.v != nil {
+		switch {
+		case p.nutrients != nil:
+			return p, apperr.Invalid(field+".food_id", "引用食品時不可同時指定 nutrients")
+		case p.components != nil && len(*p.components) > 0:
+			return p, apperr.Invalid(field+".food_id", "引用食品時不可同時指定非空的 components")
+		}
+	}
 	if p.components != nil {
 		switch {
 		case len(*p.components) > 0 && p.nutrients != nil:
 			return p, apperr.Invalid(field+".components", "修改明細時不可同時指定 nutrients")
-		case len(*p.components) == 0 && p.nutrients == nil:
+		case len(*p.components) == 0 && p.nutrients == nil && !p.foodID.set:
 			return p, apperr.Invalid(field+".components", msgClearComponents)
 		}
 	}
@@ -272,7 +296,14 @@ func checkTarget(r mealRow, found bool, field string) error {
 	return nil
 }
 
+// msgFoodNotFound 是 set.food_id 指向不存在、他人或已封存的食品時的錯誤訊息。
+const msgFoodNotFound = "食品不存在"
+
 // applyPatch 依規則算出修改後的內容：
+//  0. set 含 food_id（沒有同時給非空 components）：非空時改為引用該食品，營養依 set 後的份量與單位以目前食品資料庫重算
+//     （沒有份量或單位時用食品的基準量與基準單位），source 依食品來源；食品必須可見且使用中，
+//     目標原本引用的或提案草稿引用過的食品除外。null 時取消引用，營養保留（或採用同時給的 nutrients），source 設為 user。
+//     目標有明細時必須同時給 components: []。
 //  1. set 含非空的 components：整份取代明細，營養為各項加總，food_id 設為空、source 設為 breakdown。
 //     明細指向的食品必須是使用中、目標原本就引用的，或在 draftRefs 中（已存在的提案草稿本身引用的；建立草稿時為 nil）。
 //     id 對得上目前明細且 food_id、用量、單位都沒變的項目沿用原本的營養快照與來源。
@@ -304,6 +335,52 @@ func applyPatch(ctx context.Context, tx pgx.Tx, foods foodCache, r mealRow, p pa
 		out.unit = &u
 	}
 	switch {
+	case p.foodID.set && !(p.components != nil && len(*p.components) > 0):
+		if len(r.components) > 0 {
+			if p.components == nil {
+				return out, apperr.Invalid(field+".components", msgClearComponents)
+			}
+			out.components = []Component{}
+			out.replaceComponents = true
+		}
+		if p.foodID.v == nil {
+			// 取消引用：營養保留目前值（或採用同時給的 nutrients），來源改為 user。
+			if p.nutrients != nil {
+				out.nutrients = *p.nutrients
+			}
+			out.foodID = nil
+			out.source = "user"
+			break
+		}
+		f, err := foods.load(ctx, tx, *p.foodID.v)
+		var ae *apperr.Error
+		if errors.As(err, &ae) && ae.Code == "not_found" {
+			return out, apperr.Invalid(field+".food_id", msgFoodNotFound)
+		}
+		if err != nil {
+			return out, err
+		}
+		// 目標原本引用的食品，以及提案草稿已引用過的食品，即使之後被封存也接受。
+		if f.Status != "active" && (r.foodID == nil || *r.foodID != f.ID) && !draftRefs[f.ID] {
+			return out, apperr.Invalid(field+".food_id", msgFoodNotFound)
+		}
+		if out.quantity == nil {
+			q := f.BaseAmount
+			out.quantity = &q
+		}
+		if out.unit == nil {
+			u := f.BaseUnit
+			out.unit = &u
+		}
+		n, err := NutrientsFor(f, *out.quantity, *out.unit)
+		if errors.Is(err, ErrUnknownUnit) {
+			return out, apperr.Invalid(field+".unit", "這個食物沒有這個單位")
+		}
+		if err != nil {
+			return out, err
+		}
+		id := f.ID
+		out.foodID, out.nutrients, out.source = &id, n, f.Source
 	case p.components != nil && len(*p.components) > 0:
 		existing := map[uuid.UUID]bool{}
 		for id := range draftRefs {
@@ -395,11 +472,15 @@ func scaleComponents(in []Component, num, den decimal.Decimal, field string) ([]
 	return out, total, nil
 }
 
-// draftFoodRefs 回傳提案草稿各項 set.components 引用的食品 id：建立草稿時已確認可用，
+// draftFoodRefs 回傳提案草稿各項 set.food_id 與 set.components 引用的食品 id：建立草稿時已確認可用，
 // 之後被停用（例如衛福部同步）也不影響預覽與確認。格式錯誤的 set 略過，由 parsePatch 回報。
 func draftFoodRefs(sets []map[string]json.RawMessage) map[uuid.UUID]bool {
 	refs := map[uuid.UUID]bool{}
 	for _, set := range sets {
+		var fid *uuid.UUID
+		if json.Unmarshal(set["food_id"], &fid) == nil && fid != nil {
+			refs[*fid] = true
+		}
 		var cs []struct {
 			FoodID *uuid.UUID `json:"food_id"`
 		}
@@ -510,13 +591,15 @@ func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 //   - current：目標目前的內容，只在提案仍是草稿時附上（找不到或已作廢的目標不附）。
 //   - preview：套用這項修改後的內容；草稿時以目前的食品資料庫即時計算，確認後為實際套用的結果。
 //   - before：確認後才有，修改前的內容。
+//
+// current 與 before 另附僅供顯示的 food_name、food_owner（me 或 tfda；沒有引用食品時為 null），不寫進修改紀錄。
 type amendmentOut struct {
 	TargetID uuid.UUID                  `json:"target_id"`
 	Set      map[string]json.RawMessage `json:"set"`
 	Void     bool                       `json:"void"`
 	Current  map[string]any             `json:"current,omitempty"`
 	Preview  map[string]any             `json:"preview,omitempty"`
-	Before   json.RawMessage            `json:"before,omitempty"`
+	Before   map[string]any             `json:"before,omitempty"`
 }
 
 // appliedSnapshot 是 diet.meal_amendments.before 欄位在確認後的內容：修改前與修改後的快照。
@@ -551,7 +634,9 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 			if err := json.Unmarshal(applied, &s); err != nil {
 				return nil, err
 			}
-			a.Before = s.Before
+			if err := json.Unmarshal(s.Before, &a.Before); err != nil {
+				return nil, err
+			}
 			if len(s.After) > 0 {
 				if err := json.Unmarshal(s.After, &a.Preview); err != nil {
 					return nil, err
@@ -563,6 +648,14 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	foods := foodCache{}
+	for i := range out {
+		if out[i].Before != nil {
+			if err := annotateFood(ctx, tx, foods, out[i].Before); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if status != "draft" {
 		return out, nil
@@ -586,7 +679,6 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 		sets[i] = a.Set
 	}
 	refs := draftFoodRefs(sets)
-	foods := foodCache{}
 	now := time.Now()
 	for i := range out {
 		a := &out[i]
@@ -595,6 +687,9 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 			continue
 		}
 		a.Current = loaded[a.TargetID].snapshot()
+		if err := annotateFood(ctx, tx, foods, a.Current); err != nil {
+			return nil, err
+		}
 		if a.Void {
 			after := r
 			after.voidedAt = &now
@@ -619,6 +714,34 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]amendm
 		state[a.TargetID] = after
 	}
 	return out, nil
+}
+
+// annotateFood 在快照（current 或 before）附上引用食品的目前名稱與來源（me 或 tfda）；
+// 沒有引用，或食品已無法讀取時兩者為 null。
+func annotateFood(ctx context.Context, tx pgx.Tx, foods foodCache, snap map[string]any) error {
+	var id uuid.UUID
+	switch v := snap["food_id"].(type) {
+	case *uuid.UUID:
+		if v != nil {
+			id = *v
+		}
+	case string:
+		id, _ = uuid.Parse(v)
+	}
+	snap["food_name"], snap["food_owner"] = nil, nil
+	if id == uuid.Nil {
+		return nil
+	}
+	f, err := foods.load(ctx, tx, id)
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	snap["food_name"], snap["food_owner"] = f.Name, f.Owner
+	return nil
 }
 
 // validateAmendmentEvent 在確認前檢查：提案至少要有一項修改。
