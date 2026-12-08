@@ -27,3 +27,8 @@ export function loadFood(id: string): Promise<Food | null> {
   pending.set(id, p)
   return p
 }
+
+// 記下已取得的食品（例如搜尋結果的完整內容）：之後依 ID 讀取時直接使用，不再請求
+export function rememberFood(f: Food): void {
+  cache.set(f.id, f)
+}

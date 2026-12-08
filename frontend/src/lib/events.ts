@@ -5,6 +5,8 @@ export type DietEntry = Pick<MealEntry, 'eaten_at' | 'meal_tag' | 'name' | 'food
   id?: string
   food_ref?: string | null
   food_name?: string | null
+  // 引用食品的來源（僅供顯示；修改提案的 current／before 附上）
+  food_owner?: 'me' | 'tfda' | null
   components?: MealComponent[]
 }
 

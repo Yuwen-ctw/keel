@@ -1,3 +1,5 @@
+import MealFields from '../../components/fields/MealFields.vue'
+import NewFoodFields from '../../components/fields/NewFoodFields.vue'
 import { dateTaipei, timeTaipei, toTaipeiLocal } from '../dates'
 import { MEAL_TAG_LABEL, NUTRIENTS, formatNutrient, type MealComponent } from '../diet'
 import type { DietEntry, DietNewFood } from '../events'
@@ -66,6 +68,7 @@ export const mealEntryDef: ItemDef<DietEntry> = {
   kind: 'meal_entry',
   label: '飲食',
   amountKey: 'energy',
+  form: MealFields,
   row: (e, ctx) => mealRow(e, ctx, true),
   fields: [
     field('name', '品名', (e) => e.name || DASH),
@@ -116,6 +119,7 @@ export const foodTitle = (f: { name?: string; brand?: string } | undefined, fall
 export const newFoodDef: ItemDef<DietNewFood> = {
   kind: 'new_food',
   label: '新食品',
+  form: NewFoodFields,
   row(nf) {
     const f = nf.food
     const base = [f.base_amount, f.base_unit].filter((x) => !empty(x)).join(' ')
