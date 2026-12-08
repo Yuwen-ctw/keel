@@ -42,7 +42,7 @@ export interface SettingsPayload {
 }
 
 // 兩個可為空的數字字串是否相等（"60" 與 "60.0000" 相等）
-const sameNum = (a: string | null | undefined, b: string | null | undefined) =>
+export const sameNum = (a: string | null | undefined, b: string | null | undefined) =>
   a == null || b == null ? a == null && b == null : Number(a) === Number(b)
 
 // describeTargetChange 以原本值描述營養門檻的變化：只列有變化的一側；全部清除與不變另有寫法。
