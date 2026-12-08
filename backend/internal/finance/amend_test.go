@@ -853,3 +853,48 @@ func TestAmend_DeductionAmountValidated(t *testing.T) {
 	_, err = f.amendDraft("2026-11-15", one("balance_snapshot", id, "update", `{"amount":"49000"}`))
 	testdb.Require(t, err == nil, "valid amount: %v", err)
 }
+
+// 草稿修改提案的 current 附上原明細所屬事件的日期，供畫面顯示。
+func TestReadAmendments_CurrentHasOccurredOn(t *testing.T) {
+	f := setup(t)
+	exp := f.confirmed("2026-12-02", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	am := f.mustAmendDraft("2026-12-08", one("expense_line", f.lineID("expense_lines", exp.ID, ""), "update", `{"amount":"380"}`))
+	c := readLines(t, am).Amendments[0].Current
+	testdb.Require(t, c["occurred_on"] == "2026-12-02", "current %v", c)
+}
+
+// 已確認修改提案的 before 附上原明細所屬事件的日期。
+func TestReadAmendments_BeforeHasOccurredOn(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exp := f.confirmed("2026-12-02", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	am := f.mustAmendDraft("2026-12-08", one("expense_line", f.lineID("expense_lines", exp.ID, ""), "update", `{"amount":"380"}`))
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	b := readLines(t, got).Amendments[0].Before
+	testdb.Require(t, b["occurred_on"] == "2026-12-02", "before %v", b)
+}
+
+// 輸入時帶的 current.occurred_on 一律忽略，不會進修改紀錄。
+func TestAmendment_InputOccurredOnIgnored(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exp := f.confirmed("2026-12-02", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	am := f.mustAmendDraft("2026-12-08", one("expense_line", line, "update", `{"amount":"380"}`))
+	items := fmt.Sprintf(`[{"target":"expense_line","target_id":"%s","action":"update","set":{"amount":"380"},"current":{"occurred_on":"1999-01-01"},"before":{"occurred_on":"1999-01-01"}}]`, line)
+	_, err := f.ev.ReplaceDraft(ctx, f.uid, am.ID, events.CreateInput{
+		Kind: "amendment", OccurredOn: "2026-12-08", Note: "修正金額", Source: events.Source{Type: "chat", Ref: "conv-1"},
+		Payload: map[string]json.RawMessage{"finance": json.RawMessage(`{"amendments":` + items + `}`)},
+	})
+	testdb.Require(t, err == nil, "replace: %v", err)
+	_, err = f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	for _, c := range f.changes(am.ID) {
+		_, hasBefore := c.before["occurred_on"]
+		_, hasAfter := c.after["occurred_on"]
+		testdb.Require(t, !hasBefore && !hasAfter, "record change %v / %v", c.before, c.after)
+	}
+}

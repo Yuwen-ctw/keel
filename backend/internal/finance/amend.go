@@ -921,6 +921,16 @@ func attachDisplayBefore(ctx context.Context, tx pgx.Tx, a AmendmentInput) error
 			a.Before["kind"] = kind
 		}
 	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	// 原明細所屬事件的日期，僅供顯示，輸入時忽略、不進修改紀錄；找不到時不附。
+	var on string
+	err = tx.QueryRow(ctx, `SELECT to_char(e.occurred_on, 'YYYY-MM-DD') FROM `+amendTargets[a.Target].table+` t
+		JOIN core.events e ON e.id = t.event_id WHERE t.id=$1`, a.TargetID).Scan(&on)
+	if err == nil {
+		a.Before["occurred_on"] = on
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -965,6 +975,8 @@ func readAmendments(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) ([]Amendm
 		if list[i].Current, err = snapshot(list[i].Target, row); err != nil {
 			return nil, err
 		}
+		// 原明細所屬事件的日期，僅供顯示，輸入時忽略、不進修改紀錄。
+		list[i].Current["occurred_on"] = row.occurredOn
 		if list[i].Target == "transfer" {
 			// 轉出、轉入金額的幣別由帳戶決定；帳戶不可修改，只供顯示。
 			t := row.lines.Transfers[0]
