@@ -99,6 +99,22 @@ export function isDeductionTemplate(f: Finance): boolean {
   )
 }
 
+// 餘額的原本值：已確認取 prev_amount，草稿取 before；都沒有為 null
+export function priorBalance(x: Pick<BalanceLine, 'prev_amount' | 'before'>): string | null {
+  return x.prev_amount ?? x.before ?? null
+}
+
+// 新餘額為負（0 不算）
+export function isNegativeBalance(x: Pick<BalanceLine, 'amount'>): boolean {
+  return x.amount.trim().startsWith('-') && !isZeroMoney(x.amount)
+}
+
+// 「原 → 新」：沒有原本值時原本顯示為「無」
+export function balanceTransition(x: BalanceLine, money: (amount: string) => string): string {
+  const orig = priorBalance(x)
+  return `${orig == null ? '無' : money(orig)} → ${money(x.amount)}`
+}
+
 // 餘額列的顯示：原本值取 prev_amount（已確認）或 before（草稿）；扣款快照一律顯示原本 → 改為與差額
 export function balanceText(
   x: BalanceLine,
@@ -110,14 +126,14 @@ export function balanceText(
     if (x.delta != null) return { label: '扣款', text: signedMoney(String(x.delta), money), negative: false }
     return { label: '餘額', text: money(x.amount), negative: false }
   }
-  const orig = x.prev_amount ?? x.before ?? null
-  const negative = x.amount.trim().startsWith('-') && !isZeroMoney(x.amount)
+  const orig = priorBalance(x)
+  const negative = isNegativeBalance(x)
   const diff = () => {
     const d = orig == null ? String(x.delta) : sumMoney([x.amount, negateMoney(orig)])
     return `（${signedMoney(d, money)}）`
   }
   if (x.delta != null) {
-    return { label: '扣款', text: `${orig == null ? '無' : money(orig)} → ${money(x.amount)}${diff()}`, negative }
+    return { label: '扣款', text: `${balanceTransition(x, money)}${diff()}`, negative }
   }
   if (orig != null) return { label: '餘額', text: `${money(orig)} → ${money(x.amount)}${diff()}`, negative }
   return { label: '餘額', text: money(x.amount), negative }

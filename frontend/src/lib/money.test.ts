@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatCurrencyAmount, formatMoney, formatPercent, formatPrice, isZeroMoney, negateMoney, signedMoney, sumMoney } from './money'
+import { formatCurrencyAmount, formatMoney, formatPercent, formatPrice, isZeroMoney, mulDecimals, negateMoney, signedMoney, sumMoney } from './money'
 
 describe('formatMoney', () => {
   it('四捨五入到整數並加千分位，不帶前綴', () => {
@@ -101,5 +101,18 @@ describe('formatCurrencyAmount', () => {
   })
   it('未列出的幣別以兩位小數顯示', () => {
     expect(formatCurrencyAmount('7.1', 'EUR')).toBe('EUR 7.10')
+  })
+})
+
+describe('mulDecimals', () => {
+  it('精確相乘並保留小數位', () => {
+    expect(mulDecimals('10', '600')).toBe('6000')
+    expect(mulDecimals('2.5', '10.5')).toBe('26.25')
+    expect(mulDecimals('-2', '0.5')).toBe('-1.0')
+  })
+  it('格式不符回傳 null', () => {
+    expect(mulDecimals('abc', '1')).toBeNull()
+    expect(mulDecimals('1e3', '1')).toBeNull()
+    expect(mulDecimals('', '1')).toBeNull()
   })
 })

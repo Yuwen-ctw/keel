@@ -1,5 +1,5 @@
 import { api } from './api'
-import { group, MINUS } from './money'
+import { group, MINUS, mulDecimals, parseDecimal } from './money'
 import type { DietEntry, EventDoc } from './events'
 import { rangeParams, type RangePlan } from './recordRange'
 import type { FoodTag } from './foodLabels'
@@ -155,15 +155,6 @@ export function formatNutrient(v: string): string {
   return `${sign}${group(int)}${d === '0' ? '' : '.' + d}`
 }
 
-// 十進位字串 → [整數值, 小數位數]；格式不符回傳 null
-function parseDecimal(s: string): [bigint, number] | null {
-  const m = /^(-?)(\d*)(?:\.(\d*))?$/.exec(s.trim())
-  if (!m || (m[2] === '' && !m[3])) return null
-  const frac = m[3] ?? ''
-  const v = BigInt((m[2] || '0') + frac)
-  return [m[1] === '-' ? -v : v, frac.length]
-}
-
 // value × num ÷ den，以 BigInt 精確計算，四捨五入（half away from zero）到小數 4 位並去掉尾端 0。
 // 任一值格式不符或 den 為 0 時回傳原值。
 export function scaleDecimal(value: string, num: string, den: string): string {
@@ -312,20 +303,6 @@ export function scaleComponent(c: MealComponent, base: Food, quantity: string): 
 export function foodUnitAmount(food: Food, unit: string): string | null {
   if (unit === food.base_unit) return '1'
   return food.units?.find((u) => u.name === unit)?.amount ?? null
-}
-
-// 兩個十進位字串精確相乘
-function mulDecimals(a: string, b: string): string | null {
-  const x = parseDecimal(a)
-  const y = parseDecimal(b)
-  if (!x || !y) return null
-  const scale = x[1] + y[1]
-  const total = x[0] * y[0]
-  const neg = total < 0n
-  const digits = (neg ? -total : total).toString().padStart(scale + 1, '0')
-  const int = digits.slice(0, digits.length - scale)
-  const frac = digits.slice(digits.length - scale)
-  return `${neg ? '-' : ''}${int}${frac ? '.' + frac : ''}`
 }
 
 // 食品在某用量下的營養：食品營養 × (用量 × 單位量) ÷ 基準用量；食品沒有這個單位或用量格式不符時為 null

@@ -23,7 +23,30 @@ export function group(int: string): string {
   return int.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
-export type Currency = 'TWD' | 'USD'
+// 十進位字串 → [整數值, 小數位數]；格式不符（含空字串、科學記號）回傳 null
+export function parseDecimal(s: string): [bigint, number] | null {
+  const m = /^(-?)(\d*)(?:\.(\d*))?$/.exec(s.trim())
+  if (!m || (m[2] === '' && !m[3])) return null
+  const frac = m[3] ?? ''
+  const v = BigInt((m[2] || '0') + frac)
+  return [m[1] === '-' ? -v : v, frac.length]
+}
+
+// 兩個十進位字串精確相乘（BigInt）；任一格式不符回傳 null
+export function mulDecimals(a: string, b: string): string | null {
+  const x = parseDecimal(a)
+  const y = parseDecimal(b)
+  if (!x || !y) return null
+  const scale = x[1] + y[1]
+  const total = x[0] * y[0]
+  const neg = total < 0n
+  const digits = (neg ? -total : total).toString().padStart(scale + 1, '0')
+  const int = digits.slice(0, digits.length - scale)
+  const frac = digits.slice(digits.length - scale)
+  return `${neg ? '-' : ''}${int}${frac ? '.' + frac : ''}`
+}
+
+export type Currency ='TWD' | 'USD'
 
 // 台幣顯示為整數（四捨五入，half away from zero），不帶 NT$ 前綴；USD 加 US$ 並顯示到分
 export function formatMoney(

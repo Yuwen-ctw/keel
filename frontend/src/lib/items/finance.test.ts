@@ -20,6 +20,7 @@ function makeCtx(over: Partial<ItemCtx> = {}): ItemCtx {
     accounts,
     accountName: (id) => accounts.find((a) => a.id === id)?.name ?? '帳戶',
     accountCurrency: (id) => (accounts.find((a) => a.id === id)?.currency === 'USD' ? 'USD' : 'TWD'),
+    isKnownInstrument: (accountId, symbol) => accountId === 'a3' && symbol.trim().toUpperCase() === '2330',
     food: () => null,
     status: 'draft',
     occurredOn: '2026-12-08',
@@ -143,6 +144,15 @@ describe('balance', () => {
     expect(r.amount?.text).toBe('9,000')
     expect(r.meta).toEqual([])
   })
+  it('no delta never shows 餘額 meta even with a prior value', () => {
+    const r = def.row({ account_id: 'a1', amount: '9000', before: '10000' }, makeCtx())
+    expect(r.amount?.text).toBe('9,000')
+    expect(r.meta).toEqual([])
+  })
+  it('negative new balance is warn tone', () => {
+    const r = def.row({ account_id: 'a1', amount: '-500', delta: '-1500', before: '1000' }, makeCtx())
+    expect(r.meta).toEqual([{ text: '餘額 1,000 → −500', tone: 'warn' }])
+  })
   it('discarded shows delta only', () => {
     const r = def.row({ account_id: 'a1', amount: '9000', delta: '500', before: '8500' }, makeCtx({ status: 'discarded' }))
     expect(r.amount?.text).toBe('+500')
@@ -168,11 +178,27 @@ describe('trade', () => {
     expect(r.meta[0].text).toBe('賣出 2.5 股 × 10.5')
     expect(r.amount?.text).toBe('26')
   })
-  it('validate: quantity, price, new instrument name and class', () => {
+  it('unparseable operand shows — instead of 0', () => {
+    expect(def.row({ ...line, price: 'abc' }, makeCtx()).amount?.text).toBe('—')
+    expect(def.row({ ...line, quantity: '1e3' }, makeCtx()).amount?.text).toBe('—')
+    expect(def.row({ ...line, fee: 'x' }, makeCtx()).amount?.text).toBe('—')
+    expect(def.row({ ...line, quantity: '' }, makeCtx()).amount?.text).toBe('—')
+  })
+  it('validate: quantity and price required', () => {
     expect(def.validate!({ ...line, quantity: '', price: '' }, makeCtx())).toEqual({ quantity: '請輸入數量', price: '請輸入價格' })
-    expect(
-      def.validate!({ ...line, name: '', asset_class: '', new_instrument: true }, makeCtx()),
-    ).toEqual({ name: '請輸入名稱', asset_class: '請選擇類別' })
+  })
+  it('validate: known symbol needs no name or class', () => {
+    expect(def.validate!({ ...line, name: '', asset_class: '' }, makeCtx())).toEqual({})
+  })
+  it('validate: unknown symbol requires name and class', () => {
+    expect(def.validate!({ ...line, symbol: '9999', name: '', asset_class: '' }, makeCtx())).toEqual({
+      name: '請輸入名稱',
+      asset_class: '請選擇類別',
+    })
+    expect(def.validate!({ ...line, symbol: '9999', name: '新股', asset_class: 'stock' }, makeCtx())).toEqual({})
+  })
+  it('validate: blank symbol skips the instrument rule', () => {
+    expect(def.validate!({ ...line, symbol: ' ', name: '' }, makeCtx())).toEqual({})
   })
   it('blank picks first brokerage account', () => {
     expect(def.blank!(makeCtx(), [])).toMatchObject({ account_id: 'a3', fee: '0', tax: '0' })

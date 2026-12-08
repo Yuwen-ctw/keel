@@ -1,7 +1,15 @@
 import type { ExpenseLine } from '../../components/ExpenseForm.vue'
 import { categoryLabel, tagName, type CatalogList } from '../catalog'
-import type { BalanceLine, BudgetEntryLine, IncomeLine, TradeLine, TransferLine } from '../financeLines'
-import { formatMoney, formatPrice, isZeroMoney, signedMoney, sumMoney, type Currency } from '../money'
+import {
+  balanceTransition,
+  isNegativeBalance,
+  type BalanceLine,
+  type BudgetEntryLine,
+  type IncomeLine,
+  type TradeLine,
+  type TransferLine,
+} from '../financeLines'
+import { formatMoney, formatPrice, isZeroMoney, mulDecimals, parseDecimal, signedMoney, sumMoney, type Currency } from '../money'
 import { FAILED_TEXT, LOADING_TEXT, nameText } from './format'
 import type { FieldSpec, ItemCtx, ItemDef, MetaPart, RowView } from './types'
 
@@ -51,26 +59,13 @@ function openAccounts(ctx: ItemCtx, type?: string) {
 
 // ---- 金額 ----
 
-// 字串精確乘法（BigInt），結果去掉尾端 0；負號只取絕對值（賣出的股數為負）
-function mulDecimal(a: string, b: string): string {
-  const parse = (s: string) => {
-    const m = /^\s*[+-]?(\d*)(?:\.(\d*))?\s*$/.exec(s)
-    const int = m?.[1] ?? ''
-    const frac = m?.[2] ?? ''
-    return { digits: BigInt((int + frac) || '0'), scale: frac.length }
-  }
-  const x = parse(a)
-  const y = parse(b)
-  const scale = x.scale + y.scale
-  const digits = (x.digits * y.digits).toString().padStart(scale + 1, '0')
-  const int = digits.slice(0, digits.length - scale)
-  const frac = digits.slice(digits.length - scale).replace(/0+$/, '')
-  return frac ? `${int}.${frac}` : int
-}
-
-// 投資交易成交總額：股數 × 單價 + 手續費 + 稅
-export function tradeTotal(x: Pick<TradeLine, 'quantity' | 'price' | 'fee' | 'tax'>): string {
-  return sumMoney([mulDecimal(x.quantity, x.price), x.fee || '0', x.tax || '0'])
+// 投資交易成交總額：股數絕對值 × 單價 + 手續費 + 稅（賣出的股數為負）；任一數值格式不符為 null
+export function tradeTotal(x: Pick<TradeLine, 'quantity' | 'price' | 'fee' | 'tax'>): string | null {
+  const fee = x.fee || '0'
+  const tax = x.tax || '0'
+  const gross = mulDecimals(x.quantity.trim().replace(/^-/, ''), x.price)
+  if (gross === null || !parseDecimal(fee) || !parseDecimal(tax)) return null
+  return sumMoney([gross, fee, tax])
 }
 
 // ---- 驗證 ----
@@ -269,15 +264,10 @@ export const balanceDef: ItemDef<BalanceLine> = {
     const hasDelta = x.delta != null
     // 已捨棄的草稿沒有可信的餘額基準，只顯示增減
     const deltaOnly = ctx.status === 'discarded'
-    const orig = x.prev_amount ?? x.before ?? null
-    const hasAmount = x.amount.trim() !== ''
     const meta: MetaPart[] = []
-    if (!deltaOnly && hasAmount && (hasDelta || orig != null)) {
-      const negative = x.amount.trim().startsWith('-') && !isZeroMoney(x.amount)
-      meta.push({
-        text: `餘額 ${orig == null ? '無' : money(orig)} → ${money(x.amount)}`,
-        tone: negative ? 'warn' : undefined,
-      })
+    // 給增減時列「餘額 原 → 新」；範本的扣款沒有新餘額，不列
+    if (hasDelta && !deltaOnly && x.amount.trim() !== '') {
+      meta.push({ text: `餘額 ${balanceTransition(x, money)}`, tone: isNegativeBalance(x) ? 'warn' : undefined })
     }
     const amount = hasDelta ? signedMoney(String(x.delta), money) : money(x.amount)
     return newRow('餘額', acctText(ctx, x.account_id), { amount: { text: amount }, meta })
@@ -304,6 +294,11 @@ const tradePrice = (x: TradeLine, ctx: ItemCtx, v: string) =>
   formatPrice(v, { currency: ctx.accountCurrency(x.account_id) })
 const isZeroish = (s: string | undefined) => !s || isZeroMoney(s)
 
+const totalText = (x: TradeLine, ctx: ItemCtx): string => {
+  const total = tradeTotal(x)
+  return total === null ? DASH : formatMoney(total, { currency: ctx.accountCurrency(x.account_id) })
+}
+
 export const tradeDef: ItemDef<TradeLine> = {
   kind: 'trade',
   label: '投資交易',
@@ -311,7 +306,7 @@ export const tradeDef: ItemDef<TradeLine> = {
     const sell = x.quantity.trim().startsWith('-')
     const main = [x.symbol, x.name].filter(Boolean).join(' ') || '投資交易'
     return newRow('投資交易', main, {
-      amount: { text: formatMoney(tradeTotal(x), { currency: ctx.accountCurrency(x.account_id) }) },
+      amount: { text: totalText(x, ctx) },
       meta: metaTexts(
         `${sell ? '賣出' : '買進'} ${sell ? x.quantity.trim().slice(1) : x.quantity} 股 × ${tradePrice(x, ctx, x.price)}`,
         !isZeroish(x.fee) && `手續費 ${tradePrice(x, ctx, x.fee)}`,
@@ -331,12 +326,12 @@ export const tradeDef: ItemDef<TradeLine> = {
     field('tax', '稅', dashed((x) => x.tax, (r, x, ctx) => tradePrice(x, ctx, r))),
     field('note', '備註', plain('note'), filled('note')),
   ],
-  validate(x) {
+  validate(x, ctx) {
     const e: Record<string, string> = {}
     if (x.quantity.trim() === '') e.quantity = '請輸入數量'
     if (x.price.trim() === '') e.price = '請輸入價格'
-    // 新標的需要名稱與類別
-    if (x.new_instrument && (x.symbol ?? '').trim() !== '') {
+    // 代號在該帳戶市場還沒有標的時，需要名稱與類別
+    if ((x.symbol ?? '').trim() !== '' && !ctx.isKnownInstrument(x.account_id, x.symbol ?? '')) {
       if ((x.name ?? '').trim() === '') e.name = '請輸入名稱'
       if (!x.asset_class) e.asset_class = '請選擇類別'
     }

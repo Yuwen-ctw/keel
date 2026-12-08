@@ -16,6 +16,8 @@ export interface ItemCtx {
   accounts: Account[] | null | 'failed'
   accountName(id: string): string
   accountCurrency(id: string): Currency
+  // 代號在該帳戶市場（台幣帳戶 TW、美元帳戶 US）是否已有標的
+  isKnownInstrument(accountId: string, symbol: string): boolean
   food(id: string): Food | null | undefined // undefined = 讀取中（lib/foodCache）
   status: 'draft' | 'confirmed' | 'discarded' | string
   occurredOn: string
