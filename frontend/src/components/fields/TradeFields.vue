@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useCatalog, type Account } from '../../lib/catalog'
-import { isLocked, type TradeLine } from '../../lib/financeLines'
+import { isLocked, tradeNeedsNew, type TradeLine } from '../../lib/financeLines'
 import { useFieldModel } from './useFieldModel'
 
 // 受控欄位區：目錄預設取自 useCatalog；外框表單可傳入同名 props 覆寫
@@ -17,6 +17,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [TradeLine] }>()
 
+// 目錄來源只在 setup 決定一次：這幾個目錄 props 不可在 undefined 與有值之間切換
 const catalog = props.accounts ? null : useCatalog()
 const accounts = computed(() => props.accounts ?? catalog?.accounts.data.value ?? [])
 
@@ -39,7 +40,7 @@ const accountOptions = computed(() =>
 )
 const currency = computed(() => accounts.value.find((a) => a.id === accountId.value)?.currency ?? null)
 const cur = computed(() => (currency.value ? `（${currency.value}）` : ''))
-const needsNew = computed(() => !!props.isKnown && symbol.value.trim() !== '' && !props.isKnown(accountId.value, symbol.value))
+const needsNew = computed(() => tradeNeedsNew(props.modelValue, props.isKnown))
 </script>
 
 <template>
@@ -59,12 +60,12 @@ const needsNew = computed(() => !!props.isKnown && symbol.value.trim() !== '' &&
     <template v-if="needsNew">
       <label class="field">
         <span class="lbl">名稱</span>
-        <input v-model="name" type="text" name="name" :disabled="disabled" :aria-invalid="!!err('name')" />
+        <input v-model="name" type="text" name="name" :disabled="lk('name')" :aria-invalid="!!err('name')" />
         <span v-if="err('name')" class="err" role="alert">{{ err('name') }}</span>
       </label>
       <label class="field">
         <span class="lbl">類別</span>
-        <select v-model="assetClass" name="asset_class" :disabled="disabled" :aria-invalid="!!err('asset_class')">
+        <select v-model="assetClass" name="asset_class" :disabled="lk('asset_class')" :aria-invalid="!!err('asset_class')">
           <option value="" disabled>請選擇</option>
           <option value="equity">股票</option>
           <option value="bond">債券</option>

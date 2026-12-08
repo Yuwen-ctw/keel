@@ -22,7 +22,7 @@ export function normalizeTransferTo(accounts: Account[], line: TransferLine, sam
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useCatalog } from '../../lib/catalog'
-import { isLocked } from '../../lib/financeLines'
+import { accountCurrencyOf, isLocked, transferCrossCurrency } from '../../lib/financeLines'
 import { useFieldModel } from './useFieldModel'
 
 // 受控欄位區：目錄預設取自 useCatalog；外框表單可傳入同名 props 覆寫
@@ -38,6 +38,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [TransferLine] }>()
 
+// 目錄來源只在 setup 決定一次：這幾個目錄 props 不可在 undefined 與有值之間切換
 const catalog = props.accounts ? null : useCatalog()
 const accounts = computed(() => props.accounts ?? catalog?.accounts.data.value ?? [])
 
@@ -51,11 +52,7 @@ const lk = (name: string) => isLocked(props.locked, name) || !!props.disabled
 const err = (name: string) => props.errors?.[name]
 
 const currencyOf = (id: string) => accounts.value.find((a) => a.id === id)?.currency
-const isCross = (l: TransferLine) => {
-  const f = currencyOf(l.from_account_id)
-  const t = currencyOf(l.to_account_id)
-  return !!f && !!t && f !== t
-}
+const isCross = (l: TransferLine) => transferCrossCurrency(l, accountCurrencyOf(accounts.value))
 // 帳戶改變時一併處理連動：同幣別限定下轉入帳戶不可選就換成第一個可選的；由同幣別改為跨幣別時清掉沿用的轉入金額與匯率
 function pickAccount(key: 'from_account_id' | 'to_account_id', id: string) {
   const before = props.modelValue
@@ -76,7 +73,7 @@ const fromOptions = computed(() => {
 const toOptions = computed(() => transferToOptions(accounts.value, props.modelValue, props.sameCurrency))
 const fromCurrency = computed(() => currencyOf(fromId.value))
 const toCurrency = computed(() => currencyOf(toId.value))
-const crossCurrency = computed(() => !!fromCurrency.value && !!toCurrency.value && fromCurrency.value !== toCurrency.value)
+const crossCurrency = computed(() => isCross(props.modelValue))
 
 </script>
 

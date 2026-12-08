@@ -1,6 +1,5 @@
 import type { Account } from '../catalog'
-import { isLocked } from '../financeLines'
-import type { Currency } from '../money'
+import { accountCurrencyOf, isLocked } from '../financeLines'
 import { itemDef } from './registry'
 import type { FinanceKind, ItemCtx } from './types'
 
@@ -13,7 +12,7 @@ export function lineCtx(accounts: Account[], isKnownInstrument: ItemCtx['isKnown
     tagCats: [],
     accounts,
     accountName: (id) => accounts.find((a) => a.id === id)?.name ?? '帳戶',
-    accountCurrency: (id) => (accounts.find((a) => a.id === id)?.currency === 'USD' ? 'USD' : 'TWD') as Currency,
+    accountCurrency: accountCurrencyOf(accounts),
     isKnownInstrument,
     food: () => undefined,
     status: 'draft',

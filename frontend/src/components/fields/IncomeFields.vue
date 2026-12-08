@@ -16,6 +16,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [IncomeLine] }>()
 
+// 目錄來源只在 setup 決定一次：這幾個目錄 props 不可在 undefined 與有值之間切換
 const catalog = props.categories && props.accounts ? null : useCatalog()
 const categories = computed(() => props.categories ?? catalog?.income.data.value ?? [])
 const accounts = computed(() => props.accounts ?? catalog?.accounts.data.value ?? [])

@@ -17,6 +17,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [BudgetEntryLine] }>()
 
+// 目錄來源只在 setup 決定一次：這幾個目錄 props 不可在 undefined 與有值之間切換
 const catalog = props.budgets ? null : useCatalog()
 const budgets = computed(() => props.budgets ?? catalog?.budget.data.value ?? [])
 

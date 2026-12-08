@@ -106,4 +106,55 @@ describe('六種明細欄位區', () => {
     const w2 = mount(TradeFields, { props: { modelValue: line, accounts, isKnown: () => true } })
     expect(w2.find('input[name="name"]').exists()).toBe(false)
   })
+
+  it('鎖定欄位操作不送出變更', async () => {
+    const w = mount(ExpenseFields, { props: { modelValue: expense, categories, tags: [], budgets, locked: ['amount'] } })
+    await w.find('input[name="amount"]').setValue('77')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('收入換帳戶時同步更新幣別', async () => {
+    const line = { amount: '1', category_id: 'c1', account_id: null, note: '', currency: 'TWD' as const }
+    const w = mount(IncomeFields, { props: { modelValue: line, categories, accounts } })
+    await w.find('select[name="account_id"]').setValue('a2')
+    const out = lastEmit(w)
+    expect(out.account_id).toBe('a2')
+    expect(out.currency).toBe('USD')
+  })
+
+  it('轉移同幣別限定：換轉出帳戶時轉入帳戶自動換成第一個可選的', async () => {
+    const accs = [acct('x1', '甲', 'TWD'), acct('x2', '乙', 'TWD'), acct('y1', '丙', 'USD'), acct('y2', '丁', 'USD')]
+    const line = { from_account_id: 'x1', to_account_id: 'x2', amount_from: '5', amount_to: '5', fx_rate: null, note: '' }
+    const w = mount(TransferFields, { props: { modelValue: line, accounts: accs, sameCurrency: true } })
+    await w.find('select[name="from_account_id"]').setValue('y1')
+    const out = lastEmit(w)
+    expect(out.from_account_id).toBe('y1')
+    expect(out.to_account_id).toBe('y2')
+  })
+
+  it('餘額：點選目前的模式不改值', async () => {
+    const w = mount(BalanceFields, { props: { modelValue: { account_id: 'a5', amount: '100' }, accounts } })
+    await w.findAll('.seg button')[0].trigger('click')
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    const w2 = mount(BalanceFields, { props: { modelValue: { account_id: 'a5', amount: '', delta: '5' }, accounts } })
+    await w2.findAll('.seg button')[1].trigger('click')
+    expect(w2.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('餘額：同時有 delta 與 amount 的明細切到設定餘額時保留金額', async () => {
+    const w = mount(BalanceFields, { props: { modelValue: { account_id: 'a5', amount: '900', delta: '-100' }, accounts } })
+    await w.findAll('.seg button')[0].trigger('click')
+    const out = lastEmit(w)
+    expect(out.amount).toBe('900')
+    expect('delta' in out).toBe(false)
+  })
+
+  it('餘額：換成非現金帳戶時只清增減，保留金額', async () => {
+    const line = { account_id: 'a5', amount: '900', delta: '-100' }
+    const w = mount(BalanceFields, { props: { modelValue: line, accounts } })
+    await w.setProps({ modelValue: { ...line, account_id: 'a1' } })
+    const out = lastEmit(w)
+    expect(out.amount).toBe('900')
+    expect('delta' in out).toBe(false)
+  })
 })

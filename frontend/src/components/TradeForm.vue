@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import FormActions from './FormActions.vue'
 import TradeFields from './fields/TradeFields.vue'
-import { applyLocked } from '../lib/financeLines'
+import { applyLocked, tradeNeedsNew } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { TradeLine } from '../lib/financeLines'
 import { validateLine } from '../lib/items/ctx'
@@ -25,9 +25,7 @@ const form = ref<TradeLine>({ ...props.line })
 const localErrors = ref<Record<string, string>>({})
 const shownErrors = computed(() => ({ ...props.errors, ...localErrors.value }))
 
-const needsNew = computed(
-  () => !!props.isKnown && (form.value.symbol ?? '').trim() !== '' && !props.isKnown(form.value.account_id, form.value.symbol ?? ''),
-)
+const needsNew = computed(() => tradeNeedsNew(form.value, props.isKnown))
 
 function submit() {
   // 沒提供 isKnown 時不要求名稱與類別

@@ -205,3 +205,37 @@ export interface BalanceDeltaLine {
   delta: string
 }
 export type ManualFinancePayload = Omit<Finance, 'balances'> & { balances?: BalanceDeltaLine[] }
+
+// ---- 欄位區、外框表單與項目定義共用的判斷（只此一份） ----
+
+// 增減只限現金帳戶；修改提案鎖定 delta 時只改金額
+export function balanceCanDelta(accountType: string | undefined, lockedDelta: boolean): boolean {
+  return accountType === 'cash' && !lockedDelta
+}
+
+// 餘額明細是否為增減模式：有 delta 值；canDelta 為 false（非現金帳戶或 delta 被鎖定）時一律視為設定餘額
+export function balanceDeltaMode(x: { delta?: string | null }, canDelta = true): boolean {
+  return x.delta != null && canDelta
+}
+
+// 轉移是否跨幣別：兩邊帳戶都已選且幣別不同；accountCurrency 對找不到的帳戶需回傳同一個預設幣別
+export function transferCrossCurrency(
+  x: Pick<TransferLine, 'from_account_id' | 'to_account_id'>,
+  accountCurrency: (id: string) => Currency,
+): boolean {
+  return !!x.from_account_id && !!x.to_account_id && accountCurrency(x.from_account_id) !== accountCurrency(x.to_account_id)
+}
+
+// 投資交易的代號在該帳戶市場還沒有標的（需要填名稱與類別）；未提供 isKnown 時不要求
+export function tradeNeedsNew(
+  x: Pick<TradeLine, 'account_id' | 'symbol'>,
+  isKnown?: (accountId: string, symbol: string) => boolean,
+): boolean {
+  const symbol = x.symbol ?? ''
+  return !!isKnown && symbol.trim() !== '' && !isKnown(x.account_id, symbol)
+}
+
+// 帳戶幣別查詢；找不到帳戶時以 TWD 計
+export function accountCurrencyOf(accounts: { id: string; currency: string }[]): (id: string) => Currency {
+  return (id) => (accounts.find((a) => a.id === id)?.currency === 'USD' ? 'USD' : 'TWD')
+}

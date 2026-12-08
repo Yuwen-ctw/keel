@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { useCatalog, type Account } from '../../lib/catalog'
-import { isLocked, type BalanceLine } from '../../lib/financeLines'
+import { balanceCanDelta, balanceDeltaMode, isLocked, type BalanceLine } from '../../lib/financeLines'
 import { useFieldModel } from './useFieldModel'
 
 // 受控欄位區：目錄預設取自 useCatalog；外框表單可傳入同名 props 覆寫
@@ -15,6 +15,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [BalanceLine] }>()
 
+// 目錄來源只在 setup 決定一次：這幾個目錄 props 不可在 undefined 與有值之間切換
 const catalog = props.accounts ? null : useCatalog()
 const accounts = computed(() => props.accounts ?? catalog?.accounts.data.value ?? [])
 
@@ -32,24 +33,30 @@ const account = computed(() => accounts.value.find((a) => a.id === accountId.val
 const currency = computed(() => account.value?.currency ?? null)
 
 // 增減只限現金帳戶；修改提案鎖定 delta 時只改金額，delta 維持原值。有 delta 值即為增減模式
-const canDelta = computed(() => account.value?.type === 'cash' && !lockedDelta.value)
-const deltaMode = computed(() => props.modelValue.delta != null && canDelta.value)
+const canDelta = computed(() => balanceCanDelta(account.value?.type, lockedDelta.value))
+const deltaMode = computed(() => balanceDeltaMode(props.modelValue, canDelta.value))
 
 // 換成非現金帳戶時回到設定餘額
 watch(canDelta, (ok) => {
   if (!ok && props.modelValue.delta != null && !lockedDelta.value) setMode('amount')
 })
 
-function setMode(m: 'amount' | 'delta') {
+// 換成非現金帳戶時回到設定餘額（只清增減，保留金額）
+watch(canDelta, (ok) => {
+  if (!ok && props.modelValue.delta != null && !lockedDelta.value) toAmountMode()
+})
+
+function toAmountMode() {
   const next: BalanceLine = { ...props.modelValue }
-  if (m === 'amount') {
-    delete next.delta
-    next.amount = ''
-  } else {
-    next.delta = ''
-    next.amount = ''
-  }
+  delete next.delta
   emit('update:modelValue', next)
+}
+
+// 切換模式只清掉另一個模式的欄位；點選目前的模式不做事
+function setMode(m: 'amount' | 'delta') {
+  if (m === (deltaMode.value ? 'delta' : 'amount')) return
+  if (m === 'amount') toAmountMode()
+  else emit('update:modelValue', { ...props.modelValue, delta: '', amount: '' })
 }
 </script>
 

@@ -21,9 +21,10 @@ const emit = defineEmits<{
   cancel: []
 }>()
 
+// 選了帳戶就以帳戶幣別為準：初始化時正規化一次，之後由欄位區在換帳戶時更新
 const form = ref<IncomeLine>({
   ...props.line,
-  currency: (props.line.currency ?? 'TWD') as Currency,
+  currency: (props.accounts.find((a) => a.id === props.line.account_id)?.currency ?? props.line.currency ?? 'TWD') as Currency,
   account_id: props.line.account_id ?? null,
 })
 const localErrors = ref<Record<string, string>>({})
@@ -32,12 +33,9 @@ const shownErrors = computed(() => ({ ...props.errors, ...localErrors.value }))
 function submit() {
   localErrors.value = validateLine('income', form.value, { accounts: props.accounts, locked: props.locked })
   if (Object.keys(localErrors.value).length) return
-  // 選了帳戶就以帳戶幣別為準
-  const selected = props.accounts.find((a) => a.id === form.value.account_id)
   const out: IncomeLine = {
     ...form.value,
     amount: form.value.amount.trim(),
-    currency: (selected?.currency ?? form.value.currency ?? 'TWD') as Currency,
     account_id: form.value.account_id || null,
   }
   emit('submit', applyLocked(out, props.line, props.locked))

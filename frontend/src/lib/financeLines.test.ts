@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  accountCurrencyOf,
+  balanceCanDelta,
+  balanceDeltaMode,
+  tradeNeedsNew,
+  transferCrossCurrency,
   canSaveAsTemplate,
   defaultTemplateName,
   editableLines,
@@ -91,5 +96,35 @@ describe('扣款範本', () => {
     expect(canSaveAsTemplate(mk([{ account_id: 'a', amount: '0', delta: '-100' }]))).toBe(true)
     expect(canSaveAsTemplate(mk([{ account_id: 'a', amount: '5' }]))).toBe(false)
     expect(canSaveAsTemplate(mk([{ account_id: 'a', amount: '0', delta: '-1' }, { account_id: 'b', amount: '5' }]))).toBe(false)
+  })
+})
+
+describe('欄位區與定義共用的判斷', () => {
+  const cur = (id: string): 'TWD' | 'USD' => (id === 'u' ? 'USD' : 'TWD')
+  it('transferCrossCurrency', () => {
+    expect(transferCrossCurrency({ from_account_id: 't', to_account_id: 'u' }, cur)).toBe(true)
+    expect(transferCrossCurrency({ from_account_id: 't', to_account_id: 't2' }, cur)).toBe(false)
+    expect(transferCrossCurrency({ from_account_id: 't', to_account_id: '' }, cur)).toBe(false)
+  })
+  it('balanceCanDelta 與 balanceDeltaMode', () => {
+    expect(balanceCanDelta('cash', false)).toBe(true)
+    expect(balanceCanDelta('cash', true)).toBe(false)
+    expect(balanceCanDelta('bank', false)).toBe(false)
+    expect(balanceDeltaMode({ delta: '' })).toBe(true)
+    expect(balanceDeltaMode({ delta: null })).toBe(false)
+    expect(balanceDeltaMode({})).toBe(false)
+    expect(balanceDeltaMode({ delta: '5' }, false)).toBe(false)
+  })
+  it('tradeNeedsNew', () => {
+    const x = { account_id: 'a', symbol: ' 2330 ' }
+    expect(tradeNeedsNew(x, () => false)).toBe(true)
+    expect(tradeNeedsNew(x, () => true)).toBe(false)
+    expect(tradeNeedsNew(x)).toBe(false)
+    expect(tradeNeedsNew({ account_id: 'a', symbol: '  ' }, () => false)).toBe(false)
+    expect(tradeNeedsNew({ account_id: 'a' }, () => false)).toBe(false)
+  })
+  it('accountCurrencyOf', () => {
+    const f = accountCurrencyOf([{ id: 'u', currency: 'USD' }, { id: 't', currency: 'TWD' }])
+    expect([f('u'), f('t'), f('x')]).toEqual(['USD', 'TWD', 'TWD'])
   })
 })

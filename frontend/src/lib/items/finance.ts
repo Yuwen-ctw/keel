@@ -7,8 +7,11 @@ import TradeFields from '../../components/fields/TradeFields.vue'
 import TransferFields from '../../components/fields/TransferFields.vue'
 import { categoryLabel, tagName, type CatalogList } from '../catalog'
 import {
+  balanceDeltaMode,
   balanceTransition,
   isNegativeBalance,
+  tradeNeedsNew,
+  transferCrossCurrency,
   type BalanceLine,
   type BudgetEntryLine,
   type IncomeLine,
@@ -222,8 +225,7 @@ const transferFrom = (x: TransferLine, ctx: ItemCtx) =>
   formatMoney(x.amount_from, { currency: ctx.accountCurrency(x.from_account_id) })
 const transferTo = (x: TransferLine, ctx: ItemCtx) =>
   formatMoney(x.amount_to, { currency: ctx.accountCurrency(x.to_account_id) })
-const crossCurrency = (x: TransferLine, ctx: ItemCtx) =>
-  !!x.from_account_id && !!x.to_account_id && ctx.accountCurrency(x.from_account_id) !== ctx.accountCurrency(x.to_account_id)
+const crossCurrency = (x: TransferLine, ctx: ItemCtx) => transferCrossCurrency(x, ctx.accountCurrency)
 
 export const transferDef: ItemDef<TransferLine> = {
   kind: 'transfer',
@@ -289,7 +291,7 @@ export const balanceDef: ItemDef<BalanceLine> = {
     field('amount', '餘額', dashed((x) => x.amount, (r, x, ctx) => balanceMoney(x, ctx)(r))),
   ],
   validate(x) {
-    if (x.delta != null) {
+    if (balanceDeltaMode(x)) {
       const e: Record<string, string> = {}
       if (String(x.delta).trim() === '') e.delta = '請輸入增減金額'
       return e
@@ -343,7 +345,7 @@ export const tradeDef: ItemDef<TradeLine> = {
     if (x.quantity.trim() === '') e.quantity = '請輸入數量'
     if (x.price.trim() === '') e.price = '請輸入價格'
     // 代號在該帳戶市場還沒有標的時，需要名稱與類別
-    if ((x.symbol ?? '').trim() !== '' && !ctx.isKnownInstrument(x.account_id, x.symbol ?? '')) {
+    if (tradeNeedsNew(x, ctx.isKnownInstrument)) {
       if ((x.name ?? '').trim() === '') e.name = '請輸入名稱'
       if (!x.asset_class) e.asset_class = '請選擇類別'
     }

@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import FormActions from './FormActions.vue'
 import BalanceFields from './fields/BalanceFields.vue'
-import { applyLocked, isLocked } from '../lib/financeLines'
+import { applyLocked, balanceCanDelta, balanceDeltaMode, isLocked } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { BalanceLine } from '../lib/financeLines'
 import { validateLine } from '../lib/items/ctx'
@@ -24,11 +24,11 @@ const localErrors = ref<Record<string, string>>({})
 const shownErrors = computed(() => ({ ...props.errors, ...localErrors.value }))
 
 // 增減只限現金帳戶且 delta 未鎖定；否則一律以設定餘額驗證與送出
-const deltaMode = computed(
-  () =>
-    form.value.delta != null &&
-    props.accounts.find((a) => a.id === form.value.account_id)?.type === 'cash' &&
-    !isLocked(props.locked, 'delta'),
+const deltaMode = computed(() =>
+  balanceDeltaMode(
+    form.value,
+    balanceCanDelta(props.accounts.find((a) => a.id === form.value.account_id)?.type, isLocked(props.locked, 'delta')),
+  ),
 )
 
 function submit() {

@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import FormActions from './FormActions.vue'
 import TransferFields, { normalizeTransferTo } from './fields/TransferFields.vue'
-import { applyLocked } from '../lib/financeLines'
+import { accountCurrencyOf, applyLocked, transferCrossCurrency } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { TransferLine } from '../lib/financeLines'
 import { validateLine } from '../lib/items/ctx'
@@ -29,10 +29,7 @@ const shownErrors = computed(() => ({ ...props.errors, ...localErrors.value }))
 function submit() {
   localErrors.value = validateLine('transfer', form.value, { accounts: props.accounts, locked: props.locked })
   if (Object.keys(localErrors.value).length) return
-  const currencyOf = (id: string) => props.accounts.find((a) => a.id === id)?.currency
-  const from = currencyOf(form.value.from_account_id)
-  const to = currencyOf(form.value.to_account_id)
-  const cross = !!from && !!to && from !== to
+  const cross = transferCrossCurrency(form.value, accountCurrencyOf(props.accounts))
   const amountFrom = form.value.amount_from.trim()
   const fx = (form.value.fx_rate ?? '').trim()
   const out: TransferLine = {
