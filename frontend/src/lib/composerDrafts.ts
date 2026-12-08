@@ -13,7 +13,8 @@ export interface ComposerDraft {
   updatedAt: number
 }
 
-type Store = Record<string, ComposerDraft>
+// 以對話 ID 為鍵；ID 來自網址，用 Map 才不會把 __proto__、constructor 等名稱當成物件內建屬性
+type Store = Map<string, ComposerDraft>
 
 const keyOf = (uid: string) => `keel:composer:${uid}`
 
@@ -34,21 +35,21 @@ const isDraft = (d: unknown): d is ComposerDraft => {
 function read(uid: string): Store {
   try {
     const raw = localStorage.getItem(keyOf(uid))
-    if (!raw) return {}
+    if (!raw) return new Map()
     const v = JSON.parse(raw) as unknown
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
-    const out: Store = {}
-    for (const [id, d] of Object.entries(v)) if (isDraft(d)) out[id] = d
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return new Map()
+    const out: Store = new Map()
+    for (const [id, d] of Object.entries(v)) if (isDraft(d)) out.set(id, d)
     return out
   } catch {
-    return {}
+    return new Map()
   }
 }
 
 function write(uid: string, store: Store): void {
   try {
-    if (Object.keys(store).length === 0) localStorage.removeItem(keyOf(uid))
-    else localStorage.setItem(keyOf(uid), JSON.stringify(store))
+    if (store.size === 0) localStorage.removeItem(keyOf(uid))
+    else localStorage.setItem(keyOf(uid), JSON.stringify(Object.fromEntries(store)))
   } catch {
     // 無法寫入（私密模式、空間不足）時放棄保存
   }
@@ -59,9 +60,9 @@ const isEmpty = (d: ComposerDraft) => d.text === '' && d.attachments.length === 
 // 套用過期規則；回傳是否有變動
 function prune(store: Store, now: number): boolean {
   let changed = false
-  for (const [id, d] of Object.entries(store)) {
+  for (const [id, d] of store) {
     if (now - d.updatedAt > DRAFT_TTL_MS) {
-      delete store[id]
+      store.delete(id)
       changed = true
       continue
     }
@@ -71,7 +72,7 @@ function prune(store: Store, now: number): boolean {
       changed = true
     }
     if (isEmpty(d)) {
-      delete store[id]
+      store.delete(id)
       changed = true
     }
   }
@@ -82,11 +83,11 @@ function update(uid: string, convId: string, fn: (d: ComposerDraft) => void): vo
   const store = read(uid)
   const now = Date.now()
   prune(store, now)
-  const d = store[convId] ?? { text: '', attachments: [], updatedAt: now }
+  const d = store.get(convId) ?? { text: '', attachments: [], updatedAt: now }
   fn(d)
   d.updatedAt = now
-  if (isEmpty(d)) delete store[convId]
-  else store[convId] = d
+  if (isEmpty(d)) store.delete(convId)
+  else store.set(convId, d)
   write(uid, store)
 }
 
@@ -94,7 +95,7 @@ function update(uid: string, convId: string, fn: (d: ComposerDraft) => void): vo
 export function loadDraft(uid: string, convId: string): ComposerDraft | null {
   const store = read(uid)
   if (prune(store, Date.now())) write(uid, store)
-  const d = store[convId]
+  const d = store.get(convId)
   return d ? { text: d.text, attachments: [...d.attachments], updatedAt: d.updatedAt } : null
 }
 
@@ -127,8 +128,7 @@ export function removeDraftAttachment(uid: string, convId: string, id: string): 
 
 export function clearDraft(uid: string, convId: string): void {
   const store = read(uid)
-  if (!(convId in store)) return
-  delete store[convId]
+  if (!store.delete(convId)) return
   write(uid, store)
 }
 

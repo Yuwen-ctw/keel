@@ -160,6 +160,41 @@ describe('composerDrafts', () => {
     expect(loadDraft('u1', 'c1')).toBeNull()
   })
 
+  it('對話 ID 為 __proto__ 等物件內建名稱：當一般對話存取，不改動 Object.prototype', () => {
+    for (const id of ['__proto__', 'constructor', 'toString']) {
+      saveText('u1', id, `草稿 ${id}`)
+      addDraftAttachment('u1', id, 'a1')
+      removeDraftAttachment('u1', id, 'a1')
+      expect(loadDraft('u1', id)?.text).toBe(`草稿 ${id}`)
+    }
+    expect(Object.keys(raw('u1')).sort()).toEqual(['__proto__', 'constructor', 'toString'])
+    const probe = {} as Record<string, unknown>
+    expect(probe.text).toBeUndefined()
+    expect(probe.attachments).toBeUndefined()
+    expect(probe.updatedAt).toBeUndefined()
+    clearDraft('u1', '__proto__')
+    expect(loadDraft('u1', '__proto__')).toBeNull()
+    expect(loadDraft('u1', 'constructor')?.text).toBe('草稿 constructor')
+  })
+
+  it('沒有草稿時 loadDraft 不把物件內建屬性當成草稿', () => {
+    saveText('u1', 'c1', 'A')
+    for (const id of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      expect(loadDraft('u1', id)).toBeNull()
+    }
+  })
+
+  it('localStorage 裡有 __proto__ 鍵：當一般項目讀出，其他項目不受影響', () => {
+    localStorage.setItem(
+      'keel:composer:u1',
+      '{"__proto__":{"text":"P","attachments":[],"updatedAt":' + NOW + '},"c1":{"text":"A","attachments":[],"updatedAt":' + NOW + '}}',
+    )
+    expect(loadDraft('u1', '__proto__')?.text).toBe('P')
+    expect(loadDraft('u1', 'c1')?.text).toBe('A')
+    saveText('u1', 'c2', 'B')
+    expect(Object.keys(raw('u1')).sort()).toEqual(['__proto__', 'c1', 'c2'])
+  })
+
   it('beginUpload／endUpload 依對話記錄，改變 uploadingFor 與 uploadingAny', () => {
     expect(uploadingAny.value).toBe(false)
     beginUpload('c1')
