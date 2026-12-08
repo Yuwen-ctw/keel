@@ -349,7 +349,7 @@ function isKnown(accountId: string, symbol: string): boolean {
     <label v-if="kind === 'budget' && usableBudgets.length" class="field">
       <span class="lbl">類型</span>
       <select name="budget_kind" :value="budgetKind" :disabled="busy" @change="pickBudgetKind">
-        <option value="allocation">分配</option>
+        <option value="allocation">撥入</option>
         <option value="withdrawal">提領</option>
         <option value="move" :disabled="usableBudgets.length < 2">移轉</option>
       </select>
