@@ -1,0 +1,63 @@
+import type { Component } from 'vue'
+import type { Account, CatalogList } from '../catalog'
+import type { Food } from '../diet'
+import type { Currency } from '../money'
+
+export type FinanceKind = 'expense' | 'income' | 'budget_entry' | 'transfer' | 'balance' | 'trade'
+export type SettingsKind = `op:${string}` // op:category_create 等九種
+export type ItemKind = FinanceKind | 'meal_entry' | 'new_food' | SettingsKind | 'batch_row' | 'account_diff'
+
+// 項目列、展開欄位與表單共用的環境：目錄資料與事件資訊
+export interface ItemCtx {
+  expenseCats: CatalogList
+  incomeCats: CatalogList
+  budgetCats: CatalogList
+  tagCats: CatalogList
+  accounts: Account[] | null | 'failed'
+  accountName(id: string): string
+  accountCurrency(id: string): Currency
+  food(id: string): Food | null | undefined // undefined = 讀取中（lib/foodCache）
+  status: 'draft' | 'confirmed' | 'discarded' | string
+  occurredOn: string
+}
+
+export interface MetaPart {
+  text: string
+  strong?: boolean
+  tone?: 'info' | 'warn'
+}
+export interface DiffLine {
+  label: string
+  from: string
+  to: string
+}
+export interface RowView {
+  label: string
+  main: string
+  amount?: { text: string; was?: string } // was：舊值（刪除線）
+  meta: MetaPart[]
+  diffs: DiffLine[]
+  struck?: boolean
+  missing?: boolean
+  checked?: boolean
+  disabled?: boolean
+}
+
+export interface FieldSpec<T> {
+  key: string
+  label: string
+  text(v: T, ctx: ItemCtx): string
+  show?(v: T, ctx: ItemCtx): boolean
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface ItemDef<T = any> {
+  kind: ItemKind
+  label: string
+  row(v: T, ctx: ItemCtx): RowView
+  fields: FieldSpec<T>[]
+  amountKey?: string // 右側數值對應的欄位鍵（差異時改放 was）
+  form?: Component // 受控欄位區（任務 6–8 填入）
+  validate?(v: T, ctx: ItemCtx): Record<string, string>
+  blank?(ctx: ItemCtx, siblings: T[]): T
+}
