@@ -64,21 +64,30 @@ export function rowDescription(r: Pick<BatchRow, 'merchant' | 'item' | 'note'>):
 
 const tagsOf = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : [])
 
-// 已確認列的「原本 → 改為」（修改紀錄的前後內容）；沒有實際變化時為空陣列
-export function rowDiff(r: Pick<BatchRow, 'before' | 'after'>, categoryName: NameOf, tagName: NameOf): string[] {
+// 已確認列的差異（結構化）：分類與標籤的原本 → 改為；沒有實際變化時為空陣列
+export function rowChanges(
+  r: Pick<BatchRow, 'before' | 'after'>,
+  categoryName: NameOf,
+  tagName: NameOf,
+): { label: string; from: string; to: string }[] {
   const b = r.before ?? {}
   const a = r.after ?? {}
-  const out: string[] = []
+  const out: { label: string; from: string; to: string }[] = []
   if (b.category_id !== a.category_id) {
     const name = (v: unknown) => (v ? categoryName(String(v)) : '—')
-    out.push(`消費類型：${name(b.category_id)} → ${name(a.category_id)}`)
+    out.push({ label: '分類', from: name(b.category_id), to: name(a.category_id) })
   }
   const bt = tagsOf(b.tag_ids)
   const at = tagsOf(a.tag_ids)
   // 標籤以集合比較：只有順序不同不算變更
   if (bt.length !== at.length || bt.some((t) => !at.includes(t))) {
     const names = (ids: string[]) => ids.map(tagName).join('、') || '—'
-    out.push(`標籤：${names(bt)} → ${names(at)}`)
+    out.push({ label: '標籤', from: names(bt), to: names(at) })
   }
   return out
+}
+
+// 文字版：「消費類型：原 → 新」「標籤：原 → 新」
+export function rowDiff(r: Pick<BatchRow, 'before' | 'after'>, categoryName: NameOf, tagName: NameOf): string[] {
+  return rowChanges(r, categoryName, tagName).map((d) => `${d.label === '分類' ? '消費類型' : d.label}：${d.from} → ${d.to}`)
 }

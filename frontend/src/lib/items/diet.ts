@@ -4,7 +4,7 @@ import type { DietEntry, DietNewFood } from '../events'
 import { SOURCE_LABEL } from '../foodLabels'
 import { foodCreateDetail, type SettingsFood } from '../settingsOps'
 import { FAILED_TEXT, LOADING_TEXT } from './format'
-import type { FieldSpec, ItemCtx, ItemDef, MetaPart } from './types'
+import type { FieldSpec, ItemCtx, ItemDef, MetaPart, RowView } from './types'
 
 const DASH = '—'
 const empty = (v: unknown): boolean => v === null || v === undefined || v === ''
@@ -12,13 +12,16 @@ const empty = (v: unknown): boolean => v === null || v === undefined || v === ''
 // 營養來源標示的文字：與食品資料庫的來源標籤相同，只有「自訂食品」在這裡簡稱「自訂」
 const BADGE_TEXT: Record<string, string> = { ...SOURCE_LABEL, user: '自訂' }
 
-// 引用食品的名稱：草稿與已確認的紀錄附 food_name；沒有時查食品快取（載入中「…」、失敗「（無法讀取）」）
+// 食品名稱：載入中「…」、讀取失敗「（無法讀取）」
+export function foodNameText(ctx: ItemCtx, id: string): string {
+  const f = ctx.food(id)
+  return f === undefined ? LOADING_TEXT : f === null ? FAILED_TEXT : f.name
+}
+
+// 引用食品的名稱：草稿與已確認的紀錄附 food_name；沒有時查食品快取
 function refName(e: Pick<DietEntry, 'food_id' | 'food_name'>, ctx: ItemCtx): string {
   if (e.food_name) return e.food_name
-  if (!e.food_id) return ''
-  const f = ctx.food(e.food_id)
-  if (f === undefined) return LOADING_TEXT
-  return f === null ? FAILED_TEXT : f.name
+  return e.food_id ? foodNameText(ctx, e.food_id) : ''
 }
 
 // 營養來源標示：引用食品為「引用 名稱」（藍）；引用同草稿的新食品加「（新食品）」；
@@ -44,28 +47,26 @@ function field<T>(key: string, label: string, text: FieldSpec<T>['text'], show?:
   return { key, label, text, show }
 }
 
+// 飲食紀錄的列；showTime 為 false 時餐別前不放時間（修改提案列首的粗體日期已含時間）
+export function mealRow(e: DietEntry, ctx: ItemCtx, showTime: boolean): RowView {
+  const when = [showTime && e.eaten_at ? timeTaipei(e.eaten_at) : '', e.meal_tag ? (MEAL_TAG_LABEL[e.meal_tag] ?? e.meal_tag) : '']
+    .filter(Boolean)
+    .join(' ')
+  const badge = sourceBadge(e, ctx)
+  return {
+    label: '飲食',
+    main: [e.name, quantityText(e)].filter(Boolean).join(' '),
+    amount: { text: kcal(e.nutrients?.energy) },
+    meta: [...(when ? [{ text: when }] : []), { text: `蛋白質 ${nutrientText(e, 'protein', 'g')}` }, ...(badge.text ? [badge] : [])],
+    diffs: [],
+  }
+}
+
 export const mealEntryDef: ItemDef<DietEntry> = {
   kind: 'meal_entry',
   label: '飲食',
   amountKey: 'energy',
-  row(e, ctx) {
-    const when = [e.eaten_at ? timeTaipei(e.eaten_at) : '', e.meal_tag ? (MEAL_TAG_LABEL[e.meal_tag] ?? e.meal_tag) : '']
-      .filter(Boolean)
-      .join(' ')
-    const badge = sourceBadge(e, ctx)
-    const meta: MetaPart[] = [
-      ...(when ? [{ text: when }] : []),
-      { text: `蛋白質 ${nutrientText(e, 'protein', 'g')}` },
-      ...(badge.text ? [badge] : []),
-    ]
-    return {
-      label: '飲食',
-      main: [e.name, quantityText(e)].filter(Boolean).join(' '),
-      amount: { text: kcal(e.nutrients?.energy) },
-      meta,
-      diffs: [],
-    }
-  },
+  row: (e, ctx) => mealRow(e, ctx, true),
   fields: [
     field('name', '品名', (e) => e.name || DASH),
     field('quantity', '份量', (e) => quantityText(e) || DASH),
@@ -90,11 +91,7 @@ export const mealEntryDef: ItemDef<DietEntry> = {
 // 食材名稱查食品快取。pick 取出該項目的食品內容
 export function foodDetailFields<T>(pick: (v: T) => SettingsFood | undefined): FieldSpec<T>[] {
   const detail = (v: T, ctx: ItemCtx, label: string): string | undefined => {
-    const name = (id: string) => {
-      const f = ctx.food(id)
-      return f === undefined ? LOADING_TEXT : f === null ? FAILED_TEXT : f.name
-    }
-    return foodCreateDetail(pick(v) ?? {}, name).find((l) => l.label === label)?.value
+    return foodCreateDetail(pick(v) ?? {}, (id) => foodNameText(ctx, id)).find((l) => l.label === label)?.value
   }
   const spec = (key: string, label: string): FieldSpec<T> => ({
     key,

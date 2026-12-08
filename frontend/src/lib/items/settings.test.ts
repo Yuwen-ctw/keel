@@ -108,8 +108,33 @@ describe('settings ops', () => {
     expect(r.diffs).toEqual([{ label: '熱量', from: '30 kcal', to: '40 kcal' }])
     expect(rowOf(p, 0, makeTestCtx()).diffs).toEqual([])
     expect(rowOf(p, 0, makeTestCtx({}, { f1: null })).diffs).toEqual([])
+    expect(rowOf(p, 0, makeTestCtx()).meta).toEqual([])
+    // 新內容沒有名稱時，名稱位置顯示目前食品的讀取狀態
+    const unnamed = settings([{ ...op, food: { ...op.food, name: '' } }])
+    expect(rowOf(unnamed, 0, makeTestCtx()).main).toBe('…')
+    expect(rowOf(unnamed, 0, makeTestCtx({}, { f1: null })).main).toBe('（無法讀取）')
+    expect(rowOf(unnamed, 0, makeTestCtx({}, { f1: cur })).main).toBe('無糖豆漿')
     // 已確認時不比對目前食品
     expect(rowOf(p, 0, makeTestCtx({ status: 'confirmed' }, { f1: cur })).diffs).toEqual([])
+  })
+  it('names containing → stay in one side of the diff', () => {
+    const op: SettingsOp = { op: 'food_update', id: 'f1', food: { kind: 'food', name: 'A → B', brand: '', base_amount: '100', base_unit: 'ml', nutrients } }
+    const cur = {
+      id: 'f1', kind: 'food', owner: 'me', name: '舊 → 名', brand: '', base_amount: '100', base_unit: 'ml',
+      nutrients, source: 'user', units: [], ingredients: [],
+    } as unknown as Food
+    const r = rowOf(settings([op]), 0, makeTestCtx({}, { f1: cur }))
+    expect(r.diffs).toEqual([{ label: '名稱', from: '舊 → 名', to: 'A → B' }])
+  })
+  it('unregistered op uses a generic row and never throws', () => {
+    const p = settings([{ op: 'metric_set' }])
+    const def = itemDef('op:metric_set')
+    const r = def.row(settingsItem(p, 0), makeTestCtx())
+    expect(r.main).toBe('指標變更（此功能已移除）')
+    expect(r.amount).toBeUndefined()
+    expect(r.diffs).toEqual([])
+    expect(def.fields).toEqual([])
+    expect(itemDef('op:whatever').row(settingsItem(settings([{ op: 'whatever' }]), 0), makeTestCtx()).main).toBe('whatever')
   })
   it('food_archive: name from names', () => {
     const r = rowOf(settings([{ op: 'food_archive', id: 'f1' }]))

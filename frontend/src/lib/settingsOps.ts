@@ -45,11 +45,45 @@ export interface SettingsPayload {
 export const sameNum = (a: string | null | undefined, b: string | null | undefined) =>
   a == null || b == null ? a == null && b == null : Number(a) === Number(b)
 
+// 結構化的「標籤 原 → 新」；text 函式與項目定義共用
+export interface DiffPart {
+  label: string
+  from: string
+  to: string
+}
+
+const NONE = '無'
+const nutrientOf = (key: string | undefined) => {
+  const n = NUTRIENTS.find((x) => x.key === key)
+  return { label: n?.label ?? key ?? '', unit: n?.unit ?? '' }
+}
+// 門檻一側的值：沒有為「無」，否則「數值 單位」
+export const targetSideText = (v: string | null | undefined, unit: string): string => (v == null ? NONE : `${formatNutrient(v)} ${unit}`)
+
+// 營養門檻相對原本值有變化的一側（下限、上限），沒有變化的不列
+export function nutrientTargetDiffs(op: SettingsOp, before: Record<string, string | null>): DiffPart[] {
+  const { unit } = nutrientOf(op.nutrient)
+  const sides: [string, string | null | undefined, string | null | undefined][] = [
+    ['下限', before.min, op.min],
+    ['上限', before.max, op.max],
+  ]
+  return sides.filter(([, b, a]) => !sameNum(b, a)).map(([label, b, a]) => ({ label, from: targetSideText(b, unit), to: targetSideText(a, unit) }))
+}
+
+// 預算規則扣款預算的變化；不變（UUID 不分大小寫：後端輸出小寫，op 照送來的字串保存）時為 null
+export function budgetRuleDiff(
+  op: SettingsOp,
+  before: Record<string, string | null>,
+  nameOf: (id: string | null | undefined) => string,
+): DiffPart | null {
+  if (before.budget_id && before.budget_id.toLowerCase() === op.budget_id?.toLowerCase()) return null
+  return { label: '扣款預算', from: before.budget_id ? nameOf(before.budget_id) : NONE, to: nameOf(op.budget_id) }
+}
+
 // describeTargetChange 以原本值描述營養門檻的變化：只列有變化的一側；全部清除與不變另有寫法。
 function describeTargetChange(op: SettingsOp, before: Record<string, string | null>): string {
-  const n = NUTRIENTS.find((x) => x.key === op.nutrient)
-  const label = n?.label ?? op.nutrient ?? ''
-  const show = (side: string, v: string | null | undefined) => (v == null ? '無' : `${side} ${formatNutrient(v)} ${n?.unit ?? ''}`)
+  const { label, unit } = nutrientOf(op.nutrient)
+  const show = (side: string, v: string | null | undefined) => (v == null ? NONE : `${side} ${targetSideText(v, unit)}`)
   const sides: [string, string | null | undefined, string | null | undefined][] = [
     ['下限', before.min, op.min],
     ['上限', before.max, op.max],
@@ -58,10 +92,11 @@ function describeTargetChange(op: SettingsOp, before: Record<string, string | nu
   if (op.min == null && op.max == null) {
     return had.length ? `清除${label}門檻（原本${had.map(([s, b]) => show(s, b)).join('、')}）` : `清除${label}門檻`
   }
-  const changed = sides.filter(([, b, a]) => !sameNum(b, a))
+  const changed = nutrientTargetDiffs(op, before)
   if (!changed.length) return `${label}門檻：不變（${sides.filter(([, , a]) => a != null).map(([s, , a]) => show(s, a)).join('、')}）`
   if (!had.length) return `${label}門檻：無 → ${sides.filter(([, , a]) => a != null).map(([s, , a]) => show(s, a)).join('、')}`
-  return `${label}門檻：${changed.map(([s, b, a]) => `${show(s, b)} → ${show(s, a)}`).join('、')}`
+  const side = (d: DiffPart, v: string) => (v === NONE ? NONE : `${d.label} ${v}`)
+  return `${label}門檻：${changed.map((d) => `${side(d, d.from)} → ${side(d, d.to)}`).join('、')}`
 }
 
 const KIND_TEXT: Record<string, string> = { expense: '支出', income: '收入', budget: '預算', tag: '標籤' }
@@ -102,10 +137,8 @@ export function describeOp(op: SettingsOp, s: SettingsPayload, index?: number): 
   if (before && op.op === 'nutrient_target_set') return describeTargetChange(op, before)
   if (before && op.op === 'budget_rule_create' && 'budget_id' in before) {
     const head = `自 ${op.effective_from ?? ''} 起「${nameOf(op.expense_category_id)}」扣款預算：`
-    const after = nameOf(op.budget_id)
-    // UUID 不分大小寫：後端輸出小寫，op 照送來的字串保存
-    if (before.budget_id && before.budget_id.toLowerCase() === op.budget_id?.toLowerCase()) return `${head}${after}（不變）`
-    return `${head}${before.budget_id ? nameOf(before.budget_id) : '無'} → ${after}`
+    const d = budgetRuleDiff(op, before, nameOf)
+    return d ? `${head}${d.from} → ${d.to}` : `${head}${nameOf(op.budget_id)}（不變）`
   }
   switch (op.op) {
     case 'category_create': {
@@ -186,15 +219,13 @@ export function foodCreateDetail(food: FoodInput | SettingsFood, foodName: FoodN
   return fieldTexts(food, foodName, false)
 }
 
-// 修改食品：後端整筆取代，這裡依後端實際會存的值比對，只列有變動的欄位，
-// value 為「舊值 → 新值」；current 為 null 時等同新增
-export function foodUpdateDiff(
-  current: Food | null,
+// 修改食品（結構化）：後端整筆取代，依後端實際會存的值比對，只列有變動的欄位
+export function foodUpdateChanges(
+  current: Food,
   next: FoodInput | SettingsFood,
   fromLookup = false,
   foodName: FoodNameOf = idName,
-): DetailLine[] {
-  if (!current) return foodCreateDetail(next, foodName)
+): DiffPart[] {
   const kind = next.kind === 'packaged' || next.kind === 'dish' ? 'food' : (next.kind ?? current.kind)
   const stored: FoodFields = {
     kind,
@@ -213,13 +244,24 @@ export function foodUpdateDiff(
   const names = (id: string) => current.ingredients.find((i) => i.food_id === id)?.name ?? foodName(id)
   const before = new Map(fieldTexts(old, names, true).map((l) => [l.label, l.value]))
   const after = new Map(fieldTexts(stored, foodName, true).map((l) => [l.label, l.value]))
-  const out: DetailLine[] = []
+  const out: DiffPart[] = []
   const nextName = (next.name ?? '').trim() || current.name
-  if (nextName !== current.name) out.push({ label: '名稱', value: `${current.name} → ${nextName}` })
+  if (nextName !== current.name) out.push({ label: '名稱', from: current.name, to: nextName })
   for (const label of new Set([...before.keys(), ...after.keys()])) {
     const b = before.get(label) ?? EMPTY
     const a = after.get(label) ?? EMPTY
-    if (a !== b) out.push({ label, value: `${b} → ${a}` })
+    if (a !== b) out.push({ label, from: b, to: a })
   }
   return out
+}
+
+// 修改食品的文字版：value 為「舊值 → 新值」；current 為 null 時等同新增
+export function foodUpdateDiff(
+  current: Food | null,
+  next: FoodInput | SettingsFood,
+  fromLookup = false,
+  foodName: FoodNameOf = idName,
+): DetailLine[] {
+  if (!current) return foodCreateDetail(next, foodName)
+  return foodUpdateChanges(current, next, fromLookup, foodName).map((d) => ({ label: d.label, value: `${d.from} → ${d.to}` }))
 }

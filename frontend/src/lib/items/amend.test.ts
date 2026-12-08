@@ -51,12 +51,14 @@ describe('finance amendments', () => {
     expect(r.amount).toEqual({ text: '120' })
     expect(r.diffs).toEqual([])
   })
-  it('void row struck, no diffs, label 作廢飲食', () => {
+  it('void expense row struck, no diffs, label 作廢支出', () => {
     const e = amendRow(financeAmendView(expenseAmend({ action: 'void', set: {} })), ctx)
     expect(e.label).toBe('作廢支出')
     expect(e.struck).toBe(true)
     expect(e.diffs).toEqual([])
     expect(e.main).toBe('八方雲集 · 鍋貼')
+  })
+  it('void meal row struck, no diffs, label 作廢飲食, time only in the bold date', () => {
     const m = amendRow(
       mealAmendView({
         target_id: 'm1', void: true,
@@ -69,6 +71,7 @@ describe('finance amendments', () => {
     expect(m.diffs).toEqual([])
     expect(m.main).toBe('豆漿 300 ml')
     expect(m.meta[0]).toEqual({ text: '12/08 12:30', strong: true })
+    expect(texts(m.meta)).toEqual(['12/08 12:30', '午餐', '蛋白質 10 g'])
   })
   it('missing prior gives missing row 找不到原紀錄', () => {
     const r = amendRow(financeAmendView(expenseAmend({ current: undefined })), ctx)
@@ -124,8 +127,7 @@ describe('meal amendments', () => {
     expect(r.amount).toEqual({ text: '600 kcal', was: '300 kcal' })
     expect(r.diffs).toEqual([{ label: '份量', from: '1 杯', to: '2 杯' }])
     expect(r.meta[0]).toEqual({ text: '12/08 12:30', strong: true })
-    expect(texts(r.meta)).toContain('引用 無糖豆漿')
-    expect(texts(r.meta)).toContain('蛋白質 20 g')
+    expect(texts(r.meta)).toEqual(['12/08 12:30', '午餐', '蛋白質 20 g', '引用 無糖豆漿'])
   })
   it('changing the food reference lists 引用食品', () => {
     const a: DietAmendment = {

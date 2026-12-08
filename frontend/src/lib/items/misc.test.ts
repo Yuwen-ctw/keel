@@ -48,6 +48,11 @@ describe('batch_row', () => {
     expect(r.disabled).toBe(false)
     expect(r.meta).toEqual([])
   })
+  it('names containing → stay in one side of the diff', () => {
+    const ctx = makeTestCtx({ expenseCats: [{ id: 'c1', kind: 'expense', name: '甲 → 乙', parent_id: null, status: 'active', merged_into: null }, { id: 'c2', kind: 'expense', name: '丙', parent_id: null, status: 'active', merged_into: null }] })
+    const r = def.row({ row: row(), changes: { category_id: 'c2' } }, ctx)
+    expect(r.diffs).toEqual([{ label: '分類', from: '甲 → 乙', to: '丙' }])
+  })
   it('catalog not loaded shows … not uuid', () => {
     const r = def.row({ row: row(), changes }, makeTestCtx({ expenseCats: null, tagCats: null }))
     expect(JSON.stringify(r)).not.toMatch(/c1|c2|t1|t2/)

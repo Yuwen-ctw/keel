@@ -1,16 +1,19 @@
 import { NUTRIENTS, formatNutrient } from '../diet'
 import {
-  foodUpdateDiff,
+  budgetRuleDiff,
+  describeOp,
+  foodUpdateChanges,
   makeFoodNameOf,
   makeNameOf,
-  sameNum,
+  nutrientTargetDiffs,
+  targetSideText,
   type SettingsFood,
   type SettingsOp,
   type SettingsPayload,
 } from '../settingsOps'
 import { foodDetailFields, foodTitle } from './diet'
-import { LOADING_TEXT } from './format'
-import type { DiffLine, ItemCtx, ItemDef, MetaPart, RowView, SettingsKind } from './types'
+import { FAILED_TEXT, LOADING_TEXT } from './format'
+import type { ItemCtx, ItemDef, MetaPart, RowView, SettingsKind } from './types'
 
 // 設定變更的一項：op 本身加上整份草稿（名稱對照、代稱、原本值都在草稿上）與它的位置
 export interface SettingsItem {
@@ -28,7 +31,6 @@ export const settingsItem = (settings: SettingsPayload, index: number): Settings
 export const settingsKind = (op: SettingsOp): SettingsKind => `op:${op.op}`
 
 const KIND_TEXT: Record<string, string> = { expense: '支出', income: '收入', budget: '預算', tag: '標籤' }
-const NONE = '無'
 
 // 名稱不在對照表時回傳 id 本身；列上不顯示 UUID，改顯示「（未知）」
 function namer(s: SettingsPayload): (id: string | null | undefined) => string {
@@ -49,29 +51,18 @@ function row(label: string, main: string, partial: Partial<RowView> = {}): RowVi
 
 // ---- 營養門檻 ----
 
-function nutrientInfo(key: string | undefined) {
-  const n = NUTRIENTS.find((x) => x.key === key)
-  return { label: n?.label ?? key ?? '', unit: n?.unit ?? '' }
-}
-const sideText = (v: string | null | undefined, unit: string): string => (v == null ? NONE : `${formatNutrient(v)} ${unit}`)
-
 function targetRow({ op, index, settings }: SettingsItem): RowView {
-  const { label, unit } = nutrientInfo(op.nutrient)
-  const sides: [string, string | null | undefined, string | null | undefined][] = [
-    ['下限', settings.before?.[String(index)]?.min, op.min],
-    ['上限', settings.before?.[String(index)]?.max, op.max],
-  ]
+  const n = NUTRIENTS.find((x) => x.key === op.nutrient)
+  const unit = n?.unit ?? ''
+  const before = settings.before?.[String(index)]
   const set = [
     ['下限', op.min],
     ['上限', op.max],
   ].filter(([, v]) => v != null) as [string, string][]
-  // 沒有原本值（舊的確認紀錄）時不列差異
-  const diffs: DiffLine[] = settings.before?.[String(index)]
-    ? sides.filter(([, b, a]) => !sameNum(b, a)).map(([side, b, a]) => ({ label: side, from: sideText(b, unit), to: sideText(a, unit) }))
-    : []
-  return row('營養門檻', label, {
-    amount: { text: set.length ? set.map(([s, v]) => `${s} ${sideText(v, unit)}`).join(' ・ ') : '清除門檻' },
-    diffs,
+  return row('營養門檻', n?.label ?? op.nutrient ?? '', {
+    amount: { text: set.length ? set.map(([s, v]) => `${s} ${targetSideText(v, unit)}`).join(' ・ ') : '清除門檻' },
+    // 沒有原本值（舊的確認紀錄）時不列差異
+    diffs: before ? nutrientTargetDiffs(op, before) : [],
   })
 }
 
@@ -80,15 +71,11 @@ function targetRow({ op, index, settings }: SettingsItem): RowView {
 function budgetRuleRow({ op, index, settings }: SettingsItem): RowView {
   const nm = namer(settings)
   const before = settings.before?.[String(index)]
-  const diffs: DiffLine[] = []
-  // UUID 不分大小寫：後端輸出小寫，op 照送來的字串保存
-  if (before && 'budget_id' in before && before.budget_id?.toLowerCase() !== op.budget_id?.toLowerCase()) {
-    diffs.push({ label: '扣款預算', from: before.budget_id ? nm(before.budget_id) : NONE, to: nm(op.budget_id) })
-  }
+  const d = before && 'budget_id' in before ? budgetRuleDiff(op, before, nm) : null
   return row('預算規則', nm(op.expense_category_id), {
     amount: { text: nm(op.budget_id) },
     meta: metaOf(op.effective_from && `自 ${op.effective_from} 起`),
-    diffs,
+    diffs: d ? [d] : [],
   })
 }
 
@@ -97,24 +84,16 @@ function budgetRuleRow({ op, index, settings }: SettingsItem): RowView {
 const foodKcal = (f: SettingsFood | null | undefined): { text: string } | undefined =>
   f && f.kind !== 'recipe' && f.nutrients?.energy != null ? { text: `${formatNutrient(f.nutrients.energy)} kcal` } : undefined
 
-// DetailLine 的 value 為「舊 → 新」，拆回差異行
-function toDiff(line: { label: string; value: string }): DiffLine {
-  const i = line.value.indexOf(' → ')
-  return i < 0 ? { label: line.label, from: '—', to: line.value } : { label: line.label, from: line.value.slice(0, i), to: line.value.slice(i + 3) }
-}
-
+// 修改食品：名稱位置依目前食品的讀取狀態顯示（新內容沒有名稱時）；
+// 只有草稿且讀得到目前食品時才比對，失敗、已套用、已捨棄只列新值
 function foodUpdateRow(item: SettingsItem, ctx: ItemCtx): RowView {
   const { op, settings } = item
-  const nm = namer(settings)
-  const main = foodTitle(op.food ?? undefined, nm(op.id))
-  const base = row('修改食品', main, { amount: foodKcal(op.food) })
-  // 只有草稿且讀得到目前食品時才比對；載入中先不列差異，失敗、已套用、已捨棄只列新值
-  if (ctx.status !== 'draft' || !op.id) return base
-  const current = ctx.food(op.id)
-  if (current === undefined) return { ...base, meta: [{ text: LOADING_TEXT }] }
-  if (current === null) return base
-  const diffs = foodUpdateDiff(current, op.food ?? {}, !!op.from_lookup, makeFoodNameOf(settings)).map(toDiff)
-  return { ...base, diffs }
+  const draft = ctx.status === 'draft' && !!op.id
+  const current = draft ? ctx.food(op.id!) : undefined
+  const fallback = !draft ? namer(settings)(op.id) : current === undefined ? LOADING_TEXT : current === null ? FAILED_TEXT : (op.food?.name ? '' : current.name)
+  const base = row('修改食品', foodTitle(op.food ?? undefined, fallback), { amount: foodKcal(op.food) })
+  if (!current) return base
+  return { ...base, diffs: foodUpdateChanges(current, op.food ?? {}, !!op.from_lookup, makeFoodNameOf(settings)) }
 }
 
 // ---- 九種 op ----
@@ -181,3 +160,13 @@ function settingsDef(name: string): ItemDef<SettingsItem> {
 export const SETTINGS_DEFS: Record<string, ItemDef<SettingsItem>> = Object.fromEntries(
   Object.keys(BUILDERS).map((name) => [`op:${name}`, settingsDef(name)]),
 )
+
+// 未登錄的 op（例如已移除的 metric_*）：主要文字用 describeOp 的描述，沒有數值、差異與欄位
+export function unknownSettingsDef(kind: SettingsKind): ItemDef<SettingsItem> {
+  return {
+    kind,
+    label: '設定變更',
+    row: (i) => row('設定變更', describeOp(i.op, i.settings, i.index)),
+    fields: [],
+  }
+}

@@ -1,5 +1,5 @@
 import { categoryLabel, tagName } from '../catalog'
-import { rowDescription, rowDiff } from '../batchEdit'
+import { rowChanges, rowDescription } from '../batchEdit'
 import { formatDate } from '../dates'
 import type { BatchChanges, BatchRow } from '../events'
 import { formatMoney } from '../money'
@@ -22,14 +22,6 @@ function applied(r: BatchRow, c: BatchChanges): Record<string, unknown> {
   return { category_id: c.category_id || r.category_id, tag_ids: tags }
 }
 
-// rowDiff 的「標籤：原 → 新」文字拆回差異行；用語統一為「分類」
-function toDiff(text: string): DiffLine {
-  const colon = text.indexOf('：')
-  const label = text.slice(0, colon)
-  const [from, to] = text.slice(colon + 1).split(' → ')
-  return { label: label === '消費類型' ? '分類' : label, from, to }
-}
-
 function batchDiffs({ row: r, changes }: BatchItem, ctx: ItemCtx): DiffLine[] {
   if (!r.selected) return []
   const confirmed = ctx.status !== 'draft'
@@ -39,7 +31,7 @@ function batchDiffs({ row: r, changes }: BatchItem, ctx: ItemCtx): DiffLine[] {
     : { before: { category_id: r.category_id, tag_ids: r.tag_ids }, after: applied(r, changes) }
   const category = (id: string) => nameText(ctx.expenseCats, () => categoryLabel(ctx.expenseCats, id))
   const tag = (id: string) => nameText(ctx.tagCats, () => tagName(ctx.tagCats, id))
-  return rowDiff(pair, category, tag).map(toDiff)
+  return rowChanges(pair, category, tag)
 }
 
 export const batchRowDef: ItemDef<BatchItem> = {

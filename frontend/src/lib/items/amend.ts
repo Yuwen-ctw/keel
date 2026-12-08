@@ -1,7 +1,7 @@
 import type { Amendment, AmendTarget } from '../amendmentEdit'
 import { formatDate } from '../dates'
-import type { DietAmendment } from '../events'
-import { mealWhen } from './diet'
+import type { DietAmendment, DietEntry } from '../events'
+import { mealRow, mealWhen } from './diet'
 import { diffLines } from './format'
 import { ITEM_DEFS } from './registry'
 import type { FinanceKind, ItemCtx, ItemKind, MetaPart, RowView } from './types'
@@ -73,7 +73,10 @@ export function amendRow(v: AmendView, ctx: ItemCtx): RowView {
 
   const before = lineOf(v, v.prior)
   const dated = (r: RowView): MetaPart[] => (v.occurredOn ? [dateMeta(v.occurredOn), ...r.meta] : r.meta)
-  const now = def.row(before, ctx)
+  // 飲食列的時間已在列首的粗體日期，列本身只留餐別
+  const render = (rec: Record<string, unknown>): RowView =>
+    v.target === 'meal_entry' ? mealRow(rec as unknown as DietEntry, ctx, false) : def.row(rec, ctx)
+  const now = render(before)
   if (v.action === 'void') return { ...now, label, meta: dated(now), diffs: [], struck: true }
 
   const after: Record<string, unknown> = { ...before, ...v.set }
@@ -82,7 +85,7 @@ export function amendRow(v: AmendView, ctx: ItemCtx): RowView {
     delete after.food_name
     delete after.food_owner
   }
-  const next = def.row(after, ctx)
+  const next = render(after)
   const keys = [...new Set(Object.keys(v.set).map((k) => (k === 'unit' ? 'quantity' : k)))]
   const listed = v.target === 'meal_entry' ? keys.filter((k) => MEAL_DIFF_KEYS.includes(k)) : keys
 

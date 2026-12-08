@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { batchTitle, changesText, rowDescription, rowDiff, selectedTotals, setAll, toggle, totalsText } from './batchEdit'
+import { batchTitle, changesText, rowChanges, rowDescription, rowDiff, selectedTotals, setAll, toggle, totalsText } from './batchEdit'
 import type { BatchRow, BatchView } from './events'
 
 const row = (id: string, over: Partial<BatchRow> = {}): BatchRow => ({
@@ -108,5 +108,17 @@ describe('batchEdit 修正', () => {
   it('rowDiff 以集合比較標籤：順序不同但內容相同時不算變更', () => {
     const r = row('a', { before: { category_id: 'c-eat', tag_ids: ['t-out', 't-late'] }, after: { category_id: 'c-eat', tag_ids: ['t-late', 't-out'] } })
     expect(rowDiff(r, names, names)).toEqual([])
+  })
+})
+
+describe('rowChanges', () => {
+  it('回傳結構化差異，名稱含 → 時不影響拆分，rowDiff 的文字由它組成', () => {
+    const r = { before: { category_id: 'a', tag_ids: [] }, after: { category_id: 'b', tag_ids: ['t'] } }
+    const names = (id: string) => ({ a: '甲 → 乙', b: '丙', t: '標' })[id] ?? id
+    expect(rowChanges(r, names, names)).toEqual([
+      { label: '分類', from: '甲 → 乙', to: '丙' },
+      { label: '標籤', from: '—', to: '標' },
+    ])
+    expect(rowDiff(r, names, names)).toEqual(['消費類型：甲 → 乙 → 丙', '標籤：— → 標'])
   })
 })

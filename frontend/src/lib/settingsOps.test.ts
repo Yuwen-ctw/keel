@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeOp, foodCreateDetail, foodUpdateDiff, foodUpdateIds, type SettingsOp, type SettingsPayload } from './settingsOps'
+import { budgetRuleDiff, describeOp, foodCreateDetail, foodUpdateChanges, foodUpdateDiff, foodUpdateIds, nutrientTargetDiffs, type SettingsOp, type SettingsPayload } from './settingsOps'
 
 const s: SettingsPayload = {
   ops: [{ op: 'category_create', ref: 'n1', kind: 'expense', name: '外食', parent_id: 'c-food' }],
@@ -161,5 +161,27 @@ describe('食品明細', () => {
       ingredients: [{ food_id: 'r1', name: '白飯', quantity: '200', unit: 'g' }],
     }
     expect(foodUpdateDiff(cur, recipe, false, foodName)).toContainEqual({ label: '食材', value: '白飯 200 g → 雞蛋 2 顆' })
+  })
+})
+
+describe('結構化差異', () => {
+  it('nutrientTargetDiffs 只列有變的一側，describeOp 的文字由它組成', () => {
+    const op: SettingsOp = { op: 'nutrient_target_set', nutrient: 'sodium', min: null, max: '2000' }
+    expect(nutrientTargetDiffs(op, { min: null, max: '2400' })).toEqual([{ label: '上限', from: '2,400 mg', to: '2,000 mg' }])
+    expect(nutrientTargetDiffs(op, { min: null, max: '2000.0' })).toEqual([])
+    expect(describeOp(op, { ops: [op], before: { '0': { min: null, max: '2400' } } }, 0)).toBe('鈉門檻：上限 2,400 mg → 上限 2,000 mg')
+  })
+  it('budgetRuleDiff 不變為 null，UUID 不分大小寫', () => {
+    const op: SettingsOp = { op: 'budget_rule_create', expense_category_id: 'c1', budget_id: 'b1' }
+    const nameOf = (id: string | null | undefined) => id ?? ''
+    expect(budgetRuleDiff(op, { budget_id: 'B1' }, nameOf)).toBeNull()
+    expect(budgetRuleDiff(op, { budget_id: null }, nameOf)).toEqual({ label: '扣款預算', from: '無', to: 'b1' })
+  })
+  it('foodUpdateChanges 名稱含 → 時 from／to 不被拆開', () => {
+    const food = { kind: 'food' as const, name: '甲 → 乙', brand: '', base_amount: '100', base_unit: 'g', nutrients: {} as never, source: 'user', looked_up_at: null, units: [] }
+    const cur = { ...food, id: 'f', owner: 'me', name: '舊', aliases: '', category: '', description: '', status: 'active', ingredients: [], nutrients: Object.fromEntries(['energy', 'protein', 'fat', 'saturated_fat', 'trans_fat', 'carbohydrate', 'sugar', 'sodium', 'fiber'].map((k) => [k, '0'])) } as never
+    const d = foodUpdateChanges(cur, { ...food, nutrients: cur['nutrients'] ?? {} } as never)
+    expect(d[0]).toEqual({ label: '名稱', from: '舊', to: '甲 → 乙' })
+    expect(foodUpdateDiff(cur, { ...food } as never)[0]).toEqual({ label: '名稱', value: '舊 → 甲 → 乙' })
   })
 })
