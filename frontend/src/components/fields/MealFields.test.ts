@@ -65,3 +65,12 @@ describe('MealFields 營養素／明細切換', () => {
     expect((w.vm as unknown as { errorKeys: string[] }).errorKeys).toContain('components')
   })
 })
+
+describe('MealFields 內容區的群組名稱', () => {
+  it('營養素與明細內容各有群組名稱', async () => {
+    w = mount(MealFields, { props: { modelValue: blankMealForm([]) } })
+    expect(w.find('[role="group"][aria-label="營養素"]').exists()).toBe(true)
+    await w.setProps({ modelValue: { ...blankMealForm([]), components: [comp()] } })
+    expect(w.find('[role="group"][aria-label="明細"]').exists()).toBe(true)
+  })
+})

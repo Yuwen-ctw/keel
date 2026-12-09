@@ -251,7 +251,7 @@ defineExpose({
         <button type="button" :aria-pressed="!hasComponents" :disabled="disabled" @click="setMode(false)">營養素</button>
         <button type="button" :aria-pressed="hasComponents" :disabled="disabled" @click="setMode(true)">明細</button>
       </div>
-      <template v-if="v.components !== null">
+      <div v-if="v.components !== null" role="group" aria-label="明細" class="mode-body">
         <MealComponentsEditor
           :model-value="v.components"
           :entry-name="v.name.trim() || original?.name || ''"
@@ -260,8 +260,8 @@ defineExpose({
           @invalid="componentsInvalid = $event"
         />
         <p v-if="err('components')" class="err" role="alert">{{ err('components') }}</p>
-      </template>
-      <template v-else>
+      </div>
+      <div v-else role="group" aria-label="營養素" class="mode-body">
         <p v-if="locked" class="lock">依食品資料庫計算</p>
         <ItemField
           v-for="n in NUTRIENTS"
@@ -281,7 +281,7 @@ defineExpose({
             @input="onNutrient(n.key, val($event))"
           />
         </ItemField>
-      </template>
+      </div>
     </section>
 
     <ItemField label="備註" :error="err('note')" :original="mark('note')" :disabled="disabled" @restore="restore('note')">
@@ -308,6 +308,12 @@ defineExpose({
   border: 0;
   padding: 0;
   margin: 0;
+  min-width: 0;
+}
+.mode-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   min-width: 0;
 }
 /* 營養來源切換：與手動財務表單的種類切換同樣式 */

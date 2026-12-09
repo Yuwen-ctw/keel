@@ -701,6 +701,32 @@ describe('ItemSheet 帶入的項目', () => {
         },
       })
     const qty = () => $<HTMLInputElement>('.sheet-body input[aria-label="麵 用量"]')!
+    const mode = (label: string) => $$<HTMLButtonElement>('.sheet-body .mode button').find((b) => b.textContent === label)!
+
+    it('草稿切到明細後儲存：送出明細，不帶營養、來源與引用', async () => {
+      route({ '/v1/events/e1': () => ({}) })
+      await open(mealEvent())
+      await click(mode('明細'))
+      await click(saveButton())
+      const e = putBody().payload.diet.entries[0]
+      expect(e.components).toHaveLength(1)
+      expect(e.components[0]).toMatchObject({ name: '牛肉麵', food_id: null, quantity: '1', unit: '碗', source: 'user' })
+      expect(e.nutrients).toBeUndefined()
+      expect(e.source).toBeUndefined()
+      expect(e.food_id).toBeNull()
+      expect(e.food_ref).toBeNull()
+    })
+
+    it('拆解草稿切回營養素後儲存：送出合計營養與自訂來源，不帶明細', async () => {
+      route({ '/v1/events/e1': () => ({}) })
+      await open(withComponents())
+      await click(mode('營養素'))
+      await click(saveButton())
+      const e = putBody().payload.diet.entries[0]
+      expect(e.components).toBeUndefined()
+      expect(e.nutrients.energy).toBe('300')
+      expect(e.source).toBe('user')
+    })
 
     it('明細列輸入中：切到別項再切回，輸入保留；未修正時儲存被擋下並切回該項顯示原因', async () => {
       route({ '/v1/events/e1': () => ({}) })

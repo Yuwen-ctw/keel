@@ -371,3 +371,25 @@ describe('明細的儲存規則', () => {
     ])
   })
 })
+
+describe('toComponents：引用中的食品', () => {
+  const linked = (over: Partial<MealFormValue> = {}): MealFormValue => ({
+    ...blankMealForm([]), name: '無糖豆漿', quantity: '1', unit: '瓶', nutrients: nut('140'),
+    food: { id: 'f2', ref: null, name: '無糖豆漿', owner: 'me' }, ...over,
+  })
+  it('食品內容尚未讀到：來源留空，由後端沿用食品的來源', () => {
+    expect(toComponents(linked()).components![0].source).toBe('')
+  })
+  it('有食品內容：份量合法時依食品換算營養', () => {
+    const c = toComponents(linked(), food()).components![0]
+    expect(c).toMatchObject({ quantity: '1', unit: '瓶', source: 'user' })
+    expect(c.nutrients.energy).toBe('140')
+  })
+  it('有食品內容但數量空白或單位不在食品中：改用食品基準量並換算營養', () => {
+    const a = toComponents(linked({ quantity: '' }), food()).components![0]
+    expect(a).toMatchObject({ quantity: '100', unit: 'ml' })
+    expect(a.nutrients.energy).toBe('35')
+    const b = toComponents(linked({ unit: '碗' }), food()).components![0]
+    expect(b).toMatchObject({ quantity: '100', unit: 'ml' })
+  })
+})

@@ -164,16 +164,32 @@ export function toComponents(v: MealFormValue, food?: Food | null): MealFormValu
   const next: MealFormValue = { ...v, components: [], food: null, custom: false }
   if (!v.food && !hasValue) return next
   const linked = v.food?.id ? v.food : null
+  let quantity = v.quantity.trim() || '1'
+  let unit = v.unit.trim() || '份'
+  let nutrients = trimmedNutrients(v)
+  // 關聯食品且有食品內容時，用量要是食品能換算的：份量不合法就改用食品基準量，營養依食品換算（與後端重算一致）
+  if (linked && food) {
+    const q = v.quantity.trim()
+    if (!isPositiveDecimal(q) || foodUnitAmount(food, v.unit.trim()) === null) {
+      quantity = food.base_amount
+      unit = food.base_unit
+    } else {
+      quantity = q
+      unit = v.unit.trim()
+    }
+    nutrients = nutrientsFor(food, quantity, unit) ?? nutrients
+  }
   next.components = [
     {
       name: v.food?.name || v.name.trim() || '未命名',
       food_id: linked?.id ?? null,
       food_name: linked?.name ?? null,
       owner: linked && linked.owner !== 'new' ? linked.owner : null,
-      quantity: v.quantity.trim() || '1',
-      unit: v.unit.trim() || '份',
-      nutrients: trimmedNutrients(v),
-      source: linked && food ? food.source : 'user',
+      quantity,
+      unit,
+      nutrients,
+      // 關聯食品但內容還沒讀到時來源留空，由後端沿用食品的來源
+      source: linked ? (food?.source ?? '') : 'user',
     },
   ]
   return next

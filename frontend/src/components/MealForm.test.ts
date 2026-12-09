@@ -338,6 +338,15 @@ describe('MealForm', () => {
       expect(w.find('[name="nutrient_energy"]').exists()).toBe(false)
     })
 
+    it('posted：明細的後端錯誤顯示在明細區', async () => {
+      apiMock.mockRejectedValue(new ApiError(400, 'invalid', '用量不正確', 'diet.amendments[0].set.components[0].quantity'))
+      const w = mount(MealForm, { props: { entry: dish(), mode: 'posted' } })
+      await w.findAll('[data-testid="component-row"]')[0].find('input').setValue('300')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.find('.mode-panel').text()).toContain('用量不正確')
+    })
+
     it('posted：修改明細用量後送出 set.components，不帶 nutrients', async () => {
       apiMock.mockImplementation(async (_m: string, path: string) => (path === '/v1/events' ? { id: 'ev9' } : {}))
       const w = mount(MealForm, { props: { entry: dish(), mode: 'posted' } })
@@ -513,6 +522,28 @@ describe('MealForm', () => {
         expect(w.emitted('submit-set')![0][0]).toMatchObject({ components: [], nutrients: { ...nut('999'), energy: '888' } })
       })
 
+      it('有明細的目標、原本 set 為 components: [] 加 nutrients：切到明細再切回，set 仍含 components: []', async () => {
+        const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300'), source: 'user' }
+        const current = entry({ food_id: null, components: [comp] })
+        const preview = entry({ food_id: null, source: 'user', components: [], nutrients: nut('999') })
+        const w = mount(MealForm, {
+          props: { mode: 'amendment', current, entry: preview, originalSet: { components: [], nutrients: nut('999') } },
+        })
+        await w.findAll('.mode button').find((b) => b.text() === '明細')!.trigger('click')
+        await w.findAll('.mode button').find((b) => b.text() === '營養素')!.trigger('click')
+        await submit(w)
+        expect(w.emitted('submit-set')![0][0]).toMatchObject({ components: [], nutrients: nut('999') })
+      })
+
+      it('明細的錯誤（set.components[0].unit）顯示在明細區', () => {
+        const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300'), source: 'user' }
+        const current = entry({ food_id: null, components: [comp] })
+        const w = mount(MealForm, {
+          props: { mode: 'amendment', current, entry: current, error: { field: 'set.components[0].unit', message: '單位不正確' } },
+        })
+        expect(w.find('.mode-panel').text()).toContain('單位不正確')
+      })
+
       it('eaten_at 只差在秒：表單沒動時沿用原本 set 的 eaten_at', async () => {
         const w = mountAmend(
           { eaten_at: '2026-11-26T12:30:20+08:00' },
@@ -652,6 +683,17 @@ describe('MealForm 新增模式', () => {
     await submit(w)
     expect(w.text()).toContain('請輸入數量')
     expect(apiMock).not.toHaveBeenCalled()
+  })
+
+  it('後端錯誤 entries[0].components[0].unit 顯示在明細區，不在單位欄', async () => {
+    apiMock.mockRejectedValue(new ApiError(400, 'invalid', '這個食物沒有這個單位', 'entries[0].components[0].unit'))
+    const { w } = mountNew()
+    await field(w, 'name').setValue('便當')
+    await field(w, 'nutrient_energy').setValue('850')
+    await w.findAll('.mode button').find((b) => b.text() === '明細')!.trigger('click')
+    await submit(w)
+    expect(w.find('.mode-panel').text()).toContain('這個食物沒有這個單位')
+    expect(field(w, 'unit').element.closest('.ff')!.textContent).not.toContain('這個食物沒有這個單位')
   })
 
   it('後端錯誤 entries[0].unit 顯示在單位欄', async () => {

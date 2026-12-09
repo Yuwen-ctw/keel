@@ -79,12 +79,17 @@ function formKey(name: string): string {
   if (name === 'food_id' || name === 'food_ref') return 'name'
   return FORM_KEYS.includes(name) ? name : ''
 }
+// 一筆紀錄內的欄位路徑（例如 unit、nutrients.energy、components[0].unit）對應到表單欄位：
+// 明細各項的錯誤一律顯示在明細區，不可落到紀錄本身同名的欄位
+function pathKey(path: string): string {
+  if (/^components(\[|\.|$)/.test(path)) return 'components'
+  return formKey(path.split('.').pop() ?? '')
+}
 const propError = computed<Record<string, string>>(() => {
   const e = props.error
   if (!e) return {}
-  const m = /^set\.([a-z_]+)(?:\.([a-z_]+))?/.exec(e.field ?? '')
-  const key = m ? (m[1] === 'nutrients' ? (m[2] ?? '') : m[1]) : ''
-  return { [formKey(key)]: e.message }
+  const m = /^set\.(.+)$/.exec(e.field ?? '')
+  return { [m ? pathKey(m[1]) : '']: e.message }
 })
 const errs = computed(() => ({ ...propError.value, ...errors.value }))
 
@@ -103,8 +108,10 @@ function fail(e: unknown) {
     return
   }
   if (e instanceof ApiError) {
-    // 明細的錯誤沒有對應的表單欄位，顯示在表單底部
-    const key = e.field?.includes('components') ? '' : formKey(e.field?.split('.').pop() ?? '')
+    // 欄位路徑取 set. 之後的部分對應表單欄位；明細各項的錯誤顯示在明細區
+    const f = e.field ?? ''
+    const m = /(?:^|\.)set\.(.+)$/.exec(f)
+    const key = m ? pathKey(m[1]) : f.includes('components') ? 'components' : formKey(f.split('.').pop() ?? '')
     errors.value = { ...errors.value, [key]: e.message }
   } else showError(e)
 }
@@ -194,7 +201,7 @@ async function submitNew() {
   } catch (e) {
     if (isFormError(e) && !unmounted) {
       const m = /^entries\[0\]\.(.+)$/.exec(e.field ?? '')
-      errors.value = { [m ? formKey(m[1].split('.').pop()!) : '']: e.message }
+      errors.value = { [m ? pathKey(m[1]) : '']: e.message }
     } else showError(e)
   }
 }
