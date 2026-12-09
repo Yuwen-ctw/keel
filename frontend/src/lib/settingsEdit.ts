@@ -1,10 +1,8 @@
 // 設定變更草稿修改的共用邏輯（純函式）
-import type { ApiError } from './api'
 import { categoryLabel, type Category } from './catalog'
 import { NUTRIENTS, type FoodInput } from './diet'
-import { routeItemError } from './itemErrors'
 import { foodFormValue, foodInputFromForm } from './foodForm'
-import { describeOp, type SettingsFood, type SettingsOp, type SettingsPayload } from './settingsOps'
+import type { SettingsFood, SettingsOp, SettingsPayload } from './settingsOps'
 
 // 可在草稿卡片修改的九種 op
 export const EDITABLE_OPS: readonly string[] = [
@@ -22,14 +20,6 @@ export const EDITABLE_OPS: readonly string[] = [
 // 每個 op 都可修改才開放修改
 export function canEditSettings(s: SettingsPayload): boolean {
   return s.ops.every((o) => EDITABLE_OPS.includes(o.op))
-}
-
-export function replaceOp(ops: SettingsOp[], i: number, op: SettingsOp): SettingsOp[] {
-  return ops.map((o, j) => (j === i ? op : o))
-}
-
-export function removeOp(ops: SettingsOp[], i: number): SettingsOp[] {
-  return ops.filter((_, j) => j !== i)
 }
 
 // 草稿中的食物轉成表單用的 FoodInput；缺欄位補預設，recipe 才帶 ingredients。
@@ -81,22 +71,6 @@ export function markEdited(op: SettingsOp, food: FoodInput): SettingsOp {
     return { ...rest, food }
   }
   return { ...op, food }
-}
-
-export interface RoutedError {
-  field?: string
-  message: string
-}
-
-// 依錯誤欄位判斷屬於哪一項：本項取出欄位名，其他項加上項次與描述。
-// removed 為真表示錯誤來自移除請求：錯誤的 ops[j] 指送出的陣列（少一項），
-// j >= 被移除的項次（index）換回原本的 j + 1，且一律是其他項的錯誤（被移除的項目已不在送出內容）
-export function routeError(e: ApiError, index: number, s: SettingsPayload, removed?: boolean): RoutedError {
-  const r = routeItemError(e, 'ops', index, !!removed, (j) => {
-    const op = s.ops[j]
-    return op ? describeOp(op, s) : null
-  })
-  return r.field?.startsWith('food.') ? { ...r, field: r.field.slice(5) } : r
 }
 
 export interface Choice {
@@ -155,25 +129,6 @@ export function categoryChoices(
 export function categoryCreateShows(op: SettingsOp): { parent: boolean; nature: boolean; currency: boolean } {
   const kind = op.kind ?? 'expense'
   return { parent: kind !== 'tag', nature: kind === 'expense', currency: kind === 'budget' && !op.parent_id }
-}
-
-// 各操作目前顯示的表單欄位；不在其中的錯誤欄位顯示在表單上方
-const OP_FORM_FIELDS: Record<string, string[]> = {
-  category_rename: ['name'],
-  category_merge: ['id', 'into'],
-  category_archive: ['id'],
-  budget_rule_create: ['expense_category_id', 'budget_id', 'effective_from'],
-  nutrient_target_set: ['min', 'max'],
-  food_archive: ['id'],
-}
-export function settingsOpFieldKeys(op: SettingsOp): string[] {
-  if (op.op !== 'category_create') return OP_FORM_FIELDS[op.op] ?? []
-  const show = categoryCreateShows(op)
-  const out = ['kind', 'name']
-  if (show.parent) out.push('parent_id')
-  if (show.nature) out.push('nature')
-  if (show.currency) out.push('currency')
-  return out
 }
 
 // 送出前整理表單編輯後的 op：去掉前後空白、空值欄位一律不帶；新增分類只帶目前顯示的欄位。

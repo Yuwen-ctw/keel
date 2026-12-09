@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { ApiError } from './api'
 import type { Category } from './catalog'
 import type { SettingsOp, SettingsPayload } from './settingsOps'
 import {
@@ -8,9 +7,6 @@ import {
   categoryCurrency,
   EDITABLE_OPS,
   markEdited,
-  removeOp,
-  replaceOp,
-  routeError,
   sameFood,
   toFoodInput,
 } from './settingsEdit'
@@ -25,21 +21,6 @@ describe('canEditSettings', () => {
   it('九種 op 皆可修改', () => {
     expect(EDITABLE_OPS).toHaveLength(9)
     expect(canEditSettings(payload(EDITABLE_OPS.map((op) => ({ op }))))).toBe(true)
-  })
-})
-
-describe('replaceOp / removeOp', () => {
-  const ops: SettingsOp[] = [{ op: 'category_archive', id: 'a' }, { op: 'category_archive', id: 'b' }]
-  it('replaceOp 不改動原陣列', () => {
-    const next = replaceOp(ops, 1, { op: 'category_archive', id: 'c' })
-    expect(next[1].id).toBe('c')
-    expect(ops[1].id).toBe('b')
-  })
-  it('removeOp 不改動原陣列', () => {
-    const next = removeOp(ops, 0)
-    expect(next).toHaveLength(1)
-    expect(next[0].id).toBe('b')
-    expect(ops).toHaveLength(2)
   })
 })
 
@@ -102,59 +83,6 @@ describe('markEdited', () => {
     const op: SettingsOp = { op: 'food_create', ref: 'r', food: old }
     const r = markEdited(op, toFoodInput(old))
     expect(r.food?.source).toBe('user')
-  })
-})
-
-describe('routeError', () => {
-  const s = payload([
-    { op: 'category_archive', id: 'a' },
-    { op: 'category_archive', id: 'b' },
-    { op: 'food_create', food: { kind: 'food', name: 'x' } },
-    { op: 'budget_rule_create', effective_from: '2026-12-01', expense_category_id: 'e', budget_id: 'b' },
-  ], { names: { e: '餐飲', b: '生活' } })
-  it('ops[i].food.X 取 X', () => {
-    expect(routeError(new ApiError(400, 'invalid', '錯', 'ops[2].food.base_amount'), 2, s)).toEqual({
-      field: 'base_amount',
-      message: '錯',
-    })
-  })
-  it('ops[i].X 取 X', () => {
-    expect(routeError(new ApiError(400, 'invalid', '錯', 'ops[2].name'), 2, s).field).toBe('name')
-  })
-  it('ops[i] 或無 field 只有 message', () => {
-    expect(routeError(new ApiError(400, 'invalid', '錯', 'ops[2]'), 2, s)).toEqual({ message: '錯' })
-    expect(routeError(new ApiError(400, 'invalid', '錯'), 2, s)).toEqual({ message: '錯' })
-  })
-  it('指向不存在的項目時只加項次', () => {
-    expect(routeError(new ApiError(400, 'invalid', '錯', 'ops[9].name'), 1, s).message).toBe('第 10 項：錯')
-  })
-  it('其他項的錯誤加上項次與描述', () => {
-    const r = routeError(new ApiError(400, 'invalid', '預算不存在', 'ops[3].budget_id'), 1, s)
-    expect(r.field).toBeUndefined()
-    expect(r.message.startsWith('第 4 項（自 2026-12-01 起「餐飲」從「生活」預算扣款）：')).toBe(true)
-    expect(r.message.endsWith('預算不存在')).toBe(true)
-  })
-  describe('移除一項後的錯誤（項次依送出的陣列）', () => {
-    it('移除項之後的項次換回原本編號，描述取原本的項目', () => {
-      // 移除第 1 項（index 0）後，送出的 ops[2] 是原本的 ops[3]
-      const r = routeError(new ApiError(422, 'invalid', '預算不存在', 'ops[2].budget_id'), 0, s, true)
-      expect(r.field).toBeUndefined()
-      expect(r.message).toBe('第 4 項（自 2026-12-01 起「餐飲」從「生活」預算扣款）：預算不存在')
-    })
-    it('與移除項同一個項次時仍是其他項的錯誤', () => {
-      const r = routeError(new ApiError(422, 'invalid', '錯', 'ops[2].food.base_amount'), 2, s, true)
-      expect(r.field).toBeUndefined()
-      expect(r.message).toMatch(/^第 4 項（.+）：錯$/)
-    })
-    it('移除項之前的項次不變', () => {
-      const r = routeError(new ApiError(422, 'invalid', '錯', 'ops[0].id'), 2, s, true)
-      expect(r.field).toBeUndefined()
-      expect(r.message).toMatch(/^第 1 項（.+）：錯$/)
-    })
-    it('ops[j] 沒有欄位也標明項次；非 ops 欄位只有 message', () => {
-      expect(routeError(new ApiError(422, 'invalid', '錯', 'ops[1]'), 1, s, true).message).toMatch(/^第 3 項（.+）：錯$/)
-      expect(routeError(new ApiError(422, 'invalid', '錯'), 1, s, true)).toEqual({ message: '錯' })
-    })
   })
 })
 
