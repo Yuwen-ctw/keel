@@ -14,7 +14,7 @@ import { lineCtx } from './ctx'
 import { DIET_DEFS } from './diet'
 import { FINANCE_DEFS } from './finance'
 import { MISC_DEFS } from './misc'
-import { SETTINGS_DEFS, SETTINGS_FIELD_OPS, unknownSettingsDef } from './settings'
+import { SETTINGS_DEFS, unknownSettingsDef } from './settings'
 import type { FinanceKind, ItemCtx, ItemDef, ItemKind, SettingsKind } from './types'
 
 // 受控欄位區在這裡接上定義：欄位區會引用各定義模組（比對原值用的欄位文字），
@@ -28,7 +28,8 @@ const FORMS: Record<string, Component> = {
   trade: TradeFields,
   meal_entry: MealFields,
   new_food: NewFoodFields,
-  ...Object.fromEntries(SETTINGS_FIELD_OPS.map((op) => [`op:${op}`, SettingsOpFields])),
+  // 九種設定 op 都以 SettingsOpFields 編輯（食品 op 內含 FoodFields）
+  ...Object.fromEntries(Object.keys(SETTINGS_DEFS).map((kind) => [kind, SettingsOpFields])),
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

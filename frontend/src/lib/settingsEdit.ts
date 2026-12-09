@@ -3,6 +3,7 @@ import type { ApiError } from './api'
 import { categoryLabel, type Category } from './catalog'
 import { NUTRIENTS, type FoodInput } from './diet'
 import { routeItemError } from './itemErrors'
+import { foodFormValue, foodInputFromForm } from './foodForm'
 import { describeOp, type SettingsFood, type SettingsOp, type SettingsPayload } from './settingsOps'
 
 // 可在草稿卡片修改的九種 op
@@ -225,4 +226,26 @@ export function sameSettingsOp(a: SettingsOp, b: SettingsOp): boolean {
     return JSON.stringify(keys.map((k) => [k, o[k]]))
   }
   return norm(a) === norm(b)
+}
+
+// ---- 食品 op ----
+
+// 食品欄位區上的錯誤欄位：units[0].name、ingredients[1].quantity 等歸到該區塊，
+// nutrients.<營養素> 顯示在該營養素下方；不在欄位區的回傳空字串（顯示在上方）
+const FOOD_FORM_FIELDS = ['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', 'ingredients']
+export function foodErrorField(field: string): string {
+  if (NUTRIENTS.some((n) => field === `nutrients.${n.key}`)) return field
+  const f = field.split(/[.[]/)[0]
+  return FOOD_FORM_FIELDS.includes(f) ? f : ''
+}
+
+// 表單編輯後要送出的 op；與原本相同時為 null。
+// 食品 op 的 food 存的是表單值：整理後與原本的食品比較，有改才套上（來源改為使用者自訂）
+export function settingsOpResult(op: SettingsOp, orig: SettingsOp): SettingsOp | null {
+  if (orig.op === 'food_create' || orig.op === 'food_update') {
+    const input = foodInputFromForm(foodFormValue(op.food ?? {}))
+    return sameFood(toFoodInput(orig.food ?? {}), input) ? null : markEdited(orig, input)
+  }
+  const cleaned = cleanSettingsOp(op, orig)
+  return sameSettingsOp(cleaned, orig) ? null : cleaned
 }

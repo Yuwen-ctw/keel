@@ -194,17 +194,6 @@ export function settingsOriginal({ op, index, settings }: SettingsItem): Partial
   return undefined
 }
 
-// 以受控欄位區（SettingsOpFields）編輯的 op；食品的新增與修改另用食品表單
-export const SETTINGS_FIELD_OPS = [
-  'category_create',
-  'category_rename',
-  'category_merge',
-  'category_archive',
-  'budget_rule_create',
-  'nutrient_target_set',
-  'food_archive',
-]
-
 const VALIDATORS: Record<string, (i: SettingsItem) => Record<string, string>> = {
   category_merge: ({ op }): Record<string, string> => (op.into ? {} : { into: '請選擇合併目標' }),
 }

@@ -33,7 +33,7 @@ export function useOriginal<T extends object, V = T>(opts: {
   value: () => T
   original: () => Partial<T> | undefined
   set: (patch: Partial<T>) => void
-  def: () => ItemDef<V>
+  def: () => Pick<ItemDef<V>, 'fields'>
   ctx: () => ItemCtx
   view?: (x: T) => V
 }) {

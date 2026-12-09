@@ -8,6 +8,8 @@ vi.mock('../lib/api', async (orig) => ({
 }))
 
 import SettingsOpEditor from './SettingsOpEditor.vue'
+import SettingsOpFields from './fields/SettingsOpFields.vue'
+import { itemDef } from '../lib/items/registry'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
 import type { SettingsOp, SettingsPayload } from '../lib/settingsOps'
@@ -443,6 +445,44 @@ describe('SettingsOpEditor 食品', () => {
         { busy: true },
       )
       expect(restoreBtn(w, '上限').attributes('disabled')).toBeDefined()
+    })
+  })
+
+  describe('食品 op', () => {
+    const cur = (id: string, over: Record<string, unknown> = {}) => ({
+      ...food(), id, owner: 'me', aliases: '', category: '', description: '', status: 'active', ingredients: [], name: '舊豆漿', ...over,
+    })
+
+    it('registry 的 form 涵蓋九種設定 op', () => {
+      for (const op of ['category_create', 'category_rename', 'category_merge', 'category_archive', 'budget_rule_create', 'nutrient_target_set', 'food_create', 'food_update', 'food_archive'])
+        expect(itemDef(`op:${op}`).form).toBe(SettingsOpFields)
+    })
+
+    it('修改食品：原值為目前食品，與原值不同的欄位可還原後送出', async () => {
+      route({ '/v1/diet/foods/fu1': () => cur('fu1') })
+      const w = await mountEditor({ ops: [{ op: 'food_update', id: 'fu1', food: { ...food(), name: '新豆漿' } }] })
+      expect(field(w, '名稱')!.classes()).toContain('changed')
+      expect(field(w, '名稱')!.find('.orig').text()).toContain('原本：舊豆漿')
+      await field(w, '名稱')!.find('button.restore').trigger('click')
+      expect(field(w, '名稱')!.classes()).not.toContain('changed')
+      await btn(w, '儲存')!.trigger('click')
+      expect(saved(w)!.food!.name).toBe('舊豆漿')
+    })
+
+    it('修改食品：目前食品讀取中顯示「…」，讀取失敗顯示「（無法讀取）」', async () => {
+      route({ '/v1/diet/foods/fu2': () => new Promise(() => {}) })
+      const w = await mountEditor({ ops: [{ op: 'food_update', id: 'fu2', food: { ...food(), name: '新' } }] })
+      expect(w.find('.food-orig').text()).toBe('原本：…')
+      expect(w.find('.ff.changed').exists()).toBe(false)
+      route({ '/v1/diet/foods/fu3': () => Promise.reject(new ApiError(500, 'internal', '壞了')) })
+      const w2 = await mountEditor({ ops: [{ op: 'food_update', id: 'fu3', food: { ...food(), name: '新' } }] })
+      expect(w2.find('.food-orig').text()).toBe('原本：（無法讀取）')
+    })
+
+    it('新增食品沒有原值', async () => {
+      const w = await mountEditor({ ops: [{ op: 'food_create', ref: 'a', food: food() }] })
+      expect(w.find('.ff.changed').exists()).toBe(false)
+      expect(w.find('.food-orig').exists()).toBe(false)
     })
   })
 })

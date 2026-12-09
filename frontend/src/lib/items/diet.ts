@@ -109,6 +109,10 @@ export function foodDetailFields<T>(pick: (v: T) => SettingsFood | undefined): F
   ]
 }
 
+// 食品名稱欄位（新食品、食品表單共用）
+export const foodNameField = <T>(pick: (v: T) => { name?: string } | undefined): FieldSpec<T> =>
+  field<T>('name', '名稱', (v) => pick(v)?.name || DASH)
+
 // 食品的標題文字：名稱 · 品牌
 export const foodTitle = (f: { name?: string; brand?: string } | undefined, fallback = ''): string =>
   [f?.name || fallback, f?.brand].filter(Boolean).join(' · ')
@@ -129,7 +133,7 @@ export const newFoodDef: ItemDef<DietNewFood> = {
     }
   },
   fields: [
-    field<DietNewFood>('name', '名稱', (nf) => nf.food.name || DASH),
+    foodNameField<DietNewFood>((nf) => nf.food),
     ...foodDetailFields<DietNewFood>((nf) => nf.food as SettingsFood),
   ],
 }

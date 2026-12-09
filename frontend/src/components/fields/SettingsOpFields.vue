@@ -3,23 +3,29 @@ import { computed, ref, watch } from 'vue'
 import { catalogList, useCatalog, type Category } from '../../lib/catalog'
 import { NATURES } from '../../lib/categoryLabels'
 import { NUTRIENTS, type Food } from '../../lib/diet'
+import { cachedFood, loadFood } from '../../lib/foodCache'
+import { foodFormValue, type FoodFormValue } from '../../lib/foodForm'
 import { catalogCtx } from '../../lib/items/ctx'
+import { FAILED_TEXT, LOADING_TEXT } from '../../lib/items/format'
 import { SETTINGS_DEFS, settingsKind, settingsOriginal, type SettingsItem } from '../../lib/items/settings'
-import { categoryChoices, categoryCreateShows, categoryCurrency, type Choice } from '../../lib/settingsEdit'
-import { makeNameOf, type SettingsOp } from '../../lib/settingsOps'
+import type { IngredientSource } from '../../lib/recipeTotals'
+import { categoryChoices, categoryCreateShows, categoryCurrency, toFoodInput, type Choice } from '../../lib/settingsEdit'
+import { makeFoodNameOf, makeNameOf, type SettingsFood, type SettingsOp } from '../../lib/settingsOps'
 import Button from '../Button.vue'
 import FoodPicker from '../FoodPicker.vue'
 import ItemField from '../ItemField.vue'
+import FoodFields from './FoodFields.vue'
 import { useOriginal } from './useFieldModel'
 
-// 設定 op（食品新增與修改以外）的受控欄位區：值為整個設定項目（op 與所在的草稿），每次輸入都送出新物件。
-// 原值取自草稿本身（settingsOriginal）：與原值不同的欄位黃底並可還原
+// 九種設定 op 的受控欄位區：值為整個設定項目（op 與所在的草稿），每次輸入都送出新物件。
+// 原值取自草稿本身（settingsOriginal）或目前的食品（修改食品）：與原值不同的欄位黃底並可還原。
+// 食品的新增與修改以 FoodFields 編輯 op.food（存表單值，送出時由外框整理）；食材讀取中送出 blocked
 const props = defineProps<{
   modelValue: SettingsItem
   errors?: Record<string, string>
   disabled?: boolean
 }>()
-const emit = defineEmits<{ 'update:modelValue': [SettingsItem] }>()
+const emit = defineEmits<{ 'update:modelValue': [SettingsItem]; blocked: [boolean] }>()
 
 const KINDS = [
   { key: 'expense', label: '支出' },
@@ -132,6 +138,32 @@ const nutrient = computed(() => NUTRIENTS.find((n) => n.key === op.value.nutrien
 const min = bindOp('min')
 const max = bindOp('max')
 
+// food_create、food_update
+const isFood = computed(() => op.value.op === 'food_create' || op.value.op === 'food_update')
+const foodValue = computed(() => foodFormValue(op.value.food ?? {}))
+const setFood = (v: FoodFormValue) => setOp({ food: v as SettingsFood })
+const foodExclude = computed(() => (op.value.op === 'food_update' && op.value.id ? [op.value.id] : []))
+const foodNameOf = computed(() => makeFoodNameOf(payload.value))
+// 同草稿較前面新增的食品，供料理食材以 ref:<代稱> 引用
+const draftFoods = computed(() => {
+  const out: Record<string, IngredientSource & { name: string }> = {}
+  payload.value.ops.forEach((o, j) => {
+    if (j < index.value && o.op === 'food_create' && o.ref && o.food)
+      out[`ref:${o.ref}`] = { ...toFoodInput(o.food), name: o.food.name ?? '' }
+  })
+  return out
+})
+// 修改食品的原值：目前的食品（食品快取）；讀取中「…」、讀取失敗「（無法讀取）」，讀到後逐欄比對
+const updateId = computed(() => (op.value.op === 'food_update' && op.value.id ? op.value.id : null))
+watch(updateId, (id) => id && void loadFood(id), { immediate: true })
+const currentFood = computed(() => (updateId.value ? cachedFood(updateId.value) : undefined))
+const foodOriginal = computed(() => (currentFood.value ? foodFormValue(toFoodInput(currentFood.value)) : undefined))
+const foodStatus = computed(() => {
+  if (!updateId.value) return ''
+  if (currentFood.value === undefined) return LOADING_TEXT
+  return currentFood.value === null ? FAILED_TEXT : ''
+})
+
 // food_archive：選取的食品名稱記在這個項目的名稱對照，列與欄位都顯示新名稱
 const picking = ref(false)
 watch(() => props.modelValue.index, () => (picking.value = false))
@@ -147,7 +179,22 @@ function pickFood(f: Food) {
 
 <template>
   <div class="ops">
-    <template v-if="op.op === 'category_create'">
+    <template v-if="isFood">
+      <p v-if="foodStatus" class="food-orig">原本：{{ foodStatus }}</p>
+      <FoodFields
+        :model-value="foodValue"
+        :errors="errors"
+        :disabled="disabled"
+        :exclude="foodExclude"
+        :draft-foods="draftFoods"
+        :name-of="foodNameOf"
+        :original="foodOriginal"
+        @update:model-value="setFood"
+        @blocked="emit('blocked', $event)"
+      />
+    </template>
+
+    <template v-else-if="op.op === 'category_create'">
       <ItemField label="種類" :error="err('kind')">
         <select v-model="kindModel" name="kind" :disabled="disabled">
           <option v-for="k in KINDS" :key="k.key" :value="k.key">{{ k.label }}</option>
@@ -281,6 +328,14 @@ function pickFood(f: Food) {
 .err {
   margin: 0;
   color: var(--danger);
+  font-size: var(--fs-md);
+}
+.food-orig {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-input);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
   font-size: var(--fs-md);
 }
 </style>
