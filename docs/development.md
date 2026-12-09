@@ -129,6 +129,43 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 
 注意：PWA 安裝與 service worker 需要 HTTPS 或 localhost，區網 IP 的 http 網址只能瀏覽，不能安裝成主畫面圖示。要測試安裝，請在電腦的 localhost 開啟，或把建置結果部署到有 HTTPS 的網址。
 
+### 啟動看門狗
+
+`frontend/public/boot.js` 會在主程式之前執行，不依賴主程式，主程式本身載入失敗時也能運作。因為 CSP 不允許內嵌腳本與樣式，它和 `boot.css` 都是獨立檔案，並列在 `vite.config.ts` 的 `includeAssets`，由 service worker 預先快取。
+
+主程式透過 `src/lib/boot.ts` 回報啟動階段：
+
+| 階段 | 畫面名稱 | 開始時機 |
+|------|----------|----------|
+| `script` | 載入程式 | `boot.js` 執行時 |
+| `auth-config` | 取得登入設定 | `main.ts` 開始執行時 |
+| `auth-restore` | 還原登入狀態 | `lib/auth.ts` 取得 `/api/v1/auth/config` 後 |
+| `route` | 載入頁面 | 第一次收到 `onAuthStateChanged` 時 |
+
+第一次導覽成功時看門狗結束，導向登入頁也算成功。如果第一次導覽時頁面檔案載入失敗，改由修復畫面（`lib/chunkRecovery`）處理，看門狗同樣結束。
+
+以下兩種情況會顯示「啟動時間過長」畫面：
+- 8 秒內沒有結束。
+- 結束前發生腳本載入失敗或未處理的錯誤，此時會立即顯示。
+
+畫面會列出卡住的步驟、已等待秒數、版本（主程式檔名的雜湊）、錯誤訊息與網路狀態，並提供以下按鈕：
+
+- **重新載入**：重新整理頁面。
+- **修復並重新載入**：註銷 service worker、刪除所有 Cache Storage 後重新載入。離線且卡在「載入程式」時不顯示，因為清掉快取會讓 App 無法離線使用。
+- **清除登入資料**：只在卡在「還原登入狀態」時顯示。刪除 IndexedDB `firebaseLocalStorageDb` 後前往 `/login`；刪除被擋住或 3 秒內沒有完成時照樣前往。
+
+在本機模擬卡住：
+
+1. 停掉後端，改在 8080 執行一個收到請求但不回應的服務：
+
+   ```bash
+   node -e "require('http').createServer(() => {}).listen(8080)"
+   ```
+
+2. 用 `pnpm build && pnpm preview` 開啟網頁，約 8 秒後會顯示「取得登入設定」。
+
+不要用封鎖請求或停掉後端來模擬：請求會立即失敗，路由守衛照常導向登入頁，不會卡住。
+
 視覺規範集中在 `frontend/src/styles/tokens.css`。
 
 ## AI 對話（真模型）
