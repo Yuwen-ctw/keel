@@ -19,5 +19,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["vite.config.ts", "src/styles/fontScale.test.ts", "src/styles/icons.test.ts", "src/styles/radius.test.ts"]
+  "include": ["vite.config.ts", "src/styles/fontScale.test.ts", "src/styles/icons.test.ts", "src/styles/radius.test.ts", "src/lib/mention.test.ts"]
 }

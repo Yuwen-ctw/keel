@@ -1,10 +1,15 @@
+// @vitest-environment node
+// 讀取後端共用案例需要 node 型別：本檔由 tsconfig.node.json 檢查，tsconfig.app.json 排除（映像建置只複製 frontend/，不能在型別檢查時匯入 backend 的檔案）
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import sharedJson from '../../../backend/internal/chat/testdata/mentions.json'
-import { mentionDisplay, mentionQuery, parseMentions, plainText, serializeMention } from './mention'
+import { mentionDisplay, mentionQuery, parseMentions, plainText, serializeMention } from './mention.ts'
 
 // 與後端 internal/chat 共用同一組案例
 type Case = { name: string; input: string; mentions: { text: string; food_id: string }[]; plain: string }
-const shared = sharedJson as { cases: Case[] }
+const shared = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../../backend/internal/chat/testdata/mentions.json', import.meta.url)), 'utf8'),
+) as { cases: Case[] }
 
 describe('共用案例', () => {
   for (const c of shared.cases) {
