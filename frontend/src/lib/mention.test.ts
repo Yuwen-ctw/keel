@@ -1,13 +1,10 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import sharedJson from '../../../backend/internal/chat/testdata/mentions.json'
 import { mentionDisplay, mentionQuery, parseMentions, plainText, serializeMention } from './mention'
 
 // 與後端 internal/chat 共用同一組案例
 type Case = { name: string; input: string; mentions: { text: string; food_id: string }[]; plain: string }
-const shared: { cases: Case[] } = JSON.parse(
-  readFileSync(resolve(process.cwd(), '../backend/internal/chat/testdata/mentions.json'), 'utf-8'),
-)
+const shared = sharedJson as { cases: Case[] }
 
 describe('共用案例', () => {
   for (const c of shared.cases) {
