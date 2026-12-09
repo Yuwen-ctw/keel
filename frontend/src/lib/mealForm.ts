@@ -7,6 +7,7 @@ import {
   NUTRIENTS,
   nutrientsFor,
   scaleDecimal,
+  sumComponents,
   type Food,
   type MealComponent,
   type Nutrients,
@@ -150,6 +151,39 @@ export function unrefFood(v: MealFormValue): MealFormValue {
   return { ...v, food: null, custom: true }
 }
 
+export const COMPONENTS_EMPTY_MESSAGE = '至少要有一項明細'
+
+// 切到明細：已有營養（或引用中）時目前內容成為第一項，否則明細從空的開始；紀錄本身改為不引用。
+// 引用食品資料庫的食品時第一項關聯該食品；同一張草稿的新食品無法關聯，以目前的營養成為一般項目。
+// food 為引用中食品的內容（取來源用），沒有時來源為自訂。
+export function toComponents(v: MealFormValue, food?: Food | null): MealFormValue {
+  const hasValue = NUTRIENTS.some((n) => {
+    const s = v.nutrients[n.key].trim()
+    return s !== '' && Number(s) !== 0
+  })
+  const next: MealFormValue = { ...v, components: [], food: null, custom: false }
+  if (!v.food && !hasValue) return next
+  const linked = v.food?.id ? v.food : null
+  next.components = [
+    {
+      name: v.food?.name || v.name.trim() || '未命名',
+      food_id: linked?.id ?? null,
+      food_name: linked?.name ?? null,
+      owner: linked && linked.owner !== 'new' ? linked.owner : null,
+      quantity: v.quantity.trim() || '1',
+      unit: v.unit.trim() || '份',
+      nutrients: trimmedNutrients(v),
+      source: linked && food ? food.source : 'user',
+    },
+  ]
+  return next
+}
+
+// 切回營養素：營養為明細合計、可直接修改；custom 讓送出時一定帶營養（拆解紀錄改為直接營養時後端要求）
+export function toNutrients(v: MealFormValue): MealFormValue {
+  return { ...v, components: null, nutrients: sumComponents(v.components ?? []), custom: true }
+}
+
 // 改數量或單位：引用中且有食品內容時營養依食品即時換算（份量格式不符或沒有這個單位時為 0）
 export function withAmount(v: MealFormValue, patch: { quantity?: string; unit?: string }, food?: Food | null): MealFormValue {
   const next = { ...v, ...patch }
@@ -198,17 +232,26 @@ export function validateMealForm(v: MealFormValue, mode: 'new' | 'draft' | 'chan
     if (base.quantity && v.quantity.trim() === '') errors.quantity = '請輸入數量'
     if (base.unit && v.unit.trim() === '') errors.unit = '請輸入單位'
   }
+  if (v.components !== null && v.components.length === 0) errors.components = COMPONENTS_EMPTY_MESSAGE
   return errors
 }
 
-// 手動新增的紀錄：引用時送 food_id、數量、單位（營養由後端換算）；否則送營養與 source user
+// 手動新增的紀錄：有明細時送明細（營養與來源由後端依明細決定）；引用時送 food_id、數量、單位（營養由後端換算）；
+// 否則送營養與 source user
 export function newEntryFromForm(v: MealFormValue): Record<string, unknown> {
   const entry: Record<string, unknown> = {
     eaten_at: fromTaipeiLocal(v.eaten_at),
     meal_tag: v.meal_tag || null,
     name: v.name.trim(),
   }
-  if (v.food?.id) {
+  if (v.components !== null) {
+    Object.assign(entry, {
+      food_id: null,
+      quantity: v.quantity.trim() || null,
+      unit: v.unit.trim() || null,
+      components: v.components.map(componentInput),
+    })
+  } else if (v.food?.id) {
     Object.assign(entry, { food_id: v.food.id, quantity: v.quantity.trim(), unit: v.unit.trim() })
   } else {
     Object.assign(entry, {

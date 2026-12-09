@@ -6,6 +6,9 @@ import {
   buildMealSet,
   draftEntryFromForm,
   mealFormValue,
+  newEntryFromForm,
+  toComponents,
+  toNutrients,
   newFoodOptions,
   refFood,
   scaleComponents,
@@ -293,5 +296,78 @@ describe('blankMealForm', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('toComponents／toNutrients', () => {
+  it('空白表單切到明細：明細為空', () => {
+    const v = toComponents(blankMealForm([]))
+    expect(v.components).toEqual([])
+    expect(v.food).toBeNull()
+  })
+  it('已填營養切到明細：目前內容成為第一項，數量與單位空白時為 1 份', () => {
+    const v = toComponents({ ...blankMealForm([]), name: '便當', nutrients: nut('850') })
+    expect(v.components).toEqual([
+      { name: '便當', food_id: null, food_name: null, owner: null, quantity: '1', unit: '份', nutrients: nut('850'), source: 'user' },
+    ])
+    expect(v).toMatchObject({ name: '便當', quantity: '', unit: '', custom: false })
+  })
+  it('品名空白時第一項為未命名', () => {
+    expect(toComponents({ ...blankMealForm([]), nutrients: nut('10') }).components![0].name).toBe('未命名')
+  })
+  it('引用食品切到明細：第一項關聯該食品，紀錄改為不引用', () => {
+    const f = food()
+    const ref = refFood({ ...blankMealForm([]), name: '豆漿' }, { id: 'f2', ref: null, name: '無糖豆漿', owner: 'me' }, f)
+    const v = toComponents(ref, f)
+    expect(v.components).toEqual([
+      { name: '無糖豆漿', food_id: 'f2', food_name: '無糖豆漿', owner: 'me', quantity: ref.quantity, unit: ref.unit, nutrients: ref.nutrients, source: 'user' },
+    ])
+    expect(v.food).toBeNull()
+  })
+  it('引用營養為 0 的食品仍產生第一項', () => {
+    const f = food({ nutrients: cnut('0', '0') })
+    const ref = refFood(blankMealForm([]), { id: 'f2', ref: null, name: '水', owner: 'me' }, f)
+    expect(toComponents(ref, f).components).toHaveLength(1)
+  })
+  it('引用同草稿的新食品：第一項不關聯', () => {
+    const v = toComponents({ ...blankMealForm([]), name: '自製豆漿', quantity: '1', unit: '杯', nutrients: nut('80'), food: { id: null, ref: 'n', name: '自製豆漿', owner: 'new' } })
+    expect(v.components![0]).toMatchObject({ name: '自製豆漿', food_id: null, owner: null, source: 'user', nutrients: nut('80') })
+  })
+  it('切回營養素：營養為明細合計，改為自訂', () => {
+    const v = toNutrients(mealFormValue(dish()))
+    expect(v.components).toBeNull()
+    expect(v.custom).toBe(true)
+    expect(v.nutrients.energy).toBe('122.9')
+    expect(v.nutrients.protein).toBe('1.5')
+  })
+  it('已入帳拆解紀錄切回營養素、沒改數字：set 帶 nutrients 與 components: []', () => {
+    const set = posted(dish(), toNutrients)
+    expect(set.components).toEqual([])
+    expect((set.nutrients as Record<string, string>).energy).toBe('122.9')
+  })
+  it('已入帳一般紀錄切到明細：set 帶 components、不帶 nutrients', () => {
+    const e = entry({ food_id: null, food_name: null, source: 'user' })
+    const set = posted(e, (v) => toComponents(v))
+    expect(set.components).toHaveLength(1)
+    expect(set.nutrients).toBeUndefined()
+  })
+})
+
+describe('明細的儲存規則', () => {
+  it('明細為空時不能儲存', () => {
+    const v = toComponents({ ...blankMealForm([]), name: '便當' })
+    expect(validateMealForm(v, 'new', null)).toEqual({ components: '至少要有一項明細' })
+    expect(validateMealForm(v, 'draft', null)).toEqual({ components: '至少要有一項明細' })
+  })
+  it('手動新增帶明細：送明細，不送營養與來源', () => {
+    const v = { ...blankMealForm([]), eaten_at: '2026-12-09T12:00', name: '便當', quantity: '1', unit: '個', components: comps() }
+    const e = newEntryFromForm(v)
+    expect(e).toMatchObject({ name: '便當', food_id: null, quantity: '1', unit: '個' })
+    expect(e.nutrients).toBeUndefined()
+    expect(e.source).toBeUndefined()
+    expect(e.components).toEqual([
+      { name: '高麗菜', food_id: 't1', quantity: '150', unit: 'g', nutrients: cnut('34.5', '1.5'), source: 'tfda' },
+      { name: '沙拉油', food_id: null, quantity: '10', unit: 'g', nutrients: cnut('88.4', '0'), source: 'estimate' },
+    ])
   })
 })
