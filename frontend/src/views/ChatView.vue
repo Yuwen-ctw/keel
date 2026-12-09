@@ -636,7 +636,12 @@ onBeforeUnmount(() => {
                     <AttachmentImg :id="a" :size="96" @loaded="scrollToBottom()" />
                   </button>
                 </div>
-                <span class="plain"><template v-for="(seg, si) in parseMentions(m.content)" :key="si"><span v-if="'foodId' in seg" class="mention">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template></span>
+                <span class="plain">
+                  <template v-for="(seg, si) in parseMentions(m.content)" :key="si">
+                    <span v-if="'foodId' in seg" class="mention">{{ seg.text }}</span>
+                    <template v-else>{{ seg.text }}</template>
+                  </template>
+                </span>
               </div>
             </div>
           </template>

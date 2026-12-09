@@ -1,4 +1,3 @@
-import type { ExpenseLine } from '../../components/ExpenseForm.vue'
 import { categoryLabel, tagName, type CatalogList } from '../catalog'
 import {
   balanceDeltaMode,
@@ -8,6 +7,7 @@ import {
   transferCrossCurrency,
   type BalanceLine,
   type BudgetEntryLine,
+  type ExpenseLine,
   type IncomeLine,
   withAccountCurrency,
   type TradeLine,

@@ -46,7 +46,7 @@ export function mulDecimals(a: string, b: string): string | null {
   return `${neg ? '-' : ''}${int}${frac ? '.' + frac : ''}`
 }
 
-export type Currency ='TWD' | 'USD'
+export type Currency = 'TWD' | 'USD'
 
 // 台幣顯示為整數（四捨五入，half away from zero），不帶 NT$ 前綴；USD 加 US$ 並顯示到分
 export function formatMoney(

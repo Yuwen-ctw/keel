@@ -1,10 +1,21 @@
-import type { ExpenseLine } from '../components/ExpenseForm.vue'
 import { isZeroMoney, negateMoney, signedMoney, sumMoney, type Currency } from './money'
 
 export type LineKind = 'expenses' | 'incomes' | 'budget_entries' | 'transfers' | 'balances' | 'trades'
 
 // 可編輯明細的固定順序
 export const LINE_KINDS: LineKind[] = ['expenses', 'incomes', 'budget_entries', 'transfers', 'balances', 'trades']
+
+export interface ExpenseLine {
+  amount: string
+  currency?: Currency
+  merchant: string
+  item: string
+  note: string
+  category_id: string
+  tag_ids: string[]
+  budget_override_id?: string | null
+  [k: string]: unknown
+}
 
 export interface IncomeLine {
   amount: string

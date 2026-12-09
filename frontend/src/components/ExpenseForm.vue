@@ -2,22 +2,10 @@
 import { computed, ref } from 'vue'
 import FormActions from './FormActions.vue'
 import ExpenseFields from './fields/ExpenseFields.vue'
-import { applyLocked } from '../lib/financeLines'
+import { applyLocked, type ExpenseLine } from '../lib/financeLines'
 import type { Currency } from '../lib/money'
 import type { Category } from '../lib/catalog'
 import { validateLine } from '../lib/items/ctx'
-
-export interface ExpenseLine {
-  amount: string
-  currency?: Currency
-  merchant: string
-  item: string
-  note: string
-  category_id: string
-  tag_ids: string[]
-  budget_override_id?: string | null
-  [k: string]: unknown
-}
 
 const props = withDefaults(
   defineProps<{

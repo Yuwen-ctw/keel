@@ -1308,6 +1308,8 @@ describe('ChatView 食品引用顯示', () => {
     expect(mentions).toHaveLength(1)
     expect(mentions[0].text()).toBe('無糖豆漿 · 統一')
     expect(user.text()).toBe('早餐一杯 無糖豆漿 · 統一 跟一杯豆漿')
+    // 範本換行不產生多餘空白（訊息以 pre-wrap 顯示）
+    expect(user.find('.plain').element.textContent).toBe('早餐一杯 無糖豆漿 · 統一 跟一杯豆漿')
     expect(user.text()).not.toContain('food:')
     // AI 訊息不解析標記
     expect(w.find('.bubble.ai .mention').exists()).toBe(false)

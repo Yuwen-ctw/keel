@@ -77,7 +77,7 @@ export function newFoodOptions(list: DietNewFood[] | undefined): NewFoodOption[]
   })
 }
 
-export const zeroNutrients =(): Nutrients => Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Nutrients
+export const zeroNutrients = (): Nutrients => Object.fromEntries(NUTRIENTS.map((n) => [n.key, '0'])) as Nutrients
 
 const REF_PREFIX = 'ref:'
 

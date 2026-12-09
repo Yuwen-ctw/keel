@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { catalogList, categoryLabel, useCatalog, type Category } from '../../lib/catalog'
-import { isLocked } from '../../lib/financeLines'
+import { isLocked, type ExpenseLine } from '../../lib/financeLines'
 import { catalogCtx } from '../../lib/items/ctx'
 import { expenseDef } from '../../lib/items/finance'
 import type { Currency } from '../../lib/money'
-import type { ExpenseLine } from '../ExpenseForm.vue'
 import ItemField from '../ItemField.vue'
 import { useFieldModel, useOriginal } from './useFieldModel'
 

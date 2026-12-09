@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { mentionDisplay, mentionQuery, parseMentions, plainText, serializeMention } from './mention.ts'
+import { mentionDisplay, mentionQuery, parseMentions, serializeMention } from './mention.ts'
 
 // 與後端 internal/chat 共用同一組案例
 type Case = { name: string; input: string; mentions: { text: string; food_id: string }[]; plain: string }
@@ -21,9 +21,6 @@ describe('共用案例', () => {
       expect(got).toEqual(c.mentions)
       // 片段接回去等於把標記換成顯示文字
       expect(segs.map((seg) => seg.text).join('')).toBe(c.plain)
-    })
-    it(`plainText：${c.name}`, () => {
-      expect(plainText(c.input)).toBe(c.plain)
     })
   }
 })
