@@ -1,4 +1,6 @@
+import type { DietNewFood } from '../events'
 import { LINE_KINDS } from '../financeLines'
+import type { MealFormValue } from '../mealForm'
 import { baseDef, FINANCE_KIND_OF } from './defs'
 import type { EventAdapter, SheetEntry } from './events'
 import { fieldTextDiffers } from './format'
@@ -46,6 +48,8 @@ export function isDirty(e: SheetEntry, def: ItemDef, ctx: ItemCtx): boolean {
   const now = view(e.value)
   const before = view(e.initial)
   const rawDiffers = () => raw(e.value) !== raw(e.initial)
+  // 沒有欄位文字可比對的種類（新增、合併、封存分類，封存食品）改比對值本身
+  if (def.fields.length === 0) return rawDiffers()
   return def.fields.some((f) => fieldTextDiffers(f, now, before, ctx, rawDiffers))
 }
 
@@ -84,9 +88,40 @@ export function selectEntry(s: SheetState, id: number): SheetState {
   return { ...s, current: id }
 }
 
-// 欄位區送出的新值
+// 欄位區送出的新值：值原樣存入（不複製，欄位區以物件身分判斷是不是自己送出的值）；
+// 這一項的錯誤清除（改過之後舊的錯誤不再準確，儲存時重新驗證）。
+// 新食品改名時，以 food_ref 引用它、且品名或引用名稱仍是舊名稱的飲食紀錄一併改名
 export function updateEntry(s: SheetState, id: number, value: unknown): SheetState {
-  return { ...s, entries: s.entries.map((e) => (e.id === id ? { ...e, value } : e)) }
+  const prev = s.entries.find((e) => e.id === id)
+  const rename = prev?.kind === 'new_food' ? newFoodRename(prev.value as DietNewFood, value as DietNewFood) : null
+  const entries = s.entries.map((e) => {
+    if (e.id === id) return { ...e, value }
+    if (rename && e.kind === 'meal_entry' && e.value) return { ...e, value: renameRef(e.value as MealFormValue, rename) }
+    return e
+  })
+  let errors = s.errors
+  if (errors.has(id)) {
+    errors = new Map(errors)
+    errors.delete(id)
+  }
+  return { ...s, entries, errors }
+}
+
+interface Rename {
+  ref: string
+  from: string
+  to: string
+}
+function newFoodRename(before: DietNewFood | null, after: DietNewFood | null): Rename | null {
+  const from = before?.food?.name
+  const to = after?.food?.name
+  return after?.ref && from !== undefined && to !== undefined && from !== to ? { ref: after.ref, from, to } : null
+}
+function renameRef(v: MealFormValue, r: Rename): MealFormValue {
+  if (v.food?.ref !== r.ref) return v
+  const name = v.name === r.from ? r.to : v.name
+  const food = v.food.name === r.from ? { ...v.food, name: r.to } : v.food
+  return name === v.name && food === v.food ? v : { ...v, name, food }
 }
 
 // 項目在內容中的順序：記帳依「支出、收入、預算異動、轉移、餘額、投資交易」，飲食紀錄在新食品之前

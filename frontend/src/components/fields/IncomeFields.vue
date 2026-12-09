@@ -16,6 +16,8 @@ const props = defineProps<{
   original?: Partial<IncomeLine>
   categories?: Category[]
   accounts?: Account[]
+  // 修改提案：不依帳戶修正幣別（幣別維持目標紀錄的值，開啟時不送出變更）
+  keepCurrency?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [IncomeLine] }>()
 
@@ -60,10 +62,11 @@ const accountModel = computed({
     set({ account_id: id === '' ? null : id, ...(acct ? { currency: acct.currency as IncomeLine['currency'] } : {}) })
   },
 })
-// 帳戶的幣別與明細不同時（開啟時或帳戶清單晚到）以帳戶為準
+// 帳戶的幣別與明細不同時（開啟時或帳戶清單晚到）以帳戶為準；幣別鎖定或修改提案時不改
 watch(
   () => selectedAccount.value?.currency,
   () => {
+    if (props.keepCurrency || isLocked(props.locked, 'currency')) return
     const next = withAccountCurrency(props.modelValue, accounts.value)
     if (next !== props.modelValue) set({ currency: next.currency })
   },

@@ -2,8 +2,9 @@
 import Icon from './Icon.vue'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
-// fixed：高度固定為上限，不隨內容伸縮（內容會在載入時變動的面板使用）
-const props = defineProps<{ modelValue: boolean; title: string; fixed?: boolean }>()
+// fixed：高度固定為上限，不隨內容伸縮（內容會在載入時變動的面板使用）。
+// full：占滿可視高度；標題、header 插槽與 footer 插槽固定，只有內容區捲動（切換內容時高度不變）
+const props = defineProps<{ modelValue: boolean; title: string; fixed?: boolean; full?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const panel = ref<HTMLElement | null>(null)
@@ -128,7 +129,7 @@ onBeforeUnmount(() => {
       <div
         ref="panel"
         class="panel"
-        :class="{ dragging, fixed }"
+        :class="{ dragging, fixed, full }"
         :style="shift ? { transform: `translateY(${shift}px)` } : undefined"
         role="dialog"
         aria-modal="true"
@@ -144,7 +145,9 @@ onBeforeUnmount(() => {
             </button>
           </header>
         </div>
-        <div class="body"><slot /></div>
+        <div v-if="$slots.header" class="sheet-head"><slot name="header" /></div>
+        <div class="body sheet-body"><slot /></div>
+        <div v-if="$slots.footer" class="sheet-foot"><slot name="footer" /></div>
       </div>
     </div>
   </Teleport>
@@ -173,6 +176,23 @@ onBeforeUnmount(() => {
 }
 .panel.fixed {
   height: 90dvh;
+}
+/* 滿版：高度固定為可視高度，不依內容；內容區（.sheet-body）在中間伸縮並自己捲動 */
+.panel.full {
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.sheet-head {
+  flex: none;
+  padding: 8px 18px 0;
+  border-bottom: 1px solid var(--border);
+}
+.sheet-foot {
+  flex: none;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border);
 }
 .panel.dragging {
   transition: none;

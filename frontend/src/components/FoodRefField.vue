@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, toRaw, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, toRaw, watch, type CSSProperties } from 'vue'
 import type { Food } from '../lib/diet'
 import { cachedFood, rememberFood } from '../lib/foodCache'
 import { refFood, unrefFood, type FoodRefValue, type MealFormValue, type NewFoodOption } from '../lib/mealForm'
@@ -49,6 +49,36 @@ function update(v: MealFormValue) {
 }
 
 const open = computed(() => !!mention.value && !props.disabled)
+
+// 清單以 fixed 定位浮在品名欄上方：放在可捲動的容器（例如修改彈窗的內容區）裡也不會被裁掉。
+// 開啟時與捲動、視窗大小改變時依品名欄的位置重算；高度不超過品名欄上方的可用空間
+const anchor = ref<HTMLElement | null>(null)
+const popStyle = ref<CSSProperties>({})
+function place() {
+  const r = anchor.value?.getBoundingClientRect()
+  if (!r) return
+  popStyle.value = {
+    position: 'fixed',
+    left: `${r.left}px`,
+    width: `${r.width}px`,
+    bottom: `${window.innerHeight - r.top + 4}px`,
+    maxHeight: `${Math.max(0, r.top - 8)}px`,
+  }
+}
+function listen(on: boolean) {
+  if (on) {
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('resize', place)
+  } else {
+    window.removeEventListener('scroll', place, true)
+    window.removeEventListener('resize', place)
+  }
+}
+watch(open, (o) => {
+  if (o) place()
+  listen(o)
+})
+onBeforeUnmount(() => listen(false))
 
 function detect() {
   const el = input.value
@@ -133,7 +163,7 @@ const chip = computed(() => {
 
 <template>
   <div class="frf">
-    <div class="anchor">
+    <div ref="anchor" class="anchor">
       <ItemField label="品名" :error="error" :original="original" :disabled="disabled" @restore="emit('restore')">
         <input
           ref="input"
@@ -159,6 +189,7 @@ const chip = computed(() => {
         v-if="open"
         ref="list"
         class="pop"
+        :style="popStyle"
         :query="mention!.query"
         :extra="newFoods"
         :active="open"
@@ -188,17 +219,12 @@ const chip = computed(() => {
   flex-direction: column;
   gap: 6px;
 }
-/* 搜尋清單浮在品名欄上方，不佔版面 */
+/* 搜尋清單浮在品名欄上方，不佔版面；位置以 fixed 計算（見 place），不被捲動容器裁掉 */
 .anchor {
   position: relative;
 }
 .pop {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 100%;
-  margin-bottom: 4px;
-  z-index: 10;
+  z-index: 200;
 }
 input {
   min-height: var(--tap);

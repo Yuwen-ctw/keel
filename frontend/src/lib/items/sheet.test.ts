@@ -325,3 +325,67 @@ describe('applyServerError', () => {
     expect(entry(s, 0).value.note).toBe('保留')
   })
 })
+
+// 九種設定 op 在彈窗中改了表單上的值都要算未儲存（欄位清單為空的 op 改比對值本身）
+describe('isDirty settings ops', () => {
+  const food = { kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nutrients('40'), source: 'user', looked_up_at: null, units: [] }
+  const cases: [string, Record<string, unknown>, (op: Record<string, unknown>) => Record<string, unknown>][] = [
+    ['category_create', { op: 'category_create', ref: 'a', kind: 'expense', name: '外食' }, (op) => ({ ...op, name: '外送' })],
+    ['category_create（只改上層）', { op: 'category_create', ref: 'a', kind: 'expense', name: '外食', parent_id: '' }, (op) => ({ ...op, parent_id: 'c0' })],
+    ['category_rename', { op: 'category_rename', id: 'c1', name: '吃飯' }, (op) => ({ ...op, name: '外食' })],
+    ['category_merge', { op: 'category_merge', id: 'c1', into: 'c2' }, (op) => ({ ...op, into: 'c0' })],
+    ['category_archive', { op: 'category_archive', id: 'c1' }, (op) => ({ ...op, id: 'c2' })],
+    ['budget_rule_create', { op: 'budget_rule_create', expense_category_id: 'c1', budget_id: 'b1', effective_from: '2026-12-01' }, (op) => ({ ...op, effective_from: '2027-01-01' })],
+    ['nutrient_target_set', { op: 'nutrient_target_set', nutrient: 'energy', min: null, max: '2400' }, (op) => ({ ...op, max: '2000' })],
+    ['food_create', { op: 'food_create', ref: 'f', food }, (op) => ({ ...op, food: { ...food, brand: '統一' } })],
+    ['food_create（只改名稱）', { op: 'food_create', ref: 'f', food }, (op) => ({ ...op, food: { ...food, name: '無糖豆漿' } })],
+    ['food_update（只改名稱）', { op: 'food_update', id: 'f1', food }, (op) => ({ ...op, food: { ...food, name: '無糖豆漿' } })],
+    ['food_update', { op: 'food_update', id: 'f1', food }, (op) => ({ ...op, food: { ...food, base_amount: '200' } })],
+    ['food_archive', { op: 'food_archive', id: 'f1' }, (op) => ({ ...op, id: 'f2' })],
+  ]
+  it.each(cases)('%s：改值後算未儲存，未改不算', (_name, op, change) => {
+    const ev = event('settings_change', { settings: { ops: [op], names: {}, refs: {} } })
+    const s = open(ev)
+    expect(dirty(s, 0)).toBe(false)
+    const item = entry(s, 0).value as { op: Record<string, unknown> }
+    const next = updateEntry(s, 0, { ...item, op: change(item.op) })
+    expect(dirty(next, 0)).toBe(true)
+  })
+})
+
+describe('updateEntry', () => {
+  it('改過的項目清除錯誤，其他項目的錯誤保留', () => {
+    let s = validateAll(edit(edit(open(threeExpenses()), 0, { amount: '' }), 1, { amount: '' }), ctx)
+    expect(s.errors.has(0) && s.errors.has(1)).toBe(true)
+    s = edit(s, 0, { amount: '5' })
+    expect(s.errors.has(0)).toBe(false)
+    expect(s.errors.get(1)).toEqual({ amount: expect.any(String) })
+  })
+
+  it('值原樣存入，不複製', () => {
+    const s = open(threeExpenses())
+    const v = { ...entry(s, 0).value, amount: '1' }
+    expect(entry(updateEntry(s, 0, v), 0).value).toBe(v)
+  })
+
+  // R19：新食品改名，引用它且名稱仍是舊名的紀錄一併改名；已自行改名的紀錄與沒引用的紀錄不動
+  it('新食品改名時，引用它且名稱相同的飲食紀錄一併改名', () => {
+    const ev = event('meal', {
+      diet: {
+        entries: [
+          meal('牛肉麵', '2026-12-08T04:30:00Z', { food_ref: 'ref:n', food_name: '牛肉麵' }),
+          meal('大碗牛肉麵', '2026-12-08T04:31:00Z', { food_ref: 'ref:n', food_name: '牛肉麵' }),
+          meal('牛肉麵', '2026-12-08T04:32:00Z'),
+        ],
+        new_foods: [{ ref: 'n', save: true, food: { name: '牛肉麵', brand: '', base_amount: '1', base_unit: '碗', nutrients: nutrients('650') } }],
+      },
+    })
+    const s = open(ev)
+    const nf = entry(s, 3).value as { food: Record<string, unknown> }
+    const next = updateEntry(s, 3, { ...nf, food: { ...nf.food, name: '紅燒牛肉麵' } })
+    expect(entry(next, 0).value).toMatchObject({ name: '紅燒牛肉麵', food: { ref: 'n', name: '紅燒牛肉麵' } })
+    expect(entry(next, 1).value).toMatchObject({ name: '大碗牛肉麵', food: { ref: 'n', name: '紅燒牛肉麵' } })
+    expect(entry(next, 2).value).toBe(entry(s, 2).value)
+    expect(dirty(next, 0)).toBe(true)
+  })
+})

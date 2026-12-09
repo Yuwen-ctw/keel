@@ -269,6 +269,18 @@ describe('adapters', () => {
     expect(a.locate('diet.entries[0].name', edited)).toEqual({ id: 0, field: 'name' })
   })
 
+  // 引用的錯誤（例如移除了仍被引用的新食品）顯示在品名欄（引用欄位），不被吞掉
+  it('meal food reference errors go to the name field', () => {
+    const ev = event('meal', { diet: { entries: [meal('蛋餅', '2026-12-08T00:00:00Z')], new_foods: [] } })
+    const a = adapterFor(ev)!
+    const entries = a.entries(ev)
+    expect(a.locate('diet.entries[0].food_ref', entries)).toEqual({ id: 0, field: 'name' })
+    expect(a.locate('entries[0].food_id', entries)).toEqual({ id: 0, field: 'name' })
+    const amendEv = event('meal_amendment', { diet: { amendments: [{ target_id: 't', set: {}, current: meal('蛋餅', '2026-12-08T00:00:00Z'), preview: meal('蛋餅', '2026-12-08T00:00:00Z') }] } })
+    const m = adapterFor(amendEv)!
+    expect(m.locate('diet.amendments[0].set.food_id', m.entries(amendEv))).toEqual({ id: 0, field: 'name' })
+  })
+
   it('amendment payload strips current/before/preview', () => {
     const ev = event('amendment', {
       finance: {

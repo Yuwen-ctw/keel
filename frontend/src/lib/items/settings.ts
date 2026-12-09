@@ -12,7 +12,7 @@ import {
   type SettingsOp,
   type SettingsPayload,
 } from '../settingsOps'
-import { foodDetailFields, foodTitle } from './diet'
+import { foodDetailFields, foodNameField, foodTitle } from './diet'
 import { FAILED_TEXT, LOADING_TEXT, nameText } from './format'
 import type { FieldSpec, ItemCtx, ItemDef, MetaPart, RowView, SettingsKind } from './types'
 
@@ -206,7 +206,11 @@ function settingsDef(name: string): ItemDef<SettingsItem> {
     label,
     row: build,
     fields: hasFood
-      ? foodDetailFields<SettingsItem>((i) => i.op.food ?? undefined, (i) => makeFoodNameOf(i.settings))
+      ? [
+          // 名稱已在列的主要文字，展開時不列；仍是欄位（彈窗判斷未儲存、修改食品比對原值）
+          { ...foodNameField<SettingsItem>((i) => i.op.food ?? undefined), show: () => false },
+          ...foodDetailFields<SettingsItem>((i) => i.op.food ?? undefined, (i) => makeFoodNameOf(i.settings)),
+        ]
       : (OP_FIELDS[name] ?? []),
     validate: VALIDATORS[name],
   }

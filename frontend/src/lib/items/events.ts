@@ -305,8 +305,13 @@ export interface EventAdapter {
 const live = (entries: SheetEntry[]) => entries.filter((e) => !e.removed)
 // 子路徑的第一層鍵：tag_ids[1] → tag_ids、components[0].quantity → components
 const topKey = (path: string) => path.split(/[.[]/)[0]
-// 飲食的營養素錯誤顯示在該營養素欄位（nutrients.energy → energy）
-const mealKey = (path: string) => (path.startsWith('nutrients.') ? path.slice('nutrients.'.length) : topKey(path))
+// 飲食的營養素錯誤顯示在該營養素欄位（nutrients.energy → energy）；引用食品（food_id、food_ref）的錯誤顯示在品名欄（引用欄位）
+const MEAL_REF_KEYS = ['food_id', 'food_ref']
+function mealKey(path: string): string {
+  if (path.startsWith('nutrients.')) return path.slice('nutrients.'.length)
+  const k = topKey(path)
+  return MEAL_REF_KEYS.includes(k) ? 'name' : k
+}
 
 // 以「送出陣列的索引」找回彈窗項目：送出時的陣列由 live entries 依序組成，索引直接對到項目
 function locateIn(list: SheetEntry[], index: string, field: string): { id: number; field: string } | null {

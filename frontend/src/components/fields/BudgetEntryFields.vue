@@ -17,6 +17,8 @@ const props = defineProps<{
   budgets?: Category[]
   // 類型已由上層決定時不顯示類型欄
   hideKind?: boolean
+  // 只列這個幣別的預算（修改提案只能改成同幣別的預算）；目前選的預算一律保留
+  onlyCurrency?: string
 }>()
 const emit = defineEmits<{ 'update:modelValue': [BudgetEntryLine] }>()
 
@@ -43,7 +45,13 @@ const { mark, restore } = useOriginal({
   ctx: () => ctx.value,
 })
 
-const budgetOptions = computed(() => budgets.value.filter((b) => b.status !== 'archived' || b.id === budgetId.value))
+const budgetOptions = computed(() =>
+  budgets.value.filter(
+    (b) =>
+      b.id === budgetId.value ||
+      (b.status !== 'archived' && (!props.onlyCurrency || (b.currency ?? 'TWD') === props.onlyCurrency)),
+  ),
+)
 const currency = computed(() => budgets.value.find((b) => b.id === budgetId.value)?.currency ?? null)
 </script>
 

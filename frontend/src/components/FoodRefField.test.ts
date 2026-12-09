@@ -71,6 +71,23 @@ describe('FoodRefField', () => {
     expect(current(w).name).toBe('@豆漿')
   })
 
+  // 清單以 fixed 定位浮在品名欄上方：不被捲動容器（修改彈窗的內容區 overflow-y: auto）裁掉；
+  // 底邊對齊品名欄上緣，高度不超過上方可用空間
+  it('清單以 fixed 定位在品名欄上方，不受捲動容器裁切', async () => {
+    searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
+    const w = mountField({ modelValue: value() })
+    const anchor = w.find('.anchor').element as HTMLElement
+    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({ top: 300, left: 20, width: 340, bottom: 344, right: 360, height: 44, x: 20, y: 300, toJSON: () => ({}) })
+    await w.find('input[name="name"]').setValue('@豆漿')
+    await settle()
+    const style = (w.find('.pop').element as HTMLElement).style
+    expect(style.position).toBe('fixed')
+    expect(style.left).toBe('20px')
+    expect(style.width).toBe('340px')
+    expect(style.bottom).toBe(`${window.innerHeight - 300 + 4}px`)
+    expect(style.maxHeight).toBe('292px')
+  })
+
   it('pick replaces @query with food name and shows chip 引用 名稱（我的食品）', async () => {
     searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
     const w = mountField({ modelValue: value() })
