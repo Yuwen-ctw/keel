@@ -11,6 +11,10 @@ import { setSignOutHandler, setTokenProvider, setUnauthorizedHandler } from './l
 import { currentUser, getIdToken, initAuth, signOutAll } from './lib/auth'
 import { applyFontSize } from './lib/fontSize'
 import { initCatalogRefresh } from './lib/catalog'
+import { markBoot } from './lib/boot'
+
+// 主程式開始執行：啟動看門狗進入「取得登入設定」
+markBoot('auth-config')
 
 // 掛載前套用裝置的字體大小，避免閃動
 applyFontSize()

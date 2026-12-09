@@ -17,7 +17,55 @@ vi.mock('./lib/appUpdate', () => ({
   applyUpdate: (...a: [string, { replace?: boolean }?]) => u.apply(...a),
 }))
 
+const b = vi.hoisted(() => ({ done: vi.fn() }))
+vi.mock('./lib/boot', () => ({ bootDone: () => b.done(), markBoot: () => {} }))
+
+// 修復畫面的狀態：頁面檔案載入失敗（訊息含 dynamically imported module）時設定
+vi.mock('./lib/chunkRecovery', async () => {
+  const { ref } = await import('vue')
+  const recoveryState = ref<unknown>(null)
+  return {
+    recoveryState,
+    installChunkRecovery: (r: { onError: (fn: (e: unknown) => void) => void }) =>
+      r.onError((e) => {
+        if (String((e as Error).message).includes('dynamically imported module')) recoveryState.value = { stage: 'repair' }
+      }),
+  }
+})
+
 import router from './router'
+import { recoveryState } from './lib/chunkRecovery'
+
+describe('啟動看門狗', () => {
+  beforeEach(async () => {
+    h.user.value = null
+    h.ready = () => Promise.resolve()
+    await router.replace('/login').catch(() => {})
+    b.done.mockClear()
+    recoveryState.value = null
+  })
+
+  it('導覽成功時呼叫 bootDone', async () => {
+    // 未登入導向登入頁也算完成
+    await router.push('/login?boot=1')
+    expect(b.done).toHaveBeenCalled()
+  })
+
+  it('頁面檔案載入失敗且已顯示修復畫面時呼叫 bootDone', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    router.addRoute({ path: '/boot-chunk-fail', component: () => Promise.reject(new Error('Failed to fetch dynamically imported module')) })
+    await router.push('/boot-chunk-fail').catch(() => {})
+    expect(recoveryState.value).not.toBeNull()
+    expect(b.done).toHaveBeenCalledTimes(1)
+  })
+
+  it('非頁面檔案的導覽錯誤不呼叫 bootDone', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    router.addRoute({ path: '/boot-other-fail', component: () => Promise.reject(new Error('boom')) })
+    await router.push('/boot-other-fail').catch(() => {})
+    expect(b.done).not.toHaveBeenCalled()
+  })
+})
 
 describe('router 守衛', () => {
   beforeEach(async () => {

@@ -62,6 +62,19 @@ describe('initAuth', () => {
     expect(result).toBe('tok')
   })
 
+  it('initAuth 依序標記 auth-restore 與 route', async () => {
+    const k = { mark: vi.fn(), done: vi.fn() }
+    ;(window as { keelBoot?: unknown }).keelBoot = k
+    mockConfig({ projectId: 'p', apiKey: 'k', googleClientId: 'c' })
+    const { initAuth } = await import('./auth')
+    await initAuth()
+    expect(k.mark.mock.calls).toEqual([['auth-restore']])
+    m.cb!(null)
+    m.cb!(null)
+    expect(k.mark.mock.calls).toEqual([['auth-restore'], ['route']])
+    delete (window as { keelBoot?: unknown }).keelBoot
+  })
+
   it('initAuth 失敗時 getIdToken 回 null 而不丟錯', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
     const { getIdToken } = await import('./auth')

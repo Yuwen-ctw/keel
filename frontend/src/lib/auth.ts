@@ -11,6 +11,7 @@ import {
   type Auth,
 } from 'firebase/auth'
 import { buildGoogleAuthUrl, parseGoogleRedirect } from './googleRedirect'
+import { markBoot } from './boot'
 
 interface AuthConfig {
   projectId: string
@@ -34,6 +35,7 @@ export function initAuth(): Promise<void> {
     const res = await fetch('/api/v1/auth/config')
     if (!res.ok) throw new Error('無法取得登入設定，請稍後再試')
     const cfg = (await res.json()) as AuthConfig
+    markBoot('auth-restore')
     const app = initializeApp({
       // 模擬器不驗證金鑰，但 Firebase 不接受空字串
       apiKey: cfg.apiKey || (cfg.emulatorHost ? 'demo-api-key' : cfg.apiKey),
@@ -50,6 +52,7 @@ export function initAuth(): Promise<void> {
       onAuthStateChanged(a, (u) => {
         currentUser.value = u ? { uid: u.uid, email: u.email ?? '' } : null
         if (first) {
+          markBoot('route')
           first = false
           resolve()
         }
