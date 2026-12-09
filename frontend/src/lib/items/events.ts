@@ -286,7 +286,7 @@ export interface SheetEntry {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   value: any // 表單值（記帳明細行、MealFormValue、SettingsItem…）
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  initial: any | null // 開啟時的值；null = 新增
+  initial: any | null // 開啟時的值；新增項目與沒有表單的變更項目（作廢、找不到目標）為 null。是否新增以 source 判斷
   removed: boolean
   target?: Record<string, unknown> // 變更類：目標目前的值（比對、原紀錄列）
   void?: boolean
@@ -316,7 +316,7 @@ function locateIn(list: SheetEntry[], index: string, field: string): { id: numbe
 // ---- 記帳、薪資 ----
 
 const FINANCE_KINDS: FinanceKind[] = LINE_KINDS.map((k) => FINANCE_KIND_OF[k])
-const FINANCE_PATH = /(?:^|\.)(expenses|incomes|budget_entries|transfers|balances|trades)\[(\d+)\]\.(.+)$/
+const FINANCE_PATH = /(?:^|\.)(expenses|incomes|budget_entries|transfers|balances|trades)\[(\d+)\](?:\.(.+))?$/
 
 // 送出時的分組：依 LINE_KINDS 分陣列，同種類內依彈窗項目順序（新增項接在同種類末端），移除項略過
 function financeGroups(entries: SheetEntry[]): Record<LineKind, SheetEntry[]> {
@@ -346,7 +346,8 @@ const financeAdapter: EventAdapter = {
   locate(field, entries) {
     if (field === 'occurred_on') return { id: -1, field: 'occurred_on' }
     const m = FINANCE_PATH.exec(field)
-    return m ? locateIn(financeGroups(entries)[m[1] as LineKind], m[2], topKey(m[3])) : null
+    // 只有索引的路徑（finance.expenses[2]）歸到項目，欄位為 ''
+    return m ? locateIn(financeGroups(entries)[m[1] as LineKind], m[2], m[3] ? topKey(m[3]) : '') : null
   },
 }
 

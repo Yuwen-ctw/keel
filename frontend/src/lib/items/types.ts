@@ -53,14 +53,17 @@ export interface FieldSpec<T> {
   show?(v: T, ctx: ItemCtx): boolean
 }
 
+// T：列與欄位文字使用的形狀；F：受控欄位區的表單值（多數種類與 T 相同，飲食紀錄為 MealFormValue）
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export interface ItemDef<T = any> {
+export interface ItemDef<T = any, F = T> {
   kind: ItemKind
   label: string
   row(v: T, ctx: ItemCtx): RowView
   fields: FieldSpec<T>[]
   amountKey?: string // 右側數值對應的欄位鍵（差異時改放 was）
   form?: Component // 受控欄位區（在 registry 接上，定義模組不引用元件）
-  validate?(v: T, ctx: ItemCtx): Record<string, string>
-  blank?(ctx: ItemCtx, siblings: T[]): T
+  view?(f: F): T // 表單值轉成欄位文字使用的形狀；沒有時表單值即為 T
+  // target：變更類項目的目標目前值（驗證規則依是否為修改而不同時使用）
+  validate?(v: F, ctx: ItemCtx, target?: Record<string, unknown>): Record<string, string>
+  blank?(ctx: ItemCtx, siblings: F[]): F
 }

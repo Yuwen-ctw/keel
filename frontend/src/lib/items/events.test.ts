@@ -200,6 +200,8 @@ describe('adapters', () => {
     expect(a.locate('finance.expenses[2].amount', next)).toEqual({ id: 3, field: 'amount' })
     expect(a.locate('expenses[0].tag_ids[1]', next)).toEqual({ id: 1, field: 'tag_ids' })
     expect(a.locate('occurred_on', next)).toEqual({ id: -1, field: 'occurred_on' })
+    // 只有索引的路徑歸到項目（欄位為 ''），與其他轉接器一致
+    expect(a.locate('finance.expenses[2]', next)).toEqual({ id: 3, field: '' })
   })
 
   it('meal occurred_on follows first entry after removal', () => {

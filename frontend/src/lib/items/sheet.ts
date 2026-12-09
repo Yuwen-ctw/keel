@@ -1,0 +1,129 @@
+import { LINE_KINDS } from '../financeLines'
+import { baseDef, FINANCE_KIND_OF } from './defs'
+import type { EventAdapter, SheetEntry } from './events'
+import { fieldTextDiffers } from './format'
+import type { ItemCtx, ItemDef, ItemKind } from './types'
+
+// 修改彈窗的狀態（純函式）：每個函式回傳新的狀態，不改動傳入的物件。
+// 錯誤以項目 id 為鍵，值為「欄位鍵 → 訊息」；欄位鍵 '' 是項目層級的訊息（後端錯誤只指到項目、沒有欄位時），
+// 事件日期的錯誤放在 DATE_ID（與轉接器 locate 對 occurred_on 回的 id 相同）
+
+type AnyEvent = Parameters<EventAdapter['entries']>[0]
+type Errors = Map<number, Record<string, string>>
+
+export const DATE_ID = -1
+
+export interface SheetState {
+  entries: SheetEntry[]
+  current: number // 目前項目的 id
+  date: string | null // 事件日期（記帳、薪資）；沒有事件欄位的種類為 null
+  errors: Errors
+  general: string // 找不到對應欄位的錯誤，顯示在頁尾上方
+}
+
+export function initSheet(adapter: EventAdapter, ev: AnyEvent, startIndex: number): SheetState {
+  const entries = adapter.entries(ev)
+  return {
+    entries,
+    current: (entries[startIndex] ?? entries[0])?.id ?? 0,
+    date: adapter.hasDate ? ev.occurred_on : null,
+    errors: new Map(),
+    general: '',
+  }
+}
+
+const isNew = (e: SheetEntry): boolean => e.source === null
+const raw = (v: unknown): string => JSON.stringify(v)
+
+// 新增、移除，或值與開啟時的值以欄位文字比對不同（與欄位區的原值標示用同一個比對）。
+// 只在沒有顯示的地方不同（前後空白、內部旗標）不算修改；名稱讀取中時改比對整個值
+export function isDirty(e: SheetEntry, def: ItemDef, ctx: ItemCtx): boolean {
+  if (isNew(e) || e.removed) return true
+  if (e.value === null || e.initial === null) return false // 作廢、找不到目標：沒有表單
+  const view = def.view ?? ((x: unknown) => x)
+  const now = view(e.value)
+  const before = view(e.initial)
+  const rawDiffers = () => raw(e.value) !== raw(e.initial)
+  return def.fields.some((f) => fieldTextDiffers(f, now, before, ctx, rawDiffers))
+}
+
+// 「儲存 n 項變更」的 n
+export function dirtyCount(s: SheetState, ctx: ItemCtx): number {
+  return s.entries.filter((e) => isDirty(e, baseDef(e.kind), ctx)).length
+}
+
+// 不含已移除
+export function visibleEntries(s: SheetState): SheetEntry[] {
+  return s.entries.filter((e) => !e.removed)
+}
+
+export function selectEntry(s: SheetState, id: number): SheetState {
+  return { ...s, current: id }
+}
+
+// 欄位區送出的新值
+export function updateEntry(s: SheetState, id: number, value: unknown): SheetState {
+  return { ...s, entries: s.entries.map((e) => (e.id === id ? { ...e, value } : e)) }
+}
+
+// 項目在內容中的順序：記帳依「支出、收入、預算異動、轉移、餘額、投資交易」，飲食紀錄在新食品之前
+const KIND_ORDER: ItemKind[] = [...LINE_KINDS.map((g) => FINANCE_KIND_OF[g]), 'meal_entry', 'new_food']
+const rank = (k: ItemKind): number => {
+  const i = KIND_ORDER.indexOf(k)
+  return i < 0 ? KIND_ORDER.length : i
+}
+
+// 以該種類的 blank() 新增（同種類的其他項目為 siblings，飲食紀錄沿用最後一筆的時間與餐別），
+// 插在同種類末端（沒有同種類時依種類順序）並切過去
+export function addEntry(s: SheetState, kind: ItemKind, ctx: ItemCtx): SheetState {
+  const def = baseDef(kind)
+  const siblings = visibleEntries(s).filter((e) => e.kind === kind).map((e) => e.value)
+  const id = Math.max(-1, ...s.entries.map((e) => e.id)) + 1
+  const added: SheetEntry = { id, kind, value: def.blank?.(ctx, siblings) ?? {}, initial: null, removed: false, source: null }
+  let at = 0
+  s.entries.forEach((e, i) => {
+    if (rank(e.kind) <= rank(kind)) at = i + 1
+  })
+  return { ...s, entries: [...s.entries.slice(0, at), added, ...s.entries.slice(at)], current: id }
+}
+
+// 剩一項時不動（事件至少要有一項）；新項目直接刪除，既有項目標 removed（儲存時才生效）。
+// 之後切到下一項，沒有下一項時切到前一項
+export function removeCurrent(s: SheetState): SheetState {
+  const visible = visibleEntries(s)
+  const pos = visible.findIndex((e) => e.id === s.current)
+  if (visible.length <= 1 || pos < 0) return s
+  const target = visible[pos]
+  const next = visible[pos + 1] ?? visible[pos - 1]
+  const entries = isNew(target)
+    ? s.entries.filter((e) => e.id !== target.id)
+    : s.entries.map((e) => (e.id === target.id ? { ...e, removed: true } : e))
+  const errors = new Map(s.errors)
+  errors.delete(target.id)
+  return { ...s, entries, current: next.id, errors }
+}
+
+// 儲存前驗證所有未移除的項目（作廢、找不到目標的項目沒有表單，不驗證）。
+// extra：欄位區自己回報的錯誤（例如品名欄的食品尚未選定），以項目 id 為鍵，一併納入。
+// 錯誤整份取代先前的錯誤（含後端錯誤）；有錯時 current 切到第一個有錯的項目
+export function validateAll(s: SheetState, ctx: ItemCtx, extra: Errors = new Map()): SheetState {
+  const errors: Errors = new Map()
+  if (s.date === '') errors.set(DATE_ID, { occurred_on: '請選擇日期' })
+  for (const e of visibleEntries(s)) {
+    const own = e.value === null ? {} : (baseDef(e.kind).validate?.(e.value, ctx, e.target) ?? {})
+    const all = { ...own, ...extra.get(e.id) }
+    if (Object.keys(all).length) errors.set(e.id, all)
+  }
+  const first = visibleEntries(s).find((e) => errors.has(e.id))
+  return { ...s, errors, general: '', current: first?.id ?? s.current }
+}
+
+// 後端回的欄位錯誤：依轉接器找到項目與欄位，切到該項目；occurred_on 歸到事件日期；
+// 只指到項目的路徑以欄位鍵 '' 記錄；找不到對應時放在 general
+export function applyServerError(s: SheetState, adapter: EventAdapter, field: string, message: string): SheetState {
+  const loc = adapter.locate(field, s.entries)
+  if (!loc) return { ...s, general: message }
+  const errors = new Map(s.errors)
+  errors.set(loc.id, { ...errors.get(loc.id), [loc.field]: message })
+  return { ...s, errors, current: loc.id === DATE_ID ? s.current : loc.id }
+}

@@ -2,6 +2,7 @@ import { dateTaipei, timeTaipei, toTaipeiLocal } from '../dates'
 import { FOOD_KIND_TEXT, MEAL_TAG_LABEL, NUTRIENTS, formatNutrient, type MealComponent } from '../diet'
 import type { DietEntry, DietNewFood } from '../events'
 import { SOURCE_LABEL } from '../foodLabels'
+import { blankMealForm, mealFormView, validateMealForm, type MealFormValue } from '../mealForm'
 import { foodCreateDetail, type SettingsFood } from '../settingsOps'
 import { FAILED_TEXT, LOADING_TEXT } from './format'
 import type { FieldSpec, ItemCtx, ItemDef, MetaPart, RowView } from './types'
@@ -62,10 +63,15 @@ export function mealRow(e: DietEntry, ctx: ItemCtx, showTime: boolean): RowView 
   }
 }
 
-export const mealEntryDef: ItemDef<DietEntry> = {
+// 表單值為 MealFormValue：欄位文字以 mealFormView 換成飲食紀錄比對；
+// 驗證依是否為修改（有目標）分草稿與修改兩種規則；新紀錄的時間與餐別沿用最後一筆
+export const mealEntryDef: ItemDef<DietEntry, MealFormValue> = {
   kind: 'meal_entry',
   label: '飲食',
   amountKey: 'energy',
+  view: mealFormView,
+  validate: (v, _ctx, target) => validateMealForm(v, target ? 'change' : 'draft', (target as DietEntry | undefined) ?? null),
+  blank: (_ctx, siblings) => blankMealForm(siblings),
   row: (e, ctx) => mealRow(e, ctx, true),
   fields: [
     field('name', '品名', (e) => e.name || DASH),
