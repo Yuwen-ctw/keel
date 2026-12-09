@@ -5,7 +5,7 @@ import BalanceFields from './fields/BalanceFields.vue'
 import { applyLocked, balanceCanDelta, balanceDeltaMode, isLocked } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { BalanceLine } from '../lib/financeLines'
-import { validateLine } from '../lib/items/registry'
+import { validateLine } from '../lib/items/ctx'
 
 const props = defineProps<{
   line: BalanceLine

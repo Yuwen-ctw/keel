@@ -1,5 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+
+// 目錄取自 useCatalog 的案例：請求一直不回應（載入中）
+const apiMock = vi.fn()
+vi.mock('../../lib/api', async (orig) => ({
+  ...(await orig<typeof import('../../lib/api')>()),
+  api: (...a: unknown[]) => apiMock(...a),
+}))
+
+import { resetCatalog } from '../../lib/catalog'
 import { itemDef } from '../../lib/items/registry'
 import BalanceFields from './BalanceFields.vue'
 import BudgetEntryFields from './BudgetEntryFields.vue'
@@ -201,10 +210,16 @@ describe('欄位區的原值比對', () => {
   })
 
   it('目錄載入中時原值顯示「…」，不出現 UUID', () => {
+    resetCatalog()
+    apiMock.mockReset()
+    apiMock.mockImplementation(() => new Promise(() => {}))
     const line = { ...expense, category_id: 'c2' }
-    const w = mount(ExpenseFields, { props: { modelValue: line, categories: [], tags: [], budgets, original: { category_id: 'c1' } } })
-    const text = markOf(w, 'select[name="category_id"]')?.textContent ?? ''
-    expect(text).not.toContain('c1')
+    const w = mount(ExpenseFields, { props: { modelValue: line, original: { category_id: 'c1' } } })
+    const box = fieldOf(w, 'select[name="category_id"]')
+    expect(box.classList).toContain('changed')
+    expect(box.querySelector('.orig')!.textContent).toContain('原本：…')
+    expect(box.textContent).not.toContain('c1')
+    resetCatalog()
   })
 
   it('停用時「還原」停用', () => {
@@ -246,5 +261,32 @@ describe('欄位區的原值比對', () => {
     expect(w.emitted('update:modelValue')).toBeUndefined()
     await w.setProps({ accounts })
     expect(lastEmit(w).currency).toBe('USD')
+  })
+
+  it('投資：類別與原值不同時標示並可還原', async () => {
+    const line = { account_id: 'a4', symbol: 'ZZZ', name: '新', asset_class: 'bond', quantity: '1', price: '1', fee: '0', tax: '0', note: '' }
+    const w = mount(TradeFields, { props: { modelValue: line, accounts, isKnown: () => false, original: { asset_class: 'equity' } } })
+    expect(markOf(w, 'select[name="asset_class"]')!.textContent).toContain('原本：股票')
+    ;(fieldOf(w, 'select[name="asset_class"]').querySelector('button.restore') as HTMLButtonElement).click()
+    expect(lastEmit(w).asset_class).toBe('equity')
+  })
+
+  it('餘額：原本為設定餘額、目前改為增減時標示，還原回到設定餘額', async () => {
+    const w = mount(BalanceFields, { props: { modelValue: { account_id: 'a5', amount: '', delta: '-100' }, accounts, original: { amount: '900' } } })
+    const box = fieldOf(w, 'input[name="delta"]')
+    expect(box.classList).toContain('changed')
+    expect(box.querySelector('.orig')!.textContent).toContain('原本：設定餘額 900')
+    ;(box.querySelector('button.restore') as HTMLButtonElement).click()
+    const out = lastEmit(w)
+    expect(out.amount).toBe('900')
+    expect('delta' in out).toBe(false)
+  })
+
+  it('餘額：原本為增減、目前改為設定餘額時標示，還原回到增減', async () => {
+    const w = mount(BalanceFields, { props: { modelValue: { account_id: 'a5', amount: '800' }, accounts, original: { amount: '900', delta: '-100' } } })
+    const box = fieldOf(w, 'input[name="amount"]')
+    expect(box.querySelector('.orig')!.textContent).toContain('原本：增減 −100')
+    ;(box.querySelector('button.restore') as HTMLButtonElement).click()
+    expect(lastEmit(w)).toMatchObject({ amount: '900', delta: '-100' })
   })
 })

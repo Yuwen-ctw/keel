@@ -98,6 +98,7 @@ const dashed =
 const plain = <T>(key: keyof T & string): Text<T> => dashed<T>((v) => v[key])
 const filled = <T>(key: keyof T & string): FieldSpec<T>['show'] => (v) => !empty(v[key])
 
+const ASSET_CLASS_TEXT: Record<string, string> = { equity: '股票', bond: '債券' }
 const BUDGET_KIND_TEXT: Record<string, string> = { allocation: '撥入', withdrawal: '提領', move: '移轉' }
 const budgetKindText = (k: string): string => BUDGET_KIND_TEXT[k] ?? k
 
@@ -278,6 +279,8 @@ export const balanceDef: ItemDef<BalanceLine> = {
     field('account_id', '帳戶', dashed((x) => x.account_id, (r, _x, ctx) => acctText(ctx, r))),
     field('delta', '增減', dashed((x) => x.delta, (r, x, ctx) => signedMoney(r, balanceMoney(x, ctx))), (x) => x.delta != null),
     field('amount', '餘額', dashed((x) => x.amount, (r, x, ctx) => balanceMoney(x, ctx)(r))),
+    // 設定餘額與增減兩種方式的比對（欄位區在方式與原值不同時用）；展開時已由上面兩欄呈現，不列
+    field('mode', '方式', (x, ctx) => (x.delta != null ? `增減 ${signedMoney(String(x.delta), balanceMoney(x, ctx))}` : `設定餘額 ${balanceMoney(x, ctx)(x.amount)}`), () => false),
   ],
   validate(x) {
     if (balanceDeltaMode(x)) {
@@ -322,6 +325,7 @@ export const tradeDef: ItemDef<TradeLine> = {
     field('account_id', '帳戶', dashed((x) => x.account_id, (r, _x, ctx) => acctText(ctx, r))),
     field('symbol', '代號', plain('symbol')),
     field('name', '名稱', plain('name'), filled('name')),
+    field('asset_class', '類別', dashed((x) => x.asset_class, (r) => ASSET_CLASS_TEXT[r] ?? r), filled('asset_class')),
     field('quantity', '數量', plain('quantity')),
     field('price', '價格', dashed((x) => x.price, (r, x, ctx) => tradePrice(x, ctx, r))),
     field('fee', '手續費', dashed((x) => x.fee, (r, x, ctx) => tradePrice(x, ctx, r))),

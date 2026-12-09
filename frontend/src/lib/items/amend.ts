@@ -3,7 +3,7 @@ import { formatDate } from '../dates'
 import type { DietAmendment, DietEntry } from '../events'
 import { mealRow, mealWhen } from './diet'
 import { diffLines } from './format'
-import { ITEM_DEFS } from './registry'
+import { BASE_DEFS } from './defs'
 import type { FinanceKind, ItemCtx, ItemKind, MetaPart, RowView } from './types'
 
 // 修改提案的一項，財務與飲食共用的形狀：修改前內容（草稿為 current、已確認為 before）、
@@ -66,7 +66,7 @@ function lineOf(v: AmendView, rec: Record<string, unknown>): Record<string, unkn
 
 // 修改或作廢的一列：以目標種類的 row() 呈現「目前內容套用 set 之後」的樣子，加上差異行
 export function amendRow(v: AmendView, ctx: ItemCtx): RowView {
-  const def = ITEM_DEFS[v.target as ItemKind]
+  const def = BASE_DEFS[v.target as ItemKind]
   const verb = v.action === 'void' ? '作廢' : '修改'
   const label = `${verb}${def?.label ?? ''}`
   if (!def || !v.prior) return { label, main: '找不到原紀錄', meta: [], diffs: [], missing: true }

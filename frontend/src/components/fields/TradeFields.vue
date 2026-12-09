@@ -70,7 +70,7 @@ const needsNew = computed(() => tradeNeedsNew(props.modelValue, props.isKnown))
       <ItemField class="field" label="名稱" :error="err('name')" :original="mark('name')" :disabled="lk('name')" @restore="restore('name')">
         <input v-model="name" type="text" name="name" :disabled="lk('name')" :aria-invalid="!!err('name')" />
       </ItemField>
-      <ItemField class="field" label="類別" :error="err('asset_class')">
+      <ItemField class="field" label="類別" :error="err('asset_class')" :original="mark('asset_class')" :disabled="lk('asset_class')" @restore="restore('asset_class')">
         <select v-model="assetClass" name="asset_class" :disabled="lk('asset_class')" :aria-invalid="!!err('asset_class')">
           <option value="" disabled>請選擇</option>
           <option value="equity">股票</option>

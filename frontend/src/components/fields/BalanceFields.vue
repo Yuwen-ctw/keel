@@ -50,6 +50,27 @@ const cur = computed(() => (currency.value ? `（${currency.value}）` : ''))
 const canDelta = computed(() => balanceCanDelta(account.value?.type, lockedDelta.value))
 const deltaMode = computed(() => balanceDeltaMode(props.modelValue, canDelta.value))
 
+// 原值的方式（設定餘額或增減）：原值有 delta 為增減，只有 amount 為設定餘額
+const originalMode = computed<'amount' | 'delta' | null>(() => {
+  const o = props.original
+  if (!o) return null
+  if (o.delta != null) return 'delta'
+  return 'amount' in o ? 'amount' : null
+})
+const modeChanged = computed(() => !!originalMode.value && originalMode.value !== (deltaMode.value ? 'delta' : 'amount'))
+// 方式與原值不同時，顯示中的欄位以「方式」比對（原本：設定餘額 900／增減 -100），還原回到原本的方式與數值
+const modePatch = (): Partial<BalanceLine> =>
+  originalMode.value === 'delta'
+    ? { delta: props.original!.delta, amount: props.original!.amount ?? props.modelValue.amount }
+    : { delta: undefined, amount: props.original!.amount ?? props.modelValue.amount }
+const valueMark = (key: 'amount' | 'delta') => (modeChanged.value ? mark('mode', modePatch()) : mark(key))
+function restoreValue(key: 'amount' | 'delta') {
+  if (!modeChanged.value) return restore(key)
+  const next: BalanceLine = { ...props.modelValue, ...modePatch() }
+  if (next.delta === undefined) delete next.delta
+  emit('update:modelValue', next)
+}
+
 // 換成非現金帳戶時回到設定餘額（只清增減，保留金額）
 watch(canDelta, (ok) => {
   if (!ok && props.modelValue.delta != null && !lockedDelta.value) toAmountMode()
@@ -82,10 +103,10 @@ function setMode(m: 'amount' | 'delta') {
         <button type="button" :class="{ on: deltaMode }" :aria-pressed="deltaMode" :disabled="disabled" @click="setMode('delta')">增減</button>
       </div>
     </div>
-    <ItemField v-if="deltaMode" class="field" :label="`增減${cur}`" :error="err('delta')" :original="mark('delta')" :disabled="disabled" @restore="restore('delta')">
+    <ItemField v-if="deltaMode" class="field" :label="`增減${cur}`" :error="err('delta')" :original="valueMark('delta')" :disabled="disabled" @restore="restoreValue('delta')">
       <input v-model="delta" type="text" inputmode="decimal" name="delta" :disabled="disabled" :aria-invalid="!!err('delta')" />
     </ItemField>
-    <ItemField v-else class="field" :label="`金額${cur}`" :error="err('amount')" :original="mark('amount')" :disabled="lk('amount')" @restore="restore('amount')">
+    <ItemField v-else class="field" :label="`金額${cur}`" :error="err('amount')" :original="valueMark('amount')" :disabled="lk('amount')" @restore="restoreValue('amount')">
       <input v-model="amount" type="text" inputmode="decimal" name="amount" :disabled="lk('amount')" :aria-invalid="!!err('amount')" />
     </ItemField>
   </div>

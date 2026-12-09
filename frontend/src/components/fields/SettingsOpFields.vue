@@ -74,19 +74,19 @@ const withCurrent = (list: Choice[], value: string) => {
 const ctx = computed(() =>
   catalogCtx({ expenseCats: catalogList(catalog.expense), budgetCats: catalogList(catalog.budget) }),
 )
-const original = computed(() => settingsOriginal(props.modelValue))
-const { mark, restore } = useOriginal<SettingsItem>({
+const { mark, restore, patchAt } = useOriginal<SettingsItem>({
   value: () => props.modelValue,
-  original: () => undefined,
+  original: () => {
+    const o = settingsOriginal(props.modelValue)
+    return o ? ({ op: o } as Partial<SettingsItem>) : undefined
+  },
   set: (patch) => emit('update:modelValue', { ...props.modelValue, ...patch }),
   def: () => SETTINGS_DEFS[settingsKind(op.value)],
   ctx: () => ctx.value,
 })
 // 還原內容：只把 op 的這個鍵設回原值
-const opPatch = (key: keyof SettingsOp): Partial<SettingsItem> | undefined =>
-  original.value && key in original.value ? { op: { ...op.value, [key]: original.value[key] } } : undefined
-const orig = (key: keyof SettingsOp) => mark(key, opPatch(key))
-const back = (key: keyof SettingsOp) => restore(key, opPatch(key))
+const orig = (key: keyof SettingsOp) => mark(key, patchAt('op', key))
+const back = (key: keyof SettingsOp) => restore(key, patchAt('op', key))
 
 // category_create
 // 換種類時清掉上層、資金性質，幣別回到預設

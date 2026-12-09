@@ -5,7 +5,7 @@ import ExpenseFields from './fields/ExpenseFields.vue'
 import { applyLocked } from '../lib/financeLines'
 import type { Currency } from '../lib/money'
 import type { Category } from '../lib/catalog'
-import { validateLine } from '../lib/items/registry'
+import { validateLine } from '../lib/items/ctx'
 
 export interface ExpenseLine {
   amount: string

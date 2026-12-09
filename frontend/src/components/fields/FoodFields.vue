@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, toRaw, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ApiError } from '../../lib/api'
 import { NUTRIENTS, formatNutrient, getFood, replacementAmount, type Food, type NutrientKey } from '../../lib/diet'
 import { cachedFood } from '../../lib/foodCache'
@@ -40,9 +40,10 @@ const nutrientTopErrors = computed(() =>
 )
 const val = (e: Event) => (e.target as HTMLInputElement).value
 
-let lastEmitted: FoodFormValue | null = null
+// 最後送出的值（以內容比較）：父層可能每次傳回內容相同的新物件（例如設定變更由 op.food 重新組出），不依物件身分判斷
+let lastEmitted = ''
 function update(next: FoodFormValue) {
-  lastEmitted = next
+  lastEmitted = JSON.stringify(next)
   emit('update:modelValue', next)
 }
 function set(patch: Partial<FoodFormValue>) {
@@ -158,11 +159,11 @@ const totals = computed(() => recipeTotals(v.value.ingredients, lookup))
 const panel = ref<'none' | 'add' | { replace: number }>('none')
 const replacingAt = computed(() => (typeof panel.value === 'object' ? panel.value.replace : -1))
 const excludeIds = computed(() => props.exclude ?? [])
-// 外部換了值（例如彈窗切換項目）時，開著的選擇面板屬於前一個值，一併關閉
+// 外部換了值（例如彈窗切換項目）時，開著的選擇面板屬於前一個值，一併關閉；自己送出的值傳回時不算
 watch(
   () => props.modelValue,
   (x) => {
-    if (toRaw(x) !== toRaw(lastEmitted)) panel.value = 'none'
+    if (JSON.stringify(x) !== lastEmitted) panel.value = 'none'
   },
 )
 
@@ -228,15 +229,13 @@ const ctx = computed(() =>
     },
   ),
 )
-const { mark, restore, patchOf } = useOriginal({
+const { mark, restore, patchOf, patchAt } = useOriginal({
   value: () => v.value,
   original: () => props.original,
   set,
   def: () => ({ fields: FIELDS }),
   ctx: () => ctx.value,
 })
-const nutrientPatch = (key: NutrientKey): Partial<FoodFormValue> | undefined =>
-  props.original?.nutrients ? { nutrients: { ...v.value.nutrients, [key]: props.original.nutrients[key] } } : undefined
 function restoreIngredients() {
   restore('ingredients')
   panel.value = 'none'
@@ -252,7 +251,7 @@ function restoreIngredients() {
     </p>
     <p v-if="loading" class="st-muted">載入中…</p>
 
-    <ItemField label="種類" :error="err('kind')">
+    <ItemField label="種類" :error="err('kind')" :original="mark('kind')" :disabled="disabled" @restore="restore('kind')">
       <select :value="v.kind" name="kind" :disabled="disabled" @change="set({ kind: val($event) as FoodFormValue['kind'] })">
         <option v-for="k in FOOD_KINDS" :key="k.key" :value="k.key">{{ k.label }}</option>
       </select>
@@ -300,9 +299,9 @@ function restoreIngredients() {
           class="fe-nut"
           :label="`${n.label}（${n.unit}）`"
           :error="err(`nutrients.${n.key}`)"
-          :original="mark(n.key, nutrientPatch(n.key))"
+          :original="mark(n.key, patchAt('nutrients', n.key))"
           :disabled="disabled"
-          @restore="restore(n.key, nutrientPatch(n.key))"
+          @restore="restore(n.key, patchAt('nutrients', n.key))"
         >
           <input
             :value="v.nutrients[n.key]"

@@ -90,4 +90,31 @@ describe('FoodFields', () => {
     expect(w.find('input[name="name"]').attributes('disabled')).toBeDefined()
     expect(ffOf('input[name="name"]').querySelector('button.restore')!.hasAttribute('disabled')).toBe(true)
   })
+
+  it('種類與原值不同時標示並可還原', () => {
+    w = mount(FoodFields, { props: { modelValue: base({ kind: 'recipe' }), original: base() } })
+    const box = ffOf('select[name="kind"]')
+    expect(box.classList).toContain('changed')
+    expect(box.textContent).toContain('原本：食品')
+    ;(box.querySelector('button.restore') as HTMLButtonElement).click()
+    expect(last().kind).toBe('food')
+  })
+
+  it('父層每次傳回內容相同的新物件時，開著的選擇面板不關閉；內容不同（換項目）時關閉', async () => {
+    apiMock.mockImplementation(() => new Promise(() => {}))
+    const v = base({ kind: 'recipe', ingredients: [] })
+    w = mount(FoodFields, {
+      props: {
+        modelValue: v,
+        // 模擬 SettingsOpFields：每次都以新物件傳回
+        'onUpdate:modelValue': (x: FoodFormValue) => w.setProps({ modelValue: JSON.parse(JSON.stringify(x)) }),
+      } as never,
+    })
+    await w.find('[data-testid="ing-add"]').trigger('click')
+    expect(w.find('input[type="search"]').exists()).toBe(true)
+    await w.find('input[name="name"]').setValue('新組合')
+    expect(w.find('input[type="search"]').exists()).toBe(true)
+    await w.setProps({ modelValue: base({ kind: 'recipe', name: '另一項' }) })
+    expect(w.find('input[type="search"]').exists()).toBe(false)
+  })
 })

@@ -5,7 +5,7 @@ import BudgetEntryFields from './fields/BudgetEntryFields.vue'
 import { applyLocked } from '../lib/financeLines'
 import type { Category } from '../lib/catalog'
 import type { BudgetEntryLine } from '../lib/financeLines'
-import { validateLine } from '../lib/items/registry'
+import { validateLine } from '../lib/items/ctx'
 
 const props = defineProps<{
   line: BudgetEntryLine

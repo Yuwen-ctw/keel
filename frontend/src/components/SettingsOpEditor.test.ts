@@ -484,5 +484,27 @@ describe('SettingsOpEditor 食品', () => {
       expect(w.find('.ff.changed').exists()).toBe(false)
       expect(w.find('.food-orig').exists()).toBe(false)
     })
+
+    it('食材選擇面板開著時修改其他欄位，面板不關閉', async () => {
+      const ing = (id: string, name: string) => ({ ...food(), id, name, base_unit: 'g', owner: 'me', aliases: '', category: '', description: '', status: 'active', ingredients: [] })
+      route({ '/v1/diet/foods/pi1': () => ing('pi1', '米'), '/v1/diet/foods/pi2': () => ing('pi2', '豆') })
+      const w = await mountEditor({
+        ops: [{
+          op: 'food_create', ref: 'r', food: food({
+            kind: 'recipe', name: '飯糰', base_amount: '1', base_unit: '份', units: [{ name: '個', amount: '1' }],
+            ingredients: [{ food_id: 'pi1', quantity: '100', unit: 'g' }, { food_id: 'pi2', quantity: '20', unit: 'g' }],
+          }),
+        }],
+      })
+      const panelOpen = () => w.find('input[type="search"]').exists()
+      await w.findAll('[data-testid="ing-replace"]')[0].trigger('click')
+      expect(panelOpen()).toBe(true)
+      await field(w, '名稱')!.find('input').setValue('大飯糰')
+      expect(panelOpen()).toBe(true)
+      await w.find('input[aria-label="換算單位 1 數量"]').setValue('2')
+      expect(panelOpen()).toBe(true)
+      await w.findAll('[data-testid="ing-qty"]')[1].setValue('30')
+      expect(panelOpen()).toBe(true)
+    })
   })
 })

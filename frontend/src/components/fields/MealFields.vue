@@ -107,7 +107,7 @@ const val = (e: Event) => (e.target as HTMLInputElement).value
 // 原值比對：以飲食紀錄定義的欄位文字比較。份量的文字含單位，數量與單位各自只換自己的值比較；
 // 還原數量、單位走與輸入相同的換算（明細、引用食品的營養）
 const ctx = catalogCtx({})
-const { mark, restore, patchOf } = useOriginal({
+const { mark, restore, patchOf, patchAt } = useOriginal({
   value: () => v.value,
   original: () => props.original,
   set,
@@ -115,9 +115,6 @@ const { mark, restore, patchOf } = useOriginal({
   ctx: () => ctx,
   view: mealFormView,
 })
-// 營養素的還原內容：只把這一項設回原值
-const nutrientPatch = (key: NutrientKey): Partial<MealFormValue> | undefined =>
-  props.original?.nutrients ? { nutrients: { ...v.value.nutrients, [key]: props.original.nutrients[key] } } : undefined
 </script>
 
 <template>
@@ -213,9 +210,9 @@ const nutrientPatch = (key: NutrientKey): Partial<MealFormValue> | undefined =>
         :key="n.key"
         :label="`${n.label}（${n.unit}）`"
         :error="err(n.key)"
-        :original="mark(n.key, nutrientPatch(n.key))"
+        :original="mark(n.key, patchAt('nutrients', n.key))"
         :disabled="locked || disabled"
-        @restore="restore(n.key, nutrientPatch(n.key))"
+        @restore="restore(n.key, patchAt('nutrients', n.key))"
       >
         <input
           :value="v.nutrients[n.key]"

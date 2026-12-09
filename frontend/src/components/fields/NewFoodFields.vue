@@ -29,9 +29,8 @@ function setSave(e: Event) {
 }
 
 // 原值比對：以新食品定義的欄位文字比較（基準量的文字含單位，數量與單位各自只換自己的值比較）
-type Food = DietNewFood['food']
 const ctx = catalogCtx({})
-const { mark, restore } = useOriginal({
+const { mark, restore, patchAt } = useOriginal({
   value: () => props.modelValue,
   original: () => props.original,
   set: (patch) => emit('update:modelValue', { ...props.modelValue, ...patch }),
@@ -39,15 +38,7 @@ const { mark, restore } = useOriginal({
   ctx: () => ctx,
 })
 // 還原內容：只把食品的這個鍵（或這一項營養素）設回原值
-function foodPatch(key: keyof Food): Partial<DietNewFood> | undefined {
-  const o = props.original?.food
-  return o ? { food: { ...props.modelValue.food, [key]: o[key] } } : undefined
-}
-function nutrientPatch(key: NutrientKey): Partial<DietNewFood> | undefined {
-  const o = props.original?.food
-  if (!o) return undefined
-  return { food: { ...props.modelValue.food, nutrients: { ...props.modelValue.food.nutrients, [key]: o.nutrients?.[key] } as Nutrients } }
-}
+const foodPatch = (key: string) => patchAt('food', key)
 </script>
 
 <template>
@@ -100,9 +91,9 @@ function nutrientPatch(key: NutrientKey): Partial<DietNewFood> | undefined {
         :key="n.key"
         :label="`${n.label}（${n.unit}）`"
         :error="err(n.key)"
-        :original="mark(n.key, nutrientPatch(n.key))"
+        :original="mark(n.key, patchAt('food', 'nutrients', n.key))"
         :disabled="disabled"
-        @restore="restore(n.key, nutrientPatch(n.key))"
+        @restore="restore(n.key, patchAt('food', 'nutrients', n.key))"
       >
         <input
           :value="modelValue.food.nutrients?.[n.key] ?? ''"
@@ -114,10 +105,9 @@ function nutrientPatch(key: NutrientKey): Partial<DietNewFood> | undefined {
         />
       </ItemField>
     </fieldset>
-    <label class="check">
+    <ItemField class="check" label="加入食品資料庫" :original="mark('save')" :disabled="disabled" @restore="restore('save')">
       <input type="checkbox" name="save" :checked="modelValue.save" :disabled="disabled" @change="setSave" />
-      <span>加入食品資料庫</span>
-    </label>
+    </ItemField>
   </div>
 </template>
 
@@ -147,11 +137,20 @@ function nutrientPatch(key: NutrientKey): Partial<DietNewFood> | undefined {
   font-size: var(--fs-body-sm);
   font-weight: 600;
 }
-.check {
-  display: flex;
+/* 核取方塊在前、文字在後，同一行 */
+.check :deep(label.lab) {
+  flex-direction: row-reverse;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
   min-height: var(--tap);
+}
+.check :deep(label.lab input) {
+  width: auto;
+}
+.check :deep(.lbl) {
+  font-weight: normal;
+  font-size: inherit;
 }
 input[type='text'] {
   min-height: var(--tap);

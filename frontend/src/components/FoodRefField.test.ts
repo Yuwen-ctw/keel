@@ -327,5 +327,15 @@ describe('飲食項目定義的表單', () => {
       expect(last.food.name).toBe('自製豆漿')
       expect(last.food.nutrients.energy).toBe('50')
     })
+
+    it('新食品：「加入食品資料庫」與原值不同時標示並可還原', () => {
+      const nf = { ref: 'n', save: false, food: { name: '自製米漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut('50') } }
+      const w = mount(NewFoodFields, { props: { modelValue: nf, original: { save: true } } })
+      const box = w.find('input[name="save"]').element.closest('.ff')!
+      expect(box.classList).toContain('changed')
+      expect(box.querySelector('.orig')!.textContent).toContain('原本：加入')
+      ;(box.querySelector('button.restore') as HTMLButtonElement).click()
+      expect((w.emitted('update:modelValue')!.at(-1)![0] as typeof nf).save).toBe(true)
+    })
   })
 })

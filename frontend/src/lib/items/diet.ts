@@ -1,5 +1,5 @@
 import { dateTaipei, timeTaipei, toTaipeiLocal } from '../dates'
-import { MEAL_TAG_LABEL, NUTRIENTS, formatNutrient, type MealComponent } from '../diet'
+import { FOOD_KIND_TEXT, MEAL_TAG_LABEL, NUTRIENTS, formatNutrient, type MealComponent } from '../diet'
 import type { DietEntry, DietNewFood } from '../events'
 import { SOURCE_LABEL } from '../foodLabels'
 import { foodCreateDetail, type SettingsFood } from '../settingsOps'
@@ -100,6 +100,13 @@ export function foodDetailFields<T>(pick: (v: T) => SettingsFood | undefined): F
     show: (v, ctx) => detail(v, ctx, label) !== undefined,
   })
   return [
+    {
+      key: 'kind',
+      label: '種類',
+      text: (v) => FOOD_KIND_TEXT[pick(v)?.kind ?? ''] ?? FOOD_KIND_TEXT.food,
+      // 一般食品不列種類，自訂組合才列
+      show: (v) => pick(v)?.kind === 'recipe',
+    },
     spec('brand', '品牌'),
     spec('base', '基準量'),
     ...NUTRIENTS.map((n) => spec(n.key, n.label)),
@@ -134,6 +141,8 @@ export const newFoodDef: ItemDef<DietNewFood> = {
   },
   fields: [
     foodNameField<DietNewFood>((nf) => nf.food),
+    // 列上已有勾選，展開時不列
+    field<DietNewFood>('save', '加入食品資料庫', (nf) => (nf.save ? '加入' : '不加入'), () => false),
     ...foodDetailFields<DietNewFood>((nf) => nf.food as SettingsFood),
   ],
 }

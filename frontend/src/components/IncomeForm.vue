@@ -6,7 +6,7 @@ import { applyLocked } from '../lib/financeLines'
 import type { Currency } from '../lib/money'
 import type { Account, Category } from '../lib/catalog'
 import type { IncomeLine } from '../lib/financeLines'
-import { validateLine } from '../lib/items/registry'
+import { validateLine } from '../lib/items/ctx'
 
 const props = defineProps<{
   line: IncomeLine

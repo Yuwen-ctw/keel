@@ -3,8 +3,7 @@ import { computed, ref } from 'vue'
 import type { ApiError } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { catalogCtx } from '../lib/items/ctx'
-import { itemDef } from '../lib/items/registry'
-import { settingsItem, settingsKind, type SettingsItem } from '../lib/items/settings'
+import { SETTINGS_DEFS, settingsItem, settingsKind, type SettingsItem } from '../lib/items/settings'
 import { foodErrorField, routeError, settingsOpFieldKeys, settingsOpResult } from '../lib/settingsEdit'
 import type { SettingsOp, SettingsPayload } from '../lib/settingsOps'
 import SettingsOpFooter from './SettingsOpFooter.vue'
@@ -63,7 +62,7 @@ const fieldErrors = computed<Record<string, string>>(() => ({
 
 function save() {
   if (props.busy || loadError.value || blocked.value) return
-  localErrors.value = itemDef(settingsKind(orig)).validate?.(item.value, catalogCtx({})) ?? {}
+  localErrors.value = SETTINGS_DEFS[settingsKind(orig)]?.validate?.(item.value, catalogCtx({})) ?? {}
   if (Object.keys(localErrors.value).length) return
   const op = settingsOpResult(item.value.op, orig)
   if (op) emit('save', op)

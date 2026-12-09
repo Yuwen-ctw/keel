@@ -5,7 +5,7 @@ import TransferFields, { normalizeTransferTo } from './fields/TransferFields.vue
 import { accountCurrencyOf, applyLocked, transferCrossCurrency } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { TransferLine } from '../lib/financeLines'
-import { validateLine } from '../lib/items/registry'
+import { validateLine } from '../lib/items/ctx'
 
 const props = defineProps<{
   line: TransferLine
