@@ -116,7 +116,7 @@ func checkMentions(ctx context.Context, tx pgx.Tx, text string) error {
 
 // foodRefLines 是訊息後附上的系統資料「引用食品：」，每個引用的食品一行，同一食品只列一次，依首次出現順序；沒有引用時回空字串。
 // 一行為「代號｜名稱｜品牌｜我的食品或衛福部｜基準 100 ml｜單位 ml、瓶（1 瓶 = 400 ml）」，自己的食品與衛福部食品同一種格式；
-// 食品已封存時為「代號｜（已不存在）」；code 回空字串表示沒有代號可用（食品已從資料庫移除），該行為「（已不存在）｜顯示文字」。code 把食品 id 換成要輸出的字串（對話代號，或歷史用的 UUID 由 encodeHistory 再換成代號）。
+// 食品已封存時為「代號｜（已不存在）」；code 回空字串表示沒有代號可用（食品已從資料庫移除或目前看不到，不在 loadFoodBriefs 的結果中），該行為「（已不存在）｜顯示文字」。code 把食品 id 換成要輸出的字串（對話代號，或歷史用的 UUID 由 encodeHistory 再換成代號）。
 func foodRefLines(ms []chat.Mention, foods map[uuid.UUID]foodBrief, code func(uuid.UUID) string) string {
 	ids := mentionIDs(ms)
 	if len(ids) == 0 {

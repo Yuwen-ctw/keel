@@ -251,7 +251,7 @@ func encodeHistory(ctx context.Context, tx pgx.Tx, reg *refs.Registry, history [
 func historyText(m chat.Message, hc historyContext) string {
 	text := baseHistoryText(m)
 	if m.Role != "assistant" {
-		// 資料庫已沒有的食品（不在 hc.foods）配不到代號：標記換成顯示文字，引用食品行寫「（已不存在）｜顯示文字」，模型看不到 UUID。
+		// 已移除或目前看不到的食品（不在 hc.foods，RLS 下讀不到）配不到代號：標記換成顯示文字，引用食品行寫「（已不存在）｜顯示文字」，模型看不到 UUID。
 		gone := func(id uuid.UUID) bool { _, ok := hc.foods[id]; return !ok }
 		if m.Content != "" {
 			text = chat.ReplaceMentions(text, func(mt chat.Mention) string {

@@ -111,6 +111,7 @@
   - 飲食修改項目的 `current`／`before` 附 `food_name`（引用食品目前的名稱）與 `food_owner`（`me` 為我的食品、`tfda` 為衛福部食品）；沒有引用食品、或食品已無法讀取時兩者為 `null`。
 - 飲食修改的 `set` 可用欄位：`eaten_at`、`meal_tag`、`name`、`food_id`、`quantity`、`unit`、`nutrients`、`note`、`components`。`set.food_id` 的規則：
   - 給食品 ID：紀錄改為引用該食品，營養依 `set` 後的份量與單位（沒有時沿用原值，原本沒有則用食品的基準量與基準單位）以目前食品資料庫重算，`source` 沿用食品的來源。食品須可見且使用中，否則回 `invalid`（`field` 為 `…set.food_id`，「食品不存在」）；目標原本引用的食品即使已封存也接受。新食品沒有目前的單位時回 `invalid`（`field` 為 `…set.unit`）。
+  - 草稿已引用的食品（各項 `set.food_id` 與 `set.components` 中的 `food_id`）在草稿建立後才被封存時，確認仍照常套用；以 `PUT /api/v1/events/{id}` 整份替換草稿（例如在修改彈窗改了其他項目）時也接受這些食品，只有替換時新引入的已封存食品回「食品不存在」。
   - 給 `null`：取消引用，營養保留目前值（或採用同時給的 `nutrients`），`source` 為 `user`。
   - 非空的 `food_id` 不可同時給 `nutrients` 或非空的 `components`，違反回 `invalid`（`field` 為 `…set.food_id`）。
   - 目標有拆解明細時，換引用或取消引用都必須同時給 `components: []`，否則回 `invalid`（`field` 為 `…set.components`）。
