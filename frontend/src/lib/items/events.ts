@@ -4,7 +4,7 @@ import { categoryLabel, tagName } from '../catalog'
 import { dateTaipei } from '../dates'
 import { draftEntryInput, formatNutrient, sumNutrients } from '../diet'
 import type { BatchChanges, BatchView, DietAmendment, DietEntry, DietNewFood, DietPayload, EventDoc } from '../events'
-import { LINE_KINDS, type Finance, type LineKind } from '../financeLines'
+import { LINE_KINDS, type BalanceLine, type Finance, type LineKind } from '../financeLines'
 import { buildMealSet, draftEntryFromForm, mealFormValue, zeroNutrients, type MealFormValue } from '../mealForm'
 import { formatMoney, group, isZeroMoney, negateMoney, sumMoney, type Currency } from '../money'
 import { canEditSettings, foodErrorField, settingsOpResult } from '../settingsEdit'
@@ -355,6 +355,54 @@ const financeAdapter: EventAdapter = {
     // 只有索引的路徑（finance.expenses[2]）歸到項目，欄位為 ''
     return m ? locateIn(financeGroups(entries)[m[1] as LineKind], m[2], m[3] ? topKey(m[3]) : '') : null
   },
+}
+
+// ---- 週期性範本 ----
+
+// 範本的扣款：項目只有一筆支出、至多一筆增減的餘額時成立。該餘額（沒有時為 null）是支出的扣款，
+// 不列為項目，由支出表單下方的扣款帳戶欄位編輯，送出時依支出金額產生 delta
+export interface Deduction {
+  expense: SheetEntry
+  balance: SheetEntry | null
+}
+export function templateDeduction(entries: SheetEntry[]): Deduction | null {
+  const list = live(entries)
+  const others = list.filter((e) => e.kind !== 'balance')
+  const balances = list.filter((e) => e.kind === 'balance')
+  if (others.length !== 1 || others[0].kind !== 'expense' || balances.length > 1) return null
+  const balance = balances[0] ?? null
+  if (balance && (balance.value as BalanceLine).delta == null) return null
+  return { expense: others[0], balance }
+}
+
+const FIRST_BALANCE = /(?:^|\.)balances\[0\]/
+
+// 範本模式：沒有事件日期。deduction 時扣款餘額送出 { account_id, delta: -支出金額 }，
+// 後端的 balances[0] 錯誤歸到支出的扣款帳戶欄位
+export function templateAdapter(deduction: boolean): EventAdapter {
+  const deductionOf = (entries: SheetEntry[]) => (deduction ? templateDeduction(entries) : null)
+  return {
+    sheetKinds: FINANCE_KINDS,
+    hasDate: false,
+    entries: financeAdapter.entries,
+    payload(ev, entries) {
+      const d = deductionOf(entries)
+      const b = d?.balance
+      const list = b
+        ? entries.map((e) =>
+            e.id === b.id
+              ? { ...e, value: { account_id: (b.value as BalanceLine).account_id, delta: negateMoney(d.expense.value.amount) } }
+              : e,
+          )
+        : entries
+      return financeAdapter.payload(ev, list, null)
+    },
+    locate(field, entries) {
+      const d = deductionOf(entries)
+      if (d && FIRST_BALANCE.test(field)) return { id: d.expense.id, field: 'deduct_account' }
+      return financeAdapter.locate(field, entries)
+    },
+  }
 }
 
 // ---- 飲食 ----

@@ -114,36 +114,6 @@ describe('RecurringSettings', () => {
     await flushPromises()
     expect(w.text()).toContain('在草稿卡片上按「存成範本」建立')
   })
-  it('修改內容：PUT 整份範本，只換 payload.finance', async () => {
-    setup()
-    await openRow()
-    btn('修改內容').click()
-    await flushPromises()
-    const amount = document.body.querySelector('input[name="amount"]') as HTMLInputElement
-    await setVal(amount, '12000')
-    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
-    await flushPromises()
-    const body = putBody() as any
-    expect(writes()[0][1]).toBe('/v1/recurring/t1')
-    expect(body.payload.finance.expenses[0].amount).toBe('12000')
-    expect(body).toMatchObject({ name: '房租', event_kind: 'general', every_months: 1, day_of_month: 5, next_on: '2026-12-05', status: 'active' })
-  })
-  it('修改內容：後端欄位錯誤顯示在金額欄', async () => {
-    setup()
-    apiMock.mockImplementation(async (m: string, path: string) => {
-      if (m === 'GET' && path === '/v1/recurring') return { items }
-      if (m === 'PUT') throw new ApiError(400, 'invalid', '金額不得為 0', 'expenses[0].amount')
-      return {}
-    })
-    await openRow()
-    btn('修改內容').click()
-    await flushPromises()
-    const amount = document.body.querySelector('input[name="amount"]') as HTMLInputElement
-    await setVal(amount, '0')
-    ;(document.body.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }))
-    await flushPromises()
-    expect(document.body.textContent).toContain('金額不得為 0')
-  })
   it('修改設定：改每月幾號，payload 不變', async () => {
     setup()
     await openRow()

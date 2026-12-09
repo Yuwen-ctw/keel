@@ -5,7 +5,7 @@ import { api, ApiError } from '../lib/api'
 import type { DietAmendment, EventDoc } from '../lib/events'
 import { loadInstruments } from '../lib/instrumentCache'
 import { amendRow, financeAmendView, mealAmendView } from '../lib/items/amend'
-import { adapterFor, EVENT_KIND_NAME, hasTrades, type CardItem, type SheetEntry } from '../lib/items/events'
+import { adapterFor, EVENT_KIND_NAME, hasTrades, templateAdapter, templateDeduction, type CardItem, type SheetEntry } from '../lib/items/events'
 import { itemDef } from '../lib/items/registry'
 import {
   addEntry,
@@ -21,12 +21,21 @@ import {
   visibleEntries,
   type SheetState,
 } from '../lib/items/sheet'
+import {
+  deductAccount,
+  deductionDirty,
+  hiddenDeduction,
+  setDeductAccount,
+  settleDeduction,
+  templateDirtyCount,
+} from '../lib/items/template'
 import type { ItemKind } from '../lib/items/types'
 import { useItemCtx } from '../lib/items/useItemCtx'
 import { useSheetCatalog } from '../lib/items/useSheetCatalog'
 import { useSheetForm } from '../lib/items/useSheetForm'
 import { showError } from '../lib/notice'
 import Button from './Button.vue'
+import DeductAccountField from './DeductAccountField.vue'
 import Icon from './Icon.vue'
 import ItemField from './ItemField.vue'
 import ItemRow from './ItemRow.vue'
@@ -40,21 +49,25 @@ const props = defineProps<{
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   event: EventDoc<any>
   start: number
-  // 週期性範本：沒有日期欄
-  template?: { deduction: boolean }
+  // 週期性範本：沒有日期欄；deduction 時唯一一筆支出可設定扣款帳戶（扣款餘額不列為項目）。
+  // 以 save 寫回範本（取代以事件 PUT 寫回草稿），失敗時丟出 ApiError 由彈窗歸到欄位
+  template?: { deduction: boolean; save: (payload: Record<string, unknown>) => Promise<unknown> }
 }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; saved: []; stale: [] }>()
 
-const title = computed(() => `修改 · ${EVENT_KIND_NAME[props.event.kind] ?? '草稿'}`)
+const title = computed(() => (props.template ? '修改內容' : `修改 · ${EVENT_KIND_NAME[props.event.kind] ?? '草稿'}`))
 
-const adapter = computed(() => adapterFor(props.event))
+const adapter = computed(() => (props.template ? templateAdapter(props.template.deduction) : adapterFor(props.event)))
 const ctx = useItemCtx(() => props.event)
 const state = shallowRef<SheetState | null>(null)
 const saving = ref(false)
 const confirmingClose = ref(false)
 const plusOpen = ref(false)
 
-const visible = computed(() => (state.value ? visibleEntries(state.value) : []))
+// 範本的扣款（條件成立時）：扣款餘額不列在項目列，由支出表單下方的扣款帳戶欄位編輯
+const deduction = computed(() => (props.template?.deduction && state.value ? templateDeduction(state.value.entries) : null))
+const hidden = computed(() => (props.template?.deduction && state.value ? hiddenDeduction(state.value) : null))
+const visible = computed(() => (state.value ? visibleEntries(state.value).filter((e) => e.id !== hidden.value) : []))
 const current = computed(() => visible.value.find((e) => e.id === state.value?.current) ?? null)
 
 const { catalogError, retryCatalog, budgetCurrencyOf } = useSheetCatalog(() => props.event)
@@ -71,6 +84,7 @@ function init() {
   snapshot = payloadJson()
   const s = initSheet(a, props.event, props.start, ctx.value)
   sheetForm.reset(s.entries)
+  state.value = null
   state.value = s
   saving.value = false
   confirmingClose.value = false
@@ -78,6 +92,18 @@ function init() {
   // 標的清單（新標的判斷）：先前讀取失敗的在這裡重讀
   if (hasTrades(props.event)) void loadInstruments()
 }
+
+// 範本的扣款：新增、移除或修改項目使條件改變時，扣款餘額在一般項目與扣款欄位之間轉換。
+// 同步執行，以每次指派的前後狀態比較；開啟時先清空，不與上次開啟的狀態比較
+watch(
+  state,
+  (next, prev) => {
+    if (!props.template?.deduction || !next || !prev) return
+    const settled = settleDeduction(prev, next)
+    if (settled !== next) state.value = settled
+  },
+  { flush: 'sync' },
+)
 
 // 目錄較晚載入（例如帳戶清單）：還沒修改的項目依目錄正規化，不因此出現未儲存
 watch(ctx, (c) => {
@@ -98,7 +124,11 @@ watch(
 
 // ---- 項目 ----
 
-const changes = computed(() => (state.value ? dirtyCount(state.value, ctx.value) : 0))
+const changes = computed(() => {
+  const s = state.value
+  if (!s) return 0
+  return props.template?.deduction ? templateDirtyCount(s, ctx.value) : dirtyCount(s, ctx.value)
+})
 const dateChanged = computed(() => !!state.value && state.value.date !== null && state.value.date !== props.event.occurred_on)
 // 放棄詢問的項數：項目的修改加上事件日期的修改
 const unsaved = computed(() => changes.value + (dateChanged.value ? 1 : 0))
@@ -121,7 +151,7 @@ const strip = computed(() =>
     n: i + 1,
     kind: kindLabel(e),
     main: mainText(e),
-    dirty: isDirty(e, itemDef(e.kind), ctx.value),
+    dirty: isDirty(e, itemDef(e.kind), ctx.value) || (e.id === deduction.value?.expense.id && deductionDirty(state.value!, ctx.value)),
     error: !!state.value?.errors.has(e.id),
   })),
 )
@@ -183,11 +213,24 @@ function listenOutside(on: boolean) {
 watch(plusOpen, listenOutside)
 onBeforeUnmount(() => listenOutside(false))
 
+// 項目列只剩一項時不移除（範本的扣款餘額不算項目）；狀態有變才清掉該項回報的狀態
 function remove() {
+  const s = state.value
+  if (!s || saving.value || visible.value.length <= 1) return
+  const next = removeCurrent(s)
+  if (next === s) return
+  state.value = next
+  sheetForm.forget(s.current)
+}
+
+// ---- 扣款帳戶（範本）----
+
+const showDeduct = computed(() => !!current.value && current.value.id === deduction.value?.expense.id)
+const deductValue = computed(() => (state.value ? deductAccount(state.value) : null))
+const accountList = computed(() => (Array.isArray(ctx.value.accounts) ? ctx.value.accounts : []))
+function setDeduct(id: string | null) {
   if (!state.value || saving.value) return
-  const id = state.value.current
-  state.value = removeCurrent(state.value)
-  sheetForm.forget(id)
+  state.value = setDeductAccount(state.value, id)
 }
 
 function setDate(e: Event) {
@@ -223,6 +266,7 @@ const entryMessages = computed(() => {
   const e = current.value
   if (!e) return []
   const shown = new Set(form.value ? (formRef.value?.errorKeys ?? []) : [])
+  if (showDeduct.value) shown.add('deduct_account')
   const list = Object.entries(errorsOf(e))
     .filter(([k]) => k === '' || !shown.has(k))
     .map(([, m]) => m)
@@ -249,24 +293,27 @@ async function save() {
   if (!state.value || !a || !canSave.value) return
   // 草稿內容已與開啟時不同：不覆蓋新內容
   if (payloadJson() !== snapshot) return close()
-  const s = validateAll(state.value, ctx.value, extras())
+  const s = validateAll(state.value, ctx.value, extras(), hidden.value)
   state.value = s
   if (s.errors.size > 0) return
   const out = a.payload(props.event, s.entries, s.date)
   saving.value = true
   try {
-    await api('PUT', `/v1/events/${props.event.id}`, {
-      kind: props.event.kind,
-      occurred_on: out.occurred_on,
-      note: props.event.note,
-      source: props.event.source,
-      payload: out.payload,
-    })
+    if (props.template) await props.template.save(out.payload)
+    else
+      await api('PUT', `/v1/events/${props.event.id}`, {
+        kind: props.event.kind,
+        occurred_on: out.occurred_on,
+        note: props.event.note,
+        source: props.event.source,
+        payload: out.payload,
+      })
     saving.value = false
     close()
     emit('saved')
   } catch (e) {
-    if (e instanceof ApiError && e.code === 'conflict') await onConflict(e)
+    // 範本沒有草稿狀態：conflict 與其他錯誤一樣歸到欄位或頁尾
+    if (e instanceof ApiError && e.code === 'conflict' && !props.template) await onConflict(e)
     else if (e instanceof ApiError) state.value = applyServerError(state.value!, a, e.field ?? '', e.message)
     else showError(e)
   } finally {
@@ -376,6 +423,17 @@ watch(
           v-on="formListeners(current)"
         />
       </KeepAlive>
+      <DeductAccountField
+        v-if="showDeduct"
+        :model-value="deductValue"
+        :accounts="accountList"
+        :currency="current.value.currency ?? 'TWD'"
+        :amount="current.value.amount ?? ''"
+        :balances="null"
+        :disabled="saving"
+        :error="errorsOf(current).deduct_account"
+        @update:model-value="setDeduct"
+      />
     </form>
 
     <template #footer>

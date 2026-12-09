@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { api, ApiError } from '../../lib/api'
+import type { EventDoc } from '../../lib/events'
 import { errorMessage } from '../../lib/notice'
 import { useFormErrors } from '../../lib/formErrors'
 import { useResource } from '../../lib/useResource'
@@ -9,10 +10,9 @@ import Button from '../../components/Button.vue'
 import FormField from '../../components/FormField.vue'
 import Sheet from '../../components/Sheet.vue'
 import ItemRow from '../../components/ItemRow.vue'
-import { catalogList, useCatalog, type Account } from '../../lib/catalog'
-import { catalogCtx } from '../../lib/items/ctx'
+import ItemSheet from '../../components/ItemSheet.vue'
 import { cardItems } from '../../lib/items/events'
-import FinanceLineEditor from '../../components/FinanceLineEditor.vue'
+import { useItemCtx } from '../../lib/items/useItemCtx'
 
 interface Template {
   id: string
@@ -48,8 +48,8 @@ function fullBody(t: Template, over: Partial<Template>) {
   }
 }
 
-// 詳細 Sheet：同一個 Sheet 依模式切換檢視、修改內容、修改設定
-type Mode = 'view' | 'content' | 'settings'
+// 詳細 Sheet：同一個 Sheet 依模式切換檢視、修改設定；修改內容另開修改彈窗（範本模式）
+type Mode = 'view' | 'settings'
 const showDetail = ref(false)
 const selectedId = ref('')
 const mode = ref<Mode>('view')
@@ -58,29 +58,22 @@ const finance = computed(() => (selected.value?.payload.finance ?? {}) as Financ
 // payload 沒有可編輯明細，或含餘額／修改提案時，不提供修改內容
 const canEditContent = computed(() => editableLines(finance.value).length > 0 && !hasFixedLines(finance.value))
 
-// 範本的明細以卡片的項目列呈現。範本模式：視為草稿；扣款餘額沒有新餘額，只顯示增減；不提供「修改這一項」
-const catalog = useCatalog()
-const templateItems = computed(() => {
+// 範本視為一張沒有日期的草稿：明細以卡片的項目列呈現，修改內容以修改彈窗編輯
+const templateEvent = computed<EventDoc<Record<string, unknown>> | null>(() => {
   const t = selected.value
-  if (!t) return []
+  return t ? { id: t.id, kind: t.event_kind, status: 'draft', occurred_on: '', note: '', payload: t.payload } : null
+})
+const ctx = useItemCtx(() => templateEvent.value)
+// 扣款餘額沒有新餘額，只顯示增減；不提供「修改這一項」
+const templateItems = computed(() => {
+  const ev = templateEvent.value
+  if (!ev) return []
   const f = finance.value
   const balances = f.balances?.map((b) => (b.delta != null ? { ...b, amount: '' } : b))
-  const ctx = catalogCtx(
-    {
-      expenseCats: catalogList(catalog.expense),
-      incomeCats: catalogList(catalog.income),
-      budgetCats: catalogList(catalog.budget),
-      tagCats: catalogList(catalog.tag),
-      accounts: catalogList<Account>(catalog.accounts),
-    },
-    { status: 'draft' },
-  )
-  const payload = { ...t.payload, finance: balances ? { ...f, balances } : f }
-  return cardItems({ id: t.id, kind: t.event_kind, status: 'draft', occurred_on: '', note: '', payload }, ctx)
+  return cardItems({ ...ev, payload: { ...ev.payload, finance: balances ? { ...f, balances } : f } }, ctx.value)
 })
 const expandedLines = ref<Record<string, boolean>>({})
 const detailTitle = computed(() => {
-  if (mode.value === 'content') return '修改內容'
   if (mode.value === 'settings') return '修改設定'
   return selected.value?.name ?? ''
 })
@@ -109,27 +102,15 @@ async function toggle(t: Template) {
   }
 }
 
-// 修改內容：後端錯誤交給編輯表單，由它對應到欄位
-const saving = ref(false)
-const contentError = ref<ApiError | null>(null)
-function openContent() {
-  contentError.value = null
-  mode.value = 'content'
-}
-async function submitContent(v: { finance: Finance }) {
-  const t = selected.value
-  if (!t) return
-  saving.value = true
-  contentError.value = null
-  try {
-    await api('PUT', `/v1/recurring/${t.id}`, fullBody(t, { payload: { ...t.payload, finance: v.finance } }))
-    await list.reload()
-    mode.value = 'view'
-  } catch (e) {
-    contentError.value = e instanceof ApiError ? e : new ApiError(0, 'unknown', errorMessage(e))
-  } finally {
-    saving.value = false
-  }
+// 修改內容：修改彈窗以範本模式開啟（唯一一筆支出可設定扣款帳戶），儲存時 PUT 整份範本；
+// 錯誤由彈窗歸到欄位，成功後重新讀取列表
+const showContent = ref(false)
+const template = {
+  deduction: true,
+  save: async (payload: Record<string, unknown>) => {
+    const t = selected.value
+    if (t) await api('PUT', `/v1/recurring/${t.id}`, fullBody(t, { payload }))
+  },
 }
 
 // 修改設定
@@ -219,22 +200,12 @@ async function confirmDelete() {
             />
           </ul>
           <div class="st-actions">
-            <Button v-if="canEditContent" variant="secondary" :disabled="toggling" @click="openContent">修改內容</Button>
+            <Button v-if="canEditContent" variant="secondary" :disabled="toggling" @click="showContent = true">修改內容</Button>
             <Button variant="secondary" :disabled="toggling" @click="openSettings">修改設定</Button>
             <Button variant="secondary" :disabled="toggling" @click="toggle(selected)">{{ toggling ? '處理中…' : selected.status === 'active' ? '暫停' : '恢復' }}</Button>
             <Button variant="danger" :disabled="toggling" @click="openDelete">刪除</Button>
           </div>
         </template>
-        <FinanceLineEditor
-          v-else-if="mode === 'content'"
-          :finance="finance"
-          :occurred-on="null"
-          deduction
-          :saving="saving"
-          :error="contentError"
-          @submit="submitContent"
-          @cancel="mode = 'view'"
-        />
         <form v-else class="st-form" novalidate @submit.prevent="submitSettings">
           <p v-if="settingsForm.general.value" class="st-err" role="alert">{{ settingsForm.general.value }}</p>
           <FormField label="名稱" :error="settingsForm.errors.name"><input v-model="f.name" type="text" maxlength="50" /></FormField>
@@ -246,6 +217,8 @@ async function confirmDelete() {
         </form>
       </template>
     </Sheet>
+
+    <ItemSheet v-if="templateEvent" v-model="showContent" :event="templateEvent" :start="0" :template="template" @saved="list.reload()" />
 
     <Sheet v-model="showDelete" title="刪除這個範本？">
       <p v-if="deleteError" class="st-err" role="alert">{{ deleteError }}</p>

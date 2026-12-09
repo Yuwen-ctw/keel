@@ -166,11 +166,13 @@ export function removeCurrent(s: SheetState): SheetState {
 
 // 儲存前驗證所有未移除的項目（作廢、找不到目標的項目沒有表單，不驗證；項目有 editable 時只驗證這些欄位）。
 // extra：欄位區自己回報的錯誤（例如品名欄的食品尚未選定），以項目 id 為鍵，一併納入。
+// skip：不驗證的項目（範本的扣款餘額：帳戶由選單選、增減由支出金額產生）。
 // 錯誤整份取代先前的錯誤（含後端錯誤）；有錯時 current 切到第一個有錯的項目
-export function validateAll(s: SheetState, ctx: ItemCtx, extra: Errors = new Map()): SheetState {
+export function validateAll(s: SheetState, ctx: ItemCtx, extra: Errors = new Map(), skip?: number | null): SheetState {
   const errors: Errors = new Map()
   if (s.date === '') errors.set(DATE_ID, { occurred_on: '請選擇日期' })
   for (const e of visibleEntries(s)) {
+    if (e.id === skip) continue
     const own = e.void || e.value === null ? {} : { ...baseDef(e.kind).validate?.(e.value, ctx, e.target) }
     // 記帳修改提案只驗證可修改的欄位，帳戶等唯讀欄位的錯誤不算
     if (e.editable) for (const k of Object.keys(own)) if (!e.editable.includes(k)) delete own[k]

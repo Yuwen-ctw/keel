@@ -521,6 +521,38 @@ describe('ItemSheet（規格 5.2）', () => {
     expect($('.sheet-body .err')!.textContent).toBe('內容不正確')
   })
 
+  it('設定變更：分類清單讀取失敗時頁尾顯示錯誤與重試，儲存停用；重試成功後恢復', async () => {
+    let fail = true
+    route({
+      '/v1/events/e1': () => ({}),
+      '/v1/categories?kind=tag': () => {
+        if (fail) throw new ApiError(500, 'internal', '讀取失敗')
+        return { items: [] }
+      },
+    })
+    await open(ev('settings_change', { settings: { ops: [{ op: 'category_rename', id: 'cat1', name: '吃飯' }, { op: 'category_create', ref: 'a', kind: 'expense', name: '寵物' }] } }))
+    await setInput('name', '外食')
+    expect($('.sheet-foot .err.general')!.textContent).toContain('讀取失敗')
+    expect(saveButton().disabled).toBe(true)
+    fail = false
+    await click(button('重試'))
+    expect($('.sheet-foot .err.general')).toBeNull()
+    expect(saveButton().disabled).toBe(false)
+  })
+
+  it('設定變更：不需要分類清單的操作不受讀取失敗影響', async () => {
+    route({
+      '/v1/events/e1': () => ({}),
+      '/v1/categories?kind=tag': () => {
+        throw new ApiError(500, 'internal', '讀取失敗')
+      },
+    })
+    await open(ev('settings_change', { settings: { ops: [{ op: 'nutrient_target_set', nutrient: 'sodium', max: '2000' }] } }))
+    await setInput('max', '1800')
+    expect($('.sheet-foot .err.general')).toBeNull()
+    expect(saveButton().disabled).toBe(false)
+  })
+
   it('加支出、移除、再加收入：顯示收入的欄位區', async () => {
     route()
     await open(ev('general', { finance: { expenses: [exp('100')] } }))
@@ -676,6 +708,24 @@ describe('ItemSheet 帶入的項目', () => {
       await click(saveButton())
       expect(puts()).toHaveLength(1)
       expect(putBody().payload.diet.entries[0].components[0].quantity).toBe('250')
+    })
+
+    it('只剩一項時移除不生效，也不清掉該項回報的未完成狀態', async () => {
+      route({ '/v1/events/e1': () => ({}) })
+      await track(ev('meal', { diet: { entries: [meal('牛肉麵', '2026-12-08T12:30:00+08:00', { components: [comp] })], new_foods: [] } }))
+      await setInput('note', '加辣')
+      qty().value = 'abc'
+      qty().dispatchEvent(new Event('input'))
+      await flushPromises()
+      const remove = button('移除這一項')!
+      expect(remove.disabled).toBe(true)
+      // 按鈕失效時仍被觸發（例如停用狀態尚未更新）
+      remove.disabled = false
+      await click(remove)
+      expect(tabs()).toHaveLength(1)
+      await click(saveButton())
+      expect(puts()).toHaveLength(0)
+      expect($('.sheet-body .err.top')!.textContent).toBe('明細尚未完成，請先修正')
     })
 
     it('品名選了食品但還沒確認移除明細：儲存被擋下並顯示原因；確認後才送出引用', async () => {
