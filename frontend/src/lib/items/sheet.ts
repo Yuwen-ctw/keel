@@ -167,8 +167,16 @@ export function removeCurrent(s: SheetState, skip?: number | null): SheetState {
 // 儲存前驗證所有未移除的項目（作廢、找不到目標的項目沒有表單，不驗證；項目有 editable 時只驗證這些欄位）。
 // extra：欄位區自己回報的錯誤（例如品名欄的食品尚未選定），以項目 id 為鍵，一併納入。
 // skip：不驗證的項目（範本的扣款餘額：帳戶由選單選、增減由支出金額產生）。
+// emptyChange：修改提案的項目相對原紀錄沒有要修改的欄位（由轉接器以送出時相同的規則算出 set），以項目層級錯誤要求移除。
 // 錯誤整份取代先前的錯誤（含後端錯誤）；有錯時 current 切到第一個有錯的項目
-export function validateAll(s: SheetState, ctx: ItemCtx, extra: Errors = new Map(), skip?: number | null): SheetState {
+export const EMPTY_CHANGE_MSG = '這一項沒有要修改的欄位，請移除這一項'
+export function validateAll(
+  s: SheetState,
+  ctx: ItemCtx,
+  extra: Errors = new Map(),
+  skip?: number | null,
+  emptyChange?: (e: SheetEntry) => boolean,
+): SheetState {
   const errors: Errors = new Map()
   if (s.date === '') errors.set(DATE_ID, { occurred_on: '請選擇日期' })
   for (const e of visibleEntries(s)) {
@@ -176,6 +184,7 @@ export function validateAll(s: SheetState, ctx: ItemCtx, extra: Errors = new Map
     const own = e.void || e.value === null ? {} : { ...baseDef(e.kind).validate?.(e.value, ctx, e.target) }
     // 記帳修改提案只驗證可修改的欄位，帳戶等唯讀欄位的錯誤不算
     if (e.editable) for (const k of Object.keys(own)) if (!e.editable.includes(k)) delete own[k]
+    if (Object.keys(own).length === 0 && emptyChange?.(e)) own[''] = EMPTY_CHANGE_MSG
     const all = { ...own, ...extra.get(e.id) }
     if (Object.keys(all).length) errors.set(e.id, all)
   }

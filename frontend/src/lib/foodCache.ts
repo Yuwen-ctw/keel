@@ -20,8 +20,11 @@ export function loadFood(id: string, opts: { retryFailed?: boolean } = {}): Prom
   const p = getFood(id)
     .catch(() => null)
     .then((f) => {
-      cache.set(id, f)
-      pending.delete(id)
+      // 讀取中被 forgetFoods 清除（或已換成新的請求）時，結果是舊內容，不寫回快取
+      if (pending.get(id) === p) {
+        cache.set(id, f)
+        pending.delete(id)
+      }
       return f
     })
   pending.set(id, p)
@@ -33,7 +36,10 @@ export function rememberFood(f: Food): void {
   cache.set(f.id, f)
 }
 
-// 食品內容已變更（例如設定變更確認了修改食品）：清除快取，之後讀取取得新內容
+// 食品內容已變更（例如設定變更確認了修改食品）：清除快取與讀取中的請求，之後讀取取得新內容
 export function forgetFoods(ids: string[]): void {
-  for (const id of ids) cache.delete(id)
+  for (const id of ids) {
+    cache.delete(id)
+    pending.delete(id)
+  }
 }

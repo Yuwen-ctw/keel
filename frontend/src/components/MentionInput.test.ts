@@ -105,6 +105,26 @@ describe('MentionInput', () => {
     expect(el.getAttribute('aria-placeholder')).toBe('輸入訊息')
   })
 
+  it('清單開啟時以 aria-controls 指向清單、aria-activedescendant 指向目前項目', async () => {
+    searchMock.mockResolvedValue({ foods: [food(), food({ id: F34, name: '無糖豆漿2' })], hasMore: false })
+    const w = mountInput()
+    const el = box(w)
+    expect(el.hasAttribute('aria-controls')).toBe(false)
+    caretEnd(el)
+    typeText(el, '@豆漿')
+    await settle()
+    const options = w.findAll('[role="option"]').map((o) => o.element)
+    expect(el.getAttribute('aria-controls')).toBe(listbox(w).element.id)
+    expect(el.getAttribute('aria-activedescendant')).toBe(options[0].id)
+    key(el, 'ArrowDown')
+    await nextTick()
+    expect(el.getAttribute('aria-activedescendant')).toBe(options[1].id)
+    key(el, 'Escape')
+    await flushPromises()
+    expect(el.hasAttribute('aria-controls')).toBe(false)
+    expect(el.hasAttribute('aria-activedescendant')).toBe(false)
+  })
+
   it('@ opens list and pick inserts underlined node with trailing space', async () => {
     searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
     const w = mountInput()

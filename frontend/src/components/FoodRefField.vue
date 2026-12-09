@@ -181,6 +181,8 @@ const chip = computed(() => {
           role="combobox"
           aria-autocomplete="list"
           :aria-expanded="open"
+          :aria-controls="list?.listId ?? undefined"
+          :aria-activedescendant="list?.activeId ?? undefined"
           :aria-invalid="!!error"
           :disabled="disabled"
           @input="onInput"

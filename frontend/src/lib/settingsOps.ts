@@ -70,14 +70,16 @@ export function nutrientTargetDiffs(op: SettingsOp, before: Record<string, strin
   return sides.filter(([, b, a]) => !sameNum(b, a)).map(([label, b, a]) => ({ label, from: targetSideText(b, unit), to: targetSideText(a, unit) }))
 }
 
-// 預算規則扣款預算的變化；不變（UUID 不分大小寫：後端輸出小寫，op 照送來的字串保存）時為 null
+// 預算規則扣款預算的變化；不變（兩邊都沒有，或 UUID 不分大小寫相同：後端輸出小寫，op 照送來的字串保存）時為 null
 export function budgetRuleDiff(
   op: SettingsOp,
   before: Record<string, string | null>,
   nameOf: (id: string | null | undefined) => string,
 ): DiffPart | null {
-  if (before.budget_id && before.budget_id.toLowerCase() === op.budget_id?.toLowerCase()) return null
-  return { label: '扣款預算', from: before.budget_id ? nameOf(before.budget_id) : NONE, to: nameOf(op.budget_id) }
+  const from = before.budget_id?.toLowerCase() || null
+  const to = op.budget_id?.toLowerCase() || null
+  if (from === to) return null
+  return { label: '扣款預算', from: from ? nameOf(before.budget_id) : NONE, to: to ? nameOf(op.budget_id) : NONE }
 }
 
 // describeTargetChange 以原本值描述營養門檻的變化：只列有變化的一側；全部清除與不變另有寫法。

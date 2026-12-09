@@ -58,4 +58,27 @@ describe('foodCache 重試與失效', () => {
     mocked.mockResolvedValueOnce({ id: 'r3', name: '新名' } as never)
     expect((await loadFood('r3'))?.name).toBe('新名')
   })
+  it('forgetFoods 之後，清除前送出的讀取結果不寫回快取', async () => {
+    let resolveOld: (f: never) => void = () => {}
+    mocked.mockReturnValueOnce(new Promise((r) => (resolveOld = r)))
+    const old = loadFood('r4')
+    forgetFoods(['r4'])
+    mocked.mockResolvedValueOnce({ id: 'r4', name: '新名' } as never)
+    const fresh = loadFood('r4')
+    expect(mocked).toHaveBeenCalledTimes(2)
+    resolveOld({ id: 'r4', name: '舊名' } as never)
+    expect((await old)?.name).toBe('舊名')
+    expect((await fresh)?.name).toBe('新名')
+    expect(cachedFood('r4')?.name).toBe('新名')
+  })
+
+  it('forgetFoods 之後讀取中的舊結果晚到也不覆蓋', async () => {
+    let resolveOld: (f: never) => void = () => {}
+    mocked.mockReturnValueOnce(new Promise((r) => (resolveOld = r)))
+    const old = loadFood('r5')
+    forgetFoods(['r5'])
+    resolveOld({ id: 'r5', name: '舊名' } as never)
+    await old
+    expect(cachedFood('r5')).toBeUndefined()
+  })
 })

@@ -1,7 +1,7 @@
 // 設定變更草稿修改的共用邏輯（純函式）
 import { categoryLabel, type Category } from './catalog'
 import { NUTRIENTS, type FoodInput } from './diet'
-import { foodFormValue, foodInputFromForm } from './foodForm'
+import { normalizeFoodInput } from './foodForm'
 import type { SettingsFood, SettingsOp, SettingsPayload } from './settingsOps'
 
 // 可在草稿卡片修改的九種 op
@@ -198,7 +198,7 @@ export function foodErrorField(field: string): string {
 // 食品 op 的 food 存的是表單值：整理後與原本的食品比較，有改才套上（來源改為使用者自訂）
 export function settingsOpResult(op: SettingsOp, orig: SettingsOp): SettingsOp | null {
   if (orig.op === 'food_create' || orig.op === 'food_update') {
-    const input = foodInputFromForm(foodFormValue(op.food ?? {}))
+    const input = normalizeFoodInput(op.food ?? {})
     return sameFood(toFoodInput(orig.food ?? {}), input) ? null : markEdited(orig, input)
   }
   const cleaned = cleanSettingsOp(op, orig)

@@ -307,6 +307,45 @@ describe('validateAll amendments', () => {
     expect(set).toEqual({ note: 'b' })
   })
 
+  // 相對草稿有修改、但相對原紀錄沒有任何欄位要改（set 為空）：項目層級錯誤，不送出
+  const emptyOf = (ev: EventDoc<unknown>) => {
+    const a = adapterFor(ev)!
+    return (e: Parameters<NonNullable<typeof a.emptyChange>>[1]) => a.emptyChange!(ev, e)
+  }
+  const EMPTY_MSG = '這一項沒有要修改的欄位，請移除這一項'
+
+  it('finance amendment reverted to the original record is an item error', () => {
+    const ev = event('amendment', {
+      finance: { amendments: [
+        { target: 'expense_line', target_id: 'x1', action: 'update', set: { amount: '65' }, current: currentExpense },
+        { target: 'expense_line', target_id: 'x2', action: 'void', current: currentExpense },
+      ] },
+    })
+    let s = open(ev)
+    // 沒有修改（與草稿相同）：照草稿送出，不算錯
+    expect(validateAll(s, ctx, new Map(), null, emptyOf(ev)).errors.size).toBe(0)
+    s = edit(s, 0, { amount: '120' })
+    const out = validateAll(s, ctx, new Map(), null, emptyOf(ev))
+    expect([...out.errors]).toEqual([[0, { '': EMPTY_MSG }]])
+    // 改成其他值就沒有錯
+    s = edit(s, 0, { amount: '130' })
+    expect(validateAll(s, ctx, new Map(), null, emptyOf(ev)).errors.size).toBe(0)
+  })
+
+  it('meal amendment reverted to the original record is an item error', () => {
+    const current = meal('蛋餅', '2026-12-08T00:00:00Z', { id: 'm1' })
+    const ev = event('meal_amendment', {
+      diet: { amendments: [
+        { target_id: 'm1', set: { note: 'a' }, current, preview: { ...current, note: 'a' } },
+        { target_id: 'm2', void: true, current },
+      ] },
+    })
+    let s = open(ev)
+    expect(validateAll(s, ctx, new Map(), null, emptyOf(ev)).errors.size).toBe(0)
+    s = edit(s, 0, { note: '' })
+    expect([...validateAll(s, ctx, new Map(), null, emptyOf(ev)).errors]).toEqual([[0, { '': EMPTY_MSG }]])
+  })
+
   it('finance amendment validates only editable fields', () => {
     // 轉移的帳戶唯讀：即使目標的轉入帳戶是空的也不擋；可修改的金額空白仍要擋
     const current = { from_account_id: 'a1', to_account_id: '', amount_from: '100', amount_to: '100', fx_rate: null, note: '', occurred_on: '2026-12-02' }

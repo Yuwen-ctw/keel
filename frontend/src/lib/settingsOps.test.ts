@@ -177,6 +177,12 @@ describe('結構化差異', () => {
     expect(budgetRuleDiff(op, { budget_id: 'B1' }, nameOf)).toBeNull()
     expect(budgetRuleDiff(op, { budget_id: null }, nameOf)).toEqual({ label: '扣款預算', from: '無', to: 'b1' })
   })
+  it('budgetRuleDiff 兩邊都沒有扣款預算時不列，只有一邊沒有時顯示「無」', () => {
+    const nameOf = (id: string | null | undefined) => id ?? ''
+    const none: SettingsOp = { op: 'budget_rule_create', expense_category_id: 'c1', budget_id: '' }
+    expect(budgetRuleDiff(none, { budget_id: null }, nameOf)).toBeNull()
+    expect(budgetRuleDiff(none, { budget_id: 'b1' }, nameOf)).toEqual({ label: '扣款預算', from: 'b1', to: '無' })
+  })
   it('foodUpdateChanges 名稱含 → 時 from／to 不被拆開', () => {
     const food = { kind: 'food' as const, name: '甲 → 乙', brand: '', base_amount: '100', base_unit: 'g', nutrients: {} as never, source: 'user', looked_up_at: null, units: [] }
     const cur = { ...food, id: 'f', owner: 'me', name: '舊', aliases: '', category: '', description: '', status: 'active', ingredients: [], nutrients: Object.fromEntries(['energy', 'protein', 'fat', 'saturated_fat', 'trans_fat', 'carbohydrate', 'sugar', 'sodium', 'fiber'].map((k) => [k, '0'])) } as never

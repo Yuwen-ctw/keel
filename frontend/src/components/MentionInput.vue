@@ -220,6 +220,8 @@ defineExpose({ focus })
       :aria-placeholder="placeholder"
       :aria-disabled="disabled ? 'true' : undefined"
       aria-autocomplete="list"
+      :aria-controls="list?.listId ?? undefined"
+      :aria-activedescendant="list?.activeId ?? undefined"
       :data-placeholder="placeholder"
       :contenteditable="disabled ? 'false' : 'true'"
       @beforeinput="onBeforeInput"

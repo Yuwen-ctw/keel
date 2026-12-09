@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Nutrients } from '../diet'
 import type { DietEntry, EventDoc } from '../events'
+import { normalizeFoodInput } from '../foodForm'
 import { adapterFor, cardFoodIds, cardFooter, cardItems, composition, type SheetEntry } from './events'
 import { makeTestCtx } from './testCtx'
 
@@ -249,12 +250,26 @@ describe('adapters', () => {
     )
     const diet = a.payload(ev, next, null).payload.diet as { entries: unknown[]; new_foods: unknown[] }
     expect(diet.entries).toHaveLength(1)
-    expect(diet.new_foods).toEqual([milk, { ref: 'n3', save: false, food: { name: '奶茶', brand: '' } }])
+    // 有改的新食品經與設定變更食品 op 相同的整理（foodInputFromForm）
+    expect(diet.new_foods).toEqual([milk, { ref: 'n3', save: false, food: normalizeFoodInput({ name: '奶茶', brand: '' }) }])
     // 送出的 new_foods 為 [鮮奶, 奶茶]：索引 1 對到奶茶
     expect(a.locate('diet.new_foods[1].name', next)).toEqual({ id: 3, field: 'name' })
     expect(a.locate('diet.new_foods[0].food.nutrients.energy', next)).toEqual({ id: 2, field: 'energy' })
     expect(a.locate('diet.new_foods[0].food.base_unit', next)).toEqual({ id: 2, field: 'base_unit' })
     expect(a.locate('diet.new_foods[2].name', next)).toBeNull()
+  })
+
+  it('edited new food is trimmed and defaulted the same way as settings food ops', () => {
+    const milk = { ref: 'n1', save: true, food: { kind: 'food', name: '鮮奶', brand: '光泉', base_amount: '100', base_unit: 'ml', nutrients: nutrients('60', '3'), source: 'label', looked_up_at: null, units: [] } }
+    const ev = event('meal', { diet: { entries: [meal('早餐', '2026-12-08T00:00:00Z')], new_foods: [milk] } })
+    const a = adapterFor(ev)!
+    const entries = a.entries(ev)
+    const raw = { ...milk.food, name: ' 低脂鮮奶 ', brand: '光泉 ', base_amount: ' 200', nutrients: { ...milk.food.nutrients, energy: ' 45 ', sugar: '' }, units: [{ name: ' 瓶 ', amount: ' 290 ' }] }
+    const next = entries.map((e) => (e.id === 1 ? { ...e, value: { ...e.value, food: raw } } : e))
+    const [nf] = (a.payload(ev, next, null).payload.diet as { new_foods: { food: Record<string, unknown> }[] }).new_foods
+    expect(nf.food).toEqual(normalizeFoodInput(raw as never))
+    expect(nf.food).toMatchObject({ name: '低脂鮮奶', brand: '光泉', base_amount: '200', units: [{ name: '瓶', amount: '290' }] })
+    expect(nf.food.nutrients).toMatchObject({ energy: '45', sugar: '0' })
   })
 
   it('meal payload converts form values back to draft entries', () => {

@@ -92,7 +92,11 @@ function onScroll(e: Event) {
   if (el.scrollTop + el.clientHeight >= el.scrollHeight - 24) void search.loadMore()
 }
 
-defineExpose({ move, pickCurrent })
+// 輸入元件的 aria-controls 與 aria-activedescendant：清單有項目時才有
+const listId = computed(() => (props.active && rows.value.length ? uid : null))
+const activeId = computed(() => (listId.value && rows.value[current.value] ? optionId(current.value) : null))
+
+defineExpose({ move, pickCurrent, listId, activeId })
 </script>
 
 <template>

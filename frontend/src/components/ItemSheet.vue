@@ -292,7 +292,7 @@ async function save() {
   if (!state.value || !a || !canSave.value) return
   // 草稿內容已與開啟時不同：不覆蓋新內容
   if (payloadJson() !== snapshot) return close()
-  const s = validateAll(state.value, ctx.value, extras(), hidden.value)
+  const s = validateAll(state.value, ctx.value, extras(), hidden.value, a.emptyChange && ((e) => a.emptyChange!(props.event, e)))
   state.value = s
   if (s.errors.size > 0) return
   const out = a.payload(props.event, s.entries, s.date)

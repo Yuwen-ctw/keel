@@ -71,6 +71,29 @@ describe('FoodRefField', () => {
     expect(current(w).name).toBe('@豆漿')
   })
 
+  it('combobox 以 aria-controls 指向清單、aria-activedescendant 指向目前項目', async () => {
+    searchMock.mockResolvedValue({ foods: [food({ id: 'a', name: '豆漿A' }), food({ id: 'b', name: '豆漿B' })], hasMore: false })
+    const w = mountField({ modelValue: value() })
+    const input = w.find('input[name="name"]')
+    const el = input.element as HTMLInputElement
+    expect(el.getAttribute('aria-expanded')).toBe('false')
+    expect(el.hasAttribute('aria-controls')).toBe(false)
+    expect(el.hasAttribute('aria-activedescendant')).toBe(false)
+    await input.setValue('@豆漿')
+    await settle()
+    const list = w.find('[role="listbox"]').element
+    const options = w.findAll('[role="option"]').map((o) => o.element)
+    expect(el.getAttribute('aria-expanded')).toBe('true')
+    expect(el.getAttribute('aria-controls')).toBe(list.id)
+    expect(el.getAttribute('aria-activedescendant')).toBe(options[0].id)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    expect(el.getAttribute('aria-activedescendant')).toBe(options[1].id)
+    expect(options[1].getAttribute('aria-selected')).toBe('true')
+    await input.trigger('keydown', { key: 'Escape' })
+    expect(el.getAttribute('aria-expanded')).toBe('false')
+    expect(el.hasAttribute('aria-activedescendant')).toBe(false)
+  })
+
   // 清單以 fixed 定位浮在品名欄上方：不被捲動容器（修改彈窗的內容區 overflow-y: auto）裁掉；
   // 底邊對齊品名欄上緣，高度不超過上方可用空間
   it('清單以 fixed 定位在品名欄上方，不受捲動容器裁切', async () => {

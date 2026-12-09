@@ -245,6 +245,25 @@ describe('ItemSheet（規格 5.2）', () => {
     expect(putBody().payload.finance.amendments).toEqual([{ target: 'expense_line', target_id: 'x', action: 'update', set: { note: '折價券' } }])
   })
 
+  it('amendment reverted to the original record: item error, no PUT', async () => {
+    route({ '/v1/events/e1': () => ({}) })
+    await open(ev('amendment', { finance: { amendments: [{ target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '65' }, current: target() }] } }))
+    await click(field('金額').querySelector<HTMLButtonElement>('.restore'))
+    await click(saveButton())
+    expect(puts()).toHaveLength(0)
+    expect($('.sheet-body')!.textContent).toContain('這一項沒有要修改的欄位，請移除這一項')
+  })
+
+  it('meal amendment reverted to the original record: item error, no PUT', async () => {
+    route({ '/v1/events/e1': () => ({}) })
+    const cur = meal('牛肉麵', '2026-12-01T12:30:00+08:00')
+    await open(ev('meal_amendment', { diet: { amendments: [{ target_id: 'm1', set: { quantity: '2' }, void: false, current: cur, preview: { ...cur, quantity: '2', nutrients: nut('1300') } }] } }))
+    await setInput('quantity', '1')
+    await click(saveButton())
+    expect(puts()).toHaveLength(0)
+    expect($('.sheet-body')!.textContent).toContain('這一項沒有要修改的欄位，請移除這一項')
+  })
+
   it('void shows notice only', async () => {
     route()
     await open(ev('amendment', { finance: { amendments: [

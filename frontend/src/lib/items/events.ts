@@ -3,6 +3,7 @@ import { selectedTotals } from '../batchEdit'
 import { categoryLabel, tagName } from '../catalog'
 import { dateTaipei } from '../dates'
 import { draftEntryInput, formatNutrient, sumNutrients } from '../diet'
+import { normalizeFoodInput } from '../foodForm'
 import type { BatchChanges, BatchView, DietAmendment, DietEntry, DietNewFood, DietPayload, EventDoc } from '../events'
 import { LINE_KINDS, type BalanceLine, type Finance, type LineKind } from '../financeLines'
 import { buildMealSet, draftEntryFromForm, mealFormValue, zeroNutrients, type MealFormValue } from '../mealForm'
@@ -301,6 +302,8 @@ export interface EventAdapter {
   payload(ev: AnyEvent, entries: SheetEntry[], occurredOn: string | null): { payload: Record<string, unknown>; occurred_on: string }
   locate(field: string, entries: SheetEntry[]): { id: number; field: string } | null
   hasDate: boolean
+  // 修改提案：這一項相對開啟時有修改，但相對原紀錄沒有任何欄位要改（送出的 set 會是空的）
+  emptyChange?(ev: AnyEvent, e: SheetEntry): boolean
 }
 
 const live = (entries: SheetEntry[]) => entries.filter((e) => !e.removed)
@@ -477,10 +480,12 @@ const mealAdapter: EventAdapter = {
       const entry = e.initial && same(e.value, e.initial) ? base : draftEntryFromForm(e.value as MealFormValue, base)
       return draftEntryInput(entry) as DietEntry
     })
-    // 新食品：沒改送原內容，有改送表單值
-    const foods = newFoodEntries(entries).map((e) =>
-      e.source && same(e.value, e.initial) ? (diet.new_foods ?? [])[e.source.index] : (e.value as DietNewFood),
-    )
+    // 新食品：沒改送原內容，有改送整理後的表單值（與設定變更的食品 op 相同的整理）
+    const foods = newFoodEntries(entries).map((e) => {
+      if (e.source && same(e.value, e.initial)) return (diet.new_foods ?? [])[e.source.index]
+      const nf = e.value as DietNewFood
+      return { ...nf, food: normalizeFoodInput(nf.food) }
+    })
     // 事件日期由送出後第一筆的用餐時間（台北日期）決定
     return {
       payload: { ...p, diet: { ...diet, entries: list, new_foods: diet.new_foods === undefined && foods.length === 0 ? undefined : foods } },
@@ -509,6 +514,27 @@ function amendLocate(key: (path: string) => string) {
   }
 }
 
+// 修改提案一項要送出的 set：沒有修改（作廢、找不到目標、與開啟時相同）時沿用草稿的 set（kept），
+// 否則依表單值重新產生
+interface AmendSet {
+  set: Record<string, unknown> | undefined
+  kept: boolean
+}
+const isEmptyChange = (r: AmendSet): boolean => !r.kept && Object.keys(r.set ?? {}).length === 0
+
+// 記帳：set 為表單值與目標目前值的差異
+function financeAmendSet(a: Amendment, e: SheetEntry): AmendSet {
+  if (a.action === 'void' || !a.current || !e.value || same(e.value, e.initial)) return { set: a.set, kept: true }
+  return { set: changedFields(e.value, a.current, AMEND_FIELDS[a.target as AmendTarget]), kept: false }
+}
+
+// 飲食：set 的產生規則與已確認紀錄的修改相同（buildMealSet）
+function mealAmendSet(a: DietAmendment, e: SheetEntry): AmendSet {
+  if (a.void || !a.current || !a.preview || !e.value || same(e.value, e.initial)) return { set: a.set, kept: true }
+  const set = buildMealSet(e.value as MealFormValue, a.current as unknown as DietEntry, a.preview as unknown as DietEntry, a.set)
+  return { set, kept: false }
+}
+
 const amendmentAdapter: EventAdapter = {
   sheetKinds: null,
   hasDate: false,
@@ -532,16 +558,15 @@ const amendmentAdapter: EventAdapter = {
   payload(ev, entries) {
     const p = payloadOf(ev)
     const list = p.finance?.amendments ?? []
-    // 只送輸入欄位（current、before 是讀取時附上的顯示資料）；set 為表單值與目標目前值的差異
+    // 只送輸入欄位（current、before 是讀取時附上的顯示資料）
     const amendments = live(entries).map((e) => {
       const a = list[e.source!.index]
-      const keep = a.action === 'void' || !a.current || !e.value || same(e.value, e.initial)
-      const set = keep ? a.set : changedFields(e.value, a.current!, AMEND_FIELDS[a.target as AmendTarget])
-      return { target: a.target, target_id: a.target_id, action: a.action, set }
+      return { target: a.target, target_id: a.target_id, action: a.action, set: financeAmendSet(a, e).set }
     })
     return { payload: { ...p, finance: { amendments } }, occurred_on: ev.occurred_on }
   },
   locate: amendLocate(topKey),
+  emptyChange: (ev, e) => isEmptyChange(financeAmendSet(payloadOf(ev).finance!.amendments![e.source!.index], e)),
 }
 
 const mealAmendmentAdapter: EventAdapter = {
@@ -566,18 +591,15 @@ const mealAmendmentAdapter: EventAdapter = {
     const p = payloadOf(ev)
     const diet = p.diet ?? {}
     const list = diet.amendments ?? []
-    // 只送 target_id、set、void；set 的產生規則與已確認紀錄的修改相同（buildMealSet）
+    // 只送 target_id、set、void
     const amendments = live(entries).map((e) => {
       const a = list[e.source!.index]
-      const keep = a.void || !a.current || !a.preview || !e.value || same(e.value, e.initial)
-      const set = keep
-        ? a.set
-        : buildMealSet(e.value as MealFormValue, a.current as unknown as DietEntry, a.preview as unknown as DietEntry, a.set)
-      return { target_id: a.target_id, set, void: a.void }
+      return { target_id: a.target_id, set: mealAmendSet(a, e).set, void: a.void }
     })
     return { payload: { ...p, diet: { ...diet, amendments } }, occurred_on: ev.occurred_on }
   },
   locate: amendLocate(mealKey),
+  emptyChange: (ev, e) => isEmptyChange(mealAmendSet(payloadOf(ev).diet!.amendments![e.source!.index], e)),
 }
 
 // ---- 設定變更 ----

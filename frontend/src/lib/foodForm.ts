@@ -64,3 +64,6 @@ export function foodInputFromForm(v: FoodFormValue): FoodInput {
   if (recipe) input.ingredients = v.ingredients.map((i) => ({ food_id: i.food_id, quantity: i.quantity.trim(), unit: i.unit }))
   return input
 }
+
+// 食品內容的送出整理（補預設再整理空白）：設定變更的食品 op 與飲食草稿的新食品共用，同樣的輸入得到同樣的內容
+export const normalizeFoodInput = (f: SettingsFood | Partial<FoodInput>): FoodInput => foodInputFromForm(foodFormValue(f as SettingsFood))
