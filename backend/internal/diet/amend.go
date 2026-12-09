@@ -302,10 +302,10 @@ const msgFoodNotFound = "食品不存在"
 // applyPatch 依規則算出修改後的內容：
 //  0. set 含 food_id（沒有同時給非空 components）：非空時改為引用該食品，營養依 set 後的份量與單位以目前食品資料庫重算
 //     （沒有份量或單位時用食品的基準量與基準單位），source 依食品來源；食品必須可見且使用中，
-//     目標原本引用的或提案草稿引用過的食品除外。null 時取消引用，營養保留（或採用同時給的 nutrients），source 設為 user。
+//     目標原本引用的或 draftRefs 中的食品除外。null 時取消引用，營養保留（或採用同時給的 nutrients），source 設為 user。
 //     目標有明細時必須同時給 components: []。
 //  1. set 含非空的 components：整份取代明細，營養為各項加總，food_id 設為空、source 設為 breakdown。
-//     明細指向的食品必須是使用中、目標原本就引用的，或在 draftRefs 中（已存在的提案草稿本身引用的；建立草稿時為 nil）。
+//     明細指向的食品必須是使用中、目標原本就引用的，或在 draftRefs 中（已存在的提案草稿本身引用的；建立草稿時為空）。
 //     id 對得上目前明細且 food_id、用量、單位都沒變的項目沿用原本的營養快照與來源。
 //  2. 否則 set 含 nutrients：直接採用，food_id 設為空、source 設為 user；目標有明細時必須同時給 components: []，明細全部取代為空。
 //  3. 否則 quantity 或 unit 有指定且目標有 food_id：以目前食品資料庫重算營養。
@@ -473,7 +473,7 @@ func scaleComponents(in []Component, num, den decimal.Decimal, field string) ([]
 }
 
 // draftFoodRefs 回傳提案草稿各項 set.food_id 與 set.components 引用的食品 id：建立草稿時已確認可用，
-// 之後被停用（例如衛福部同步）也不影響預覽與確認。格式錯誤的 set 略過，由 parsePatch 回報。
+// 之後被停用（例如衛福部同步）也不影響預覽、整份替換草稿與確認。格式錯誤的 set 略過，由 parsePatch 回報。
 func draftFoodRefs(sets []map[string]json.RawMessage) map[uuid.UUID]bool {
 	refs := map[uuid.UUID]bool{}
 	for _, set := range sets {
@@ -494,6 +494,26 @@ func draftFoodRefs(sets []map[string]json.RawMessage) map[uuid.UUID]bool {
 		}
 	}
 	return refs
+}
+
+// existingDraftFoodRefs 讀出草稿目前各修改項目引用的食品 id（見 draftFoodRefs）。
+func existingDraftFoodRefs(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (map[uuid.UUID]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT set FROM diet.meal_amendments WHERE event_id = $1`, eventID)
+	if err != nil {
+		return nil, err
+	}
+	sets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (map[string]json.RawMessage, error) {
+		var b []byte
+		if err := row.Scan(&b); err != nil {
+			return nil, err
+		}
+		var m map[string]json.RawMessage
+		return m, json.Unmarshal(b, &m)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return draftFoodRefs(sets), nil
 }
 
 // parseAmendments 解碼 amendments；每一項只檢查格式（欄位白名單、值的型別與範圍）。
@@ -543,6 +563,12 @@ func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 	if err != nil {
 		return err
 	}
+	// 整份替換既有草稿時，與確認相同以草稿原本引用的食品為白名單：建立後才封存的食品，
+	// 在使用者修改其他項目再保存時仍可接受；新引入的封存食品照樣拒絕。建立草稿時沒有既有項目。
+	refs, err := existingDraftFoodRefs(ctx, tx, eventID)
+	if err != nil {
+		return err
+	}
 	// 與確認時相同，依序套用到目前的狀態（同一筆的後續項目以前面的結果為基礎），讓草稿驗證與確認結果一致。
 	foods := foodCache{}
 	now := time.Now()
@@ -555,7 +581,7 @@ func writeAmendmentDraft(ctx context.Context, tx pgx.Tx, uid, eventID uuid.UUID,
 		after := r
 		if a.Void {
 			after.voidedAt = &now
-		} else if after, err = applyPatch(ctx, tx, foods, r, patches[i], field+".set", nil); err != nil {
+		} else if after, err = applyPatch(ctx, tx, foods, r, patches[i], field+".set", refs); err != nil {
 			return err
 		}
 		loaded[a.TargetID] = after

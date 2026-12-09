@@ -898,3 +898,49 @@ func TestAmendment_InputOccurredOnIgnored(t *testing.T) {
 		testdb.Require(t, !hasBefore && !hasAfter, "record change %v / %v", c.before, c.after)
 	}
 }
+
+// 餘額快照的 current 與 before 同樣附上原明細所屬事件的日期。
+func TestReadAmendments_BalanceSnapshotOccurredOn(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	cash := f.account("現金", "TWD", accounts.TypeCash)
+	ev := f.confirmed("2026-09-01", fmt.Sprintf(`{"balances":[{"account_id":"%s","amount":"1000"}]}`, cash))
+	am := f.mustAmendDraft("2026-12-08", one("balance_snapshot", f.lineID("balance_snapshots", ev.ID, ""), "update", `{"amount":"1200"}`))
+	c := readLines(t, am).Amendments[0].Current
+	testdb.Require(t, c["occurred_on"] == "2026-09-01", "current %v", c)
+	_, err := f.ev.Confirm(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	b := readLines(t, got).Amendments[0].Before
+	testdb.Require(t, b["occurred_on"] == "2026-09-01", "before %v", b)
+}
+
+// 找不到目標時不附 occurred_on：草稿的 current 整個不附，已確認的 before 只有修改紀錄的內容。
+func TestReadAmendments_OccurredOnOmittedWhenTargetMissing(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	su := testdb.Superuser(t, f.ev.Pool)
+
+	exp := f.confirmed("2026-12-02", fmt.Sprintf(`{"expenses":[{"amount":"350","category_id":"%s"}]}`, f.food))
+	line := f.lineID("expense_lines", exp.ID, "")
+	am := f.mustAmendDraft("2026-12-08", one("expense_line", line, "update", `{"amount":"380"}`))
+	_, err := su.Exec(ctx, `DELETE FROM finance.expense_lines WHERE id=$1`, line)
+	testdb.Require(t, err == nil, "delete: %v", err)
+	got, err := f.ev.Get(ctx, f.uid, am.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	testdb.Require(t, readLines(t, got).Amendments[0].Current == nil, "current %v", readLines(t, got).Amendments[0].Current)
+
+	exp2 := f.confirmed("2026-12-03", fmt.Sprintf(`{"expenses":[{"amount":"100","category_id":"%s"}]}`, f.food))
+	line2 := f.lineID("expense_lines", exp2.ID, "")
+	am2 := f.mustAmendDraft("2026-12-08", one("expense_line", line2, "update", `{"amount":"150"}`))
+	_, err = f.ev.Confirm(ctx, f.uid, am2.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	_, err = su.Exec(ctx, `DELETE FROM finance.expense_lines WHERE id=$1`, line2)
+	testdb.Require(t, err == nil, "delete: %v", err)
+	got2, err := f.ev.Get(ctx, f.uid, am2.ID)
+	testdb.Require(t, err == nil, "get: %v", err)
+	b := readLines(t, got2).Amendments[0].Before
+	_, has := b["occurred_on"]
+	testdb.Require(t, b["amount"] == "100" && !has, "before %v", b)
+}

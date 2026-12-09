@@ -981,6 +981,42 @@ func TestAmend_FoodIDConfirmAllowsArchivedAfterDraft(t *testing.T) {
 	testdb.Require(t, err == nil, "archive: %v", err)
 	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
 	testdb.Require(t, err == nil, "confirm: %v", err)
+	// 原份量 100 g 改引用罐頭：100 g × 210 / 100 = 210，來源跟著食品。
+	r, ok := e.posted(en.ID)
+	testdb.Require(t, ok && r.foodID != nil && *r.foodID == can.ID && r.source == "label" && dec(r.energy).Equal(dec("210")), "posted %+v", r)
+}
+
+// 草稿引用的食品在建立後被封存，使用者在彈窗改另一項後整份替換草稿，未動的那項仍可保存與確認；
+// 替換時新引入的封存食品仍拒絕。
+func TestAmend_ReplaceDraftKeepsArchivedDraftRefs(t *testing.T) {
+	e := newMealEnv(t)
+	nd := mustCreate(t, e.fs, e.ctx, e.uid, noodle())
+	can := mustCreate(t, e.fs, e.ctx, e.uid, canned())
+	oi := canned()
+	oi.Name = "鮪魚罐頭"
+	other := mustCreate(t, e.fs, e.ctx, e.uid, oi)
+	a := foodEntryOf(e, nd.ID, "100", "g")
+	b := foodEntryOf(e, nd.ID, "100", "g")
+	ev, err := e.amendDraft(fmt.Sprintf(`[{"target_id":%q,"set":{"food_id":%q}},{"target_id":%q,"set":{"quantity":"200"}}]`, a.ID, can.ID, b.ID))
+	testdb.Require(t, err == nil, "draft: %v", err)
+	_, err = testdb.Superuser(t, e.pool).Exec(e.ctx, `UPDATE diet.foods SET status = 'archived' WHERE id = ANY($1)`, []uuid.UUID{can.ID, other.ID})
+	testdb.Require(t, err == nil, "archive: %v", err)
+
+	_, err = e.ev.ReplaceDraft(e.ctx, e.uid, ev.ID, e.input("meal_amendment", fmt.Sprintf(
+		`{"amendments":[{"target_id":%q,"set":{"food_id":%q}},{"target_id":%q,"set":{"quantity":"300"}}]}`, a.ID, can.ID, b.ID)))
+	testdb.Require(t, err == nil, "replace: %v", err)
+
+	_, err = e.ev.ReplaceDraft(e.ctx, e.uid, ev.ID, e.input("meal_amendment", fmt.Sprintf(
+		`{"amendments":[{"target_id":%q,"set":{"food_id":%q}},{"target_id":%q,"set":{"food_id":%q}}]}`, a.ID, can.ID, b.ID, other.ID)))
+	invalidMsg(t, err, "amendments[1].set.food_id", "食品不存在")
+
+	_, err = e.ev.Confirm(e.ctx, e.uid, ev.ID)
+	testdb.Require(t, err == nil, "confirm: %v", err)
+	ra, ok := e.posted(a.ID)
+	testdb.Require(t, ok && ra.foodID != nil && *ra.foodID == can.ID, "posted a %+v", ra)
+	// 300 g × 350 / 100 = 1050
+	rb, ok := e.posted(b.ID)
+	testdb.Require(t, ok && dec(rb.energy).Equal(dec("1050")), "posted b %+v", rb)
 }
 
 // 讀修改提案：current／before 附引用食品的名稱與來源。
@@ -1011,8 +1047,10 @@ func TestReadAmendments_FoodNameOwner(t *testing.T) {
 	// 確認後 before 同樣附上。
 	got, err := e.ev.Confirm(e.ctx, e.uid, ev.ID)
 	testdb.Require(t, err == nil, "confirm: %v", err)
+	var after amendView
+	testdb.Require(t, json.Unmarshal(got.Payload["diet"], &after) == nil && len(after.Amendments) == 2, "payload %s", got.Payload["diet"])
 	b := []map[string]any{}
-	for _, a := range func() amendView { var v amendView; _ = json.Unmarshal(got.Payload["diet"], &v); return v }().Amendments {
+	for _, a := range after.Amendments {
 		b = append(b, a.Before)
 	}
 	testdb.Require(t, b[0]["food_name"] == "無糖豆漿" && b[0]["food_owner"] == "me" && b[1]["food_name"] == nil && b[1]["food_owner"] == nil, "before %+v", b)
