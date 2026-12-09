@@ -64,6 +64,19 @@ function lineOf(v: AmendView, rec: Record<string, unknown>): Record<string, unkn
   return rest
 }
 
+// 修改後的內容：目前內容（餘額不含建立時的增減）套用 set；沒有目前內容時為 null。列與卡片展開欄位共用
+export function amendAfter(v: AmendView): Record<string, unknown> | null {
+  if (!v.prior) return null
+  const before = lineOf(v, v.prior)
+  const after: Record<string, unknown> = { ...before, ...v.set }
+  // 換了引用的食品後，附在目前食品上的名稱與來源不再適用
+  if ('food_id' in v.set && v.set.food_id !== before.food_id) {
+    delete after.food_name
+    delete after.food_owner
+  }
+  return after
+}
+
 // 修改或作廢的一列：以目標種類的 row() 呈現「目前內容套用 set 之後」的樣子，加上差異行
 export function amendRow(v: AmendView, ctx: ItemCtx): RowView {
   const def = BASE_DEFS[v.target as ItemKind]
@@ -79,12 +92,7 @@ export function amendRow(v: AmendView, ctx: ItemCtx): RowView {
   const now = render(before)
   if (v.action === 'void') return { ...now, label, meta: dated(now), diffs: [], struck: true }
 
-  const after: Record<string, unknown> = { ...before, ...v.set }
-  // 換了引用的食品後，附在目前食品上的名稱與來源不再適用
-  if ('food_id' in v.set && v.set.food_id !== before.food_id) {
-    delete after.food_name
-    delete after.food_owner
-  }
+  const after = amendAfter(v)!
   const next = render(after)
   const keys = [...new Set(Object.keys(v.set).map((k) => (k === 'unit' ? 'quantity' : k)))]
   const listed = v.target === 'meal_entry' ? keys.filter((k) => MEAL_DIFF_KEYS.includes(k)) : keys

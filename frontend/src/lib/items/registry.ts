@@ -8,10 +8,9 @@ import NewFoodFields from '../../components/fields/NewFoodFields.vue'
 import SettingsOpFields from '../../components/fields/SettingsOpFields.vue'
 import TradeFields from '../../components/fields/TradeFields.vue'
 import TransferFields from '../../components/fields/TransferFields.vue'
-import type { LineKind } from '../financeLines'
 import { BASE_DEFS } from './defs'
 import { SETTINGS_DEFS, unknownSettingsDef } from './settings'
-import type { FinanceKind, ItemDef, ItemKind, SettingsKind } from './types'
+import type { ItemDef, ItemKind, SettingsKind } from './types'
 
 // 登錄表：定義（defs，不含元件）接上受控欄位區。欄位區會引用各定義模組（比對原值用的欄位文字），
 // 定義模組不反過來引用欄位區，避免循環引用；不需要表單的 lib 程式改用 defs
@@ -41,11 +40,4 @@ export function itemDef(kind: ItemKind): ItemDef {
   return def
 }
 
-export const FINANCE_KIND_OF: Record<LineKind, FinanceKind> = {
-  expenses: 'expense',
-  incomes: 'income',
-  budget_entries: 'budget_entry',
-  transfers: 'transfer',
-  balances: 'balance',
-  trades: 'trade',
-}
+export { FINANCE_KIND_OF } from './defs'

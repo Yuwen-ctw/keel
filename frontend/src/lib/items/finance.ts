@@ -45,7 +45,7 @@ function tagMeta(ctx: ItemCtx, ids: string[]): string[] {
 }
 
 // 預算異動與支出預算的幣別：明細有 currency 就用，否則依預算分類的幣別
-function budgetCurrency(ctx: ItemCtx, budgetId: string, explicit?: string): Currency {
+export function budgetCurrency(ctx: ItemCtx, budgetId: string, explicit?: string): Currency {
   if (explicit === 'USD' || explicit === 'TWD') return explicit
   const list = ctx.budgetCats
   if (!list || list === 'failed') return 'TWD'
