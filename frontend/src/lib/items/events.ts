@@ -3,7 +3,7 @@ import { selectedTotals } from '../batchEdit'
 import { categoryLabel, tagName } from '../catalog'
 import { dateTaipei } from '../dates'
 import { draftEntryInput, formatNutrient, sumNutrients } from '../diet'
-import type { BatchChanges, BatchView, DietAmendment, DietEntry, DietPayload, EventDoc } from '../events'
+import type { BatchChanges, BatchView, DietAmendment, DietEntry, DietNewFood, DietPayload, EventDoc } from '../events'
 import { LINE_KINDS, type Finance, type LineKind } from '../financeLines'
 import { buildMealSet, draftEntryFromForm, mealFormValue, zeroNutrients, type MealFormValue } from '../mealForm'
 import { formatMoney, group, isZeroMoney, negateMoney, sumMoney, type Currency } from '../money'
@@ -113,13 +113,14 @@ export function cardItems(ev: AnyEvent, ctx: ItemCtx): CardItem[] {
         editable: draft,
         sheetIndex: i,
       }))
-      // 新食品不在彈窗中，「加入食品資料庫」在列上切換
+      // 新食品接在紀錄之後，與彈窗項目順序一致
       const foods = (p.diet?.new_foods ?? []).map((nf, i) => ({
         key: `new_foods:${i}`,
         kind: 'new_food' as const,
         row: foodDef.row(nf, ctx),
         fields: fieldTexts(foodDef, nf, ctx),
-        editable: false,
+        editable: draft,
+        sheetIndex: entries.length + i,
       }))
       return [...entries, ...foods]
     }
@@ -322,6 +323,14 @@ const financeAdapter: EventAdapter = {
 // ---- 飲食 ----
 
 const ENTRY_PATH = /(?:^|\.)entries\[(\d+)\](?:\.(.+))?$/
+const NEW_FOOD_PATH = /(?:^|\.)new_foods\[(\d+)\](?:\.(.+))?$/
+
+// 送出時的陣列：紀錄與新食品各自依彈窗項目順序，移除項略過
+const mealEntries = (entries: SheetEntry[]) => live(entries).filter((e) => e.kind === 'meal_entry')
+const newFoodEntries = (entries: SheetEntry[]) => live(entries).filter((e) => e.kind === 'new_food')
+
+// 新食品的錯誤欄位：food.<欄位> 歸到欄位區的欄位，營養素為營養素鍵（food.nutrients.energy → energy）
+const newFoodKey = (path: string) => mealKey(path.startsWith('food.') ? path.slice('food.'.length) : path)
 
 // 新增紀錄的比較基準：沒有營養與引用，來源自訂
 const blankEntry = (): DietEntry => ({
@@ -337,35 +346,54 @@ const blankEntry = (): DietEntry => ({
 })
 
 const mealAdapter: EventAdapter = {
+  // 「+」只新增飲食紀錄
   sheetKinds: ['meal_entry'],
   hasDate: false,
-  entries: (ev) =>
-    (payloadOf(ev).diet?.entries ?? []).map((e, id) => ({
-      id,
+  entries(ev) {
+    const diet = payloadOf(ev).diet ?? {}
+    const entries: SheetEntry[] = (diet.entries ?? []).map((e, index) => ({
+      id: index,
       kind: 'meal_entry',
       value: mealFormValue(copy(e)),
       initial: mealFormValue(copy(e)),
       removed: false,
-      source: { group: 'entries', index: id },
-    })),
+      source: { group: 'entries', index },
+    }))
+    // 新食品接在紀錄之後，值為 NewFoodFields 的 DietNewFood
+    const foods: SheetEntry[] = (diet.new_foods ?? []).map((nf, index) => ({
+      id: entries.length + index,
+      kind: 'new_food',
+      value: copy(nf),
+      initial: copy(nf),
+      removed: false,
+      source: { group: 'new_foods', index },
+    }))
+    return [...entries, ...foods]
+  },
   payload(ev, entries) {
     const p = payloadOf(ev)
     const diet = p.diet ?? {}
-    const list = live(entries).map((e) => {
+    const list = mealEntries(entries).map((e) => {
       const base = e.source ? (diet.entries ?? [])[e.source.index] : blankEntry()
       // 沒改的紀錄照原樣送回；有改的由表單值換回草稿紀錄（引用、營養與份量換算的規則在 mealForm）
       const entry = e.initial && same(e.value, e.initial) ? base : draftEntryFromForm(e.value as MealFormValue, base)
       return draftEntryInput(entry) as DietEntry
     })
+    // 新食品：沒改送原內容，有改送表單值
+    const foods = newFoodEntries(entries).map((e) =>
+      e.source && same(e.value, e.initial) ? (diet.new_foods ?? [])[e.source.index] : (e.value as DietNewFood),
+    )
     // 事件日期由送出後第一筆的用餐時間（台北日期）決定
     return {
-      payload: { ...p, diet: { ...diet, entries: list, new_foods: diet.new_foods } },
+      payload: { ...p, diet: { ...diet, entries: list, new_foods: diet.new_foods === undefined && foods.length === 0 ? undefined : foods } },
       occurred_on: list[0]?.eaten_at ? dateTaipei(list[0].eaten_at) : ev.occurred_on,
     }
   },
   locate(field, entries) {
     const m = ENTRY_PATH.exec(field)
-    return m ? locateIn(live(entries), m[1], m[2] ? mealKey(m[2]) : '') : null
+    if (m) return locateIn(mealEntries(entries), m[1], m[2] ? mealKey(m[2]) : '')
+    const f = NEW_FOOD_PATH.exec(field)
+    return f ? locateIn(newFoodEntries(entries), f[1], f[2] ? newFoodKey(f[2]) : '') : null
   },
 }
 

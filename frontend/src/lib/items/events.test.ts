@@ -153,12 +153,13 @@ describe('cardItems', () => {
     expect([items[1].editable, items[1].sheetIndex, items[1].fields]).toEqual([false, 1, []])
   })
 
-  it('meal new foods are rows without sheet index', () => {
+  it('meal new foods are sheet items after entries', () => {
     const ev = event('meal', {
       diet: { entries: [meal('豆漿', '2026-12-08T00:00:00Z')], new_foods: [{ ref: 'n1', save: true, food: { name: '燕麥', brand: '' } }] },
     })
     const items = cardItems(ev, ctx)
-    expect(items.map((i) => [i.kind, i.sheetIndex])).toEqual([['meal_entry', 0], ['new_food', undefined]])
+    expect(items.map((i) => [i.kind, i.sheetIndex, i.editable])).toEqual([['meal_entry', 0, true], ['new_food', 1, true]])
+    expect(cardItems({ ...ev, status: 'confirmed' }, ctx)[1].editable).toBe(false)
   })
 })
 
@@ -223,6 +224,35 @@ describe('adapters', () => {
     // 改第一筆的時間也重新計算
     const moved = entries.map((e, i) => (i === 0 ? { ...e, value: { ...e.value, eaten_at: '2026-12-05T08:00' } } : e))
     expect(a.payload(ev, moved, null).occurred_on).toBe('2026-12-05')
+  })
+
+  it('meal new foods are sheet entries; edit and removal rebuild new_foods', () => {
+    const oats = { ref: 'n1', save: true, food: { name: '燕麥', brand: '' } }
+    const milk = { ref: 'n2', save: false, food: { name: '鮮奶', brand: '光泉', base_amount: '100', base_unit: 'ml' } }
+    const tea = { ref: 'n3', save: true, food: { name: '紅茶', brand: '' } }
+    const ev = event('meal', { diet: { entries: [meal('早餐', '2026-12-08T00:00:00Z')], new_foods: [oats, milk, tea] } })
+    const a = adapterFor(ev)!
+    expect(a.sheetKinds).toEqual(['meal_entry'])
+    const entries = a.entries(ev)
+    expect(entries.slice(1).map((e) => [e.id, e.kind, e.source, e.value])).toEqual([
+      [1, 'new_food', { group: 'new_foods', index: 0 }, oats],
+      [2, 'new_food', { group: 'new_foods', index: 1 }, milk],
+      [3, 'new_food', { group: 'new_foods', index: 2 }, tea],
+    ])
+    // 沒改照原內容
+    expect((a.payload(ev, entries, null).payload.diet as { new_foods: unknown[] }).new_foods).toEqual([oats, milk, tea])
+    // 移除第一個、修改第三個
+    const next = entries.map((e) =>
+      e.id === 1 ? { ...e, removed: true } : e.id === 3 ? { ...e, value: { ...e.value, save: false, food: { ...e.value.food, name: '奶茶' } } } : e,
+    )
+    const diet = a.payload(ev, next, null).payload.diet as { entries: unknown[]; new_foods: unknown[] }
+    expect(diet.entries).toHaveLength(1)
+    expect(diet.new_foods).toEqual([milk, { ref: 'n3', save: false, food: { name: '奶茶', brand: '' } }])
+    // 送出的 new_foods 為 [鮮奶, 奶茶]：索引 1 對到奶茶
+    expect(a.locate('diet.new_foods[1].name', next)).toEqual({ id: 3, field: 'name' })
+    expect(a.locate('diet.new_foods[0].food.nutrients.energy', next)).toEqual({ id: 2, field: 'energy' })
+    expect(a.locate('diet.new_foods[0].food.base_unit', next)).toEqual({ id: 2, field: 'base_unit' })
+    expect(a.locate('diet.new_foods[2].name', next)).toBeNull()
   })
 
   it('meal payload converts form values back to draft entries', () => {
