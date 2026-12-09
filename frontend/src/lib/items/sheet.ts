@@ -21,6 +21,8 @@ export interface SheetState {
   date: string | null // 事件日期（記帳、薪資）；沒有事件欄位的種類為 null
   errors: Errors
   general: string // 找不到對應欄位的錯誤，顯示在頁尾上方
+  // 下一個新增項目的 id：只增不減，移除的新項目的 id 不再使用（彈窗以 id 保留各項目的表單）
+  nextId: number
 }
 
 // 開啟時依目錄正規化一次（見 normalizeUntouched），沒動任何欄位不算未儲存
@@ -32,6 +34,7 @@ export function initSheet(adapter: EventAdapter, ev: AnyEvent, startIndex: numbe
     date: adapter.hasDate ? ev.occurred_on : null,
     errors: new Map(),
     general: '',
+    nextId: Math.max(-1, ...entries.map((e) => e.id)) + 1,
   }
   return normalizeUntouched(s, ctx)
 }
@@ -136,13 +139,13 @@ const rank = (k: ItemKind): number => {
 export function addEntry(s: SheetState, kind: ItemKind, ctx: ItemCtx): SheetState {
   const def = baseDef(kind)
   const siblings = visibleEntries(s).filter((e) => e.kind === kind).map((e) => e.value)
-  const id = Math.max(-1, ...s.entries.map((e) => e.id)) + 1
+  const id = s.nextId
   const added: SheetEntry = { id, kind, value: def.blank?.(ctx, siblings) ?? {}, initial: null, removed: false, source: null }
   let at = 0
   s.entries.forEach((e, i) => {
     if (rank(e.kind) <= rank(kind)) at = i + 1
   })
-  return { ...s, entries: [...s.entries.slice(0, at), added, ...s.entries.slice(at)], current: id }
+  return { ...s, entries: [...s.entries.slice(0, at), added, ...s.entries.slice(at)], current: id, nextId: id + 1 }
 }
 
 // 剩一項時不動（事件至少要有一項）；新項目直接刪除，既有項目標 removed（儲存時才生效）。

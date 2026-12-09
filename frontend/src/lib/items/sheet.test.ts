@@ -201,6 +201,16 @@ describe('addEntry', () => {
     expect(s.current).toBe(5)
   })
 
+  it('新增、移除後再新增：id 不重複使用', () => {
+    let s = open(event('general', { finance: { expenses: [expense('1')] } }))
+    s = addEntry(s, 'expense', ctx)
+    const first = s.current
+    s = removeCurrent(s)
+    s = addEntry(s, 'income', ctx)
+    expect(s.current).not.toBe(first)
+    expect(new Set(s.entries.map((e) => e.id)).size).toBe(s.entries.length)
+  })
+
   it('meal add copies last time and tag', () => {
     const ev = event('meal', {
       diet: {

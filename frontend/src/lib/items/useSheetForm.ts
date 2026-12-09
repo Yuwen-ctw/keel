@@ -4,7 +4,7 @@ import type { DietAmendment, DietEntry, DietNewFood, EventDoc } from '../events'
 import { mealFormValue, newFoodOptions } from '../mealForm'
 import type { SheetEntry } from './events'
 import { itemDef } from './registry'
-import type { SheetState } from './sheet'
+import { updateEntry, type SheetState } from './sheet'
 import type { ItemCtx } from './types'
 
 const BLOCKED_MESSAGE = '食材尚未讀取完成，暫時無法儲存'
@@ -80,11 +80,31 @@ export function useSheetForm(opts: {
     return p
   }
 
-  // 只接該種類欄位區會送出的事件，其餘不掛（避免落到根元素成為原生事件監聽）
+  // 欄位區的事件都綁定該項目的 id。值的更新只接受目前顯示、未移除的項目：
+  // KeepAlive 保留的背景表單仍有 watcher（例如目錄晚到時清除預算、依帳戶改幣別），
+  // 它送來的更新一律忽略，背景項目與從未開過的項目一樣，由 normalizeUntouched 依目錄正規化。
+  // 其他事件只接該種類欄位區會送出的，避免落到根元素成為原生事件監聽
   function formListeners(e: SheetEntry): Record<string, (v: never) => void> {
-    if (e.kind === 'meal_entry') return { invalid: (v: string) => (invalid.value = { ...invalid.value, [e.id]: v }) }
-    if (e.kind.startsWith('op:')) return { blocked: (v: boolean) => (blocked.value = { ...blocked.value, [e.id]: v }) }
-    return {}
+    const id = e.id
+    const on: Record<string, (v: never) => void> = {
+      'update:modelValue': (v: unknown) => {
+        const s = state.value
+        const cur = s?.entries.find((x) => x.id === id)
+        if (!s || saving.value || s.current !== id || !cur || cur.removed) return
+        state.value = updateEntry(s, id, v)
+      },
+    }
+    if (e.kind === 'meal_entry') on.invalid = (v: string) => (invalid.value = { ...invalid.value, [id]: v })
+    if (e.kind.startsWith('op:')) on.blocked = (v: boolean) => (blocked.value = { ...blocked.value, [id]: v })
+    return on
+  }
+
+  // 項目移除時，它回報的狀態一併清掉
+  function forget(id: number) {
+    const { [id]: _i, ...restInvalid } = invalid.value
+    const { [id]: _b, ...restBlocked } = blocked.value
+    invalid.value = restInvalid
+    blocked.value = restBlocked
   }
 
   // 儲存前的額外錯誤：欄位區回報的未完成狀態（移除的項目由 validateAll 略過）
@@ -95,5 +115,5 @@ export function useSheetForm(opts: {
     return m
   }
 
-  return { reset, isChange, amendmentOf, formOf, errorsOf, formProps, formListeners, extras }
+  return { reset, forget, isChange, amendmentOf, formOf, errorsOf, formProps, formListeners, extras }
 }

@@ -17,7 +17,6 @@ import {
   normalizeUntouched,
   removeCurrent,
   selectEntry,
-  updateEntry,
   validateAll,
   visibleEntries,
   type SheetState,
@@ -186,7 +185,9 @@ onBeforeUnmount(() => listenOutside(false))
 
 function remove() {
   if (!state.value || saving.value) return
+  const id = state.value.current
   state.value = removeCurrent(state.value)
+  sheetForm.forget(id)
 }
 
 function setDate(e: Event) {
@@ -214,11 +215,6 @@ const targetItem = computed<CardItem | null>(() => {
 // ---- 表單 ----
 
 const form = computed(() => formOf(current.value))
-
-function onUpdate(id: number, value: unknown) {
-  if (!state.value || saving.value) return
-  state.value = updateEntry(state.value, id, value)
-}
 
 // 這一項的錯誤中，欄位區沒有顯示在欄位下的（項目層級 ''、或欄位區目前沒有這個欄位），顯示在表單上方。
 // 欄位區以 errorKeys 公開它目前顯示的錯誤鍵；沒有表單時全部顯示在上方
@@ -378,7 +374,6 @@ watch(
           :model-value="current.value"
           v-bind="formProps(current)"
           v-on="formListeners(current)"
-          @update:model-value="onUpdate(current.id, $event)"
         />
       </KeepAlive>
     </form>

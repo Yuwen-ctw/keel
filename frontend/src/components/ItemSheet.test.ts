@@ -521,6 +521,49 @@ describe('ItemSheet（規格 5.2）', () => {
     expect($('.sheet-body .err')!.textContent).toBe('內容不正確')
   })
 
+  it('加支出、移除、再加收入：顯示收入的欄位區', async () => {
+    route()
+    await open(ev('general', { finance: { expenses: [exp('100')] } }))
+    const addKind = async (label: string) => {
+      await click($('button[aria-label="新增項目"]'))
+      await click($$<HTMLButtonElement>('[role="menuitem"]').find((b) => b.textContent?.trim() === label))
+    }
+    await addKind('支出')
+    expect(field('店家')).toBeDefined()
+    await click(button('移除這一項'))
+    await addKind('收入')
+    expect(tabs()[currentTab()].getAttribute('aria-label')).toMatch(/^第 2 項 收入/)
+    expect(field('入帳帳戶')).toBeDefined()
+    expect(field('店家')).toBeUndefined()
+  })
+
+  it('背景中的表單在目錄晚到時送出的更新，不寫進目前項目，背景項目也不變成未儲存', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    route({
+      '/v1/accounts': async () => {
+        await gate
+        return { items: [{ id: 'acc-usd', name: '美股帳戶', currency: 'USD', status: 'active', type: 'brokerage' }] }
+      },
+    })
+    // 收入的帳戶是美元帳戶、幣別寫成 TWD：帳戶清單到了之後收入欄位區會依帳戶改幣別
+    await open(ev('general', { finance: {
+      expenses: [exp('100', { merchant: 'A' })],
+      incomes: [{ amount: '10', currency: 'TWD', category_id: 'inc1', account_id: 'acc-usd', note: '' }],
+    } }), 1)
+    expect(field('入帳帳戶')).toBeDefined()
+    await click(tabs()[0])
+    expect(input('merchant').value).toBe('A')
+    release()
+    await flushPromises()
+    expect(input('merchant').value).toBe('A')
+    expect(input('amount').value).toBe('100')
+    expect(tabs()[0].getAttribute('aria-label')).toBe('第 1 項 支出 A')
+    expect(tabs()[0].querySelector('[data-testid="dot-dirty"]')).toBeNull()
+    expect(tabs()[1].querySelector('[data-testid="dot-dirty"]')).toBeNull()
+    expect(saveButton().disabled).toBe(true)
+  })
+
   it('closes when draft content changed underneath', async () => {
     route()
     const w = await open(threeExpenses())
@@ -638,8 +681,8 @@ describe('ItemSheet 帶入的項目', () => {
     it('品名選了食品但還沒確認移除明細：儲存被擋下並顯示原因；確認後才送出引用', async () => {
       vi.useFakeTimers()
       onTestFinished(() => {
-      vi.useRealTimers()
-    })
+        vi.useRealTimers()
+      })
       route({ '/v1/events/e1': () => ({}) })
       const food: Food = {
         id: 'f2', kind: 'food', owner: 'me', name: '無糖豆漿', aliases: '', category: '', description: '', brand: '',
