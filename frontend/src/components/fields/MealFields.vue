@@ -4,7 +4,18 @@ import { isPositiveDecimal, MEAL_TAG_LABEL, NUTRIENTS, type MealComponent, type 
 import { cachedFood, loadFood } from '../../lib/foodCache'
 import { catalogCtx } from '../../lib/items/ctx'
 import { mealEntryDef } from '../../lib/items/diet'
-import { COMPONENTS_INVALID_MESSAGE, isRefLocked, mealFormView, PENDING_REF_MESSAGE, scaleComponents, withAmount, type MealFormValue, type NewFoodOption } from '../../lib/mealForm'
+import {
+  COMPONENTS_INVALID_MESSAGE,
+  isRefLocked,
+  mealFormView,
+  PENDING_REF_MESSAGE,
+  scaleComponents,
+  toComponents,
+  toNutrients,
+  withAmount,
+  type MealFormValue,
+  type NewFoodOption,
+} from '../../lib/mealForm'
 import FoodRefField from '../FoodRefField.vue'
 import ItemField from '../ItemField.vue'
 import MealComponentsEditor from '../MealComponentsEditor.vue'
@@ -122,6 +133,16 @@ function onNutrient(key: NutrientKey, val: string) {
   set({ nutrients: { ...v.value.nutrients, [key]: val } })
 }
 
+// 營養來源：直接填營養素或明細（拆解）。目前模式由 components 是否為 null 決定，不另外保存
+const hasComponents = computed(() => v.value.components !== null)
+function setMode(components: boolean) {
+  if (props.disabled || components === hasComponents.value) return
+  const next = components ? toComponents(v.value, food.value) : toNutrients(v.value)
+  // 切換後的明細與份量成為新的換算基準
+  resetAnchor(next)
+  update(next)
+}
+
 const val = (e: Event) => (e.target as HTMLInputElement).value
 
 // 原值比對：以飲食紀錄定義的欄位文字比較。份量的文字含單位，數量與單位各自只換自己的值比較；
@@ -137,7 +158,15 @@ const { mark, restore, patchOf, patchAt } = useOriginal({
 })
 // 顯示在欄位下的錯誤鍵（依目前顯示的欄位）：其餘錯誤由彈窗顯示在表單上方
 defineExpose({
-  errorKeys: computed(() => ['eaten_at', 'meal_tag', 'name', 'quantity', 'unit', 'note', ...(v.value.components === null ? NUTRIENTS.map((n) => n.key) : [])]),
+  errorKeys: computed(() => [
+    'eaten_at',
+    'meal_tag',
+    'name',
+    'quantity',
+    'unit',
+    'note',
+    ...(v.value.components === null ? NUTRIENTS.map((n) => n.key) : ['components']),
+  ]),
 })
 </script>
 
@@ -217,38 +246,43 @@ defineExpose({
       </ItemField>
     </div>
 
-    <fieldset v-if="v.components !== null" class="nutrients">
-      <legend>明細</legend>
-      <MealComponentsEditor
-        :model-value="v.components"
-        :entry-name="v.name.trim() || original?.name || ''"
-        :disabled="disabled"
-        @update:model-value="onComponents"
-        @invalid="componentsInvalid = $event"
-      />
-    </fieldset>
-    <fieldset v-else class="nutrients">
-      <legend>營養素</legend>
-      <p v-if="locked" class="lock">依食品資料庫計算</p>
-      <ItemField
-        v-for="n in NUTRIENTS"
-        :key="n.key"
-        :label="`${n.label}（${n.unit}）`"
-        :error="err(n.key)"
-        :original="mark(n.key, patchAt('nutrients', n.key))"
-        :disabled="locked || disabled"
-        @restore="restore(n.key, patchAt('nutrients', n.key))"
-      >
-        <input
-          :value="v.nutrients[n.key]"
-          type="text"
-          inputmode="decimal"
-          :name="`nutrient_${n.key}`"
-          :disabled="locked || disabled"
-          @input="onNutrient(n.key, val($event))"
+    <section class="nutrients mode-panel">
+      <div class="mode" role="group" aria-label="營養來源">
+        <button type="button" :aria-pressed="!hasComponents" :disabled="disabled" @click="setMode(false)">營養素</button>
+        <button type="button" :aria-pressed="hasComponents" :disabled="disabled" @click="setMode(true)">明細</button>
+      </div>
+      <template v-if="v.components !== null">
+        <MealComponentsEditor
+          :model-value="v.components"
+          :entry-name="v.name.trim() || original?.name || ''"
+          :disabled="disabled"
+          @update:model-value="onComponents"
+          @invalid="componentsInvalid = $event"
         />
-      </ItemField>
-    </fieldset>
+        <p v-if="err('components')" class="err" role="alert">{{ err('components') }}</p>
+      </template>
+      <template v-else>
+        <p v-if="locked" class="lock">依食品資料庫計算</p>
+        <ItemField
+          v-for="n in NUTRIENTS"
+          :key="n.key"
+          :label="`${n.label}（${n.unit}）`"
+          :error="err(n.key)"
+          :original="mark(n.key, patchAt('nutrients', n.key))"
+          :disabled="locked || disabled"
+          @restore="restore(n.key, patchAt('nutrients', n.key))"
+        >
+          <input
+            :value="v.nutrients[n.key]"
+            type="text"
+            inputmode="decimal"
+            :name="`nutrient_${n.key}`"
+            :disabled="locked || disabled"
+            @input="onNutrient(n.key, val($event))"
+          />
+        </ItemField>
+      </template>
+    </section>
 
     <ItemField label="備註" :error="err('note')" :original="mark('note')" :disabled="disabled" @restore="restore('note')">
       <input :value="v.note" type="text" name="note" :disabled="disabled" @input="set({ note: val($event) })" />
@@ -276,11 +310,33 @@ defineExpose({
   margin: 0;
   min-width: 0;
 }
-.nutrients legend {
-  padding: 0;
-  margin-bottom: 8px;
-  font-size: var(--fs-body-sm);
-  font-weight: 600;
+/* 營養來源切換：與手動財務表單的種類切換同樣式 */
+.mode {
+  display: flex;
+  gap: 6px;
+}
+.mode button {
+  flex: 1;
+  min-height: var(--tap);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+}
+.mode button[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.mode button:disabled {
+  opacity: 0.6;
+}
+.err {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-md);
 }
 .lock {
   margin: 0;
