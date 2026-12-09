@@ -1,5 +1,5 @@
-import { formatCurrencyAmount, group, sumMoney } from './money'
-import type { BatchChanges, BatchInput, BatchRow, BatchView } from './events'
+import { group, sumMoney } from './money'
+import type { BatchInput, BatchRow, BatchView } from './events'
 
 // 批次修改卡片的計算：合計、勾選寫回的內容、標題與變更文字。
 
@@ -17,10 +17,6 @@ export function selectedTotals(rows: BatchRow[]): { currency: string; amount: st
     .map((currency) => ({ currency, amount: sumMoney(by.get(currency)!) }))
 }
 
-// 合計文字：幣別代號加金額（依幣別小數位），例如「TWD 12,340 ・ USD 25.00」
-export function totalsText(totals: { currency: string; amount: string }[]): string {
-  return totals.map(({ currency, amount }) => formatCurrencyAmount(amount, currency)).join(' ・ ')
-}
 
 // 寫回內容：只送 target、changes 與每列的勾選（rows 是讀取時附上的顯示資料）
 function toInput(v: BatchView, selected: (r: BatchRow) => boolean): BatchInput {
@@ -48,14 +44,6 @@ export function batchTitle(rows: BatchRow[]): string {
 
 type NameOf = (id: string) => string
 
-// 變更文字，依消費類型、加上標籤、移除標籤的順序，例如「消費類型 → 生活／吃 ・ 加上標籤 外食」
-export function changesText(c: BatchChanges, categoryName: NameOf, tagName: NameOf): string {
-  const parts: string[] = []
-  if (c.category_id) parts.push(`消費類型 → ${categoryName(c.category_id)}`)
-  if (c.add_tag_ids?.length) parts.push(`加上標籤 ${c.add_tag_ids.map(tagName).join('、')}`)
-  if (c.remove_tag_ids?.length) parts.push(`移除標籤 ${c.remove_tag_ids.map(tagName).join('、')}`)
-  return parts.join(' ・ ')
-}
 
 // 列的描述：商家 · 品項，都沒有時為備註
 export function rowDescription(r: Pick<BatchRow, 'merchant' | 'item' | 'note'>): string {
@@ -87,7 +75,3 @@ export function rowChanges(
   return out
 }
 
-// 文字版：「消費類型：原 → 新」「標籤：原 → 新」
-export function rowDiff(r: Pick<BatchRow, 'before' | 'after'>, categoryName: NameOf, tagName: NameOf): string[] {
-  return rowChanges(r, categoryName, tagName).map((d) => `${d.label === '分類' ? '消費類型' : d.label}：${d.from} → ${d.to}`)
-}

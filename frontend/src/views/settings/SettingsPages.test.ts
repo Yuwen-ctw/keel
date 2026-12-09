@@ -208,7 +208,7 @@ describe('RecurringSettings', () => {
     })
     w = mount(RecurringSettings, { attachTo: document.body })
     await openRow()
-    expect(document.body.textContent).toContain('預算異動 US$50')
+    expect(document.body.querySelector('.amount')?.textContent).toBe('US$50')
   })
   it('payload 沒有可編輯明細：不顯示修改內容', async () => {
     setup([{ ...tpl, payload: { finance: {} } }])
@@ -240,7 +240,8 @@ describe('RecurringSettings', () => {
     await openRow()
     expect(hasBtn('修改內容')).toBe(true)
     const text = document.body.textContent ?? ''
-    expect(text).toContain('扣款')
+    // 範本以卡片的項目列呈現，扣款餘額只顯示增減
+    expect([...document.body.querySelectorAll('.label')].map((e) => e.textContent)).toEqual(['支出', '餘額'])
     expect(text).toContain('−20,000')
     expect(text).not.toContain('無 →')
   })

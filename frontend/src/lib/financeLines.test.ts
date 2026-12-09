@@ -9,6 +9,7 @@ import {
   defaultTemplateName,
   editableLines,
   hasFixedLines,
+  knownInstrument,
   nextPeriod,
   type Finance,
 } from './financeLines'
@@ -126,5 +127,27 @@ describe('欄位區與定義共用的判斷', () => {
   it('accountCurrencyOf', () => {
     const f = accountCurrencyOf([{ id: 'u', currency: 'USD' }, { id: 't', currency: 'TWD' }])
     expect([f('u'), f('t'), f('x')]).toEqual(['USD', 'TWD', 'TWD'])
+  })
+})
+
+describe('knownInstrument', () => {
+  const accounts = [
+    { id: 'tw', currency: 'TWD' },
+    { id: 'us', currency: 'USD' },
+  ]
+  const instruments = [
+    { symbol: '0050', market: 'TW' },
+    { symbol: 'VT', market: 'US' },
+  ]
+  it('台幣帳戶找 TW、美元帳戶找 US，代號不分大小寫並去空白', () => {
+    const known = knownInstrument(accounts, instruments)
+    expect(known('tw', '0050')).toBe(true)
+    expect(known('us', ' vt ')).toBe(true)
+    expect(known('tw', 'VT')).toBe(false)
+    expect(known('us', '0050')).toBe(false)
+  })
+  it('找不到帳戶視為台幣；標的清單未載入時都不認得', () => {
+    expect(knownInstrument(accounts, instruments)('x', '0050')).toBe(true)
+    expect(knownInstrument(accounts, null)('tw', '0050')).toBe(false)
   })
 })

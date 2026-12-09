@@ -8,7 +8,10 @@ import { editableLines, hasFixedLines, type Finance } from '../../lib/financeLin
 import Button from '../../components/Button.vue'
 import FormField from '../../components/FormField.vue'
 import Sheet from '../../components/Sheet.vue'
-import FinanceLinesBody from '../../components/FinanceLinesBody.vue'
+import ItemRow from '../../components/ItemRow.vue'
+import { catalogList, useCatalog, type Account } from '../../lib/catalog'
+import { catalogCtx } from '../../lib/items/ctx'
+import { cardItems } from '../../lib/items/events'
 import FinanceLineEditor from '../../components/FinanceLineEditor.vue'
 
 interface Template {
@@ -54,6 +57,28 @@ const selected = computed(() => items.value.find((t) => t.id === selectedId.valu
 const finance = computed(() => (selected.value?.payload.finance ?? {}) as Finance)
 // payload 沒有可編輯明細，或含餘額／修改提案時，不提供修改內容
 const canEditContent = computed(() => editableLines(finance.value).length > 0 && !hasFixedLines(finance.value))
+
+// 範本的明細以卡片的項目列呈現。範本模式：視為草稿；扣款餘額沒有新餘額，只顯示增減；不提供「修改這一項」
+const catalog = useCatalog()
+const templateItems = computed(() => {
+  const t = selected.value
+  if (!t) return []
+  const f = finance.value
+  const balances = f.balances?.map((b) => (b.delta != null ? { ...b, amount: '' } : b))
+  const ctx = catalogCtx(
+    {
+      expenseCats: catalogList(catalog.expense),
+      incomeCats: catalogList(catalog.income),
+      budgetCats: catalogList(catalog.budget),
+      tagCats: catalogList(catalog.tag),
+      accounts: catalogList<Account>(catalog.accounts),
+    },
+    { status: 'draft' },
+  )
+  const payload = { ...t.payload, finance: balances ? { ...f, balances } : f }
+  return cardItems({ id: t.id, kind: t.event_kind, status: 'draft', occurred_on: '', note: '', payload }, ctx)
+})
+const expandedLines = ref<Record<string, boolean>>({})
 const detailTitle = computed(() => {
   if (mode.value === 'content') return '修改內容'
   if (mode.value === 'settings') return '修改設定'
@@ -62,6 +87,7 @@ const detailTitle = computed(() => {
 
 function openDetail(t: Template) {
   selectedId.value = t.id
+  expandedLines.value = {}
   mode.value = 'view'
   actionError.value = ''
   showDetail.value = true
@@ -182,7 +208,16 @@ async function confirmDelete() {
         <template v-if="mode === 'view'">
           <p v-if="actionError" class="st-err" role="alert">{{ actionError }}</p>
           <p class="st-sub">{{ cycleText(selected) }}　下次 {{ selected.next_on }}　{{ statusText(selected) }}</p>
-          <FinanceLinesBody :finance="finance" delta-only />
+          <ul class="rs-lines">
+            <ItemRow
+              v-for="item in templateItems"
+              :key="item.key"
+              :item="item"
+              :expanded="!!expandedLines[item.key]"
+              :can-edit="false"
+              @toggle="expandedLines = { ...expandedLines, [item.key]: !expandedLines[item.key] }"
+            />
+          </ul>
           <div class="st-actions">
             <Button v-if="canEditContent" variant="secondary" :disabled="toggling" @click="openContent">修改內容</Button>
             <Button variant="secondary" :disabled="toggling" @click="openSettings">修改設定</Button>
@@ -224,6 +259,11 @@ async function confirmDelete() {
 </template>
 
 <style scoped>
+.rs-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
 .rs-problem {
   color: var(--danger);
 }

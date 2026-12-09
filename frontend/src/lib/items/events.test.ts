@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Nutrients } from '../diet'
 import type { DietEntry, EventDoc } from '../events'
-import { adapterFor, cardFooter, cardItems, composition, type SheetEntry } from './events'
+import { adapterFor, cardFoodIds, cardFooter, cardItems, composition, type SheetEntry } from './events'
 import { makeTestCtx } from './testCtx'
 
 const ctx = makeTestCtx()
@@ -366,5 +366,44 @@ describe('adapters', () => {
     const m = adapterFor(mealEv)!
     expect(m.locate('diet.new_foods[0].food.name', m.entries(mealEv))).toBeNull()
     expect(m.locate('occurred_on', m.entries(mealEv))).toBeNull()
+  })
+})
+
+describe('cardFoodIds', () => {
+  it('設定變更草稿：修改食品的 id 與食材中的食品（不含同草稿的 ref:）', () => {
+    const ev = event('settings_change', {
+      settings: {
+        ops: [
+          { op: 'food_update', id: 'f1', food: { name: '豆漿', ingredients: [{ food_id: 'f2' }, { food_id: 'ref:a' }] } },
+          { op: 'food_create', ref: 'a', food: { name: '早餐', ingredients: [{ food_id: 'f3' }] } },
+          { op: 'food_archive', id: 'f9' },
+        ],
+      },
+    })
+    expect(cardFoodIds(ev).sort()).toEqual(['f1', 'f2', 'f3'])
+  })
+
+  it('已套用的設定變更不讀目前食品，只讀食材名稱', () => {
+    const ev = event('settings_change', { settings: { ops: [{ op: 'food_update', id: 'f1', food: { name: '豆漿' } }] } }, { status: 'confirmed' })
+    expect(cardFoodIds(ev)).toEqual([])
+  })
+
+  it('飲食：引用食品但沒有附名稱的紀錄', () => {
+    const ev = event('meal', {
+      diet: { entries: [meal('a', '2026-12-08T12:00:00+08:00', { food_id: 'f1' }), meal('b', '2026-12-08T12:00:00+08:00', { food_id: 'f2', food_name: '米漿' })] },
+    })
+    expect(cardFoodIds(ev)).toEqual(['f1'])
+  })
+
+  it('飲食修改提案：目前內容沒有名稱的引用，與預覽換成的食品', () => {
+    const ev = event('meal_amendment', {
+      diet: {
+        amendments: [
+          { target_id: 'x', set: { food_id: 'f2' }, current: { food_id: 'f1' }, preview: { food_id: 'f2' } },
+          { target_id: 'y', set: {}, current: { food_id: 'f3', food_name: '飯糰' }, preview: { food_id: 'f3' } },
+        ],
+      },
+    })
+    expect(cardFoodIds(ev).sort()).toEqual(['f1', 'f2'])
   })
 })

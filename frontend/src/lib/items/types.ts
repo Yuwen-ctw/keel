@@ -42,6 +42,7 @@ export interface RowView {
   struck?: boolean
   missing?: boolean
   checked?: boolean
+  checkLabel?: string // 非批次列的勾選文字（新食品「加入食品資料庫」）
   disabled?: boolean
 }
 

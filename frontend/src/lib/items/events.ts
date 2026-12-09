@@ -193,6 +193,36 @@ export function composition(items: CardItem[], ev: AnyEvent, ctx: ItemCtx): stri
     .join('・')
 }
 
+// 卡片要讀的食品（lib/foodCache）：列與展開欄位會以 ctx.food 查名稱或目前內容的 id。
+// 設定變更草稿的修改食品（比對目前內容）、食品 op 的食材（同草稿新增的 ref: 不讀）；
+// 飲食紀錄與修改提案中引用食品但沒有附名稱者，以及修改提案換成的食品
+export function cardFoodIds(ev: AnyEvent): string[] {
+  const p = payloadOf(ev)
+  const ids = new Set<string>()
+  const add = (id: unknown) => {
+    if (typeof id === 'string' && id !== '' && !id.startsWith('ref:')) ids.add(id)
+  }
+  const unnamed = (e: { food_id?: unknown; food_name?: unknown } | undefined) => {
+    if (e && !e.food_name) add(e.food_id)
+  }
+  if (ev.kind === 'settings_change') {
+    for (const op of p.settings?.ops ?? []) {
+      if (op.op === 'food_update' && ev.status === 'draft') add(op.id)
+      if (op.op === 'food_create' || op.op === 'food_update') for (const g of op.food?.ingredients ?? []) add(g.food_id)
+    }
+  } else if (ev.kind === 'meal') {
+    for (const e of p.diet?.entries ?? []) unnamed(e)
+  } else if (ev.kind === 'meal_amendment') {
+    for (const a of p.diet?.amendments ?? []) {
+      const prior = (a.current ?? a.before) as { food_id?: unknown; food_name?: unknown } | undefined
+      unnamed(prior)
+      const next = a.preview as { food_id?: unknown } | undefined
+      if (next && next.food_id !== prior?.food_id) add(next.food_id)
+    }
+  }
+  return [...ids]
+}
+
 // ---- 頁尾彙總 ----
 
 export interface Footer {

@@ -205,7 +205,9 @@ function settingsDef(name: string): ItemDef<SettingsItem> {
     kind: `op:${name}`,
     label,
     row: build,
-    fields: hasFood ? foodDetailFields<SettingsItem>((i) => i.op.food ?? undefined) : (OP_FIELDS[name] ?? []),
+    fields: hasFood
+      ? foodDetailFields<SettingsItem>((i) => i.op.food ?? undefined, (i) => makeFoodNameOf(i.settings))
+      : (OP_FIELDS[name] ?? []),
     validate: VALIDATORS[name],
   }
 }

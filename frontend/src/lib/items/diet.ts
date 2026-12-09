@@ -88,10 +88,15 @@ export const mealEntryDef: ItemDef<DietEntry> = {
 // ---- 新食品 ----
 
 // 食品細節欄位（品牌、基準量、營養素、換算單位、食材、來源）：沿用設定變更的 foodCreateDetail，
-// 食材名稱查食品快取。pick 取出該項目的食品內容
-export function foodDetailFields<T>(pick: (v: T) => SettingsFood | undefined): FieldSpec<T>[] {
+// 食材名稱查食品快取。pick 取出該項目的食品內容；refName 為同草稿新增食品（ref:）的名稱，沒有時也查快取
+export function foodDetailFields<T>(
+  pick: (v: T) => SettingsFood | undefined,
+  refName?: (v: T) => (id: string) => string,
+): FieldSpec<T>[] {
   const detail = (v: T, ctx: ItemCtx, label: string): string | undefined => {
-    return foodCreateDetail(pick(v) ?? {}, (id) => foodNameText(ctx, id)).find((l) => l.label === label)?.value
+    const ref = refName?.(v)
+    const name = (id: string) => (ref && id.startsWith('ref:') ? ref(id) : foodNameText(ctx, id))
+    return foodCreateDetail(pick(v) ?? {}, name).find((l) => l.label === label)?.value
   }
   const spec = (key: string, label: string): FieldSpec<T> => ({
     key,
@@ -137,6 +142,7 @@ export const newFoodDef: ItemDef<DietNewFood> = {
       meta: base ? [{ text: `每 ${base}` }] : [],
       diffs: [],
       checked: nf.save,
+      checkLabel: '加入食品資料庫',
     }
   },
   fields: [

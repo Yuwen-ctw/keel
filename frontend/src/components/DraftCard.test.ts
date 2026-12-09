@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 
 const apiMock = vi.fn()
 vi.mock('../lib/api', async (orig) => ({
@@ -13,7 +13,7 @@ import { resetReapplyQueue } from '../lib/reapplyQueue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
 import { bumpEvents } from '../lib/eventRevision'
-import { formatMoney } from '../lib/money'
+import { cachedFood, forgetFoods } from '../lib/foodCache'
 
 const expenseEvent = (status = 'draft') => ({
   id: 'e1',
@@ -25,24 +25,7 @@ const expenseEvent = (status = 'draft') => ({
   payload: {
     finance: {
       expenses: [
-        { amount: '180', merchant: '麥當勞', item: '午餐', note: '', category_id: 'cat1', tag_ids: [], budget_override_id: null },
-      ],
-    },
-  },
-})
-
-const amendEvent = () => ({
-  id: 'e2',
-  kind: 'amendment',
-  status: 'draft',
-  occurred_on: '2026-11-19',
-  note: '',
-  source: { type: 'chat', ref: 'c1' },
-  payload: {
-    finance: {
-      amendments: [
-        { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '380' }, current: { amount: '350' } },
-        { target: 'expense_line', target_id: 'y', action: 'void', set: {}, current: { amount: '60', merchant: '便利商店' } },
+        { amount: '180', currency: 'TWD', merchant: '麥當勞', item: '午餐', note: '', category_id: 'cat1', tag_ids: [], budget_override_id: null },
       ],
     },
   },
@@ -55,7 +38,13 @@ function route(overrides: Record<string, Handler> = {}) {
     const keys = Object.keys(overrides).sort((a, b) => b.length - a.length)
     for (const k of keys) if (path === k) return overrides[k](method, body)
     if (path.startsWith('/v1/categories?kind=expense'))
-      return { items: [{ id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null }] }
+      return {
+        items: [
+          { id: 'cat1', kind: 'expense', name: '餐飲', parent_id: null, status: 'active', merged_into: null },
+          { id: 'cat0', kind: 'expense', name: '生活', parent_id: null, status: 'active', merged_into: null },
+          { id: 'cat2', kind: 'expense', name: '吃', parent_id: 'cat0', status: 'active', merged_into: null },
+        ],
+      }
     if (path.startsWith('/v1/categories?kind=budget'))
       return { items: [{ id: 'bud1', kind: 'budget', name: '日常', parent_id: null, status: 'active', merged_into: null }] }
     if (path.startsWith('/v1/categories?kind=income'))
@@ -68,6 +57,7 @@ function route(overrides: Record<string, Handler> = {}) {
           { id: 'acc-twd', name: '玉山', currency: 'TWD', status: 'active' },
         ],
       }
+    if (path === '/v1/instruments') return { items: [] }
     if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
     throw new Error('unexpected ' + method + ' ' + path)
   })
@@ -83,22 +73,460 @@ const mountCard = async (id = 'e1') => {
   await flushPromises()
   return w
 }
+type W = VueWrapper
+
+const reset = () => {
+  apiMock.mockReset()
+  resetCatalog()
+  document.body.innerHTML = ''
+}
+const generic = (id: string, finance: Record<string, unknown>, kind = 'general', over: Record<string, unknown> = {}) => ({
+  id,
+  kind,
+  status: 'draft',
+  occurred_on: '2026-11-19',
+  note: '',
+  source: { type: 'chat', ref: 'c1' },
+  payload: { finance },
+  ...over,
+})
+const rows = (w: W) => w.findAll('[data-testid="item-row"]')
+const btn = (w: W, text: string) => w.findAll('button').find((b) => b.text() === text)
+const editThisBtns = (w: W) => w.findAll('button').filter((b) => b.text() === '修改這一項')
+// 展開所有列後的「修改這一項」
+const expandedEditBtns = async (w: W) => {
+  await expandAll(w)
+  return editThisBtns(w)
+}
+// 展開第 i 列並按「修改這一項」
+const editThis = async (w: W, i: number) => {
+  const line = rows(w)[i].find('button.line')
+  if (line.attributes('aria-expanded') === 'false') await line.trigger('click')
+  await rows(w)[i].findAll('button').find((b) => b.text() === '修改這一項')!.trigger('click')
+  await flushPromises()
+}
+// 展開所有可展開的列
+const expandAll = async (w: W) => {
+  for (const r of rows(w)) {
+    const line = r.find('button.line')
+    if (line.exists() && line.attributes('aria-expanded') === 'false') await line.trigger('click')
+  }
+}
+const nut = (energy: string, protein = '10') => ({
+  energy, protein, fat: '5', saturated_fat: '1', trans_fat: '0', carbohydrate: '40', sugar: '3', sodium: '200', fiber: '2',
+})
+const exp = (amount: string, over: Record<string, unknown> = {}) => ({
+  amount, currency: 'TWD', merchant: '', item: '', note: '', category_id: 'cat1', tag_ids: [], budget_override_id: null, ...over,
+})
+
+describe('DraftCard 卡片版面（規格 5.1）', () => {
+  beforeEach(reset)
+
+  it('finance draft composition and rows collapse by default', async () => {
+    route({
+      '/v1/events/e1': () =>
+        generic('e1', {
+          expenses: [exp('180', { merchant: '麥當勞', item: '午餐' }), exp('60', { merchant: '全家' })],
+          incomes: [{ amount: '500', currency: 'TWD', category_id: 'inc1', account_id: null, note: '' }],
+        }),
+    })
+    const w = await mountCard()
+    expect(w.find('.composition').text()).toBe('支出 2・收入 1')
+    expect(rows(w)).toHaveLength(3)
+    expect(rows(w).map((r) => r.find('.label').text())).toEqual(['支出', '支出', '收入'])
+    expect(rows(w)[0].find('.main').text()).toBe('麥當勞 · 午餐')
+    expect(rows(w)[0].find('.amount').text()).toBe('180')
+    for (const r of rows(w)) expect(r.find('button.line').attributes('aria-expanded')).toBe('false')
+    expect(w.find('.fields').exists()).toBe(false)
+    await rows(w)[0].find('button.line').trigger('click')
+    expect(rows(w)[0].find('.fields').text()).toContain('店家')
+    expect(rows(w)[0].find('.fields').text()).toContain('分類')
+    expect(rows(w)[1].find('.fields').exists()).toBe(false)
+    await rows(w)[0].find('button.line').trigger('click')
+    expect(rows(w)[0].find('.fields').exists()).toBe(false)
+  })
+
+  it('note under header for all kinds', async () => {
+    const note = '整張卡片的說明'
+    const events: Record<string, object> = {
+      g1: generic('g1', { expenses: [exp('1')] }, 'general', { note }),
+      a1: generic('a1', { amendments: [{ target: 'expense_line', target_id: 'x', action: 'void', set: {}, current: exp('1') }] }, 'amendment', { note }),
+      m1: { id: 'm1', kind: 'meal', status: 'draft', occurred_on: '2026-11-26', note, payload: { diet: { entries: [] } } },
+      s1: { id: 's1', kind: 'settings_change', status: 'draft', occurred_on: '2026-11-26', note, payload: { settings: { ops: [{ op: 'category_archive', id: 'cat1' }] } } },
+      b1: { id: 'b1', kind: 'batch_edit', status: 'draft', occurred_on: '2026-11-26', note, payload: { finance: { target: 'expense_line', changes: {}, rows: [] } } },
+    }
+    route(Object.fromEntries(Object.entries(events).map(([id, e]) => [`/v1/events/${id}`, () => e])))
+    for (const id of Object.keys(events)) {
+      const w = await mountCard(id)
+      const html = w.html()
+      expect(w.find('.note').text(), id).toBe(note)
+      // 備註在表頭之後、列與動作按鈕之前
+      expect(html.indexOf('class="note"'), id).toBeGreaterThan(html.indexOf('class="head"'))
+      if (w.find('.rows').exists()) expect(html.indexOf('class="note"'), id).toBeLessThan(html.indexOf('class="rows'))
+      expect(html.indexOf('class="note"'), id).toBeLessThan(html.indexOf('class="actions"'))
+      w.unmount()
+    }
+  })
+
+  it('mixed currencies', async () => {
+    route({
+      '/v1/events/e1': () =>
+        generic('e1', { expenses: [exp('12.50', { currency: 'USD', merchant: 'AWS' }), exp('180', { merchant: '麥當勞' })] }),
+    })
+    const w = await mountCard()
+    expect(rows(w).map((r) => r.find('.amount').text())).toEqual(['US$12.50', '180'])
+  })
+
+  it('transfer two currencies', async () => {
+    route({
+      '/v1/events/e1': () =>
+        generic('e1', {
+          transfers: [{ from_account_id: 'acc-twd', to_account_id: 'acc-usd', amount_from: '32000', amount_to: '1000', fx_rate: '32', note: '' }],
+        }),
+    })
+    const w = await mountCard()
+    expect(rows(w)[0].find('.main').text()).toBe('玉山 → 美股帳戶')
+    expect(rows(w)[0].find('.amount').text()).toBe('32,000 → US$1,000')
+    expect(rows(w)[0].find('.meta').text()).toContain('匯率 32')
+  })
+
+  const salary = (allocation: string) =>
+    generic(
+      'p1',
+      {
+        incomes: [{ amount: '50000', currency: 'TWD', category_id: 'inc1', account_id: 'acc-twd', note: '' }],
+        budget_entries: [{ budget_id: 'bud1', kind: 'allocation', amount: allocation, currency: 'TWD', note: '' }],
+      },
+      'salary',
+    )
+
+  // 依 R5：本任務以「相符」「不相符」兩份內容驗證頁尾；在彈窗改金額後即時變紅的流程測試在任務 11（修改彈窗）
+  it('salary footer ok then mismatch after edit（相符與不相符兩份內容；修改後即時變紅見任務 11）', async () => {
+    route({ '/v1/events/p1': () => salary('50000'), '/v1/events/p2': () => ({ ...salary('40000'), id: 'p2' }) })
+    const ok = await mountCard('p1')
+    const okLine = ok.find('[data-testid="card-footer"] .sum')
+    expect(okLine.classes()).toContain('ok')
+    expect(okLine.find('svg').exists()).toBe(true)
+    expect(okLine.text()).toBe('預算分配合計 50,000 ／ 收入 50,000')
+    const bad = await mountCard('p2')
+    const badLine = bad.find('[data-testid="card-footer"] .sum')
+    expect(badLine.classes()).toContain('bad')
+    expect(badLine.text()).toBe('預算分配合計 40,000 ／ 收入 50,000 不相符')
+  })
+
+  it('salary per-currency lines', async () => {
+    route({
+      '/v1/events/p1': () =>
+        generic(
+          'p1',
+          {
+            incomes: [
+              { amount: '50000', currency: 'TWD', category_id: 'inc1', account_id: 'acc-twd', note: '' },
+              { amount: '1000', currency: 'USD', category_id: 'inc1', account_id: 'acc-usd', note: '' },
+            ],
+            budget_entries: [
+              { budget_id: 'bud1', kind: 'allocation', amount: '50000', currency: 'TWD', note: '' },
+              { budget_id: 'bud1', kind: 'allocation', amount: '900', currency: 'USD', note: '' },
+            ],
+          },
+          'salary',
+        ),
+    })
+    const w = await mountCard('p1')
+    const lines = w.findAll('[data-testid="card-footer"] .sum')
+    expect(lines.map((l) => l.text())).toEqual([
+      '預算分配合計 50,000 ／ 收入 50,000',
+      '預算分配合計 US$900 ／ 收入 US$1,000 不相符',
+    ])
+    expect(lines[0].classes()).toContain('ok')
+    expect(lines[1].classes()).toContain('bad')
+  })
+
+  const target = (over: Record<string, unknown> = {}) => ({ ...exp('75', { merchant: '路易莎', item: '拿鐵' }), occurred_on: '2026-12-02', ...over })
+
+  it('amendment rows show target, bold date, diffs, struck amount, void struck', async () => {
+    route({
+      '/v1/events/a1': () =>
+        generic(
+          'a1',
+          {
+            amendments: [
+              { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '65' }, current: target() },
+              { target: 'expense_line', target_id: 'y', action: 'update', set: { category_id: 'cat2' }, current: target({ merchant: '八方雲集', item: '鍋貼', amount: '120' }) },
+              { target: 'expense_line', target_id: 'z', action: 'void', set: {}, current: target({ merchant: '便利商店', item: '', amount: '60' }) },
+            ],
+          },
+          'amendment',
+        ),
+    })
+    const w = await mountCard('a1')
+    expect(w.find('.composition').text()).toBe('修改 2・作廢 1')
+    const [a, b, c] = rows(w)
+    expect(a.find('.label').text()).toBe('修改支出')
+    expect(a.find('.main').text()).toBe('路易莎 · 拿鐵')
+    expect(a.find('.meta strong').text()).toBe('12/02')
+    expect(a.find('.amount del').text()).toBe('75')
+    expect(a.find('.amount').text()).toMatch(/^75\s*65$/)
+    expect(a.findAll('.diff')).toHaveLength(0)
+    expect(b.find('.diff').text()).toMatch(/^分類\s*餐飲\s*→\s*生活／吃$/)
+    expect(b.find('.diff del').text()).toBe('餐飲')
+    expect(c.find('.label').text()).toBe('作廢支出')
+    expect(c.classes()).toContain('struck')
+    expect(c.find('del.main').text()).toBe('便利商店')
+  })
+
+  it('amendment missing target only removable', async () => {
+    route({
+      '/v1/events/a1': () =>
+        generic(
+          'a1',
+          {
+            amendments: [
+              { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '65' } },
+              { target: 'expense_line', target_id: 'y', action: 'update', set: { amount: '1' }, current: target() },
+            ],
+          },
+          'amendment',
+        ),
+    })
+    const w = await mountCard('a1')
+    const missing = rows(w)[0]
+    expect(missing.text()).toContain('找不到原紀錄')
+    expect(missing.find('[aria-expanded]').exists()).toBe(false)
+    await expandAll(w)
+    expect(missing.find('.fields').exists()).toBe(false)
+    // 只有可見的那一項有「修改這一項」；找不到原紀錄的項目只能在修改彈窗中移除（任務 11）
+    expect(editThisBtns(w)).toHaveLength(1)
+    expect(rows(w)[1].text()).toContain('修改這一項')
+  })
+
+  it('confirmed amendment uses before', async () => {
+    route({
+      '/v1/events/a1': () =>
+        generic(
+          'a1',
+          {
+            amendments: [
+              { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '12' }, before: target({ amount: '10', currency: 'USD', merchant: '超商', item: '', occurred_on: '2026-11-30' }) },
+            ],
+          },
+          'amendment',
+          { status: 'confirmed' },
+        ),
+    })
+    const w = await mountCard('a1')
+    const r = rows(w)[0]
+    expect(r.find('.main').text()).toBe('超商')
+    expect(r.find('.meta strong').text()).toBe('11/30')
+    expect(r.find('.amount del').text()).toBe('US$10')
+    expect(r.find('.amount').text()).toMatch(/US\$10\s*US\$12/)
+    await expandAll(w)
+    expect(r.find('.fields').exists()).toBe(true)
+    expect(editThisBtns(w)).toHaveLength(0)
+  })
+
+  it('meal badges info／warn／拆解 and footer', async () => {
+    const cn = (energy: string) => ({ ...nut(energy, '1') })
+    route({
+      '/v1/events/m1': () => ({
+        id: 'm1', kind: 'meal', status: 'draft', occurred_on: '2026-11-26', note: '', source: { type: 'chat', ref: 'c1' },
+        payload: {
+          diet: {
+            entries: [
+              { eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '豆漿', food_id: 'f1', food_name: '無糖豆漿', quantity: '2', unit: '杯', nutrients: nut('200', '14'), source: 'label', note: '' },
+              { eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '牛肉麵', food_id: null, quantity: '1', unit: '碗', nutrients: nut('650', '30'), source: 'estimate', note: '' },
+              {
+                eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '炒高麗菜', food_id: null, quantity: null, unit: null, nutrients: cn('122.9'), source: 'breakdown', note: '',
+                components: [
+                  { id: 'c1', name: '高麗菜', food_id: 't1', food_name: '高麗菜', owner: 'tfda', quantity: '150', unit: 'g', nutrients: cn('34.5'), source: 'tfda' },
+                  { id: 'c2', name: '沙拉油', food_id: null, food_name: null, owner: null, quantity: '10', unit: 'g', nutrients: cn('88.4'), source: 'estimate' },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+    })
+    const w = await mountCard('m1')
+    const [ref, est, dish] = rows(w)
+    expect(ref.find('.meta .info').text()).toBe('引用 無糖豆漿')
+    expect(est.find('.meta .warn').text()).toBe('模型估算')
+    expect(dish.find('.meta').text()).toContain('拆解')
+    expect(dish.find('.meta .warn').exists()).toBe(false)
+    await dish.find('button.line').trigger('click')
+    expect(dish.find('.fields').text()).toContain('高麗菜 150 g 34.5 kcal')
+    expect(dish.find('.fields').text()).toContain('沙拉油 10 g 88.4 kcal')
+    expect(w.find('[data-testid="card-footer"]').text()).toBe('合計 972.9 kcal ・ 蛋白質 45 g')
+  })
+
+  it('meal amendment quantity', async () => {
+    const snap = (quantity: string, energy: string) => ({
+      eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '牛肉麵', food_id: null, quantity, unit: '碗', note: '', nutrients: nut(energy, energy === '650' ? '30' : '60'), source: 'estimate',
+    })
+    route({
+      '/v1/events/m2': () => ({
+        id: 'm2', kind: 'meal_amendment', status: 'draft', occurred_on: '2026-11-26', note: '',
+        payload: { diet: { amendments: [{ target_id: 'a', set: { quantity: '2' }, current: snap('1', '650'), preview: snap('2', '1300') }] } },
+      }),
+    })
+    const w = await mountCard('m2')
+    const r = rows(w)[0]
+    expect(r.find('.label').text()).toBe('修改飲食')
+    expect(r.find('.main').text()).toBe('牛肉麵 2 碗')
+    expect(r.find('.amount del').text()).toBe('650 kcal')
+    expect(r.find('.amount').text()).toMatch(/650 kcal\s*1,300 kcal/)
+    expect(r.findAll('.diff').map((d) => d.text())).toEqual([expect.stringMatching(/^份量\s*1 碗\s*→\s*2 碗$/)])
+    await r.find('button.line').trigger('click')
+    expect(r.find('.fields').text()).toContain('脂肪')
+  })
+
+  it('settings target diff', async () => {
+    route({
+      '/v1/events/s1': () => ({
+        id: 's1', kind: 'settings_change', status: 'draft', occurred_on: '2026-11-27', note: '',
+        payload: { settings: { ops: [{ op: 'nutrient_target_set', nutrient: 'energy', min: null, max: '2000' }], names: {}, before: { '0': { min: null, max: '2400' } } } },
+      }),
+    })
+    const w = await mountCard('s1')
+    expect(w.find('.composition').text()).toBe('營養門檻 1')
+    expect(rows(w)[0].find('.diff').text()).toMatch(/^上限\s*2,400 kcal\s*→\s*2,000 kcal$/)
+  })
+
+  it('merge and archive no counts', async () => {
+    route({
+      '/v1/events/s1': () => ({
+        id: 's1', kind: 'settings_change', status: 'draft', occurred_on: '2026-11-27', note: '',
+        payload: { settings: { ops: [{ op: 'category_merge', id: 'cat1', into: 'cat2' }, { op: 'category_archive', id: 'cat0' }], names: { cat1: '餐飲', cat2: '生活／吃', cat0: '生活' } } },
+      }),
+    })
+    const w = await mountCard('s1')
+    expect(rows(w)[0].find('.main').text()).toBe('餐飲 → 生活／吃')
+    expect(rows(w)[0].find('.meta').text()).toBe('原分類的紀錄改歸到合併後的分類')
+    expect(rows(w)[1].find('.meta').text()).toBe('封存後不能再選，既有紀錄不變')
+    expect(w.find('.rows').text()).not.toMatch(/\d+\s*(筆|個|項)/)
+  })
+
+  it('batch toggle updates diff and footer', async () => {
+    const brow = (id: string, selected: boolean) => ({
+      line_id: id, selected, occurred_on: '2026-12-03', merchant: id === 'a' ? '全家' : '7-11', item: '', note: '', amount: '89',
+      currency: 'TWD', category_id: 'cat1', tag_ids: [], applicable: true,
+    })
+    let bSelected = false
+    route({
+      '/v1/events/b1': (m, body) => {
+        if (m === 'PUT') {
+          bSelected = (body as { payload: { finance: { candidates: { selected: boolean }[] } } }).payload.finance.candidates[1].selected
+          return {}
+        }
+        return {
+          id: 'b1', kind: 'batch_edit', status: 'draft', occurred_on: '2026-12-06', note: '', source: { type: 'chat', ref: 'c1' },
+          payload: { finance: { target: 'expense_line', changes: { category_id: 'cat2' }, rows: [brow('a', true), brow('b', bSelected)] } },
+        }
+      },
+    })
+    const w = await mountCard('b1')
+    const batchRows = () => w.findAll('[data-testid="batch-row"]')
+    const footer = () => w.findAll('[data-testid="card-footer"] .sum').map((l) => l.text())
+    expect(w.find('.composition').text()).toBe('分類 → 生活／吃')
+    expect(batchRows()[0].find('.diff').text()).toMatch(/分類\s*餐飲\s*→\s*生活／吃/)
+    expect(batchRows()[1].find('.diff').exists()).toBe(false)
+    expect(footer()).toEqual(['已選 1 ／ 2 筆', '已選合計 89'])
+    const box = batchRows()[1].find('input[type="checkbox"]')
+    ;(box.element as HTMLInputElement).checked = true
+    await box.trigger('change')
+    await flushPromises()
+    expect(bSelected).toBe(true)
+    expect(batchRows()[1].find('.diff').text()).toMatch(/分類\s*餐飲\s*→\s*生活／吃/)
+    expect(footer()).toEqual(['已選 2 ／ 2 筆', '已選合計 178'])
+    expect(batchRows()[1].find('[aria-expanded]').exists()).toBe(false)
+  })
+
+  it('snapshot revision header and rows, no edit', async () => {
+    route({
+      '/v1/events/r1': () => ({
+        id: 'r1', kind: 'snapshot_revision', status: 'draft', occurred_on: '2026-11-25', note: '月底餘額漏更新', source: { type: 'chat', ref: 'c1' },
+        payload: {
+          analytics: {
+            date: '2026-10-31', before: { net_worth: '500.0000', items: [] }, after: { net_worth: '800', items: [] }, change: '300',
+            diff: [
+              { label: '國泰活存', account_id: 'acc-twd', before: '500.0000', after: '800', change: '300' },
+              { label: '美股帳戶', account_id: 'acc-usd', before: null, after: '0', change: '0' },
+            ],
+          },
+        },
+      }),
+    })
+    const w = await mountCard('r1')
+    expect(w.find('.title').text()).toBe('快照修正 · 10/31')
+    expect(w.find('[data-testid="net-worth"]').text()).toBe('月底淨值 500 → 800（+300）')
+    expect(rows(w)).toHaveLength(2)
+    expect(rows(w)[0].find('.main').text()).toBe('國泰活存')
+    expect(rows(w)[0].find('.amount').text()).toBe('+300')
+    expect(rows(w)[0].find('.meta').text()).toBe('500 → 800')
+    expect(w.find('[aria-expanded]').exists()).toBe(false)
+    const labels = w.findAll('button').map((b) => b.text())
+    expect(labels).toContain('確認更新')
+    expect(labels).not.toContain('修改')
+    expect(labels).not.toContain('修改這一項')
+  })
+
+  it('catalog loading shows …', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    route({
+      '/v1/events/e1': () =>
+        generic('e1', {
+          expenses: [exp('180', { merchant: '麥當勞' })],
+          incomes: [{ amount: '500', currency: 'TWD', category_id: 'inc1', account_id: 'acc-twd', note: '' }],
+        }),
+    })
+    const inner = apiMock.getMockImplementation()!
+    apiMock.mockImplementation(async (m: string, path: string, body?: unknown) => {
+      if (path.startsWith('/v1/categories') || path.startsWith('/v1/accounts')) await gate
+      return inner(m, path, body)
+    })
+    const w = await mountCard()
+    expect(rows(w)[0].find('.meta').text()).toBe('…')
+    expect(rows(w)[1].find('.main').text()).toBe('…')
+    expect(rows(w)[1].find('.meta').text()).toBe('入帳 …')
+    for (const id of ['cat1', 'inc1', 'acc-twd']) expect(w.text()).not.toContain(id)
+    expect(w.text()).not.toContain('未分類')
+    release()
+    await flushPromises()
+    expect(rows(w)[0].find('.meta').text()).toBe('餐飲')
+    expect(rows(w)[1].find('.main').text()).toBe('薪資')
+    expect(rows(w)[1].find('.meta').text()).toBe('入帳 玉山')
+  })
+
+  it('loading and failed event', async () => {
+    route({
+      '/v1/events/e1': () => new Promise(() => {}),
+      '/v1/events/e2': () => {
+        throw new ApiError(500, 'internal', '壞了')
+      },
+    })
+    const loading = await mountCard('e1')
+    expect(loading.text()).toBe('讀取中…')
+    const failed = await mountCard('e2')
+    expect(failed.text()).toBe('無法讀取事件')
+  })
+
+  it('busy disables confirm／edit／discard but rows still toggle', async () => {
+    route({ '/v1/events/e1': () => expenseEvent(), '/v1/events/e1/confirm': () => new Promise(() => {}) })
+    const w = await mountCard()
+    await btn(w, '確認入帳')!.trigger('click')
+    await flushPromises()
+    for (const t of ['確認入帳', '修改', '捨棄']) expect(btn(w, t)!.attributes('disabled'), t).toBeDefined()
+    await rows(w)[0].find('button.line').trigger('click')
+    expect(rows(w)[0].find('button.line').attributes('aria-expanded')).toBe('true')
+    expect(btn(w, '修改這一項')!.attributes('disabled')).toBeDefined()
+    await rows(w)[0].find('button.line').trigger('click')
+    expect(rows(w)[0].find('button.line').attributes('aria-expanded')).toBe('false')
+  })
+})
 
 describe('DraftCard', () => {
-  beforeEach(() => {
-    apiMock.mockReset()
-    resetCatalog()
-    document.body.innerHTML = ''
-  })
-
-  it('支出草稿顯示金額、分類與待確認', async () => {
-    route({ '/v1/events/e1': () => expenseEvent() })
-    const w = await mountCard()
-    expect(w.text()).toContain('180')
-    expect(w.text()).toContain('餐飲')
-    expect(w.text()).toContain('麥當勞')
-    expect(w.text()).toContain('待確認')
-  })
+  beforeEach(reset)
 
   it('連點確認兩次只呼叫一次 API', async () => {
     let confirmCalls = 0
@@ -153,241 +581,6 @@ describe('DraftCard', () => {
     expect(w.emitted('changed')).toBeFalsy()
   })
 
-  it('指定預算時顯示「預算：名稱」，沒有指定就沒有預算標籤', async () => {
-    const e = expenseEvent()
-    ;(e.payload.finance.expenses[0] as any).budget_override_id = 'bud1'
-    route({ '/v1/events/e1': () => e, '/v1/events/e3': () => expenseEvent() })
-    const w = await mountCard()
-    expect(w.text()).toContain('預算：日常')
-    const w2 = await mountCard('e3')
-    expect(w2.text()).not.toContain('預算：')
-  })
-
-  it('修改提案顯示 "350 → 380"，作廢顯示刪除線', async () => {
-    route({ '/v1/events/e2': () => amendEvent() })
-    const w = await mountCard('e2')
-    expect(w.text()).toContain('350 → 380')
-    expect(w.find('del').exists()).toBe(true)
-  })
-
-  it('只剩一項作廢項目時不顯示「修改」，有其他項時才顯示', async () => {
-    const one = amendEvent()
-    one.payload.finance.amendments = [one.payload.finance.amendments[1]]
-    route({ '/v1/events/e2': () => one })
-    const w = await mountCard('e2')
-    expect(w.findAll('button').filter((b) => b.text() === '修改')).toHaveLength(0)
-    route({ '/v1/events/e2': () => amendEvent() })
-    const w2 = await mountCard('e2')
-    expect(w2.findAll('button').filter((b) => b.text() === '修改')).toHaveLength(2)
-  })
-
-  const generic = (id: string, finance: Record<string, unknown>, kind = 'general') => ({
-    id,
-    kind,
-    status: 'draft',
-    occurred_on: '2026-11-19',
-    note: '',
-    source: { type: 'chat', ref: 'c1' },
-    payload: { finance },
-  })
-
-  it('USD 帳戶的餘額、轉移與交易以 US$ 顯示，TWD 帳戶不加前綴', async () => {
-    route({
-      '/v1/events/e5': () =>
-        generic('e5', {
-          balances: [{ account_id: 'acc-usd', amount: '1500.25' }],
-          transfers: [{ from_account_id: 'acc-twd', to_account_id: 'acc-usd', amount_from: '32000' }],
-          trades: [{ account_id: 'acc-usd', quantity: '10', price: '98.5' }],
-        }),
-    })
-    const w = await mountCard('e5')
-    expect(w.text()).toContain('餘額 美股帳戶 US$1,500')
-    expect(w.text()).toContain('轉移 玉山 → 美股帳戶 32,000')
-    expect(w.text()).toContain('投資交易 10 × US$98.5')
-  })
-
-  it('已捨棄的扣款快照只顯示帶號差額，不顯示「無 →」', async () => {
-    route({
-      '/v1/events/e5': () => ({
-        ...generic('e5', { balances: [{ account_id: 'acc-twd', amount: '49800', delta: '-2500' }] }),
-        status: 'discarded',
-      }),
-    })
-    const w = await mountCard('e5')
-    expect(w.text()).toContain('扣款 玉山 −2,500')
-    expect(w.text()).not.toContain('無 →')
-    expect(w.text()).not.toContain('→ 49,800')
-  })
-
-  it('草稿的扣款快照在帳戶無先前快照時仍顯示「無 →」', async () => {
-    route({
-      '/v1/events/e5': () => generic('e5', { balances: [{ account_id: 'acc-twd', before: null, amount: '-2500', delta: '-2500' }] }),
-    })
-    const w = await mountCard('e5')
-    expect(w.text()).toContain('無 → −2,500')
-  })
-
-  it('投資交易顯示代號與股債類別，新標的另外標示', async () => {
-    route({
-      '/v1/events/e5': () =>
-        generic('e5', {
-          trades: [
-            { account_id: 'acc-usd', symbol: 'VT', asset_class: 'equity', new_instrument: true, quantity: '10', price: '120.5', fee: '1' },
-            { account_id: 'acc-usd', symbol: 'BWX', asset_class: 'bond', quantity: '5', price: '22' },
-          ],
-        }),
-    })
-    const w = await mountCard('e5')
-    expect(w.text()).toContain('投資交易 VT（新標的・股票）10 × US$120.5')
-    expect(w.text()).toContain('投資交易 BWX（債券）5 × US$22')
-    expect(w.text().match(/新標的/g)).toHaveLength(1)
-  })
-
-  it('新標的顯示代號與名稱，名稱為空時維持原樣', async () => {
-    route({
-      '/v1/events/e5': () =>
-        generic('e5', {
-          trades: [
-            { account_id: 'acc-usd', symbol: 'VT', name: 'Vanguard Total World', asset_class: 'equity', new_instrument: true, quantity: '10', price: '120.5' },
-            { account_id: 'acc-usd', symbol: 'BWX', name: '', asset_class: 'bond', new_instrument: true, quantity: '5', price: '22' },
-          ],
-        }),
-    })
-    const w = await mountCard('e5')
-    expect(w.text()).toContain('VT Vanguard Total World（新標的・股票）')
-    expect(w.text()).toContain('BWX（新標的・債券）')
-  })
-
-  it('只有收入的草稿標題為「收入草稿」，混合明細為「草稿」', async () => {
-    route({
-      '/v1/events/e6': () => generic('e6', { incomes: [{ amount: '50000', note: '' }] }),
-      '/v1/events/e7': () =>
-        generic('e7', {
-          incomes: [{ amount: '100' }],
-          expenses: expenseEvent().payload.finance.expenses,
-        }),
-    })
-    const w = await mountCard('e6')
-    expect(w.find('.title').text()).toMatch(/^收入草稿/)
-    const w2 = await mountCard('e7')
-    expect(w2.find('.title').text()).toMatch(/^草稿/)
-  })
-
-  it('修改提案：收入分類用收入分類名稱，帳戶與預算顯示名稱而非 ID', async () => {
-    route({
-      '/v1/events/e8': () =>
-        generic(
-          'e8',
-          {
-            amendments: [
-              {
-                target: 'income_line',
-                target_id: 'x',
-                action: 'update',
-                set: { category_id: 'inc1', account_id: 'acc-usd' },
-                current: { category_id: 'inc1', account_id: 'acc-twd' },
-              },
-              {
-                target: 'expense_line',
-                target_id: 'y',
-                action: 'update',
-                set: { budget_override_id: 'bud1' },
-                current: { budget_override_id: null },
-              },
-            ],
-          },
-          'amendment',
-        ),
-    })
-    const w = await mountCard('e8')
-    expect(w.text()).toContain('分類：薪資 → 薪資')
-    expect(w.text()).toContain('帳戶：玉山 → 美股帳戶')
-    expect(w.text()).toContain('預算：— → 日常')
-    expect(w.text()).not.toContain('acc-usd')
-    expect(w.text()).not.toContain('bud1')
-  })
-
-  it('修改提案的轉帳金額依轉出、轉入帳戶幣別顯示', async () => {
-    route({
-      '/v1/events/e9': () =>
-        generic(
-          'e9',
-          {
-            amendments: [
-              {
-                target: 'transfer',
-                target_id: 't',
-                action: 'update',
-                set: { amount_from: '32100', amount_to: '1003' },
-                current: { from_account_id: 'acc-twd', to_account_id: 'acc-usd', amount_from: '32000', amount_to: '1000' },
-              },
-            ],
-          },
-          'amendment',
-        ),
-    })
-    const w = await mountCard('e9')
-    expect(w.text()).toContain(`轉出金額：${formatMoney('32000', { currency: 'TWD' })} → ${formatMoney('32100', { currency: 'TWD' })}`)
-    expect(w.text()).toContain(`轉入金額：${formatMoney('1000', { currency: 'USD' })} → ${formatMoney('1003', { currency: 'USD' })}`)
-  })
-
-  it('修改提案：金額依明細幣別顯示，幣別欄位標為「幣別」', async () => {
-    route({
-      '/v1/events/e9': () =>
-        generic(
-          'e9',
-          {
-            amendments: [
-              {
-                target: 'expense_line',
-                target_id: 'x',
-                action: 'update',
-                set: { amount: '10' },
-                current: { amount: '12', currency: 'USD' },
-              },
-              {
-                target: 'expense_line',
-                target_id: 'y',
-                action: 'update',
-                set: { currency: 'USD', amount: '30' },
-                current: { amount: '1000', currency: 'TWD' },
-              },
-              { target: 'income_line', target_id: 'z', action: 'void', set: {}, current: { amount: '5.5', currency: 'USD' } },
-            ],
-          },
-          'amendment',
-        ),
-    })
-    const w = await mountCard('e9')
-    expect(w.text()).toContain('金額：US$12 → US$10')
-    expect(w.text()).toContain('幣別：TWD → USD')
-    expect(w.text()).toContain('金額：1,000 → US$30')
-    expect(w.get('del').text()).toContain('US$5.50')
-    expect(w.text()).not.toContain('currency')
-  })
-
-  it('已確認的修改提案：以 before 顯示修改前內容與幣別', async () => {
-    route({
-      '/v1/events/e10': () => ({
-        ...generic(
-          'e10',
-          {
-            amendments: [
-              { target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '12' }, before: { amount: '10', currency: 'USD' } },
-              { target: 'expense_line', target_id: 'y', action: 'void', set: {}, before: { amount: '5.5', currency: 'USD', merchant: '超商' } },
-            ],
-          },
-          'amendment',
-        ),
-        status: 'confirmed',
-      }),
-    })
-    const w = await mountCard('e10')
-    expect(w.text()).toContain('金額：US$10 → US$12')
-    expect(w.get('del').text()).toContain('超商')
-    expect(w.get('del').text()).toContain('US$5.50')
-  })
-
   it('捨棄需在 Sheet 內二次確認', async () => {
     let discarded = 0
     route({
@@ -413,6 +606,7 @@ describe('DraftCard', () => {
     const ev = expenseEvent()
     ev.payload.finance.expenses.push({
       amount: '20',
+      currency: 'TWD',
       merchant: 'B',
       item: '',
       note: '',
@@ -518,55 +712,89 @@ describe('DraftCard', () => {
     expect(w.emitted('changed')).toBeTruthy()
   })
 
-  it('修改提案的餘額金額依帳戶幣別顯示（更新與作廢）', async () => {
-    route({
-      '/v1/events/e20': () =>
-        generic(
-          'e20',
-          {
-            amendments: [
-              { target: 'balance_snapshot', target_id: 'b1', action: 'update', set: { amount: '1600.5' }, current: { account_id: 'acc-usd', amount: '1500.25', voided_at: null } },
-              { target: 'balance_snapshot', target_id: 'b2', action: 'void', set: {}, current: { account_id: 'acc-usd', amount: '900', voided_at: null } },
-            ],
-          },
-          'amendment',
-        ),
-    })
-    const w = await mountCard('e20')
-    expect(w.text()).toContain('金額：US$1,500.25 → US$1,600.5')
-    expect(w.text()).toContain('US$900')
-    expect(w.text()).not.toContain('NT$900')
+  it('記帳列的「修改這一項」開啟修改並選到該筆明細', async () => {
+    let putBody: any
+    putRoute(
+      'e14',
+      () => generic('e14', { expenses: [exp('180', { merchant: '麥當勞' })], incomes: [{ amount: '500', currency: 'TWD', category_id: 'inc1', account_id: null, note: '' }] }),
+      (b) => (putBody = b),
+    )
+    const w = await mountCard('e14')
+    await editThis(w, 1)
+    expect((document.body.querySelector('input[name="amount"]') as HTMLInputElement).value).toBe('500')
+    setInput('amount', '600')
+    await submitForm()
+    expect(putBody.payload.finance.incomes[0].amount).toBe('600')
+    expect(putBody.payload.finance.expenses[0].amount).toBe('180')
   })
 
-  it('USD 交易草稿：手續費與稅以 US$ 顯示小數；修改提案的價格、手續費、稅依帳戶幣別', async () => {
+  it('非草稿沒有「修改這一項」', async () => {
+    route({ '/v1/events/e1': () => expenseEvent('confirmed') })
+    const w = await mountCard()
+    await expandAll(w)
+    expect(rows(w)[0].find('.fields').exists()).toBe(true)
+    expect(editThisBtns(w)).toHaveLength(0)
+  })
+})
+
+describe('DraftCard 飲食', () => {
+  beforeEach(reset)
+  const mealEvent = (status = 'draft') => ({
+    id: 'm1', kind: 'meal', status, occurred_on: '2026-11-26', note: '', source: { type: 'chat', ref: 'c1' },
+    payload: { diet: {
+      entries: [
+        { eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '牛肉麵', food_id: null, food_ref: 'ref:n', food_name: '牛肉麵', quantity: '1', unit: '碗', nutrients: nut('650'), source: 'estimate', note: '' },
+        { eaten_at: '2026-11-26T12:40:00+08:00', meal_tag: 'lunch', name: '豆漿', food_id: null, quantity: '1', unit: '杯', nutrients: nut('120'), source: 'label', note: '' },
+      ],
+      new_foods: [{ ref: 'n', save: true, food: { name: '牛肉麵', brand: '', base_amount: '1', base_unit: '碗', nutrients: nut('650') } }],
+    } },
+  })
+
+  it('標題「飲食紀錄」，紀錄與新食品各一列，新食品列有「加入食品資料庫」', async () => {
+    route({ '/v1/events/m1': () => mealEvent() })
+    const w = await mountCard('m1')
+    expect(w.find('.title').text()).toBe('飲食紀錄 · 11/26')
+    expect(w.find('.composition').text()).toBe('飲食 2・新食品 1')
+    expect(rows(w).map((r) => r.find('.label').text())).toEqual(['飲食', '飲食', '新食品'])
+    expect(rows(w)[2].find('.check').text()).toBe('加入食品資料庫')
+  })
+
+  it('取消勾選新食品以 PUT 寫回整份 payload', async () => {
+    let put: { payload: { diet: { new_foods: { save: boolean }[]; entries: unknown[] } } } | undefined
     route({
-      '/v1/events/e9': () =>
-        generic('e9', { trades: [{ account_id: 'acc-usd', quantity: '10', price: '98.5', fee: '1.25', tax: '0.5' }] }),
-      '/v1/events/e10': () =>
-        generic(
-          'e10',
-          {
-            amendments: [
-              {
-                target: 'investment_trade',
-                target_id: 't',
-                action: 'update',
-                set: { price: '99.1234', fee: '1.5', tax: '0' },
-                current: { account_id: 'acc-usd', price: '98.5', fee: '1.25', tax: '0.5' },
-              },
-            ],
-          },
-          'amendment',
-        ),
+      '/v1/events/m1': (method, body) => {
+        if (method === 'PUT') {
+          put = body as typeof put
+          return {}
+        }
+        return mealEvent()
+      },
     })
-    const w = await mountCard('e9')
-    expect(w.text()).toContain('10 × US$98.5')
-    expect(w.text()).toContain('手續費 US$1.25')
-    expect(w.text()).toContain('稅 US$0.5')
-    const a = await mountCard('e10')
-    expect(a.text()).toContain('價格：US$98.5 → US$99.1234')
-    expect(a.text()).toContain('手續費：US$1.25 → US$1.5')
-    expect(a.text()).toContain('稅：US$0.5 → US$0')
+    const w = await mountCard('m1')
+    const box = rows(w)[2].find('.check input')
+    ;(box.element as HTMLInputElement).checked = false
+    await box.trigger('change')
+    await flushPromises()
+    expect(put!.payload.diet.new_foods[0].save).toBe(false)
+    expect(put!.payload.diet.entries).toHaveLength(2)
+  })
+
+  it('已確認時新食品勾選停用，沒有「修改這一項」', async () => {
+    route({ '/v1/events/m1': () => mealEvent('confirmed') })
+    const w = await mountCard('m1')
+    expect(rows(w)[2].find('.check input').attributes('disabled')).toBeDefined()
+    await expandAll(w)
+    expect(editThisBtns(w)).toHaveLength(0)
+  })
+
+  it('飲食紀錄的「修改這一項」開啟該筆紀錄的修改；新食品沒有（修改彈窗完成前）', async () => {
+    route({ '/v1/events/m1': () => mealEvent() })
+    const w = await mountCard('m1')
+    await expandAll(w)
+    expect(rows(w)[2].text()).not.toContain('修改這一項')
+    await editThis(w, 1)
+    expect((document.body.querySelector('select[aria-label="要修改的紀錄"]') as HTMLSelectElement).value).toBe('1')
+    expect((document.body.querySelector('input[name="name"]') as HTMLInputElement).value).toBe('豆漿')
   })
 })
 
@@ -594,19 +822,6 @@ describe('DraftCard 快照修正', () => {
     apiMock.mockReset()
     resetCatalog()
     document.body.innerHTML = ''
-  })
-
-  it('顯示修正前後與各帳戶差異，沒有「修改」按鈕', async () => {
-    route({ '/v1/events/e3': () => revisionEvent() })
-    const w = await mountCard('e3')
-    expect(w.text()).toContain('快照修正')
-    expect(w.text()).toContain('500 → 800（+300）')
-    expect(w.text()).toContain('國泰活存')
-    expect(w.text()).toContain('月底餘額漏更新')
-    const labels = w.findAll('button').map((b) => b.text())
-    expect(labels).toContain('確認更新')
-    expect(labels).not.toContain('修改')
-    expect(labels).not.toContain('確認入帳')
   })
 
   it('按「確認更新」呼叫確認 API，之後顯示已更新', async () => {
@@ -660,51 +875,6 @@ const settingsEvent = (status = 'draft') => ({
     },
   },
 })
-
-describe('DraftCard 幣別', () => {
-  beforeEach(() => {
-    apiMock.mockReset()
-    resetCatalog()
-    document.body.innerHTML = ''
-  })
-  const withFinance = (finance: Record<string, unknown>) => ({
-    ...expenseEvent(),
-    payload: { finance },
-  })
-
-  it('美元支出顯示 US$12.50', async () => {
-    const ev = withFinance({
-      expenses: [{ amount: '12.50', currency: 'USD', merchant: 'AWS', item: '', note: '', category_id: 'cat1', tag_ids: [] }],
-    })
-    route({ '/v1/events/e1': () => ev })
-    const w = await mountCard()
-    expect(w.text()).toContain('US$12.50')
-  })
-
-  it('收入依 currency 顯示', async () => {
-    const ev = withFinance({ incomes: [{ amount: '100', currency: 'USD', account_id: 'acc-usd' }] })
-    route({ '/v1/events/e1': () => ev })
-    const w = await mountCard()
-    expect(w.text()).toContain('收入 US$100')
-  })
-
-  it('預算異動依 currency 顯示', async () => {
-    const ev = withFinance({ budget_entries: [{ amount: '50', currency: 'USD', kind: 'allocation' }] })
-    route({ '/v1/events/e1': () => ev })
-    const w = await mountCard()
-    expect(w.text()).toContain('預算異動 US$50')
-  })
-
-  it('設定變更 category_create 顯示預算幣別 USD', async () => {
-    const ev = settingsEvent()
-    ev.payload.settings.ops = [{ op: 'category_create', ref: 'n1', kind: 'budget', name: '美股', currency: 'USD' } as never]
-    route({ '/v1/events/e4': () => ev })
-    const w = await mountCard('e4')
-    expect(w.text()).toContain('新增預算分類「美股」')
-    expect(w.text()).toContain('USD')
-  })
-})
-
 describe('DraftCard 設定變更', () => {
   beforeEach(() => {
     apiMock.mockReset()
@@ -720,24 +890,28 @@ describe('DraftCard 設定變更', () => {
     ]
     route({ '/v1/events/e4': () => ev })
     const w = await mountCard('e4')
-    expect(w.text()).toContain('指標變更（此功能已移除）')
-    expect(w.text()).toContain('「餐飲」改名為「飲食」')
+    expect(rows(w)[0].find('.main').text()).toBe('指標變更（此功能已移除）')
+    expect(rows(w)[1].find('.main').text()).toBe('飲食')
+    expect(rows(w)[1].find('.diff').text()).toMatch(/^名稱\s*餐飲\s*→\s*飲食$/)
     expect(w.text()).not.toContain('儲蓄率')
-    expect(w.find('details.def').exists()).toBe(false)
   })
 
-  it('顯示標題與白話描述，按鈕為確認套用，卡片層級沒有修改（修改在每一列）', async () => {
+  it('每個 op 一列，按鈕為確認套用，卡片層級沒有修改（修改在展開的列）', async () => {
     route({ '/v1/events/e4': () => settingsEvent() })
     const w = await mountCard('e4')
-    expect(w.text()).toContain('設定變更')
-    expect(w.text()).toContain('新增支出分類「外食」（上層：餐飲）')
-    expect(w.text()).toContain('自 2026-12-01 起「外食」從「生活費」預算扣款')
-    expect(w.findAll('.rows button').filter((b) => b.text() === '修改')).toHaveLength(2)
+    expect(w.find('.title').text()).toBe('設定變更 · 11/27')
+    expect(w.find('.composition').text()).toBe('新增分類 1・預算規則 1')
+    expect(rows(w)[0].find('.main').text()).toBe('外食')
+    expect(rows(w)[0].find('.meta').text()).toMatch(/支出分類\s*上層 餐飲/)
+    expect(rows(w)[1].find('.main').text()).toBe('外食')
+    expect(rows(w)[1].find('.amount').text()).toBe('生活費')
+    expect(rows(w)[1].find('.meta').text()).toBe('自 2026-12-01 起')
+    await expandAll(w)
+    expect(editThisBtns(w)).toHaveLength(2)
     const labels = w.findAll('.actions button').map((b) => b.text())
     expect(labels).toContain('確認套用')
     expect(labels).not.toContain('修改')
     expect(labels).not.toContain('確認入帳')
-    expect(w.text()).not.toContain('支出草稿')
   })
 
   it('確認成功後顯示已套用並重新載入分類清單', async () => {
@@ -776,65 +950,6 @@ describe('DraftCard 設定變更', () => {
   })
 
   const nut = { energy: '650', protein: '10', fat: '5', saturated_fat: '1', trans_fat: '0', carbohydrate: '40', sugar: '3', sodium: '200', fiber: '2' }
-  const mealEvent = () => ({
-    id: 'm1', kind: 'meal', status: 'draft', occurred_on: '2026-11-26', note: '', source: { type: 'chat', ref: 'c1' },
-    payload: { diet: {
-      entries: [{ id: 'a', eaten_at: '2026-11-26T12:30:00+08:00', meal_tag: 'lunch', name: '牛肉麵', food_id: null, food_ref: 'ref:n', quantity: '1', unit: '碗', nutrients: nut, source: 'estimate', note: '' }],
-      new_foods: [{ ref: 'n', save: true, food: { name: '牛肉麵', brand: '' } }],
-    } },
-  })
-
-  it('飲食草稿：標題「飲食紀錄」，內容由 MealDraftBody 顯示', async () => {
-    route({ '/v1/events/m1': () => mealEvent() })
-    const w = await mountCard('m1')
-    expect(w.text()).toContain('飲食紀錄')
-    expect(w.text()).toContain('牛肉麵')
-    expect(w.text()).toContain('加入食品資料庫')
-  })
-
-  it('飲食草稿：取消勾選新食物以 PUT 寫回整份 payload', async () => {
-    let put: { payload: { diet: { new_foods: { save: boolean }[] } } } | undefined
-    route({
-      '/v1/events/m1': (method, body) => {
-        if (method === 'PUT') {
-          put = body as typeof put
-          return {}
-        }
-        return mealEvent()
-      },
-    })
-    const w = await mountCard('m1')
-    await w.find('input[type="checkbox"]').setValue(false)
-    await flushPromises()
-    expect(put!.payload.diet.new_foods[0].save).toBe(false)
-  })
-
-  it('飲食草稿：明細寫回失敗時明細回到伺服器的用量與合計', async () => {
-    const cnut = (energy: string) => ({ ...nut, energy, protein: '1' })
-    const dish = () => {
-      const ev = mealEvent()
-      ev.payload.diet.entries = [{
-        ...ev.payload.diet.entries[0], name: '炒高麗菜', food_ref: null, nutrients: cnut('122.9'), source: 'breakdown',
-        components: [
-          { id: 'c1', name: '高麗菜', food_id: 't1', food_name: '高麗菜', owner: 'tfda', quantity: '150', unit: 'g', nutrients: cnut('34.5'), source: 'tfda' },
-          { id: 'c2', name: '沙拉油', food_id: null, food_name: null, owner: null, quantity: '10', unit: 'g', nutrients: cnut('88.4'), source: 'estimate' },
-        ],
-      } as never]
-      return ev
-    }
-    route({
-      '/v1/events/m1': (method) => {
-        if (method === 'PUT') throw new ApiError(422, 'invalid', '這個食物沒有這個單位')
-        return dish()
-      },
-    })
-    const w = await mountCard('m1')
-    await w.find('[data-testid="component-row"] input').setValue('300')
-    await flushPromises()
-    expect(apiMock.mock.calls.some((c) => c[0] === 'PUT')).toBe(true)
-    expect((w.find('[data-testid="component-row"] input').element as HTMLInputElement).value).toBe('150')
-    expect(w.find('[data-testid="components-total"]').find('[data-col="energy"]').text()).toBe('122.9')
-  })
 
   it('飲食修改提案：標題「飲食修改提案」，卡片底部沒有修改按鈕', async () => {
     route({
@@ -844,8 +959,8 @@ describe('DraftCard 設定變更', () => {
       }),
     })
     const w = await mountCard('m2')
-    expect(w.text()).toContain('飲食修改提案')
-    expect(w.text()).toContain('650 → 1,300')
+    expect(w.find('.title').text()).toBe('飲食修改提案 · 11/26')
+    expect(rows(w)[0].find('.amount').text()).toMatch(/650 kcal\s*1,300 kcal/)
     expect(w.find('.actions').text()).not.toContain('修改')
   })
   it('設定變更確認後，修改的食物有紀錄使用時逐一詢問；「更新」建立修改提案並顯示草稿卡片', async () => {
@@ -895,18 +1010,6 @@ describe('DraftCard 設定變更', () => {
     expect(document.body.textContent).toContain('飲食修改提案')
   })
 
-  it('設定變更卡片顯示營養門檻的原本值', async () => {
-    route({
-      '/v1/events/e7': () => ({
-        id: 'e7', kind: 'settings_change', status: 'draft', occurred_on: '2026-11-27', note: '',
-        source: { type: 'chat', ref: 'c1' },
-        payload: { settings: { ops: [{ op: 'nutrient_target_set', nutrient: 'protein', min: '60' }], names: {}, before: { '0': { min: '50', max: null } } } },
-      }),
-    })
-    const w = await mountCard('e7')
-    expect(w.text()).toContain('蛋白質門檻：下限 50 g → 下限 60 g')
-  })
-
   it('設定變更確認後，修改的食物都沒有紀錄使用時不詢問', async () => {
     let confirmed = false
     const foodEvent = () => ({
@@ -933,96 +1036,88 @@ describe('DraftCard 設定變更', () => {
 })
 
 describe('DraftCard 設定變更的食品明細', () => {
-  beforeEach(() => {
-    apiMock.mockReset()
-    resetCatalog()
-    document.body.innerHTML = ''
-  })
+  beforeEach(reset)
   const n = (energy: string) => ({ energy, protein: '', fat: '', saturated_fat: '', trans_fat: '', carbohydrate: '', sugar: '', sodium: '', fiber: '' })
   const foodBody = (energy: string) => ({
     kind: 'food', name: '餅乾', brand: '', base_amount: '100', base_unit: 'g', nutrients: n(energy),
     source: 'estimate', looked_up_at: null, units: [],
   })
+  const stored = (energy: string) => ({ ...foodBody(energy), id: 'f1', owner: 'me', aliases: '', category: '', description: '', status: 'active', ingredients: [] })
   const ev = (id: string, status: string, op: object) => ({
     id, kind: 'settings_change', status, occurred_on: '2026-11-28', note: '',
     payload: { settings: { ops: [op] } },
   })
-  const toggle = (w: Awaited<ReturnType<typeof mountCard>>) => w.find('button[aria-expanded]')
+  const foodReads = () => apiMock.mock.calls.filter((c) => c[1] === '/v1/diet/foods/f1').length
+  // 食品快取是模組層級的：每個測試前清掉 f1
+  beforeEach(() => forgetFoods(['f1']))
 
-  it('food_create 點擊後顯示熱量', async () => {
+  it('food_create 列上有每份熱量，展開列出營養素', async () => {
     route({ '/v1/events/s1': () => ev('s1', 'draft', { op: 'food_create', food: foodBody('350') }) })
     const w = await mountCard('s1')
-    expect(toggle(w).attributes('aria-expanded')).toBe('false')
-    expect(w.text()).not.toContain('350 kcal')
-    await toggle(w).trigger('click')
-    expect(toggle(w).attributes('aria-expanded')).toBe('true')
-    expect(w.text()).toContain('350 kcal')
+    expect(rows(w)[0].find('.amount').text()).toBe('350 kcal')
+    expect(rows(w)[0].find('.fields').exists()).toBe(false)
+    await rows(w)[0].find('button.line').trigger('click')
+    expect(rows(w)[0].find('.fields').text()).toContain('基準量')
   })
 
-  it('food_update 載入中顯示載入狀態，完成後顯示差異', async () => {
+  it('food_update 讀到目前食品後列出差異', async () => {
     let resolve!: (v: unknown) => void
     route({
       '/v1/events/s2': () => ev('s2', 'draft', { op: 'food_update', id: 'f1', food: foodBody('400') }),
       '/v1/diet/foods/f1': () => new Promise((r) => (resolve = r)),
     })
     const w = await mountCard('s2')
-    await toggle(w).trigger('click')
-    expect(w.text()).toContain('載入中')
-    resolve({ ...foodBody('350'), id: 'f1', owner: 'me', aliases: '', category: '', description: '', status: 'active', ingredients: [] })
+    expect(rows(w)[0].find('.diff').exists()).toBe(false)
+    resolve(stored('350'))
     await flushPromises()
-    expect(w.text()).not.toContain('載入中')
-    expect(w.text()).toContain('350 kcal → 400 kcal')
+    expect(rows(w)[0].find('.diff').text()).toMatch(/350.*→.*400/)
   })
 
-  it('food_update 讀取失敗時只列新值', async () => {
+  it('food_update 讀取失敗時只列新值；重新讀取事件時再讀一次食品', async () => {
+    let fail = true
     route({
       '/v1/events/s3': () => ev('s3', 'draft', { op: 'food_update', id: 'f1', food: foodBody('400') }),
       '/v1/diet/foods/f1': () => {
-        throw new Error('boom')
+        if (fail) throw new Error('boom')
+        return stored('350')
       },
     })
     const w = await mountCard('s3')
-    await toggle(w).trigger('click')
+    expect(cachedFood('f1')).toBeNull()
+    expect(rows(w)[0].find('.amount').text()).toBe('400 kcal')
+    expect(rows(w)[0].find('.diff').exists()).toBe(false)
+    fail = false
+    bumpEvents(['s3'])
     await flushPromises()
-    expect(w.text()).toContain('400 kcal')
-    expect(w.text()).not.toContain('→ 400')
+    expect(foodReads()).toBe(2)
+    expect(rows(w)[0].find('.diff').text()).toMatch(/350.*→.*400/)
   })
 
-  it('food_update 確認後不再顯示舊→新；收合再展開不重讀目前值', async () => {
+  it('food_update 確認後清除該食品的快取，不再顯示舊→新', async () => {
     let status = 'draft'
-    let reads = 0
     route({
       '/v1/events/s5': () => ev('s5', status, { op: 'food_update', id: 'f1', food: foodBody('400') }),
       '/v1/events/s5/confirm': () => {
         status = 'confirmed'
         return ev('s5', 'confirmed', { op: 'food_update', id: 'f1', food: foodBody('400') })
       },
-      '/v1/diet/foods/f1': () => {
-        reads++
-        return { ...foodBody('350'), id: 'f1', owner: 'me', aliases: '', category: '', description: '', status: 'active', ingredients: [] }
-      },
+      '/v1/diet/foods/f1': () => stored('350'),
     })
     const w = await mountCard('s5')
-    await toggle(w).trigger('click')
+    expect(rows(w)[0].find('.diff').exists()).toBe(true)
+    expect(cachedFood('f1')).toBeTruthy()
+    await btn(w, '確認套用')!.trigger('click')
     await flushPromises()
-    expect(w.text()).toContain('350 kcal → 400 kcal')
-    await toggle(w).trigger('click')
-    await toggle(w).trigger('click')
-    await flushPromises()
-    expect(reads).toBe(1)
-    await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
-    await flushPromises()
-    expect(w.text()).toContain('400 kcal')
-    expect(w.text()).not.toContain('→ 400')
+    expect(cachedFood('f1')).toBeUndefined()
+    expect(rows(w)[0].find('.diff').exists()).toBe(false)
+    expect(rows(w)[0].find('.amount').text()).toBe('400 kcal')
   })
 
   it('已套用的 food_update 不讀取目前值', async () => {
     route({ '/v1/events/s4': () => ev('s4', 'confirmed', { op: 'food_update', id: 'f1', food: foodBody('400') }) })
     const w = await mountCard('s4')
-    await toggle(w).trigger('click')
-    await flushPromises()
-    expect(apiMock.mock.calls.some((c) => c[1] === '/v1/diet/foods/f1')).toBe(false)
-    expect(w.text()).toContain('400 kcal')
+    expect(foodReads()).toBe(0)
+    expect(rows(w)[0].find('.amount').text()).toBe('400 kcal')
   })
 })
 
@@ -1112,7 +1207,7 @@ describe('DraftCard 存成範本', () => {
 
   it('修改提案、已確認、飲食、含餘額的草稿沒有存成範本按鈕', async () => {
     route({
-      '/v1/events/e2': () => amendEvent(),
+      '/v1/events/e2': () => generic('e2', { amendments: [{ target: 'expense_line', target_id: 'x', action: 'update', set: { amount: '1' }, current: exp('2') }] }, 'amendment'),
       '/v1/events/e1': () => expenseEvent('confirmed'),
       '/v1/events/m1': () => ({
         id: 'm1', kind: 'meal', status: 'draft', occurred_on: '2026-11-19', note: '', source: { type: 'chat', ref: 'c1' },
@@ -1147,7 +1242,6 @@ describe('DraftCard 設定變更逐項修改', () => {
     payload: { settings: { ops: list, names: { cat1: '餐飲', bud1: '生活費' }, refs: {}, applied: false } },
   })
   const puts = () => apiMock.mock.calls.filter((c) => c[0] === 'PUT')
-  const editBtns = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('button').filter((b) => b.text() === '修改')
   const bodyBtn = (t: string) =>
     [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t) as HTMLButtonElement | undefined
   const sheetField = (label: string) =>
@@ -1171,8 +1265,8 @@ describe('DraftCard 設定變更逐項修改', () => {
       },
     })
     const w = await mountCard('e5')
-    expect(editBtns(w)).toHaveLength(2)
-    await editBtns(w)[0].trigger('click')
+    expect(await expandedEditBtns(w)).toHaveLength(2)
+    await editThis(w, 0)
     await flushPromises()
     expect(sheetOpen()).toBe(true)
     await setInput(sheetField('名稱').querySelector('input')!, '外食')
@@ -1187,7 +1281,7 @@ describe('DraftCard 設定變更逐項修改', () => {
   it('移除一項：PUT 的 ops 只剩原第 2 項', async () => {
     route({ '/v1/events/e5': (m) => (m === 'PUT' ? {} : settingsEv()) })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     bodyBtn('移除這一項')!.click()
     await flushPromises()
@@ -1200,13 +1294,13 @@ describe('DraftCard 設定變更逐項修改', () => {
   it('含已移除功能（metric）的草稿沒有修改', async () => {
     route({ '/v1/events/e5': () => settingsEv('draft', [...ops(), { op: 'metric_add' }]) })
     const w = await mountCard('e5')
-    expect(editBtns(w)).toHaveLength(0)
+    expect(await expandedEditBtns(w)).toHaveLength(0)
   })
 
   it('已套用不可修改', async () => {
     route({ '/v1/events/e5': () => settingsEv('confirmed') })
     const w = await mountCard('e5')
-    expect(editBtns(w)).toHaveLength(0)
+    expect(await expandedEditBtns(w)).toHaveLength(0)
   })
 
   it('invalid：面板保留，其他項的錯誤標明項次', async () => {
@@ -1217,7 +1311,7 @@ describe('DraftCard 設定變更逐項修改', () => {
       },
     })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setInput(sheetField('名稱').querySelector('input')!, '外食')
     bodyBtn('儲存')!.click()
@@ -1239,7 +1333,7 @@ describe('DraftCard 設定變更逐項修改', () => {
       },
     })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setInput(sheetField('名稱').querySelector('input')!, '外食')
     bodyBtn('儲存')!.click()
@@ -1253,7 +1347,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     let resolve!: (v: unknown) => void
     route({ '/v1/events/e5': (m) => (m === 'PUT' ? new Promise((r) => (resolve = r)) : settingsEv()) })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setInput(sheetField('名稱').querySelector('input')!, '外食')
     const form = document.body.querySelector('.editor') as HTMLFormElement
@@ -1275,7 +1369,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     let resolve!: (v: unknown) => void
     route({ '/v1/events/e5': (m) => (m === 'PUT' ? new Promise((r) => (resolve = r)) : settingsEv()) })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setInput(sheetField('名稱').querySelector('input')!, '外食')
     bodyBtn('儲存')!.click()
@@ -1285,7 +1379,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     ;(document.body.querySelector('[data-testid="sheet-backdrop"]') as HTMLElement).click()
     await flushPromises()
     expect(sheetOpen()).toBe(true)
-    for (const b of editBtns(w)) expect(b.attributes('disabled')).toBeDefined()
+    for (const b of await expandedEditBtns(w)) expect(b.attributes('disabled')).toBeDefined()
     resolve({})
     await flushPromises()
     expect(sheetOpen()).toBe(false)
@@ -1294,7 +1388,7 @@ describe('DraftCard 設定變更逐項修改', () => {
   it('只有一項時面板沒有「移除這一項」', async () => {
     route({ '/v1/events/e5': () => settingsEv('draft', [ops()[0]]) })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     expect(sheetOpen()).toBe(true)
     expect(bodyBtn('取消')).toBeDefined()
@@ -1312,7 +1406,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     }
     route({ '/v1/events/e5': (m) => (m === 'PUT' ? {} : settingsEv('draft', [createOp])) })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setInput(sheetField('名稱').querySelector('input')!, '無糖豆漿')
     bodyBtn('儲存')!.click()
@@ -1332,7 +1426,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     const w = await mountCard('e5')
     await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
     await flushPromises()
-    expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
+    expect((await expandedEditBtns(w))[0].attributes('disabled')).toBeDefined()
   })
 
   it('修改 food_update 後確認：照舊詢問是否套用到過去紀錄', async () => {
@@ -1361,8 +1455,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     const prompt = mount(ReapplyPrompt, { attachTo: document.body }) // 全域詢問視窗（正式環境在 AppShell）
     onTestFinished(() => prompt.unmount())
     const w = await mountCard('e5')
-    expect(w.text()).toContain('（重新查詢）')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setInput(document.body.querySelector('input[aria-label="蛋白質"]')!, '8')
     bodyBtn('儲存')!.click()
@@ -1370,7 +1463,6 @@ describe('DraftCard 設定變更逐項修改', () => {
     const op = put!.payload.settings.ops[0]
     expect(op).not.toHaveProperty('from_lookup')
     expect((op.food as { nutrients: { protein: string } }).nutrients.protein).toBe('8')
-    expect(w.text()).not.toContain('（重新查詢）')
     await w.findAll('button').find((b) => b.text() === '確認套用')!.trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('共有 3 筆紀錄使用此食物，是否以新的營養數值更新？')
@@ -1399,7 +1491,7 @@ describe('DraftCard 設定變更逐項修改', () => {
         },
       })
       const w = await mountCard('e5')
-      await editBtns(w)[0].trigger('click')
+      await editThis(w, 0)
       await flushPromises()
       bodyBtn('移除這一項')!.click()
       await flushPromises()
@@ -1413,7 +1505,7 @@ describe('DraftCard 設定變更逐項修改', () => {
       const w = await removeFirst(foodOps(), 'ops[0].food.ingredients[0].food_id')
       expect(sheetOpen()).toBe(true)
       expect(alerts().some((t) => /^第 2 項（.+）：引用的項目不存在$/.test(t))).toBe(true)
-      expect(w.findAll('.rows > .row')).toHaveLength(2)
+      expect(rows(w)).toHaveLength(2)
     })
 
     it('分類：移除被扣款規則引用的分類，上方顯示第 2 項的錯誤，面板維持開啟', async () => {
@@ -1429,7 +1521,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     it('食品面板確認移除時不顯示「儲存」，取消確認後恢復', async () => {
       route({ '/v1/events/e5': () => settingsEv('draft', foodOps()) })
       const w = await mountCard('e5')
-      await editBtns(w)[0].trigger('click')
+      await editThis(w, 0)
       await flushPromises()
       expect(bodyBtn('儲存')).toBeDefined()
       bodyBtn('移除這一項')!.click()
@@ -1453,21 +1545,21 @@ describe('DraftCard 設定變更逐項修改', () => {
         },
       })
       const w = await mountCard('e5')
-      await w.findAll('.row-toggle')[1].trigger('click')
-      expect(w.findAll('.row-toggle')[1].attributes('aria-expanded')).toBe('true')
-      await editBtns(w)[0].trigger('click')
+      await w.findAll('[data-testid="item-row"] button.line')[1].trigger('click')
+      expect(w.findAll('[data-testid="item-row"] button.line')[1].attributes('aria-expanded')).toBe('true')
+      await editThis(w, 0)
       await flushPromises()
       bodyBtn('移除這一項')!.click()
       await flushPromises()
       bodyBtn('確定移除')!.click()
       await flushPromises()
       // 原第 2 項遞補為第 1 項；舊的展開鍵不再留著
-      expect(w.findAll('.row-toggle')).toHaveLength(1)
-      expect(w.findAll('.row-toggle')[0].attributes('aria-expanded')).toBe('false')
+      expect(w.findAll('[data-testid="item-row"] button.line')).toHaveLength(1)
+      expect(w.findAll('[data-testid="item-row"] button.line')[0].attributes('aria-expanded')).toBe('false')
       current = settingsEv('draft', foodOps())
       bumpEvents(['e5'])
       await flushPromises()
-      expect(w.findAll('.row-toggle')[1].attributes('aria-expanded')).toBe('false')
+      expect(w.findAll('[data-testid="item-row"] button.line')[1].attributes('aria-expanded')).toBe('false')
     })
   })
 
@@ -1475,7 +1567,7 @@ describe('DraftCard 設定變更逐項修改', () => {
     let current = settingsEv()
     route({ '/v1/events/e5': (m) => (m === 'PUT' ? {} : current) })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     expect(sheetOpen()).toBe(true)
     current = settingsEv('draft', [{ op: 'category_rename', id: 'cat1', name: '外食' }, ops()[1], { op: 'category_archive', id: 'cat1' }])
@@ -1483,13 +1575,13 @@ describe('DraftCard 設定變更逐項修改', () => {
     await flushPromises()
     expect(sheetOpen()).toBe(false)
     expect(puts()).toHaveLength(0)
-    expect(w.findAll('.rows > .row')).toHaveLength(3)
+    expect(rows(w)).toHaveLength(3)
   })
 
   it('草稿重新讀取但內容相同時面板維持開啟', async () => {
     route({ '/v1/events/e5': () => settingsEv() })
     const w = await mountCard('e5')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     bumpEvents(['e5'])
     await flushPromises()
@@ -1515,7 +1607,6 @@ describe('DraftCard 財務修改提案逐項修改', () => {
     payload: { finance: { amendments: list } },
   })
   const puts = () => apiMock.mock.calls.filter((c) => c[0] === 'PUT')
-  const editBtns = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('button').filter((b) => b.text() === '修改')
   const bodyBtn = (t: string) =>
     [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t) as HTMLButtonElement | undefined
   const sheetOpen = () => document.body.textContent?.includes('修改提案項目') ?? false
@@ -1529,14 +1620,21 @@ describe('DraftCard 財務修改提案逐項修改', () => {
   it('每一列有「修改」，卡片底部沒有；沒有 current 的列沒有', async () => {
     route({ '/v1/events/e7': () => amendEv() })
     const w = await mountCard('e7')
-    expect(editBtns(w)).toHaveLength(2)
+    expect(await expandedEditBtns(w)).toHaveLength(2)
     expect(w.find('.actions').text()).not.toContain('修改')
+  })
+
+  it('只剩一項作廢項目時沒有「修改這一項」（面板沒有可做的事）', async () => {
+    route({ '/v1/events/e7': () => amendEv('draft', [items()[1]]) })
+    const w = await mountCard('e7')
+    expect(await expandedEditBtns(w)).toHaveLength(0)
+    expect(rows(w)[0].find('.fields').exists()).toBe(true)
   })
 
   it('修改第 1 項：PUT 每項只有 target、target_id、action、set，只有第 1 項的 set 改變', async () => {
     route({ '/v1/events/e7': (m) => (m === 'PUT' ? {} : amendEv()) })
     const w = await mountCard('e7')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     expect(sheetOpen()).toBe(true)
     await setAmount('400')
@@ -1558,7 +1656,7 @@ describe('DraftCard 財務修改提案逐項修改', () => {
   it('移除一項：PUT 的陣列少一項', async () => {
     route({ '/v1/events/e7': (m) => (m === 'PUT' ? {} : amendEv()) })
     const w = await mountCard('e7')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     bodyBtn('移除這一項')!.click()
     await flushPromises()
@@ -1572,7 +1670,7 @@ describe('DraftCard 財務修改提案逐項修改', () => {
     let resolve!: (v: unknown) => void
     route({ '/v1/events/e7': (m) => (m === 'PUT' ? new Promise((r) => (resolve = r)) : amendEv()) })
     const w = await mountCard('e7')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setAmount('400')
     bodyBtn('儲存')!.click()
@@ -1593,7 +1691,7 @@ describe('DraftCard 財務修改提案逐項修改', () => {
       },
     })
     const w = await mountCard('e7')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setAmount('400')
     bodyBtn('儲存')!.click()
@@ -1608,7 +1706,7 @@ describe('DraftCard 財務修改提案逐項修改', () => {
     const w = await mountCard('e7')
     await w.findAll('button').find((b) => b.text() === '確認入帳')!.trigger('click')
     await flushPromises()
-    expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
+    expect((await expandedEditBtns(w))[0].attributes('disabled')).toBeDefined()
   })
 
   it('conflict 且事件已確認：面板關閉、顯示已入帳', async () => {
@@ -1623,7 +1721,7 @@ describe('DraftCard 財務修改提案逐項修改', () => {
       },
     })
     const w = await mountCard('e7')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     await setAmount('400')
     bodyBtn('儲存')!.click()
@@ -1654,7 +1752,6 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
     payload: { diet: { amendments: list } },
   })
   const puts = () => apiMock.mock.calls.filter((c) => c[0] === 'PUT')
-  const editBtns = (w: Awaited<ReturnType<typeof mountCard>>) => w.findAll('button').filter((b) => b.text() === '修改')
   const bodyBtn = (t: string) =>
     [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === t) as HTMLButtonElement | undefined
   const sheetOpen = () => document.body.textContent?.includes('修改提案項目') ?? false
@@ -1662,7 +1759,7 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
   it('飲食修改提案修改後 PUT payload.diet.amendments，每項只有 target_id、set、void', async () => {
     route({ '/v1/events/m9': (m) => (m === 'PUT' ? {} : mealAmendEv()) })
     const w = await mountCard('m9')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     expect(sheetOpen()).toBe(true)
     const el = document.body.querySelector('input[name="name"]') as HTMLInputElement
@@ -1687,7 +1784,7 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
   it('移除一項', async () => {
     route({ '/v1/events/m9': (m) => (m === 'PUT' ? {} : mealAmendEv()) })
     const w = await mountCard('m9')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     bodyBtn('移除這一項')!.click()
     await flushPromises()
@@ -1700,7 +1797,7 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
   it('只剩一項時沒有移除這一項', async () => {
     route({ '/v1/events/m9': () => mealAmendEv([items()[0]]) })
     const w = await mountCard('m9')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     expect(sheetOpen()).toBe(true)
     expect(bodyBtn('移除這一項')).toBeUndefined()
@@ -1709,7 +1806,7 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
   it('作廢項目只能移除', async () => {
     route({ '/v1/events/m9': (m) => (m === 'PUT' ? {} : mealAmendEv()) })
     const w = await mountCard('m9')
-    await editBtns(w)[1].trigger('click')
+    await editThis(w, 1)
     await flushPromises()
     expect(document.body.querySelector('input[name="name"]')).toBeNull()
     expect(document.body.textContent).toContain('豆漿')
@@ -1726,7 +1823,7 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
   it('卡片底部沒有修改', async () => {
     route({ '/v1/events/m9': () => mealAmendEv() })
     const w = await mountCard('m9')
-    expect(editBtns(w)).toHaveLength(3)
+    expect(await expandedEditBtns(w)).toHaveLength(3)
     expect(w.find('.actions').text()).not.toContain('修改')
   })
 
@@ -1734,7 +1831,7 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
     const list = [{ target_id: 'a', set: { name: '雞肉麵' }, void: false, current: snap('牛肉麵') }, items()[2]]
     route({ '/v1/events/m9': (m) => (m === 'PUT' ? {} : mealAmendEv(list)) })
     const w = await mountCard('m9')
-    await editBtns(w)[0].trigger('click')
+    await editThis(w, 0)
     await flushPromises()
     expect(sheetOpen()).toBe(true)
     expect(document.body.querySelector('input[name="name"]')).toBeNull()
@@ -1749,8 +1846,8 @@ describe('DraftCard 飲食修改提案逐項修改', () => {
     const w = await mountCard('m9')
     await w.findAll('button').find((b) => b.text() === '確認入帳')!.trigger('click')
     await flushPromises()
-    expect(editBtns(w)).toHaveLength(3)
-    expect(editBtns(w)[0].attributes('disabled')).toBeDefined()
+    expect(await expandedEditBtns(w)).toHaveLength(3)
+    expect((await expandedEditBtns(w))[0].attributes('disabled')).toBeDefined()
   })
 })
 
@@ -1799,6 +1896,14 @@ describe('DraftCard 批次修改', () => {
     expect(btn(w, '確認套用')).toBeDefined()
     expect(w.find('.actions').text()).not.toContain('修改')
     expect(w.find('.actions').text()).not.toContain('存成範本')
+  })
+
+  it('已套用：勾選框只顯示結果（停用），沒有全選', async () => {
+    route({ '/v1/events/b1': () => batchEv('confirmed') })
+    const w = await mountCard('b1')
+    expect(boxes(w).map((b) => (b.element as HTMLInputElement).checked)).toEqual([true, true, false])
+    for (const b of boxes(w)) expect(b.attributes('disabled')).toBeDefined()
+    expect(w.find('[data-testid="batch-all"]').exists()).toBe(false)
   })
 
   it('載入中顯示載入狀態，不顯示空清單', async () => {

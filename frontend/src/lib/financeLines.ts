@@ -239,3 +239,16 @@ export function tradeNeedsNew(
 export function accountCurrencyOf(accounts: { id: string; currency: string }[]): (id: string) => Currency {
   return (id) => (accounts.find((a) => a.id === id)?.currency === 'USD' ? 'USD' : 'TWD')
 }
+
+// 代號在該帳戶市場（台幣帳戶 TW、美元帳戶 US）是否已有標的；代號不分大小寫。
+// 手動新增表單與草稿卡片的項目環境共用；標的清單未載入（null）時都視為沒有
+export function knownInstrument(
+  accounts: { id: string; currency: string }[],
+  instruments: { symbol: string; market: string }[] | null,
+): (accountId: string, symbol: string) => boolean {
+  return (accountId, symbol) => {
+    const market = accountCurrencyOf(accounts)(accountId) === 'USD' ? 'US' : 'TW'
+    const s = symbol.trim().toUpperCase()
+    return (instruments ?? []).some((i) => i.market === market && i.symbol.toUpperCase() === s)
+  }
+}

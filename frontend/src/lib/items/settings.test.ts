@@ -177,3 +177,26 @@ describe('settings op 欄位與原值', () => {
     expect(def.validate!(settingsItem(settings([{ op: 'category_merge', id: 'c1', into: 'c2' }]), 0), makeTestCtx())).toEqual({})
   })
 })
+
+describe('食品 op 的食材名稱', () => {
+  it('同草稿新增的食材（ref:）用草稿上的名稱，已有食品查食品快取', () => {
+    const p = settings([
+      { op: 'food_create', ref: 'a', food: { kind: 'food', name: '豆漿', base_amount: '100', base_unit: 'ml', nutrients, units: [] } },
+      {
+        op: 'food_create',
+        ref: 'b',
+        food: {
+          kind: 'recipe', name: '早餐', base_amount: '1', base_unit: '份', nutrients, units: [],
+          ingredients: [{ food_id: 'ref:a', quantity: '100', unit: 'ml' }, { food_id: 'f7', quantity: '1', unit: '個' }],
+        },
+      },
+    ] as SettingsOp[])
+    const ctx = makeTestCtx({}, { f7: { id: 'f7', name: '饅頭' } as Food })
+    const item = settingsItem(p, 1)
+    const f = itemDef('op:food_create').fields.find((x) => x.key === 'ingredients')!
+    const text = f.text(item, ctx)
+    expect(text).toContain('豆漿')
+    expect(text).toContain('饅頭')
+    expect(text).not.toContain('…')
+  })
+})

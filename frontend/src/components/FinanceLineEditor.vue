@@ -20,6 +20,8 @@ const props = defineProps<{
   error: ApiError | null
   // 週期性範本：唯一一筆支出可設定扣款帳戶
   deduction?: boolean
+  // 開啟時選取的明細（依 editableLines 的順序，與卡片項目順序相同）
+  start?: number
 }>()
 const emit = defineEmits<{
   submit: [value: { finance: Finance; occurred_on: string | null }]
@@ -35,7 +37,7 @@ const accounts = computed(() => catalog.accounts.data.value ?? [])
 const { lineLabel } = useFinanceDisplay()
 
 const refs = computed(() => editableLines(props.finance))
-const pick = ref(0)
+const pick = ref(props.start ?? 0)
 const current = computed(() => refs.value[pick.value] ?? refs.value[0])
 
 // 只有恰好一筆支出且至多一筆餘額列時才能設定扣款帳戶；初值為唯一一筆扣款快照的帳戶。

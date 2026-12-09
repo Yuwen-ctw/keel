@@ -18,6 +18,7 @@ import { api, type ApiError } from '../lib/api'
 import { useCatalog } from '../lib/catalog'
 import { todayTaipei } from '../lib/dates'
 import type { BudgetEntryLine, IncomeLine, ManualFinancePayload, TradeLine, TransferLine } from '../lib/financeLines'
+import { knownInstrument } from '../lib/financeLines'
 import { isFormError, STALE_MESSAGE, type useManualCreate } from '../lib/manualCreate'
 import { negateMoney } from '../lib/money'
 import { showError, showNotice } from '../lib/notice'
@@ -297,7 +298,6 @@ const onTransfer = (line: TransferLine) =>
     line,
   )
 
-// 代號在這個帳戶市場（台幣帳戶 TW、美元帳戶 US）是否已有標的
 const emptyText = computed(() => {
   if (kind.value === 'expense' && !expenseCats.value.some((c) => c.status !== 'archived')) return '沒有支出分類'
   if (kind.value === 'income' && !incomeCats.value.some((c) => c.status !== 'archived')) return '沒有收入分類'
@@ -307,12 +307,8 @@ const emptyText = computed(() => {
   return ''
 })
 
-function isKnown(accountId: string, symbol: string): boolean {
-  const cur = accounts.value.find((a) => a.id === accountId)?.currency
-  const market = cur === 'USD' ? 'US' : 'TW'
-  const s = symbol.trim().toUpperCase()
-  return (instData.value ?? []).some((i) => i.market === market && i.symbol.toUpperCase() === s)
-}
+// 代號在這個帳戶市場（台幣帳戶 TW、美元帳戶 US）是否已有標的
+const isKnown = computed(() => knownInstrument(accounts.value, instData.value))
 </script>
 
 <template>

@@ -1,7 +1,7 @@
 import { computed } from 'vue'
 import { useCatalog } from './catalog'
 import { formatMoney, formatPrice, signedMoney } from './money'
-import type { Finance, LineKind, LineRef, TradeLine } from './financeLines'
+import type { Finance, LineKind, LineRef } from './financeLines'
 
 export const LINE_KIND_LABEL: Record<LineKind, string> = {
   expenses: '支出',
@@ -10,12 +10,6 @@ export const LINE_KIND_LABEL: Record<LineKind, string> = {
   transfers: '轉移',
   balances: '餘額',
   trades: '投資交易',
-}
-
-// 投資交易的標的：代號 名稱（新標的・股票）；沒有代號時省略，沒有名稱時只顯示代號
-export function tradeSymbol(x: Pick<TradeLine, 'symbol' | 'name' | 'asset_class' | 'new_instrument'>): string {
-  if (!x.symbol) return ''
-  return `${x.symbol}${x.name ? ` ${x.name}` : ''}（${x.new_instrument ? '新標的・' : ''}${x.asset_class === 'bond' ? '債券' : '股票'}）`
 }
 
 // 財務明細的顯示文字，帳戶名稱與幣別取自目錄
