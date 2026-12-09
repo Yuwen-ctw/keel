@@ -55,16 +55,19 @@ export function dirtyCount(s: SheetState, ctx: ItemCtx): number {
 }
 
 // 以定義的 normalize 正規化表單值（例如收入幣別跟著帳戶，與欄位區相同的規則）：
-// 還沒修改的項目 value 與 initial 一起正規化，開啟彈窗不會因此出現未儲存；已修改的只正規化 value。
+// 還沒修改的項目（兩邊正規化後比對）value 與 initial 一起正規化，開啟彈窗不會因此出現未儲存；已修改的只正規化 value。
 // 開啟時呼叫一次；目錄較晚載入時由彈窗再呼叫
 export function normalizeUntouched(s: SheetState, ctx: ItemCtx): SheetState {
   let changed = false
   const entries = s.entries.map((e) => {
     const def = baseDef(e.kind)
-    if (!def.normalize || e.value === null) return e
+    // 修改提案（有 editable）不正規化：幣別等不可修改，set 不應因此多出欄位
+    if (!def.normalize || e.value === null || e.editable) return e
     const value = def.normalize(e.value, ctx)
-    const touched = isDirty(e, def, ctx)
-    const initial = !touched && e.initial !== null ? def.normalize(e.initial, ctx) : e.initial
+    const rebased = e.initial === null ? null : def.normalize(e.initial, ctx)
+    // 以兩邊正規化後的值判斷是否修改過，與欄位區是否已先送出正規化的值無關
+    const touched = isDirty({ ...e, value, initial: rebased }, def, ctx)
+    const initial = touched ? e.initial : rebased
     if (value === e.value && initial === e.initial) return e
     changed = true
     return { ...e, value, initial }
@@ -130,7 +133,7 @@ export function validateAll(s: SheetState, ctx: ItemCtx, extra: Errors = new Map
   const errors: Errors = new Map()
   if (s.date === '') errors.set(DATE_ID, { occurred_on: '請選擇日期' })
   for (const e of visibleEntries(s)) {
-    const own = e.value === null ? {} : { ...baseDef(e.kind).validate?.(e.value, ctx, e.target) }
+    const own = e.void || e.value === null ? {} : { ...baseDef(e.kind).validate?.(e.value, ctx, e.target) }
     // 記帳修改提案只驗證可修改的欄位，帳戶等唯讀欄位的錯誤不算
     if (e.editable) for (const k of Object.keys(own)) if (!e.editable.includes(k)) delete own[k]
     const all = { ...own, ...extra.get(e.id) }

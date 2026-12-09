@@ -128,6 +128,16 @@ describe('isDirty', () => {
     expect(out.incomes[0].currency).toBe('USD')
   })
 
+  it('normalizeUntouched rebases initial when the field area already normalised the value', () => {
+    // IncomeFields 先把幣別 emit 成帳戶幣別、initial 還沒正規化：兩邊正規化後相同，不算未儲存
+    const ev = event('general', { finance: { incomes: [income('500', 'a2', 'TWD')] } })
+    let s = initSheet(adapterFor(ev)!, ev, 0, makeTestCtx({ accounts: null }))
+    s = edit(s, 0, { currency: 'USD' })
+    s = normalizeUntouched(s, ctx)
+    expect(entry(s, 0).initial.currency).toBe('USD')
+    expect(dirtyCount(s, ctx)).toBe(0)
+  })
+
   it('normalizeUntouched rebases untouched entries once accounts load; edited entries only normalise the value', () => {
     const ev = event('general', { finance: { incomes: [income('500', 'a2', 'TWD'), income('300', 'a2', 'TWD')] } })
     const loading = makeTestCtx({ accounts: null })
@@ -254,6 +264,31 @@ describe('validateAll', () => {
 })
 
 describe('validateAll amendments', () => {
+  it('void finance amendment is not validated', () => {
+    // 作廢項目沒有可編輯欄位：即使目標內容不完整也不擋
+    const ev = event('amendment', {
+      finance: { amendments: [{ target: 'expense_line', target_id: 'x1', action: 'void', current: { ...currentExpense, amount: '' } }] },
+    })
+    const s = open(ev)
+    expect(entry(s, 0).void).toBe(true)
+    expect(validateAll(s, ctx).errors.size).toBe(0)
+  })
+
+  it('income amendment is not normalised, so set carries no currency', () => {
+    // 修改提案的幣別不可修改：目標幣別與帳戶不同也不正規化
+    const current = { ...income('500', 'a2', 'TWD'), occurred_on: '2026-12-02' }
+    const ev = event('amendment', {
+      finance: { amendments: [{ target: 'income_line', target_id: 'i1', action: 'update', set: { note: 'a' }, current }] },
+    })
+    const a = adapterFor(ev)!
+    let s = open(ev)
+    expect(entry(s, 0).value.currency).toBe('TWD')
+    s = normalizeUntouched(edit(s, 0, { note: 'b' }), ctx)
+    expect(entry(s, 0).value.currency).toBe('TWD')
+    const set = (a.payload(ev, s.entries, s.date).payload.finance as { amendments: { set: Record<string, unknown> }[] }).amendments[0].set
+    expect(set).toEqual({ note: 'b' })
+  })
+
   it('finance amendment validates only editable fields', () => {
     // 轉移的帳戶唯讀：即使目標的轉入帳戶是空的也不擋；可修改的金額空白仍要擋
     const current = { from_account_id: 'a1', to_account_id: '', amount_from: '100', amount_to: '100', fx_rate: null, note: '', occurred_on: '2026-12-02' }
