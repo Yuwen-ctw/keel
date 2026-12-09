@@ -1,8 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { applyUpdate, hasPendingUpdate, isBusy } from './lib/appUpdate'
 import { authReady, currentUser } from './lib/auth'
-import { bootDone } from './lib/boot'
-import { installChunkRecovery, recoveryState } from './lib/chunkRecovery'
+import { bootDone, bootFail } from './lib/boot'
+import { installChunkRecovery, isChunkLoadError, recoveryState } from './lib/chunkRecovery'
 import { isHistoryNavigation, trackHistoryNavigation } from './lib/historyNav'
 
 const router = createRouter({
@@ -72,13 +72,15 @@ router.beforeResolve((to) => {
 // 頁面檔案載入失敗時：自動重載一次，仍失敗顯示修復畫面（見 lib/chunkRecovery）。
 installChunkRecovery(router)
 
-// 啟動看門狗：第一次導覽成功（含導向登入頁）即完成；頁面檔案載入失敗已改顯示修復畫面時也交給它處理。
+// 啟動看門狗：第一次導覽成功（含導向登入頁）即完成；頁面檔案載入失敗已改顯示修復畫面時也交給它處理，
+// 正在自動重載時不處理；其他導覽錯誤讓看門狗立即顯示（看門狗已完成後的錯誤會被忽略）。
 // onError 要註冊在 installChunkRecovery 之後，才讀得到它設定的狀態。
 router.afterEach((_to, _from, failure) => {
   if (!failure) bootDone()
 })
-router.onError(() => {
+router.onError((err) => {
   if (recoveryState.value) bootDone()
+  else if (!isChunkLoadError(err)) bootFail(err instanceof Error ? err.message : String(err))
 })
 
 export default router

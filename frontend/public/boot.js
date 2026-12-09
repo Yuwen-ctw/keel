@@ -36,6 +36,10 @@
       if (root && root.parentNode) root.parentNode.removeChild(root)
       root = null
     },
+    // 主程式已知的啟動錯誤（例如第一次導覽失敗）：立即顯示，不等 8 秒
+    fail: function (message) {
+      fail(message)
+    },
   }
   window.keelBoot = boot
 
@@ -45,6 +49,14 @@
     show()
   }
 
+  // 只處理這個網站自己的腳本錯誤：瀏覽器延伸功能等其他來源的錯誤與啟動無關，
+  // 跨來源腳本的錯誤會被瀏覽器遮成「Script error.」
+  function ownError(e) {
+    if (e.message === 'Script error.') return false
+    var f = e.filename || ''
+    return f === '' || f.indexOf(location.origin + '/') === 0
+  }
+
   // capture 階段才收得到 <script> 等資源的載入錯誤（不會冒泡）
   window.addEventListener(
     'error',
@@ -52,13 +64,13 @@
       var t = e && e.target
       if (t && t.tagName === 'SCRIPT') fail('無法載入 ' + (t.getAttribute('src') || '（內嵌腳本）'))
       else if (t && t.tagName) return // 圖片等其他資源的錯誤與啟動無關
-      else fail((e && e.message) || '')
+      else if (e && ownError(e)) fail(e.message || '')
     },
     true,
   )
   window.addEventListener('unhandledrejection', function (e) {
     var r = e && e.reason
-    fail(r && r.message ? r.message : String(r))
+    fail(r && r.message ? String(r.message) : '')
   })
 
   function version() {
@@ -86,7 +98,9 @@
     if (finished) return
     if (!root) {
       root = el('div', 'boot-screen')
-      root.setAttribute('role', 'alert')
+      root.setAttribute('role', 'alertdialog')
+      root.setAttribute('aria-modal', 'true')
+      root.setAttribute('aria-labelledby', 'boot-title')
       ;(document.body || document.documentElement).appendChild(root)
       tick = setInterval(function () {
         if (waitedEl) waitedEl.textContent = waited()
@@ -99,12 +113,16 @@
     var stuckOffline = offline() && boot.stage === 'script'
     root.textContent = ''
     var box = el('div', 'boot-box')
-    box.appendChild(el('h1', 'boot-title', '啟動時間過長'))
+    var title = el('h1', 'boot-title', error ? '啟動時發生錯誤' : '啟動時間過長')
+    title.id = 'boot-title'
+    box.appendChild(title)
     box.appendChild(
       el(
         'p',
         'boot-text',
-        stuckOffline ? '需要連上網路才能載入，連上後按重新載入。' : '卡在下列步驟。可以先重新載入，仍然卡住再按修復。',
+        stuckOffline
+          ? '需要連上網路才能載入，連上後按重新載入。'
+          : '卡在下列步驟。網路較慢時可以再等一下；先重新載入，仍然卡住再按修復。',
       ),
     )
     var dl = el('dl', 'boot-info')
@@ -116,23 +134,26 @@
     }
     row('卡住的步驟', STAGES[boot.stage])
     waitedEl = row('已等待', waited())
+    // 每秒更新，不讓螢幕閱讀器反覆朗讀
+    waitedEl.setAttribute('aria-live', 'off')
     row('版本', version())
     if (error) row('錯誤', error)
     row('網路', offline() ? '離線' : '連線')
     box.appendChild(dl)
 
     var actions = el('div', 'boot-actions')
-    actions.appendChild(button('重新載入', false, function () {
+    actions.appendChild(button('重新載入', '', function () {
       location.reload()
     }))
-    if (!stuckOffline) actions.appendChild(button('修復並重新載入', false, repair))
-    if (boot.stage === 'auth-restore') actions.appendChild(button('清除登入資料', true, clearLogin))
+    if (!stuckOffline) actions.appendChild(button('修復並重新載入', 'boot-btn-secondary', repair))
+    if (boot.stage === 'auth-restore') actions.appendChild(button('清除登入資料', 'boot-btn-danger', clearLogin))
     box.appendChild(actions)
     root.appendChild(box)
   }
 
-  function button(label, secondary, onClick) {
-    var b = el('button', secondary ? 'boot-btn boot-btn-secondary' : 'boot-btn', label)
+  // kind 為額外的 class：重新載入是主要按鈕；修復會清掉離線快取、清除登入資料要重新登入，都列為次要
+  function button(label, kind, onClick) {
+    var b = el('button', kind ? 'boot-btn ' + kind : 'boot-btn', label)
     b.type = 'button'
     b.addEventListener('click', onClick)
     return b
@@ -166,6 +187,13 @@
       })
       .catch(function () {})
       .then(function () {
+        // 與 lib/chunkRecovery 相同的記號：修復後頁面檔案仍載入失敗時，直接顯示錯誤畫面，不再重載與修復
+        try {
+          sessionStorage.setItem('keel.chunkRepaired', '1')
+          sessionStorage.setItem('keel.chunkReloaded', url)
+        } catch (e) {
+          // 寫不進去時照樣重新載入
+        }
         location.assign(url)
       })
   }

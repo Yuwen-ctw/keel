@@ -17,18 +17,21 @@ vi.mock('./lib/appUpdate', () => ({
   applyUpdate: (...a: [string, { replace?: boolean }?]) => u.apply(...a),
 }))
 
-const b = vi.hoisted(() => ({ done: vi.fn() }))
-vi.mock('./lib/boot', () => ({ bootDone: () => b.done(), markBoot: () => {} }))
+const b = vi.hoisted(() => ({ done: vi.fn(), fail: vi.fn() }))
+vi.mock('./lib/boot', () => ({ bootDone: () => b.done(), bootFail: (m: string) => b.fail(m), markBoot: () => {} }))
 
-// 修復畫面的狀態：頁面檔案載入失敗（訊息含 dynamically imported module）時設定
+// 修復畫面的狀態：頁面檔案載入失敗（訊息含 dynamically imported module）時設定；
+// 訊息另含 reload 的表示第一次失敗、改為自動重載，不設定狀態
 vi.mock('./lib/chunkRecovery', async () => {
   const { ref } = await import('vue')
   const recoveryState = ref<unknown>(null)
+  const isChunkLoadError = (e: unknown) => String((e as Error).message).includes('dynamically imported module')
   return {
     recoveryState,
+    isChunkLoadError,
     installChunkRecovery: (r: { onError: (fn: (e: unknown) => void) => void }) =>
       r.onError((e) => {
-        if (String((e as Error).message).includes('dynamically imported module')) recoveryState.value = { stage: 'repair' }
+        if (isChunkLoadError(e) && !String((e as Error).message).includes('reload')) recoveryState.value = { stage: 'repair' }
       }),
   }
 })
@@ -42,6 +45,7 @@ describe('啟動看門狗', () => {
     h.ready = () => Promise.resolve()
     await router.replace('/login').catch(() => {})
     b.done.mockClear()
+    b.fail.mockClear()
     recoveryState.value = null
   })
 
@@ -57,13 +61,26 @@ describe('啟動看門狗', () => {
     await router.push('/boot-chunk-fail').catch(() => {})
     expect(recoveryState.value).not.toBeNull()
     expect(b.done).toHaveBeenCalledTimes(1)
+    expect(b.fail).not.toHaveBeenCalled()
   })
 
-  it('非頁面檔案的導覽錯誤不呼叫 bootDone', async () => {
+  it('頁面檔案第一次載入失敗、正在自動重載時看門狗不顯示也不結束', async () => {
+    h.user.value = { uid: 'u1', email: 'a@b.c' }
+    router.addRoute({
+      path: '/boot-chunk-reload',
+      component: () => Promise.reject(new Error('Failed to fetch dynamically imported module (reload)')),
+    })
+    await router.push('/boot-chunk-reload').catch(() => {})
+    expect(b.done).not.toHaveBeenCalled()
+    expect(b.fail).not.toHaveBeenCalled()
+  })
+
+  it('非頁面檔案的導覽錯誤交給看門狗立即顯示', async () => {
     h.user.value = { uid: 'u1', email: 'a@b.c' }
     router.addRoute({ path: '/boot-other-fail', component: () => Promise.reject(new Error('boom')) })
     await router.push('/boot-other-fail').catch(() => {})
     expect(b.done).not.toHaveBeenCalled()
+    expect(b.fail).toHaveBeenCalledWith('boom')
   })
 })
 

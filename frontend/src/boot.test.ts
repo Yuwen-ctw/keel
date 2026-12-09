@@ -106,10 +106,76 @@ describe('boot.js', () => {
     expect(screen()).toBeNull()
   })
 
-  it('done 之前的執行錯誤顯示訊息', () => {
+  it('done 之前的執行錯誤顯示訊息，標題改為發生錯誤', () => {
+    run()
+    window.dispatchEvent(new ErrorEvent('error', { message: 'boom', filename: location.origin + '/assets/index-x.js' }))
+    expect(text()).toContain('boom')
+    expect(text()).toContain('啟動時發生錯誤')
+    expect(text()).not.toContain('啟動時間過長')
+  })
+
+  it('其他來源腳本的錯誤不顯示', () => {
+    run()
+    window.dispatchEvent(new ErrorEvent('error', { message: 'ext', filename: 'safari-web-extension://abc/content.js' }))
+    window.dispatchEvent(new ErrorEvent('error', { message: 'Script error.' }))
+    expect(screen()).toBeNull()
+  })
+
+  it('圖片等非腳本資源的錯誤不顯示', () => {
+    run()
+    const img = document.createElement('img')
+    document.body.appendChild(img)
+    img.dispatchEvent(new Event('error'))
+    expect(screen()).toBeNull()
+  })
+
+  it('未處理的 Promise 拒絕立即顯示訊息', () => {
+    run()
+    const e = new Event('unhandledrejection') as Event & { reason?: unknown }
+    e.reason = new Error('rejected')
+    window.dispatchEvent(e)
+    expect(text()).toContain('rejected')
+  })
+
+  it('沒有訊息的拒絕原因只顯示畫面，不列錯誤', () => {
+    run()
+    const e = new Event('unhandledrejection') as Event & { reason?: unknown }
+    e.reason = undefined
+    window.dispatchEvent(e)
+    expect(screen()).not.toBeNull()
+    expect(text()).not.toContain('undefined')
+    expect(text()).not.toContain('錯誤')
+  })
+
+  it('fail 立即顯示主程式回報的錯誤', () => {
+    run()
+    boot().mark('route')
+    ;(boot() as Boot & { fail(m: string): void }).fail('頁面錯誤')
+    expect(text()).toContain('載入頁面')
+    expect(text()).toContain('頁面錯誤')
+  })
+
+  it('錯誤先顯示後 8 秒計時到時不會多一個計時器', () => {
     run()
     window.dispatchEvent(new ErrorEvent('error', { message: 'boom' }))
-    expect(text()).toContain('boom')
+    const count = vi.getTimerCount()
+    vi.advanceTimersByTime(8000)
+    expect(vi.getTimerCount()).toBe(count - 1)
+  })
+
+  it('畫面為 alertdialog，秒數不即時朗讀', () => {
+    run()
+    vi.advanceTimersByTime(8000)
+    expect(screen()!.getAttribute('role')).toBe('alertdialog')
+    const title = document.getElementById(screen()!.getAttribute('aria-labelledby')!)
+    expect(title?.textContent).toBe('啟動時間過長')
+    expect(document.querySelector('[aria-live="off"]')?.textContent).toContain('秒')
+  })
+
+  it('說明提示網路較慢時可以再等一下', () => {
+    run()
+    vi.advanceTimersByTime(8000)
+    expect(text()).toContain('網路較慢')
   })
 
   it('版本取自主程式檔名', () => {
@@ -154,6 +220,17 @@ describe('boot.js', () => {
     expect(del).toHaveBeenCalledWith('b')
     expect(assign).toHaveBeenCalledTimes(1)
     expect(order[order.length - 1]).toBe('assign')
+  })
+
+  it('修復時寫入與 chunkRecovery 相同的已修復記號', async () => {
+    vi.stubGlobal('navigator', { ...navigator, onLine: true, serviceWorker: { getRegistrations: async () => [] } })
+    vi.stubGlobal('caches', { keys: async () => [], delete: vi.fn() })
+    sessionStorage.clear()
+    run()
+    vi.advanceTimersByTime(8000)
+    button('修復並重新載入')!.click()
+    await flush()
+    expect(sessionStorage.getItem('keel.chunkRepaired')).toBe('1')
   })
 
   it('修復時 getRegistrations 失敗仍會載入', async () => {
@@ -205,6 +282,18 @@ describe('boot.js', () => {
       expect(assign).toHaveBeenCalledWith('/login')
       req.onblocked!()
       expect(assign).toHaveBeenCalledTimes(1)
+    })
+
+    it('deleteDatabase 拋例外時立即導向', () => {
+      vi.stubGlobal('confirm', () => true)
+      vi.stubGlobal('indexedDB', {
+        deleteDatabase: () => {
+          throw new Error('no idb')
+        },
+      })
+      openAtRestore()
+      button('清除登入資料')!.click()
+      expect(assign).toHaveBeenCalledWith('/login')
     })
 
     it('取消確認不刪除', () => {
