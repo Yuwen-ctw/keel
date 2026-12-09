@@ -26,5 +26,5 @@
 
 - 新增 migration 時，`tools/excel-import/config.go` 的 `ExpectedMigration` 要改成最新的 migration 編號。`tools/excel-import/` 已 gitignore，修改只在本機。
 - 衛福部資料每季更新：下載 CSV → `go run ./cmd/tfda-convert` → 檢查 diff → commit → 部署（步驟見 `docs/operations.md`）。
-- 升級 vite-plugin-pwa 時，devDependency `workbox-window` 的版本要與它使用的 workbox-build 一致。
+- 升級 vite-plugin-pwa 時，devDependency `workbox-window`、`workbox-precaching`、`workbox-core` 的版本要與它使用的 workbox-build 一致。
 - `frontend/package.json` 的 `pnpm.overrides` 用來把有 Dependabot 警示的間接依賴拉到修正版。升級 firebase、vite-plugin-pwa、@vue/test-utils 等上游套件後，用 `pnpm why <套件>` 確認上游已自帶修正版，就移除對應的覆寫。

@@ -315,6 +315,22 @@ func TestSite_CSPAddsExtraConnectSrc(t *testing.T) {
 	}
 }
 
+func TestSite_CSPAllowsInlineBootScript(t *testing.T) {
+	_, static := siteFixture(t)
+	// 期望值以 Node 獨立計算：crypto.createHash('sha256').update('console.log("hi")\n').digest('base64')
+	writeFile(t, static, "index.html", "<head><script>console.log(\"hi\")\n</script><script type=\"module\" src=\"/assets/a.js\"></script></head>")
+	h := server.Site(server.New(testdb.New(t), authtest.Verifier{}), static, "http://localhost:9099")
+	for _, p := range []string{"/", "/assets/a.js", "/api/v1/ping"} {
+		got := do(h, "GET", p, "").Header().Get("Content-Security-Policy")
+		if !strings.HasPrefix(got, "default-src 'self'; script-src 'self' 'sha256-jo7h/rwU2GFOH4v2OEo2Qd4wF/pDrQYA1kPSkbFKQrE='; style-src 'self'; ") {
+			t.Errorf("%s CSP = %q", p, got)
+		}
+		if !strings.Contains(got, "securetoken.googleapis.com http://localhost:9099; font-src") {
+			t.Errorf("%s extra connect-src lost: %q", p, got)
+		}
+	}
+}
+
 func TestSite_MissingAssetPlainText(t *testing.T) {
 	_, static := siteFixture(t)
 	h := newSite(t, static)

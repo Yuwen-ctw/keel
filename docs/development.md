@@ -131,13 +131,19 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 
 ### 啟動看門狗
 
-`frontend/public/boot.js` 會在主程式之前執行，不依賴主程式，主程式本身載入失敗時也能運作。因為 CSP 不允許內嵌腳本與樣式，它和 `boot.css` 都是獨立檔案，並列在 `vite.config.ts` 的 `includeAssets`，由 service worker 預先快取。
+`frontend/src/bootWatchdog.js` 是啟動看門狗，不依賴主程式，也不依賴任何外部檔案。建置時，`vite.config.ts` 的外掛會把它內嵌進 `index.html` 的 `<!--keel-boot-watchdog-->` 佔位註解，位置在所有樣式表與腳本之前。
+
+- 這樣設計的原因：外部檔案會和主程式一起卡在 service worker 或網路，內嵌的腳本在解析到它時就會執行。
+- CSP 放行方式：後端 `server.Site` 啟動時讀取 `index.html`，把不帶屬性的 `<script>` 內容算成 SHA-256，加進 `script-src`。
+- 撰寫限制：
+  - 樣式一律用 CSSOM（`element.style`）設定，CSP 的 `style-src` 不會擋。
+  - 內容（含註解）不可出現 script 的結束標籤，否則建置失敗。
 
 主程式透過 `src/lib/boot.ts` 回報啟動階段：
 
 | 階段 | 畫面名稱 | 開始時機 |
 |------|----------|----------|
-| `script` | 載入程式 | `boot.js` 執行時 |
+| `script` | 載入程式 | 看門狗執行時（解析到 `index.html` 的內嵌腳本） |
 | `auth-config` | 取得登入設定 | `main.ts` 開始執行時 |
 | `auth-restore` | 還原登入狀態 | `lib/auth.ts` 取得 `/api/v1/auth/config` 後 |
 | `route` | 載入頁面 | 第一次收到 `onAuthStateChanged` 時 |
@@ -151,11 +157,43 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
   - 未處理的 Promise 拒絕。
   - 第一次導覽的錯誤。頁面檔案載入失敗除外：它會先自動重載一次，仍然失敗時改由修復畫面處理。
 
-畫面會列出卡住的步驟、已等待秒數、版本（主程式檔名的雜湊）、錯誤訊息與網路狀態，並提供以下按鈕：
+顯示前，看門狗會先移除 `index.html` 本身還沒載完的樣式表，因為瀏覽器在樣式表載完前不會畫出畫面。之後主程式才完成時，這些樣式表會放回原位。
+
+主程式之後才插入的樣式表不會移除。Vite 動態匯入路由時插入的 `<link>` 要等它的 `load` 事件，下載中被移除時路由會永遠卡住。看門狗以文件解析完成當下的樣式表為準。
+
+畫面會列出以下資訊：
+- 卡住的步驟
+- 已等待秒數
+- 版本（主程式檔名的雜湊）
+- 錯誤訊息
+- 網路狀態
+- Service worker：頁面是否由 service worker 控制，值為「控制中」「未控制」或「不支援」。
+- 未完成的檔案：頁面上的腳本、樣式表、預先載入檔案中還沒載完的路徑。樣式表看 `sheet`，其他檔案看 Resource Timing 有沒有記錄。
+
+判讀方式：
+- 「未控制」且有未完成的檔案：卡在網路。
+- 「控制中」且有未完成的檔案：卡在 service worker。
+
+畫面提供以下按鈕：
 
 - **重新載入**：重新整理頁面。
-- **修復並重新載入**（次要按鈕）：註銷 service worker、刪除所有 Cache Storage，寫入與 `lib/chunkRecovery` 相同的已修復記號後重新載入。離線且卡在「載入程式」時不顯示，因為清掉快取會讓 App 無法離線使用。
+- **修復並重新載入**（次要按鈕）：註銷 service worker、刪除所有 Cache Storage，寫入與 `lib/chunkRecovery` 相同的已修復記號後重新載入。
+  - 卡住的 service worker 可能永遠不回應，所以最多等 5 秒就照樣重新載入。
+  - 按下後按鈕停用，不會重複執行。
+  - 離線且卡在「載入程式」時不顯示，因為清掉快取會讓 App 無法離線使用。
 - **清除登入資料**：只在卡在「還原登入狀態」時顯示。刪除 IndexedDB `firebaseLocalStorageDb` 後前往 `/login`；刪除被擋住或 3 秒內沒有完成時照樣前往。
+
+### Service worker
+
+`frontend/src/sw.ts` 是自訂的 service worker（vite-plugin-pwa 的 `injectManifest`）。
+
+- 預先快取建置產物與 `includeAssets`。
+- 導覽一律回傳快取的 `index.html`。
+- 查快取超過 3 秒沒回應、拋錯或查不到時，改從網路取（規則在 `src/lib/swRespond.ts`）。
+- 不在預先快取清單的請求（例如 `/api/*`）不處理，交給瀏覽器。
+- 收到 `SKIP_WAITING` 訊息時新版接管（`lib/appUpdate`）。
+
+如果 service worker 程序整個卡死，它自己的逾時不會觸發，只能靠看門狗畫面修復。
 
 在本機模擬卡住：
 
@@ -168,6 +206,8 @@ pnpm dev --host   # 終端機會顯示 http://<電腦區網 IP>:5173
 2. 用 `pnpm build && pnpm preview` 開啟網頁，約 8 秒後會顯示「取得登入設定」。
 
 不要用封鎖請求或停掉後端來模擬：請求會立即失敗，路由守衛照常導向登入頁，不會卡住。
+
+要模擬檔案卡住（停在「載入程式」），可以寫一個靜態伺服器提供 `dist/`，對 `/assets/*.css` 與 `/assets/index-*.js` 的請求不回應。這時「未完成的檔案」會列出這些路徑。注意 `pnpm preview` 不送 CSP，要驗證內嵌腳本的雜湊，需要用正式後端或自行送出 CSP 標頭。
 
 視覺規範集中在 `frontend/src/styles/tokens.css`。
 

@@ -6,8 +6,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0F766E" />
     <title>Keel</title>
-    <link rel="stylesheet" href="/boot.css" />
-    <script src="/boot.js" defer></script>
+    <!-- 啟動看門狗：建置時內嵌 src/bootWatchdog.js，必須在所有樣式表與腳本之前。
+         看門狗以解析完成時的樣式表為 index.html 本身的樣式表；不要加入會插入樣式表的 async 或同步腳本。 -->
+    <!--keel-boot-watchdog-->
   </head>
   <body>
     <div id="app"></div>

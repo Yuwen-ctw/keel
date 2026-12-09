@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import code from '../public/boot.js?raw'
+import code from './bootWatchdog.js?raw'
 
 
 type Boot = { mark(stage: string): void; done(): void; stage: string }
@@ -49,7 +49,7 @@ async function flush() {
   for (let i = 0; i < 50; i++) await Promise.resolve()
 }
 
-describe('boot.js', () => {
+describe('bootWatchdog.js', () => {
   it('8 秒前不顯示，8 秒後顯示「載入程式」', () => {
     run()
     vi.advanceTimersByTime(7999)
@@ -245,6 +245,165 @@ describe('boot.js', () => {
     button('修復並重新載入')!.click()
     await flush()
     expect(assign).toHaveBeenCalledTimes(1)
+  })
+
+  it('修復時 service worker 沒有回應，5 秒後照樣載入，且不重複執行', async () => {
+    const getRegistrations = vi.fn(() => new Promise(() => {}))
+    vi.stubGlobal('navigator', { ...navigator, onLine: true, serviceWorker: { getRegistrations } })
+    vi.stubGlobal('caches', { keys: async () => [], delete: vi.fn() })
+    run()
+    vi.advanceTimersByTime(8000)
+    button('修復並重新載入')!.click()
+    await flush()
+    const busy = button('修復中…')!
+    expect(busy.disabled).toBe(true)
+    busy.click()
+    vi.advanceTimersByTime(4999)
+    expect(assign).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(assign).toHaveBeenCalledTimes(1)
+    expect(getRegistrations).toHaveBeenCalledTimes(1)
+  })
+
+  it('內容不含 </script，可以內嵌', () => {
+    expect(code.toLowerCase()).not.toContain('</script')
+  })
+
+  describe('樣式表阻擋畫面', () => {
+    function link(href: string, loaded: boolean) {
+      const l = document.createElement('link')
+      l.rel = 'stylesheet'
+      l.setAttribute('href', href)
+      Object.defineProperty(l, 'sheet', { value: loaded ? {} : null })
+      return l
+    }
+
+    it('顯示時移除未載完的樣式表、保留已載入的，done 後放回原位', () => {
+      const meta = document.createElement('meta')
+      const a = link('/a.css', false)
+      const b = link('/b.css', true)
+      const c = link('/c.css', false)
+      document.head.append(a, b, c, meta)
+      run()
+      vi.advanceTimersByTime(8000)
+      expect([...document.head.children]).toEqual([b, meta])
+      expect(text()).toContain('/a.css、/c.css')
+      boot().done()
+      expect([...document.head.children]).toEqual([a, b, c, meta])
+    })
+
+    it('主程式之後才插入的樣式表（動態匯入的路由 CSS）不移除', () => {
+      const a = link('/a.css', false)
+      document.head.append(a)
+      run()
+      const route = link('/assets/RouteView.css', false)
+      document.head.append(route)
+      vi.advanceTimersByTime(8000)
+      expect(a.parentNode).toBeNull()
+      expect(route.parentNode).toBe(document.head)
+      expect(text()).toContain('/a.css、/assets/RouteView.css')
+    })
+
+    it('解析中執行時，以解析完成當下的樣式表為準', () => {
+      const state = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
+      run()
+      const a = link('/a.css', false)
+      document.head.append(a)
+      state.mockReturnValue('interactive')
+      document.dispatchEvent(new Event('readystatechange'))
+      const route = link('/assets/RouteView.css', false)
+      document.head.append(route)
+      vi.advanceTimersByTime(8000)
+      expect(a.parentNode).toBeNull()
+      expect(route.parentNode).toBe(document.head)
+    })
+
+    it('原本的下一個節點不在時，放回後仍維持樣式表順序', () => {
+      const a = link('/a.css', false)
+      const gap = document.createElement('meta')
+      const b = link('/b.css', false)
+      const tail = document.createElement('meta')
+      document.head.append(a, gap, b, tail)
+      run()
+      vi.advanceTimersByTime(8000)
+      gap.remove()
+      boot().done()
+      expect([...document.head.children]).toEqual([a, b, tail])
+    })
+
+    it('正常完成時不動樣式表', () => {
+      const a = link('/a.css', false)
+      document.head.append(a)
+      run()
+      boot().done()
+      vi.advanceTimersByTime(8000)
+      expect(a.parentNode).toBe(document.head)
+    })
+  })
+
+  describe('診斷資訊', () => {
+    function row(label: string) {
+      const dt = [...document.querySelectorAll('.boot-screen dt')].find((d) => d.textContent === label)
+      return dt?.nextElementSibling?.textContent
+    }
+
+    it.each([
+      [{ controller: {} }, '控制中'],
+      [{ controller: null }, '未控制'],
+      [undefined, '不支援'],
+    ])('Service worker 狀態 %o → %s', (sw, want) => {
+      vi.stubGlobal('navigator', { ...navigator, onLine: true, serviceWorker: sw })
+      run()
+      vi.advanceTimersByTime(8000)
+      expect(row('Service worker')).toBe(want)
+    })
+
+    it('列出 Resource Timing 沒有記錄的腳本與預先載入檔案', () => {
+      const main = document.createElement('script')
+      main.type = 'module'
+      main.setAttribute('src', '/assets/index-a.js')
+      const pre = document.createElement('link')
+      pre.rel = 'modulepreload'
+      pre.setAttribute('href', '/assets/b.js')
+      document.head.append(main, pre)
+      vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+        { name: new URL('/assets/b.js', document.baseURI).href } as PerformanceEntry,
+      ])
+      run()
+      vi.advanceTimersByTime(8000)
+      expect(row('未完成的檔案')).toBe('/assets/index-a.js')
+    })
+
+    it('都載完時為「無」', () => {
+      vi.spyOn(performance, 'getEntriesByType').mockReturnValue([])
+      run()
+      vi.advanceTimersByTime(8000)
+      expect(row('未完成的檔案')).toBe('無')
+    })
+
+    it('不支援 Resource Timing 時只判斷樣式表', () => {
+      const main = document.createElement('script')
+      main.setAttribute('src', '/assets/index-a.js')
+      document.head.append(main)
+      vi.stubGlobal('performance', {})
+      run()
+      vi.advanceTimersByTime(8000)
+      expect(row('未完成的檔案')).toBe('無')
+    })
+
+    it('mark 時重新計算', () => {
+      const entries: PerformanceEntry[] = []
+      vi.spyOn(performance, 'getEntriesByType').mockImplementation(() => entries)
+      const main = document.createElement('script')
+      main.setAttribute('src', '/assets/index-a.js')
+      document.head.append(main)
+      run()
+      vi.advanceTimersByTime(8000)
+      expect(row('未完成的檔案')).toBe('/assets/index-a.js')
+      entries.push({ name: main.src } as PerformanceEntry)
+      boot().mark('auth-config')
+      expect(row('未完成的檔案')).toBe('無')
+    })
   })
 
   describe('清除登入資料', () => {

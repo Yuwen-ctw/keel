@@ -33,12 +33,9 @@ func setSecurityHeaders(h http.Header, policy string) {
 // Site 是最外層的 handler：/healthz 與 /api/* 交給 api（/api 前綴會被移除），
 // 其餘路徑在 staticDir 非空時提供前端靜態檔並回退到 index.html。
 // 所有回應都帶安全標頭；後端不內含前端檔案。
-// extraConnectSrc 為額外允許的 connect-src 來源（例如 Firebase 模擬器）。
+// extraConnectSrc 為額外允許的 connect-src 來源（例如 Firebase 模擬器）；index.html 的內嵌腳本以雜湊放行（見 sitePolicy）。
 func Site(api http.Handler, staticDir string, extraConnectSrc ...string) http.Handler {
-	policy := csp
-	if len(extraConnectSrc) > 0 {
-		policy = strings.Replace(csp, "securetoken.googleapis.com;", "securetoken.googleapis.com "+strings.Join(extraConnectSrc, " ")+";", 1)
-	}
+	policy := sitePolicy(staticDir, extraConnectSrc)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w.Header(), policy)
 		p := r.URL.Path

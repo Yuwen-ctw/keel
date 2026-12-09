@@ -12,5 +12,5 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue"],
-  "exclude": ["src/styles/fontScale.test.ts", "src/styles/icons.test.ts", "src/styles/radius.test.ts", "src/lib/mention.test.ts"]
+  "exclude": ["src/sw.ts", "src/styles/fontScale.test.ts", "src/styles/icons.test.ts", "src/styles/radius.test.ts", "src/lib/mention.test.ts"]
 }

@@ -1,4 +1,4 @@
-// 回報啟動進度給啟動看門狗（public/boot.js）；看門狗不存在（測試、未經 index.html 載入）時不做任何事。
+// 回報啟動進度給啟動看門狗（src/bootWatchdog.js，建置時內嵌進 index.html）；看門狗不存在（測試、未經 index.html 載入）時不做任何事。
 export type BootStage = 'auth-config' | 'auth-restore' | 'route'
 
 declare global {
