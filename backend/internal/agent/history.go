@@ -24,6 +24,7 @@ type historyContext struct {
 	owner   map[uuid.UUID]uuid.UUID // 事件 id → 最後引用它的訊息 id
 	descs   map[uuid.UUID]string    // 附件描述
 	toolCtx map[uuid.UUID]bool      // 要帶入查詢資料的 AI 訊息 id
+	foods   map[uuid.UUID]foodBrief // 使用者訊息引用的食品
 }
 
 // loadHistoryContext 以一次查詢取得歷史訊息引用的所有事件目前的種類與狀態。
@@ -59,6 +60,9 @@ func loadHistoryContext(ctx context.Context, tx pgx.Tx, history []chat.Message) 
 		return hc, err
 	}
 	hc.descs = descs
+	if hc.foods, err = loadFoodBriefs(ctx, tx, historyMentionIDs(history)); err != nil {
+		return hc, err
+	}
 	if len(ids) == 0 {
 		return hc, nil
 	}
@@ -247,6 +251,9 @@ func encodeHistory(ctx context.Context, tx pgx.Tx, reg *refs.Registry, history [
 func historyText(m chat.Message, hc historyContext) string {
 	text := baseHistoryText(m)
 	if m.Role != "assistant" {
+		if lines := foodRefLines(chat.ParseMentions(m.Content), hc.foods, uuid.UUID.String); lines != "" {
+			text += "\n" + lines
+		}
 		var lines []string
 		for _, id := range m.AttachmentIDs {
 			if d := promptText(hc.descs[id]); d != "" {
@@ -382,4 +389,15 @@ func stripToolContext(s string) string {
 		return s
 	}
 	return strings.TrimSpace(s[:i])
+}
+
+// historyMentionIDs 回傳歷史使用者訊息引用的食品 id（不重複）；AI 訊息中符合格式的文字照一般文字。
+func historyMentionIDs(history []chat.Message) []uuid.UUID {
+	var ms []chat.Mention
+	for _, m := range history {
+		if m.Role == "user" {
+			ms = append(ms, chat.ParseMentions(m.Content)...)
+		}
+	}
+	return mentionIDs(ms)
 }

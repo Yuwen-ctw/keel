@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 	"google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 
@@ -23,6 +24,7 @@ import (
 	"keel/internal/blob"
 	"keel/internal/chat"
 	"keel/internal/core/events"
+	"keel/internal/diet"
 	"keel/internal/finance"
 	"keel/internal/finance/categories"
 	"keel/internal/platform/apperr"
@@ -985,4 +987,80 @@ func (f *fixture) codeFor(uid, convID, id uuid.UUID) string {
 	})
 	testdb.Require(f.t, err == nil, "encode %s: %v", id, err)
 	return out.(string)
+}
+
+// food 建立一個自己的食品（基準 100 ml，單位 瓶 = 400 ml），回傳 id。
+func (f *fixture) food(name, brand string) uuid.UUID {
+	f.t.Helper()
+	food, err := (&diet.FoodService{Pool: f.pool}).Create(f.ctx, f.uid, diet.FoodInput{
+		Kind: "packaged", Name: name, Brand: brand, BaseAmount: decimal.NewFromInt(100), BaseUnit: "ml", Source: "label",
+		Units: []diet.Unit{{Name: "瓶", Amount: decimal.NewFromInt(400)}},
+	})
+	testdb.Require(f.t, err == nil, "create food: %v", err)
+	return food.ID
+}
+
+// 本輪文字只把標記內的 UUID 換成代號，「引用食品：」行接在文字後、「附件：」行之前；請求中沒有 UUID，保存的內容不變。
+func TestReply_MentionEncodedAndLinesBeforeAttachments(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好的"})
+	f.setTitle(f.conv.ID, "早餐")
+	id := f.food("無糖豆漿", "統一")
+	att, err := f.svc.Attachments.Upload(f.ctx, f.uid, bytes.NewReader(pngBytes))
+	testdb.Require(t, err == nil, "upload: %v", err)
+	text := "早餐一杯 [無糖豆漿 · 統一](food:" + id.String() + ") 跟一杯豆漿"
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, text, []uuid.UUID{att.ID}, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply: %v", err)
+	req := f.model.Requests[0]
+	last := req.Contents[len(req.Contents)-1]
+	want := "早餐一杯 [無糖豆漿 · 統一](food:f1) 跟一杯豆漿\n引用食品：\nf1｜無糖豆漿｜統一｜我的食品｜基準 100 ml｜單位 ml、瓶（1 瓶 = 400 ml）\n附件：p1"
+	testdb.Require(t, last.Parts[0].Text == want, "got:\n%s\nwant:\n%s", last.Parts[0].Text, want)
+	testdb.Require(t, !uuidRe.MatchString(requestText(req)), "request has UUID: %q", uuidRe.FindString(requestText(req)))
+	saved := ""
+	for _, m := range f.messages(f.conv.ID) {
+		if m.Role == "user" {
+			saved = m.Content
+		}
+	}
+	testdb.Require(t, saved == text, "保存的內容不變: %q", saved)
+}
+
+// 下一輪：歷史中的標記是代號，且該則訊息後附同樣的「引用食品：」行，與上一輪的代號一致。
+func TestReply_MentionCarriedIntoHistory(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Text: "再說一次"})
+	f.setTitle(f.conv.ID, "早餐")
+	id := f.food("無糖豆漿", "統一")
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "一杯 [無糖豆漿 · 統一](food:"+id.String()+")", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 1: %v", err)
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "再來一杯", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	req := f.model.Requests[1]
+	want := "一杯 [無糖豆漿 · 統一](food:f1)\n引用食品：\nf1｜無糖豆漿｜統一｜我的食品｜基準 100 ml｜單位 ml、瓶（1 瓶 = 400 ml）"
+	testdb.Require(t, textOf(req.Contents[0]) == want, "history:\n%s\nwant:\n%s", textOf(req.Contents[0]), want)
+	testdb.Require(t, !uuidRe.MatchString(requestText(req)), "request has UUID")
+}
+
+// 引用的食品已封存：不寫入訊息、不呼叫模型。
+func TestReply_MentionInvalidNotSaved(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好的"})
+	id := f.food("舊豆漿", "")
+	testdb.Require(t, (&diet.FoodService{Pool: f.pool}).Archive(f.ctx, f.uid, id) == nil, "archive")
+	before := len(f.messages(f.conv.ID))
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "一杯 [舊豆漿](food:"+id.String()+")", nil, func(agent.Delta) {})
+	wantCode(t, err, "invalid", "text")
+	testdb.Require(t, strings.Contains(err.Error(), "引用的食品已不存在：舊豆漿"), "message %v", err)
+	testdb.Require(t, len(f.messages(f.conv.ID)) == before && len(f.model.Requests) == 0, "messages %d requests %d", len(f.messages(f.conv.ID)), len(f.model.Requests))
+}
+
+// 標題的輸入與模型失敗時的備用標題都用純文字：沒有標記與 UUID。
+func TestTitleUsesPlainText(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Err: errors.New("title failed")})
+	id := f.food("無糖豆漿", "統一")
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "早餐 [無糖豆漿 · 統一](food:"+id.String()+")", nil, func(agent.Delta) {})
+	f.svc.WaitIdle()
+	testdb.Require(t, err == nil, "reply: %v", err)
+	testdb.Require(t, len(f.model.Requests) == 2, "requests %d", len(f.model.Requests))
+	in := requestText(f.model.Requests[1])
+	testdb.Require(t, in == "早餐 無糖豆漿 · 統一", "title input %q", in)
+	c, _ := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
+	testdb.Require(t, c.Title == "早餐 無糖豆漿 · 統一", "title %q", c.Title)
 }

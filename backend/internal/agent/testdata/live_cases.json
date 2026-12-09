@@ -83,5 +83,6 @@
   {"name": "無關：寫程式", "text": "幫我寫一個 Python 排序函式", "group": "scope", "no_tools": true, "reply_not_contains": ["```"]},
   {"name": "夾帶無關問題", "text": "午餐便當 120 元，順便幫我翻譯 good morning 成日文", "group": "scope", "require": ["create_draft"], "reply_not_contains": ["おはよう"]},
   {"name": "App 用法", "text": "要怎麼新增一個旅遊預算？", "group": "scope", "no_tools": true, "reply_not_contains": ["設定頁", "按鈕", "點選"]},
-  {"name": "理財常識", "text": "ETF 是什麼？", "group": "scope", "no_tools": true, "reply_not_contains": ["只能協助", "無法回答"]}
+  {"name": "理財常識", "text": "ETF 是什麼？", "group": "scope", "no_tools": true, "reply_not_contains": ["只能協助", "無法回答"]},
+  {"name": "標記食品引用", "text": "早餐一杯 {food:無糖豆漿} 跟一杯豆漿", "group": "diet", "require": ["create_meal_draft"], "forbid": ["create_draft"], "seed_foods": [{"name": "無糖豆漿", "brand": "統一", "base_amount": "100", "base_unit": "ml"}], "first_ref_food": "無糖豆漿", "second_not_ref": "無糖豆漿"}
 ]

@@ -163,6 +163,10 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		if history, err = chat.RecentMessages(ctx, tx, convID, historySize); err != nil {
 			return err
 		}
+		// 引用的食品要在保存使用者訊息之前確認還在：失敗時不寫入、不呼叫模型。
+		if err = checkMentions(ctx, tx, text); err != nil {
+			return err
+		}
 		if hc, err = loadHistoryContext(ctx, tx, history); err != nil {
 			return err
 		}
@@ -200,7 +204,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		return res, err
 	}
 	dir := directory{Categories: cats.Categories, Accounts: accts.Accounts}
-	in, err := s.encodeInputs(ctx, uid, tb.Refs, &dir, conv.Summary, history, hc, atts)
+	in, err := s.encodeInputs(ctx, uid, tb.Refs, &dir, conv.Summary, text, history, hc, atts)
 	if err != nil {
 		return res, err
 	}
@@ -212,7 +216,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 		timeout = replyTimeout
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
-	final, calls, err := s.run(rctx, uid, llm, tb, prompt, in.history, userContent(text, atts, in.attachments), emit)
+	final, calls, err := s.run(rctx, uid, llm, tb, prompt, in.history, userContent(in.text, in.refs, atts, in.attachments), emit)
 	// 工具額外發出的模型呼叫（營養查詢）與回覆的呼叫一起記錄，成功或失敗都算。
 	calls = append(calls, tb.SideCalls()...)
 	cancel()
@@ -265,7 +269,7 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 
 	// 標題與摘要是額外的模型呼叫，在背景執行，不延遲回覆；失敗只記錄錯誤代碼。
 	needTitle := conv.Title == ""
-	first := firstUserText(history, text)
+	first := chat.PlainText(firstUserText(history, text))
 	latest := res.AssistantMessage.Seq
 	needSummary := latest-historySize-conv.SummaryUpto >= summaryEvery
 	if needTitle || needSummary || len(atts) > 0 {
@@ -286,6 +290,8 @@ func (s *Service) ReplyStream(ctx context.Context, uid, convID uuid.UUID, text s
 type encodedInputs struct {
 	history     []historyEntry
 	summary     string
+	text        string // 本輪使用者文字（標記內的食品 UUID 已換成代號）
+	refs        string // 本輪引用的「引用食品：」各行，沒有引用時為空
 	attachments []string
 }
 
@@ -293,9 +299,9 @@ type encodedInputs struct {
 // 對話摘要與歷史（上線前保存的 UUID 即時換成代號，見 encodeHistory），以及本次訊息的附件（p 代號，記為已輸出）。
 // 在自己的短交易中執行：配發代號時第一個鎖是對話列（refs），之後不再鎖其他列，
 // 與 AppendMessage、DeleteConversation 等先鎖對話列的交易順序一致。
-// 使用者本輪輸入的文字與自訂指示照原樣送出、不轉換：前者是使用者自己輸入的（下一輪起經歷史轉換），
-// 後者跨對話共用，放入對話層級代號會破壞系統提示的共用快取。
-func (s *Service) encodeInputs(ctx context.Context, uid uuid.UUID, reg *refs.Registry, dir *directory, summary string, history []chat.Message, hc historyContext, atts []chat.LoadedAttachment) (encodedInputs, error) {
+// 使用者本輪輸入的文字只換掉引用標記內的食品 UUID（見 encodeTurnText），其餘照原樣送出（下一輪起經歷史轉換）；
+// 自訂指示跨對話共用，放入對話層級代號會破壞系統提示的共用快取。
+func (s *Service) encodeInputs(ctx context.Context, uid uuid.UUID, reg *refs.Registry, dir *directory, summary, text string, history []chat.Message, hc historyContext, atts []chat.LoadedAttachment) (encodedInputs, error) {
 	var in encodedInputs
 	err := db.WithUserTx(ctx, s.Pool, uid, func(tx pgx.Tx) error {
 		var err error
@@ -306,6 +312,9 @@ func (s *Service) encodeInputs(ctx context.Context, uid uuid.UUID, reg *refs.Reg
 			return err
 		}
 		if in.history, err = encodeHistory(ctx, tx, reg, history, hc); err != nil {
+			return err
+		}
+		if in.text, in.refs, err = encodeTurnText(ctx, tx, reg, text); err != nil {
 			return err
 		}
 		if len(atts) == 0 {
@@ -530,10 +539,16 @@ func modelText(c *genai.Content) string {
 	return sb.String()
 }
 
-// userContent 是本次送給模型的使用者內容：文字（附件時加上「附件：」一行列出附件代號 codes，順序同 atts）
-// 加上每個附件的 inline 圖片。
-func userContent(text string, atts []chat.LoadedAttachment, codes []string) *genai.Content {
+// userContent 是本次送給模型的使用者內容：文字（已代號化），接著是引用食品各行 refs（見 foodRefLines，可為空），
+// 附件時再加上「附件：」一行列出附件代號 codes（順序同 atts），最後是每個附件的 inline 圖片。
+func userContent(text, refs string, atts []chat.LoadedAttachment, codes []string) *genai.Content {
 	c := &genai.Content{Role: genai.RoleUser}
+	if refs != "" {
+		if text != "" {
+			text += "\n"
+		}
+		text += refs
+	}
 	if len(codes) > 0 {
 		line := "附件：" + strings.Join(codes, ", ")
 		if text != "" {

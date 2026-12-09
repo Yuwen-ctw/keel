@@ -288,3 +288,19 @@ func TestPrompt_ParallelAndReuseRules(t *testing.T) {
 		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
 	}
 }
+
+// 食品引用標記的三條規則：指定的食品一律以 food_id 引用且不再查、沒標記的照原規則、缺單位時請使用者補充。
+func TestSystemPrompt_MentionRule(t *testing.T) {
+	sys := replySystemPrompt(t)
+	for _, want := range []string{
+		"[文字](food:代號)", "一律以 food_id 引用這個代號", "「引用食品」中的單位", "不要再用 search_foods、search_ingredients、lookup_food_nutrition 查這一項", "也不要詢問是否引用",
+		"沒有標記的品名照原本的規則處理，即使名稱與標記的食品相同",
+		"沒有使用者說的單位、也無法換算時，在回覆中說明並請使用者補充份量，不改用其他食品或估算",
+	} {
+		testdb.Require(t, strings.Contains(sys, want), "system prompt lacks %q", want)
+	}
+	// 規則放在「食品資料庫的引用」段落最前面。
+	i, j := strings.Index(sys, "食品資料庫的引用："), strings.Index(sys, "[文字](food:代號)")
+	k := strings.Index(sys, "整個品項（例如使用者吃的")
+	testdb.Require(t, i >= 0 && i < j && j < k, "順序 %d %d %d", i, j, k)
+}

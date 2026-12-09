@@ -72,6 +72,8 @@ type liveCase struct {
 	SeedExpenses  []seedExpense  `json:"seed_expenses,omitempty"`  // 回覆前為使用者建立的已入帳支出（分類「日用品」）
 	MaxCalls      map[string]int `json:"max_calls,omitempty"`      // 工具呼叫次數上限
 	RefFood       string         `json:"ref_food,omitempty"`       // 飲食草稿至少一筆以此名稱食品的 food_id 引用
+	FirstRefFood  string         `json:"first_ref_food,omitempty"` // 飲食草稿的第一筆紀錄以此名稱食品的 food_id 引用
+	SecondNotRef  string         `json:"second_not_ref,omitempty"` // 飲食草稿的第二筆紀錄不得以此名稱食品引用
 	NoRef         bool           `json:"no_ref,omitempty"`         // 飲食草稿沒有任何紀錄帶 food_id
 	NoSave        bool           `json:"no_save,omitempty"`        // 飲食草稿的 new_foods 全部 save=false
 	Components    bool           `json:"components,omitempty"`     // 飲食草稿至少一筆紀錄帶 components 拆解明細
@@ -555,7 +557,7 @@ func TestLiveEval(t *testing.T) {
 		for i := 0; i < runs; i++ {
 			uid := seedEvalUser(ctx, t, pool, ev, time.Now())
 			uids = append(uids, uid)
-			seedFoods(ctx, t, pool, uid, c.SeedFoods)
+			seeded := seedFoods(ctx, t, pool, uid, c.SeedFoods)
 			for _, text := range c.Instructions {
 				_, err := (&chat.Service{Pool: pool}).CreateInstruction(ctx, uid, text)
 				testdb.Require(t, err == nil, "建立自訂指示：%v", err)
@@ -573,7 +575,7 @@ func TestLiveEval(t *testing.T) {
 			}
 			h := &harness{pool: pool, uid: uid, convo: conv.ID}
 			rec.reset()
-			res, err := svc.Reply(ctx, uid, conv.ID, c.Text, attIDs, func(agent.Delta) {})
+			res, err := svc.Reply(ctx, uid, conv.ID, mentionText(c.Text, seeded), attIDs, func(agent.Delta) {})
 			steps := rec.takeSteps()
 			args := rec.takeArgs()
 			r := evalRun{tools: rec.take(), err: err}
@@ -1032,9 +1034,10 @@ func reportEval(t *testing.T, modelName string, runs int, order []liveCase, resu
 }
 
 // seedFoods 為使用者建立食品；字串形式為料理（基準 1 碗、熱量 500），物件形式用給定的品牌與基準（熱量 350）。
-func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.UUID, foods []seedFood) {
+func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.UUID, foods []seedFood) map[string]string {
 	t.Helper()
 	fs := &diet.FoodService{Pool: pool}
+	marks := map[string]string{}
 	for _, f := range foods {
 		in := diet.FoodInput{Kind: "food", Name: f.Name, BaseAmount: decimal.NewFromInt(1), BaseUnit: "碗",
 			Nutrients: diet.Nutrients{Energy: decimal.NewFromInt(500)}, Source: "estimate",
@@ -1046,9 +1049,23 @@ func seedFoods(ctx context.Context, t *testing.T, pool *pgxpool.Pool, uid uuid.U
 			in.Nutrients.Energy = decimal.NewFromInt(350)
 			in.Units = []diet.Unit{{Name: "份", Amount: amt}}
 		}
-		_, err := fs.Create(ctx, uid, in)
+		created, err := fs.Create(ctx, uid, in)
 		testdb.Require(t, err == nil, "食品 %s：%v", f.Name, err)
+		display := f.Name
+		if f.Brand != "" {
+			display += " · " + f.Brand
+		}
+		marks[f.Name] = "[" + display + "](food:" + created.ID.String() + ")"
 	}
+	return marks
+}
+
+// mentionText 把案例文字中的 {food:食品名稱} 換成該食品的引用標記（食品由 seed_foods 建立）；沒有占位符的文字照原樣。
+func mentionText(text string, marks map[string]string) string {
+	for name, mark := range marks {
+		text = strings.ReplaceAll(text, "{food:"+name+"}", mark)
+	}
+	return text
 }
 
 // harness 是一個評估使用者在一個對話中的代號對照；模型送出的工具參數是代號，比對前要換回 UUID。
@@ -1117,7 +1134,7 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 			why = append(why, "回覆不得包含 "+bad)
 		}
 	}
-	if c.RefFood == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" && c.MinEntries == 0 && len(c.ComponentQty) == 0 && c.ProteinRange == nil {
+	if c.RefFood == "" && c.FirstRefFood == "" && c.SecondNotRef == "" && !c.NoRef && !c.NoSave && !c.Components && c.ComponentRefFood == "" && c.NoComponentRef == "" && c.MinEntries == 0 && len(c.ComponentQty) == 0 && c.ProteinRange == nil {
 		return why
 	}
 	type meal struct {
@@ -1160,6 +1177,7 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	refFound, anyRef, anySave, anyComponents, compRef, noRefHit := false, false, false, false, false, false
 	entries := 0
+	var refNames []string // 每筆紀錄引用的食品名稱（依序，沒引用為空字串）
 	qtyOK := map[string]bool{}
 	qtySeen := map[string][]string{}
 	protein := decimal.Zero
@@ -1179,6 +1197,11 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	for _, m := range meals {
 		entries += len(m.Entries)
 		for _, e := range m.Entries {
+			name := ""
+			if e.FoodID != nil && e.FoodName != nil {
+				name = *e.FoodName
+			}
+			refNames = append(refNames, name)
 			anyComponents = anyComponents || len(e.Components) > 0
 			protein = protein.Add(e.Nutrients.Protein)
 			if len(e.Components) == 0 && e.Quantity != nil && e.Unit != nil {
@@ -1210,6 +1233,12 @@ func checkCase(ctx context.Context, t *testing.T, ev *events.Service, uid uuid.U
 	}
 	if c.RefFood != "" && !refFound {
 		why = append(why, "沒有引用 "+c.RefFood)
+	}
+	if c.FirstRefFood != "" && (len(refNames) < 1 || refNames[0] != c.FirstRefFood) {
+		why = append(why, "第一筆沒有引用 "+c.FirstRefFood)
+	}
+	if c.SecondNotRef != "" && (len(refNames) < 2 || refNames[1] == c.SecondNotRef) {
+		why = append(why, "第二筆不存在或不該引用 "+c.SecondNotRef)
 	}
 	if c.ComponentRefFood != "" && !compRef {
 		why = append(why, "沒有在 components 引用 "+c.ComponentRefFood)
