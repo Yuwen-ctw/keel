@@ -310,6 +310,28 @@ describe('MealForm', () => {
     })
     const commitBody = () => apiMock.mock.calls.find((c) => c[0] === 'POST' && c[1] === '/v1/events')![2]
 
+    it('posted：切回營養素、不改數字就儲存，set 帶合計營養與 components: []', async () => {
+      apiMock.mockImplementation(async (_m: string, path: string) => (path === '/v1/events' ? { id: 'ev9' } : {}))
+      const w = mount(MealForm, { props: { entry: dish(), mode: 'posted' } })
+      await w.findAll('.mode button').find((b) => b.text() === '營養素')!.trigger('click')
+      expect((w.find('[name="nutrient_energy"]').element as HTMLInputElement).value).toBe('122.9')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      const set = commitBody().payload.diet.amendments[0].set
+      expect(set.components).toEqual([])
+      expect(set.nutrients.energy).toBe('122.9')
+    })
+
+    it('明細有未完成的列時儲存：明細區顯示可讀的原因，不送出', async () => {
+      const w = mount(MealForm, { props: { entry: dish(), mode: 'posted' } })
+      await w.findAll('[data-testid="component-row"]')[0].find('input').setValue('')
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(w.text()).toContain('明細尚未完成，請先修正')
+      expect(w.text()).not.toContain('invalid')
+      expect(apiMock).not.toHaveBeenCalled()
+    })
+
     it('顯示明細編輯、不顯示營養素欄位', () => {
       const w = mount(MealForm, { props: { entry: dish(), mode: 'posted' } })
       expect(w.findAll('[data-testid="component-row"]')).toHaveLength(2)
@@ -548,6 +570,32 @@ describe('MealForm 新增模式', () => {
     await field(w, 'quantity').setValue('1')
     expect((field(w, 'nutrient_energy').element as HTMLInputElement).value).toBe('260')
     expect(field(w, 'nutrient_energy').attributes('disabled')).toBeDefined()
+  })
+
+  it('切到明細後沒有任何項目：顯示「至少要有一項明細」，不送出', async () => {
+    const { w } = mountNew()
+    await field(w, 'name').setValue('便當')
+    await w.findAll('.mode button').find((b) => b.text() === '明細')!.trigger('click')
+    await submit(w)
+    expect(w.text()).toContain('至少要有一項明細')
+    expect(apiMock).not.toHaveBeenCalled()
+  })
+
+  it('已填營養切到明細後儲存：送出明細，不送營養', async () => {
+    apiMock.mockResolvedValue({ id: 'ev1' })
+    const { w } = mountNew()
+    await field(w, 'name').setValue('便當')
+    await field(w, 'quantity').setValue('1')
+    await field(w, 'unit').setValue('個')
+    await field(w, 'nutrient_energy').setValue('850')
+    await w.findAll('.mode button').find((b) => b.text() === '明細')!.trigger('click')
+    expect(w.findAll('[data-testid="component-row"]')).toHaveLength(1)
+    await submit(w)
+    const e = body().payload.diet.entries[0]
+    expect(e.nutrients).toBeUndefined()
+    expect(e.components).toHaveLength(1)
+    expect(e.components[0]).toMatchObject({ name: '便當', food_id: null, quantity: '1', unit: '個', source: 'user' })
+    expect(e.components[0].nutrients.energy).toBe('850')
   })
 
   it('選取後品名改為食品名稱（@關鍵字移除），之後仍可修改', async () => {

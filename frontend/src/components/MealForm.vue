@@ -20,6 +20,7 @@ import { cachedFood, rememberFood } from '../lib/foodCache'
 import { isFormError, STALE_MESSAGE, type useManualCreate } from '../lib/manualCreate'
 import {
   blankMealForm,
+  COMPONENTS_INVALID_MESSAGE,
   buildMealSet,
   draftEntryFromForm,
   mealFormValue,
@@ -90,7 +91,7 @@ const errs = computed(() => ({ ...propError.value, ...errors.value }))
 function validate(): boolean {
   const mode = props.mode === 'new' ? 'new' : props.mode === 'draft' ? 'draft' : 'change'
   errors.value = validateMealForm(value.value, mode, base ?? null)
-  if (value.value.components !== null && componentsInvalid.value) errors.value.components = 'invalid'
+  if (value.value.components !== null && componentsInvalid.value) errors.value.components = COMPONENTS_INVALID_MESSAGE
   return Object.keys(errors.value).length === 0
 }
 
