@@ -11,11 +11,10 @@ import { eventRevision } from '../lib/eventRevision'
 import { forgetFoods, loadFood } from '../lib/foodCache'
 import { forgetInstruments, loadInstruments } from '../lib/instrumentCache'
 import { foodUpdateIds, type SettingsPayload } from '../lib/settingsOps'
-import type { Amendment } from '../lib/amendmentEdit'
 import { requestReapply } from '../lib/reapplyQueue'
 import { canSaveAsTemplate, type Finance } from '../lib/financeLines'
 import { batchTitle, setAll, toggle } from '../lib/batchEdit'
-import { adapterFor, cardFoodIds, cardFooter, cardItems, composition, type CardItem } from '../lib/items/events'
+import { adapterFor, cardFoodIds, cardFooter, cardItems, composition, EVENT_KIND_NAME, hasTrades, type CardItem } from '../lib/items/events'
 import { useItemCtx } from '../lib/items/useItemCtx'
 import type { BatchView, DietPayload, EventDoc as BaseEventDoc } from '../lib/events'
 import Button from './Button.vue'
@@ -85,21 +84,18 @@ function lineTitle(f: Finance): string {
 const headTitle = computed(() => {
   const k = ev.value?.kind
   const on = ev.value ? formatDate(ev.value.occurred_on) : ''
-  if (k === 'meal' || k === 'meal_amendment') return `${k === 'meal' ? '飲食紀錄' : '飲食修改提案'} · ${on}`
-  if (k === 'settings_change') return `設定變更 · ${on}`
+  // 飲食紀錄的卡片標題多「紀錄」二字；其餘種類名稱與修改彈窗共用
+  if (k === 'meal') return `飲食紀錄 · ${on}`
+  if (k === 'meal_amendment' || k === 'settings_change') return `${EVENT_KIND_NAME[k]} · ${on}`
   if (k === 'snapshot_revision') return `快照修正 · ${revision.value ? formatDate(revision.value.date) : ''}`
   if (k === 'batch_edit') return batchTitle(batchView.value.rows)
-  const base = k === 'amendment' ? '修改提案' : k === 'salary' ? '薪資草稿' : lineTitle(finance.value)
+  const base = k === 'amendment' ? EVENT_KIND_NAME.amendment : k === 'salary' ? `${EVENT_KIND_NAME.salary}草稿` : lineTitle(finance.value)
   return `${base} · ${on}`
 })
 
 // ---- 項目 ----
 
 // 投資交易的標的清單（新標的判斷）：含交易的草稿才讀，所有卡片與彈窗共用一份快取；先前失敗的在下次讀到事件時重讀
-function hasTrades(e: EventDoc): boolean {
-  const f = e.payload?.finance
-  return (f?.trades?.length ?? 0) > 0 || ((f?.amendments ?? []) as Amendment[]).some((a) => a.target === 'investment_trade')
-}
 watch(ev, (e) => {
   if (e && e.status === 'draft' && hasTrades(e)) void loadInstruments()
 })

@@ -54,6 +54,10 @@ const accountOptions = computed(() =>
 const currency = computed(() => accounts.value.find((a) => a.id === accountId.value)?.currency ?? null)
 const cur = computed(() => (currency.value ? `（${currency.value}）` : ''))
 const needsNew = computed(() => tradeNeedsNew(props.modelValue, props.isKnown))
+// 顯示在欄位下的錯誤鍵（依目前顯示的欄位）：其餘錯誤由彈窗顯示在表單上方
+defineExpose({
+  errorKeys: computed(() => ['account_id', 'symbol', 'quantity', 'price', 'fee', 'tax', 'note', ...(needsNew.value ? ['name', 'asset_class'] : [])]),
+})
 </script>
 
 <template>

@@ -39,6 +39,8 @@ const { mark, restore, patchAt } = useOriginal({
 })
 // 還原內容：只把食品的這個鍵（或這一項營養素）設回原值
 const foodPatch = (key: string) => patchAt('food', key)
+// 顯示在欄位下的錯誤鍵（依目前顯示的欄位）：其餘錯誤由彈窗顯示在表單上方
+defineExpose({ errorKeys: ['name', 'brand', 'base_amount', 'base_unit', ...NUTRIENTS.map((n) => n.key)] })
 </script>
 
 <template>

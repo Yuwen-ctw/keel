@@ -220,6 +220,28 @@ describe('FoodRefField', () => {
     expect(current(w)).toBe(other)
   })
 
+  it('待確認的選取回報 invalid：出現時 true，取消、確定或外部換值後 false', async () => {
+    searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
+    const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300'), source: 'user' }
+    const w = mountField({ modelValue: value({ components: [comp] }), hasComponents: true })
+    const pickAgain = async () => {
+      await w.find('input[name="name"]').setValue('@豆漿')
+      await settle()
+      await w.find('[role="option"]').trigger('click')
+    }
+    await pickAgain()
+    expect(w.emitted('invalid')).toEqual([[true]])
+    await w.findAll('button').find((b) => b.text() === '取消')!.trigger('click')
+    expect(w.emitted('invalid')).toEqual([[true], [false]])
+    await w.setProps({ modelValue: value({ components: [comp] }) })
+    await pickAgain()
+    await w.setProps({ modelValue: value({ name: '另一筆', components: [comp] }) })
+    expect(w.emitted('invalid')).toEqual([[true], [false], [true], [false]])
+    await pickAgain()
+    await w.findAll('button').find((b) => b.text() === '確定')!.trigger('click')
+    expect(w.emitted('invalid')!.at(-1)).toEqual([false])
+  })
+
   it('確認列的按鈕隨欄位停用', async () => {
     searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
     const comp = { id: 'c1', name: '麵', food_id: null, quantity: '1', unit: '份', nutrients: nut('300'), source: 'user' }

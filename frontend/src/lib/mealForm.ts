@@ -120,6 +120,10 @@ export function blankMealForm(siblings: MealFormValue[]): MealFormValue {
 }
 
 // 營養素依食品鎖定（引用中）
+// 表單還不能儲存的原因（品名欄、明細編輯器回報）
+export const PENDING_REF_MESSAGE = '請先確認是否改為引用食品'
+export const COMPONENTS_INVALID_MESSAGE = '明細尚未完成，請先修正'
+
 export const isRefLocked = (v: MealFormValue): boolean => !!v.food
 
 // 改為引用食品：原單位不在食品的單位中時，數量與單位改為食品基準量；營養依食品換算。

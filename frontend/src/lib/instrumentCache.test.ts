@@ -54,3 +54,29 @@ describe('instrumentCache', () => {
     expect(apiMock).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('instrumentCache 清除與進行中的請求', () => {
+  it('請求進行中清除：舊請求完成後不寫回舊清單，下次呼叫重新讀取', async () => {
+    let resolveOld!: (v: unknown) => void
+    apiMock.mockImplementationOnce(() => new Promise((r) => (resolveOld = r)))
+    const old = loadInstruments()
+    forgetInstruments()
+    apiMock.mockResolvedValueOnce({ items: [{ symbol: 'VT', market: 'US' }, { symbol: '0050', market: 'TW' }] })
+    const fresh = loadInstruments()
+    expect(apiMock).toHaveBeenCalledTimes(2)
+    await fresh
+    resolveOld({ items: [{ symbol: 'VT', market: 'US' }] })
+    await old
+    expect(instrumentList()).toEqual([{ symbol: 'VT', market: 'US' }, { symbol: '0050', market: 'TW' }])
+  })
+
+  it('請求進行中清除後沒有再讀取：舊請求完成後清單仍未知', async () => {
+    let resolveOld!: (v: unknown) => void
+    apiMock.mockImplementationOnce(() => new Promise((r) => (resolveOld = r)))
+    const old = loadInstruments()
+    forgetInstruments()
+    resolveOld({ items: [{ symbol: 'VT', market: 'US' }] })
+    await old
+    expect(instrumentList()).toBeNull()
+  })
+})

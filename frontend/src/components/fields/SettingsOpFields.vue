@@ -175,6 +175,24 @@ function pickFood(f: Food) {
     settings: { ...payload.value, names: { ...payload.value.names, [f.id]: f.name } },
   })
 }
+// 顯示在欄位下的錯誤鍵（依目前顯示的欄位）：其餘錯誤由彈窗顯示在表單上方
+const foodFields = ref<{ errorKeys: string[] } | null>(null)
+const OP_ERROR_KEYS: Record<string, string[]> = {
+  category_rename: ['name'],
+  category_merge: ['id', 'into'],
+  category_archive: ['id'],
+  budget_rule_create: ['expense_category_id', 'budget_id', 'effective_from'],
+  nutrient_target_set: ['min', 'max'],
+  food_archive: ['id'],
+}
+defineExpose({
+  errorKeys: computed<string[]>(() => {
+    if (isFood.value) return foodFields.value?.errorKeys ?? []
+    if (op.value.op !== 'category_create') return OP_ERROR_KEYS[op.value.op] ?? []
+    const s = shows.value
+    return ['kind', 'name', ...(s.parent ? ['parent_id'] : []), ...(s.nature ? ['nature'] : []), ...(s.currency ? ['currency'] : [])]
+  }),
+})
 </script>
 
 <template>
@@ -182,6 +200,7 @@ function pickFood(f: Food) {
     <template v-if="isFood">
       <p v-if="foodStatus" class="food-orig">原本：{{ foodStatus }}</p>
       <FoodFields
+        ref="foodFields"
         :model-value="foodValue"
         :errors="errors"
         :disabled="disabled"

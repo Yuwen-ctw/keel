@@ -240,6 +240,11 @@ function restoreIngredients() {
   restore('ingredients')
   panel.value = 'none'
 }
+// 顯示在欄位下的錯誤鍵（依目前顯示的欄位）：其餘錯誤由彈窗顯示在表單上方
+// 組合的營養素錯誤顯示在上方的錯誤列，也算已顯示
+defineExpose({
+  errorKeys: computed(() => ['kind', 'name', 'brand', 'base_amount', 'base_unit', 'units', ...NUTRIENTS.map((n) => `nutrients.${n.key}`), ...(isRecipe.value ? ['ingredients'] : [])]),
+})
 </script>
 
 <template>

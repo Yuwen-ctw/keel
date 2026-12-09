@@ -87,6 +87,10 @@ const toOptions = computed(() => transferToOptions(accounts.value, props.modelVa
 const fromCurrency = computed(() => currencyOf(fromId.value))
 const toCurrency = computed(() => currencyOf(toId.value))
 const crossCurrency = computed(() => isCross(props.modelValue))
+// 顯示在欄位下的錯誤鍵（依目前顯示的欄位）：其餘錯誤由彈窗顯示在表單上方
+defineExpose({
+  errorKeys: computed(() => ['from_account_id', 'to_account_id', 'amount_from', 'note', ...(crossCurrency.value ? ['amount_to', 'fx_rate'] : [])]),
+})
 </script>
 
 <template>

@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, watch, watchPostEffect } from 'vue'
-import { AMEND_LOCKED, type AmendTarget, type Amendment } from '../lib/amendmentEdit'
+import { computed, KeepAlive, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import type { Amendment } from '../lib/amendmentEdit'
 import { api, ApiError } from '../lib/api'
-import { useCatalog } from '../lib/catalog'
-import type { DietAmendment, DietEntry, DietNewFood, EventDoc } from '../lib/events'
+import type { DietAmendment, EventDoc } from '../lib/events'
 import { loadInstruments } from '../lib/instrumentCache'
 import { amendRow, financeAmendView, mealAmendView } from '../lib/items/amend'
-import { adapterFor, type CardItem, type SheetEntry } from '../lib/items/events'
+import { adapterFor, EVENT_KIND_NAME, hasTrades, type CardItem, type SheetEntry } from '../lib/items/events'
 import { itemDef } from '../lib/items/registry'
 import {
   addEntry,
@@ -25,7 +24,8 @@ import {
 } from '../lib/items/sheet'
 import type { ItemKind } from '../lib/items/types'
 import { useItemCtx } from '../lib/items/useItemCtx'
-import { mealFormValue, newFoodOptions } from '../lib/mealForm'
+import { useSheetCatalog } from '../lib/items/useSheetCatalog'
+import { useSheetForm } from '../lib/items/useSheetForm'
 import { showError } from '../lib/notice'
 import Button from './Button.vue'
 import Icon from './Icon.vue'
@@ -34,7 +34,8 @@ import ItemRow from './ItemRow.vue'
 import Sheet from './Sheet.vue'
 
 // 修改彈窗：以項目切換、修改、新增、移除，一次儲存整份草稿。
-// 狀態與規則在 lib/items/sheet（純函式），這裡只負責畫面、事件與送出
+// 狀態與規則在 lib/items/sheet（純函式），目錄需求與表單接線在 useSheetCatalog、useSheetForm，
+// 這裡只負責畫面、事件與送出
 const props = defineProps<{
   modelValue: boolean
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -45,15 +46,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; saved: []; stale: [] }>()
 
-const KIND_TITLE: Record<string, string> = {
-  general: '記帳',
-  salary: '薪資',
-  meal: '飲食',
-  amendment: '修改提案',
-  meal_amendment: '飲食修改提案',
-  settings_change: '設定變更',
-}
-const title = computed(() => `修改 · ${KIND_TITLE[props.event.kind] ?? '草稿'}`)
+const title = computed(() => `修改 · ${EVENT_KIND_NAME[props.event.kind] ?? '草稿'}`)
 
 const adapter = computed(() => adapterFor(props.event))
 const ctx = useItemCtx(() => props.event)
@@ -61,34 +54,28 @@ const state = shallowRef<SheetState | null>(null)
 const saving = ref(false)
 const confirmingClose = ref(false)
 const plusOpen = ref(false)
-// 欄位區自己回報、不在值裡的狀態（以項目 id 為鍵）：明細有誤（MealFields 的 invalid）、食材讀取中或失敗（blocked）
-const invalid = ref<Record<number, boolean>>({})
-const blocked = ref<Record<number, boolean>>({})
-// 變更類項目的比較基準（開啟時算一次，欄位區以物件身分判斷外部換值，不每次重算）
-let originals = new Map<number, unknown>()
+
+const visible = computed(() => (state.value ? visibleEntries(state.value) : []))
+const current = computed(() => visible.value.find((e) => e.id === state.value?.current) ?? null)
+
+const { catalogError, retryCatalog, budgetCurrencyOf } = useSheetCatalog(() => props.event)
+const sheetForm = useSheetForm({ event: () => props.event, state, visible, ctx, saving, budgetCurrencyOf })
+const { isChange, amendmentOf, formOf, errorsOf, formProps, formListeners, extras } = sheetForm
 
 // 開啟時的 payload；卡片重新讀取後內容不同（例如 AI 取代了草稿）就關閉，不以舊的項目寫回
 let snapshot = ''
 const payloadJson = () => JSON.stringify(props.event.payload ?? null)
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function hasTrades(ev: EventDoc<any>): boolean {
-  const f = ev.payload?.finance
-  return (f?.trades?.length ?? 0) > 0 || ((f?.amendments ?? []) as Amendment[]).some((a) => a.target === 'investment_trade')
-}
 
 function init() {
   const a = adapter.value
   if (!a) return
   snapshot = payloadJson()
   const s = initSheet(a, props.event, props.start, ctx.value)
-  originals = new Map(s.entries.map((e) => [e.id, originalOf(e)]))
+  sheetForm.reset(s.entries)
   state.value = s
   saving.value = false
   confirmingClose.value = false
   plusOpen.value = false
-  invalid.value = {}
-  blocked.value = {}
   // 標的清單（新標的判斷）：先前讀取失敗的在這裡重讀
   if (hasTrades(props.event)) void loadInstruments()
 }
@@ -112,14 +99,10 @@ watch(
 
 // ---- 項目 ----
 
-const visible = computed(() => (state.value ? visibleEntries(state.value) : []))
-const current = computed(() => visible.value.find((e) => e.id === state.value?.current) ?? null)
 const changes = computed(() => (state.value ? dirtyCount(state.value, ctx.value) : 0))
 const dateChanged = computed(() => !!state.value && state.value.date !== null && state.value.date !== props.event.occurred_on)
 // 放棄詢問的項數：項目的修改加上事件日期的修改
 const unsaved = computed(() => changes.value + (dateChanged.value ? 1 : 0))
-
-const isChange = (e: SheetEntry) => e.source?.group === 'amendments'
 
 function kindLabel(e: SheetEntry): string {
   const label = itemDef(e.kind).label
@@ -144,13 +127,13 @@ const strip = computed(() =>
   })),
 )
 
-// 目前項目切換時捲入可視範圍；表單重新掛載，前一個表單的明細錯誤狀態不再適用
+// 目前項目切換時捲入可視範圍。各項目的表單保留在 KeepAlive 中：輸入到一半的內容（例如明細列）
+// 與它回報的未完成狀態跟著保留，切回時仍看得到
 const stripEl = ref<HTMLElement | null>(null)
 watch(
   () => state.value?.current,
   async (id) => {
     if (id === undefined) return
-    if (invalid.value[id]) invalid.value = { ...invalid.value, [id]: false }
     await nextTick()
     stripEl.value?.querySelector<HTMLElement>(`[data-id="${id}"]`)?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
   },
@@ -162,8 +145,10 @@ function select(id: number) {
   state.value = selectEntry(state.value, id)
 }
 
-// 「+」：只有一種可新增時直接新增，多種時展開選單
+// 「+」：只有一種可新增時直接新增，多種時展開選單；選單開著時按 Esc 或點選單外面關閉
 const plusKinds = computed<ItemKind[] | null>(() => adapter.value?.sheetKinds ?? null)
+const plusEl = ref<HTMLElement | null>(null)
+const plusMenuEl = ref<HTMLElement | null>(null)
 function onPlus() {
   const kinds = plusKinds.value
   if (saving.value || !kinds) return
@@ -175,6 +160,29 @@ function add(kind: ItemKind) {
   plusOpen.value = false
   state.value = addEntry(state.value, kind, ctx.value)
 }
+function onOutside(e: Event) {
+  const t = e.target as Node | null
+  if (t && (plusEl.value?.contains(t) || plusMenuEl.value?.contains(t))) return
+  plusOpen.value = false
+}
+// Esc 只關選單：在捕獲階段攔下，不讓彈窗把它當成關閉
+function onMenuKey(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return
+  e.stopPropagation()
+  plusOpen.value = false
+  plusEl.value?.focus()
+}
+function listenOutside(on: boolean) {
+  if (on) {
+    document.addEventListener('pointerdown', onOutside, true)
+    document.addEventListener('keydown', onMenuKey, true)
+  } else {
+    document.removeEventListener('pointerdown', onOutside, true)
+    document.removeEventListener('keydown', onMenuKey, true)
+  }
+}
+watch(plusOpen, listenOutside)
+onBeforeUnmount(() => listenOutside(false))
 
 function remove() {
   if (!state.value || saving.value) return
@@ -193,15 +201,6 @@ const showDate = computed(() => !!state.value && state.value.date !== null && !p
 
 // ---- 目標紀錄（變更類項目）----
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const payload = computed<any>(() => props.event.payload ?? {})
-function amendmentOf(e: SheetEntry): Amendment | DietAmendment | undefined {
-  if (!e.source) return undefined
-  return props.event.kind === 'amendment'
-    ? payload.value.finance?.amendments?.[e.source.index]
-    : payload.value.diet?.amendments?.[e.source.index]
-}
-
 // 以修改列的呈現顯示原紀錄（含日期），不含提案的修改
 const targetItem = computed<CardItem | null>(() => {
   const e = current.value
@@ -214,99 +213,25 @@ const targetItem = computed<CardItem | null>(() => {
 
 // ---- 表單 ----
 
-function originalOf(e: SheetEntry): unknown {
-  if (!isChange(e) || !e.target) return undefined
-  return e.kind === 'meal_entry' ? mealFormValue(e.target as unknown as DietEntry) : e.target
-}
-
-const catalog = useCatalog()
-function budgetCurrencyOf(id: unknown): string | undefined {
-  const b = (catalog.budget.data.value ?? []).find((x) => x.id === id)
-  return b ? (b.currency ?? 'TWD') : undefined
-}
-
-// 同一張草稿的新食品（品名欄可 @ 引用）：彈窗中目前的新食品內容
-const newFoods = computed(() =>
-  newFoodOptions(visible.value.filter((e) => e.kind === 'new_food').map((e) => e.value as DietNewFood)),
-)
-
-const form = computed(() => {
-  const e = current.value
-  return e && e.value !== null && !e.void ? (itemDef(e.kind).form ?? null) : null
-})
-
-const errorsOf = (e: SheetEntry) => state.value?.errors.get(e.id) ?? {}
-
-// 依種類給欄位區的 props：變更類項目有原值與鎖定欄位，收入修改提案不依帳戶改幣別，
-// 預算異動修改只列同幣別預算，草稿的投資交易判斷新標的，飲食草稿可引用新食品
-function formProps(e: SheetEntry): Record<string, unknown> {
-  const p: Record<string, unknown> = { errors: errorsOf(e), disabled: saving.value }
-  const change = isChange(e)
-  if (change) p.original = originals.get(e.id)
-  if (change && props.event.kind === 'amendment') {
-    const target = (amendmentOf(e) as Amendment | undefined)?.target as AmendTarget | undefined
-    p.locked = target ? AMEND_LOCKED[target] : []
-  }
-  if (e.kind === 'income' && change) p.keepCurrency = true
-  if (e.kind === 'trade' && !change) p.isKnown = ctx.value.isKnownInstrument
-  if (e.kind === 'budget_entry' && change) p.onlyCurrency = budgetCurrencyOf(e.target?.budget_id)
-  if (e.kind === 'meal_entry' && !change && props.event.kind === 'meal') p.newFoods = newFoods.value
-  return p
-}
-
-// 只接該種類欄位區會送出的事件，其餘不掛（避免落到根元素成為原生事件監聽）
-function formListeners(e: SheetEntry): Record<string, (v: boolean) => void> {
-  if (e.kind === 'meal_entry') return { invalid: (v) => (invalid.value = { ...invalid.value, [e.id]: v }) }
-  if (e.kind.startsWith('op:')) return { blocked: (v) => (blocked.value = { ...blocked.value, [e.id]: v }) }
-  return {}
-}
+const form = computed(() => formOf(current.value))
 
 function onUpdate(id: number, value: unknown) {
   if (!state.value || saving.value) return
   state.value = updateEntry(state.value, id, value)
 }
 
-// 這一項的錯誤中，表單沒有顯示在欄位下的（項目層級、或沒有對應欄位的鍵），顯示在表單上方
-const formEl = ref<HTMLElement | null>(null)
-const entryMessages = shallowRef<string[]>([])
-watchPostEffect(() => {
+// 這一項的錯誤中，欄位區沒有顯示在欄位下的（項目層級 ''、或欄位區目前沒有這個欄位），顯示在表單上方。
+// 欄位區以 errorKeys 公開它目前顯示的錯誤鍵；沒有表單時全部顯示在上方
+const formRef = ref<{ errorKeys?: string[] } | null>(null)
+const entryMessages = computed(() => {
   const e = current.value
-  const errors = e ? errorsOf(e) : {}
-  const shown = new Set(
-    [...(formEl.value?.querySelectorAll('.err') ?? [])].filter((el) => !el.classList.contains('top')).map((el) => el.textContent?.trim()),
-  )
-  const list = Object.entries(errors)
-    .filter(([k, m]) => k === '' || !shown.has(m))
+  if (!e) return []
+  const shown = new Set(form.value ? (formRef.value?.errorKeys ?? []) : [])
+  const list = Object.entries(errorsOf(e))
+    .filter(([k]) => k === '' || !shown.has(k))
     .map(([, m]) => m)
-  const next = [...new Set(list)]
-  if (next.join('\n') !== entryMessages.value.join('\n')) entryMessages.value = next
+  return [...new Set(list)]
 })
-
-// ---- 目錄 ----
-
-type CatKey = 'expense' | 'income' | 'budget' | 'tag' | 'accounts'
-const FINANCE_LISTS: CatKey[] = ['expense', 'income', 'budget', 'tag', 'accounts']
-const CATEGORY_OPS = ['category_create', 'category_merge', 'category_archive', 'budget_rule_create']
-// 這張草稿的表單需要的目錄；讀取失敗時上方顯示錯誤與重試，並停用儲存
-const neededLists = computed<CatKey[]>(() => {
-  switch (props.event.kind) {
-    case 'general':
-    case 'salary':
-    case 'amendment':
-      return FINANCE_LISTS
-    case 'settings_change':
-      return ((payload.value.settings?.ops ?? []) as { op: string }[]).some((o) => CATEGORY_OPS.includes(o.op))
-        ? ['expense', 'income', 'budget', 'tag']
-        : []
-    default:
-      return []
-  }
-})
-const failedLists = computed(() => neededLists.value.map((k) => catalog[k]).filter((r) => r.error.value))
-const catalogError = computed(() => failedLists.value[0]?.error.value?.message ?? '')
-function retryCatalog() {
-  for (const r of failedLists.value) void r.reload()
-}
 
 // ---- 關閉與儲存 ----
 
@@ -322,13 +247,6 @@ function onSheetModel(open: boolean) {
 
 const canSave = computed(() => !saving.value && (changes.value > 0 || dateChanged.value) && !catalogError.value)
 const saveText = computed(() => (saving.value ? '儲存中…' : changes.value > 0 ? `儲存 ${changes.value} 項變更` : '儲存'))
-
-function extras(): Map<number, Record<string, string>> {
-  const m = new Map<number, Record<string, string>>()
-  for (const [id, v] of Object.entries(invalid.value)) if (v) m.set(Number(id), { '': '明細尚未完成，請先修正' })
-  for (const [id, v] of Object.entries(blocked.value)) if (v) m.set(Number(id), { '': '食材尚未讀取完成，暫時無法儲存' })
-  return m
-}
 
 async function save() {
   const a = adapter.value
@@ -424,6 +342,7 @@ watch(
         </div>
         <button
           v-if="plusKinds"
+          ref="plusEl"
           type="button"
           class="plus"
           aria-label="新增項目"
@@ -434,14 +353,14 @@ watch(
           <Icon name="plus" />
         </button>
       </div>
-      <div v-if="plusOpen && plusKinds" class="plus-menu" role="menu" aria-label="新增項目">
+      <div v-if="plusOpen && plusKinds" ref="plusMenuEl" class="plus-menu" role="menu" aria-label="新增項目">
         <button v-for="k in plusKinds" :key="k" type="button" role="menuitem" :disabled="saving" @click="add(k)">
           {{ itemDef(k).label }}
         </button>
       </div>
     </template>
 
-    <form v-if="current" :key="current.id" ref="formEl" class="entry" novalidate @submit.prevent="save">
+    <form v-if="current" class="entry" novalidate @submit.prevent="save">
       <p v-for="(m, i) in entryMessages" :key="i" class="err top" role="alert">{{ m }}</p>
       <template v-if="targetItem">
         <p class="hint">原紀錄</p>
@@ -450,14 +369,18 @@ watch(
           <ItemRow :item="targetItem" :expanded="false" :can-edit="false" />
         </ul>
       </template>
-      <component
-        :is="form"
-        v-if="form"
-        :model-value="current.value"
-        v-bind="formProps(current)"
-        v-on="formListeners(current)"
-        @update:model-value="onUpdate(current.id, $event)"
-      />
+      <KeepAlive>
+        <component
+          :is="form"
+          v-if="form"
+          :key="current.id"
+          ref="formRef"
+          :model-value="current.value"
+          v-bind="formProps(current)"
+          v-on="formListeners(current)"
+          @update:model-value="onUpdate(current.id, $event)"
+        />
+      </KeepAlive>
     </form>
 
     <template #footer>

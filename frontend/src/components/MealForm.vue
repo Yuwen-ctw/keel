@@ -231,7 +231,7 @@ async function submit() {
       :disabled="saving || isBusy"
       :new-foods="newFoods"
       :original="base ? { name: base.name } : undefined"
-      @invalid="componentsInvalid = $event"
+      @invalid="componentsInvalid = !!$event"
     />
     <p v-if="errs['']" class="err" role="alert">{{ errs[''] }}</p>
     <div class="actions">

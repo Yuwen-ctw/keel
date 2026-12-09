@@ -88,6 +88,8 @@ function setMode(m: 'amount' | 'delta') {
   if (m === 'amount') toAmountMode()
   else emit('update:modelValue', { ...props.modelValue, delta: '', amount: '' })
 }
+// 顯示在欄位下的錯誤鍵（依目前顯示的欄位）：其餘錯誤由彈窗顯示在表單上方
+defineExpose({ errorKeys: computed(() => ['account_id', deltaMode.value ? 'delta' : 'amount']) })
 </script>
 
 <template>

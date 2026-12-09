@@ -14,15 +14,11 @@ vi.mock('../lib/diet', async (orig) => ({
 
 import ItemSheet from './ItemSheet.vue'
 import sheetSource from './Sheet.vue?raw'
-import FoodRefField from './FoodRefField.vue'
 import ExpenseFields from './fields/ExpenseFields.vue'
-import MealFields from './fields/MealFields.vue'
 import { ApiError } from '../lib/api'
 import { resetCatalog } from '../lib/catalog'
 import type { Food } from '../lib/diet'
-import { rememberFood } from '../lib/foodCache'
 import { forgetInstruments } from '../lib/instrumentCache'
-import { refFood, type MealFormValue } from '../lib/mealForm'
 
 // ---- 資料 ----
 
@@ -154,7 +150,9 @@ describe('ItemSheet（規格 5.2）', () => {
     expect(input('amount').value).toBe('150')
     expect(tabs()[0].querySelector('[data-testid="dot-dirty"]')).not.toBeNull()
     expect(tabs()[1].querySelector('[data-testid="dot-dirty"]')).toBeNull()
-    // 高度不依內容：滿版面板固定為可視高度，內容區（.sheet-body）在中間伸縮並自己捲動
+    // 高度不依內容：滿版面板固定為可視高度，內容區（.sheet-body）在中間伸縮並自己捲動。
+    // jsdom 不做版面計算（offsetHeight、getComputedStyle 的高度都是 0 或未套用 scoped 樣式），
+    // 量不到實際高度，所以改以 Sheet.vue 原始碼中的樣式規則斷言
     expect($('.panel.full .sheet-body')).not.toBeNull()
     const css = sheetSource
     expect(css).toMatch(/\.panel\.full \{\s*height: 100dvh;\s*max-height: 100dvh;/)
@@ -421,19 +419,24 @@ describe('ItemSheet（規格 5.2）', () => {
   })
 
   it('meal amendment switch food sends set.food_id', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
     route({ '/v1/events/e1': () => ({}) })
     const cur = meal('牛肉麵', '2026-12-01T12:30:00+08:00', { quantity: '1', unit: '碗' })
-    const w = await open(ev('meal_amendment', { diet: { amendments: [{ target_id: 'm1', set: {}, void: false, current: cur, preview: cur }] } }))
+    await open(ev('meal_amendment', { diet: { amendments: [{ target_id: 'm1', set: {}, void: false, current: cur, preview: cur }] } }))
     const food: Food = {
       id: 'f2', kind: 'food', owner: 'me', name: '無糖豆漿', aliases: '', category: '', description: '', brand: '統一',
       base_amount: '100', base_unit: 'ml', nutrients: nut('35', '3'), source: 'user', looked_up_at: null,
       status: 'active', units: [{ name: '瓶', amount: '400' }], ingredients: [],
     }
-    rememberFood(food)
-    const f = w.findComponent(FoodRefField)
-    const value = f.props('modelValue') as MealFormValue
-    f.vm.$emit('update:modelValue', refFood({ ...value, name: food.name }, { id: 'f2', ref: null, name: food.name, owner: 'me' }, food))
+    searchMock.mockResolvedValue({ foods: [food], hasMore: false })
+    // 在品名欄輸入 @關鍵字，從搜尋清單選取食品
+    await setInput('name', '@豆漿')
+    await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
+    await click($('[role="option"]'))
     // 單位不在食品中：改為食品基準量；營養依新食品與份量重算，鎖定顯示
     expect(input('quantity').value).toBe('100')
     expect(input('nutrient_energy').value).toBe('35')
@@ -444,6 +447,78 @@ describe('ItemSheet（規格 5.2）', () => {
     const set = putBody().payload.diet.amendments[0].set
     expect(set.food_id).toBe('f2')
     expect(set).toMatchObject({ quantity: '100', unit: 'ml' })
+  })
+
+  it('「+」選單：按 Esc 或點選單外面關閉', async () => {
+    route()
+    await open(ev('general', { finance: { expenses: [exp('100')] } }))
+    await click($('button[aria-label="新增項目"]'))
+    expect($('[role="menu"]')).not.toBeNull()
+    $('[role="menu"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect($('[role="menu"]')).toBeNull()
+    // Esc 只關選單，不關彈窗
+    expect($('[role="dialog"]')).not.toBeNull()
+    expect($('button[aria-label="新增項目"]')!.getAttribute('aria-expanded')).toBe('false')
+    await click($('button[aria-label="新增項目"]'))
+    expect($('[role="menu"]')).not.toBeNull()
+    $('.sheet-body')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    await flushPromises()
+    expect($('[role="menu"]')).toBeNull()
+    // 點選單裡的項目不算外面
+    await click($('button[aria-label="新增項目"]'))
+    $('[role="menuitem"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    await flushPromises()
+    expect($('[role="menu"]')).not.toBeNull()
+  })
+
+  it('沒有顯示在欄位下的錯誤鍵顯示在表單上方，有顯示的不重複', async () => {
+    route({
+      '/v1/events/e1': (m) => {
+        if (m === 'PUT') throw new ApiError(422, 'invalid', '標籤不存在', 'finance.expenses[0].tag_ids[0]')
+        return {}
+      },
+    })
+    await open(ev('general', { finance: { expenses: [exp('100')] } }))
+    await setInput('amount', '120')
+    await click(saveButton())
+    // 沒有標籤可選時標籤欄不顯示：錯誤放在表單上方
+    expect($$('.sheet-body .err.top').map((e) => e.textContent)).toEqual(['標籤不存在'])
+    apiMock.mockImplementation(async (m: string) => {
+      if (m === 'PUT') throw new ApiError(422, 'invalid', '金額太大', 'finance.expenses[0].amount')
+      return {}
+    })
+    await click(saveButton())
+    expect(field('金額').querySelector('.err')!.textContent).toBe('金額太大')
+    expect($$('.sheet-body .err.top')).toHaveLength(0)
+  })
+
+  it('設定變更：隱藏欄位的錯誤在上方，食品欄位的錯誤在欄位下', async () => {
+    let field_ = 'ops[0].currency'
+    route({
+      '/v1/events/e1': (m) => {
+        if (m === 'PUT') throw new ApiError(422, 'invalid', '內容不正確', field_)
+        return {}
+      },
+    })
+    const food = {
+      kind: 'food', name: '豆漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut('40'),
+      source: 'user', looked_up_at: null, units: [],
+    }
+    await open(ev('settings_change', { settings: { ops: [
+      { op: 'category_create', ref: 'a', kind: 'budget', name: '旅遊', parent_id: 'bud1' },
+      { op: 'food_create', ref: 'b', food },
+    ] } }))
+    // 有上層的預算沒有幣別欄：幣別錯誤顯示在表單上方
+    await setInput('name', '出國')
+    await click(saveButton())
+    expect($$('.sheet-body .err.top').map((e) => e.textContent)).toEqual(['內容不正確'])
+    // 食品的營養素錯誤（經設定變更欄位區轉給食品欄位區）顯示在該欄位下，不重複在上方
+    field_ = 'ops[1].food.nutrients.fat'
+    await click(saveButton())
+    expect(currentTab()).toBe(1)
+    expect($$('.sheet-body .err.top')).toHaveLength(0)
+    expect($('.sheet-body .err')!.textContent).toBe('內容不正確')
   })
 
   it('closes when draft content changed underneath', async () => {
@@ -522,18 +597,72 @@ describe('ItemSheet 帶入的項目', () => {
     expect(saveButton().disabled).toBe(true)
   })
 
-  it('明細未完成（MealFields invalid）時不送出，訊息顯示在該項上方', async () => {
-    route({ '/v1/events/e1': () => ({}) })
-    const w = await track(mealEvent())
-    await setInput('note', 'x')
-    w.findComponent(MealFields).vm.$emit('invalid', true)
-    await click(saveButton())
-    expect(puts()).toHaveLength(0)
-    expect($('.sheet-body .err.top')!.textContent).toBe('明細尚未完成，請先修正')
-    expect(tabs()[0].querySelector('[data-testid="dot-error"]')).not.toBeNull()
-    w.findComponent(MealFields).vm.$emit('invalid', false)
-    await click(saveButton())
-    expect(puts()).toHaveLength(1)
+  describe('飲食紀錄未完成的輸入', () => {
+    const comp = { name: '麵', food_id: null, quantity: '200', unit: 'g', nutrients: nut('300'), source: 'estimate' }
+    const withComponents = () =>
+      ev('meal', {
+        diet: {
+          entries: [meal('牛肉麵', '2026-12-08T12:30:00+08:00', { components: [comp] }), meal('豆漿', '2026-12-08T12:40:00+08:00')],
+          new_foods: [],
+        },
+      })
+    const qty = () => $<HTMLInputElement>('.sheet-body input[aria-label="麵 用量"]')!
+
+    it('明細列輸入中：切到別項再切回，輸入保留；未修正時儲存被擋下並切回該項顯示原因', async () => {
+      route({ '/v1/events/e1': () => ({}) })
+      await track(withComponents())
+      qty().value = 'abc'
+      qty().dispatchEvent(new Event('input'))
+      await flushPromises()
+      await click(tabs()[1])
+      await setInput('note', 'x')
+      await click(tabs()[0])
+      expect(qty().value).toBe('abc')
+      expect($('[data-testid="component-errors"]')).not.toBeNull()
+      await click(tabs()[1])
+      await click(saveButton())
+      expect(puts()).toHaveLength(0)
+      expect(currentTab()).toBe(0)
+      expect(qty().value).toBe('abc')
+      expect($('.sheet-body .err.top')!.textContent).toBe('明細尚未完成，請先修正')
+      expect(tabs()[0].querySelector('[data-testid="dot-error"]')).not.toBeNull()
+      qty().value = '250'
+      qty().dispatchEvent(new Event('input'))
+      qty().dispatchEvent(new Event('change'))
+      await flushPromises()
+      await click(saveButton())
+      expect(puts()).toHaveLength(1)
+      expect(putBody().payload.diet.entries[0].components[0].quantity).toBe('250')
+    })
+
+    it('品名選了食品但還沒確認移除明細：儲存被擋下並顯示原因；確認後才送出引用', async () => {
+      vi.useFakeTimers()
+      onTestFinished(() => {
+      vi.useRealTimers()
+    })
+      route({ '/v1/events/e1': () => ({}) })
+      const food: Food = {
+        id: 'f2', kind: 'food', owner: 'me', name: '無糖豆漿', aliases: '', category: '', description: '', brand: '',
+        base_amount: '100', base_unit: 'ml', nutrients: nut('35', '3'), source: 'user', looked_up_at: null,
+        status: 'active', units: [], ingredients: [],
+      }
+      searchMock.mockResolvedValue({ foods: [food], hasMore: false })
+      await track(withComponents())
+      await setInput('note', '加辣')
+      await setInput('name', '@豆漿')
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      await click($('[role="option"]'))
+      expect($('.sheet-body .confirm')!.textContent).toContain('改為引用食品會移除拆解明細')
+      await click(saveButton())
+      expect(puts()).toHaveLength(0)
+      expect($('.sheet-body .err.top')!.textContent).toBe('請先確認是否改為引用食品')
+      expect(tabs()[0].querySelector('[data-testid="dot-error"]')).not.toBeNull()
+      await click($$<HTMLButtonElement>('.sheet-body .confirm button').find((b) => b.textContent?.trim() === '確定'))
+      await click(saveButton())
+      expect(puts()).toHaveLength(1)
+      expect(putBody().payload.diet.entries[0].food_id).toBe('f2')
+    })
   })
 
   it('投資交易：標的清單讀取失敗時不要求新標的欄位；下次開啟重讀', async () => {

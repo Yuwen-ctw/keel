@@ -11,6 +11,8 @@ export interface Instrument {
 
 const list = shallowRef<Instrument[] | null>(null)
 let pending: Promise<void> | null = null
+// 世代：清除時遞增；請求完成時世代已不同（期間被清除）就不寫回，也不動新世代的請求
+let generation = 0
 
 export function instrumentList(): Instrument[] | null {
   return list.value
@@ -19,19 +21,23 @@ export function instrumentList(): Instrument[] | null {
 export function loadInstruments(): Promise<void> {
   if (list.value) return Promise.resolve()
   if (pending) return pending
-  pending = api<{ items: Instrument[] }>('GET', '/v1/instruments')
+  const gen = generation
+  const req = api<{ items: Instrument[] }>('GET', '/v1/instruments')
     .then((r) => {
-      list.value = r.items
+      if (gen === generation) list.value = r.items
     })
     .catch(() => undefined)
     .finally(() => {
-      pending = null
+      if (pending === req) pending = null
     })
-  return pending
+  pending = req
+  return req
 }
 
 // 確認了含投資交易的草稿後可能新增了標的：清除，之後重新讀取
 export function forgetInstruments(): void {
+  generation++
+  pending = null
   list.value = null
 }
 

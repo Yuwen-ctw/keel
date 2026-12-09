@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, toRaw, watch, type CSSProperties } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, toRaw, watch, type CSSProperties } from 'vue'
 import type { Food } from '../lib/diet'
 import { cachedFood, rememberFood } from '../lib/foodCache'
 import { refFood, unrefFood, type FoodRefValue, type MealFormValue, type NewFoodOption } from '../lib/mealForm'
@@ -21,7 +21,8 @@ const props = defineProps<{
   // 品名與原值的比對（由欄位區計算）
   original?: OriginalMark
 }>()
-const emit = defineEmits<{ 'update:modelValue': [MealFormValue]; restore: [] }>()
+// invalid：有待確認的選取（改為引用會移除明細）時為 true，確認或取消前不能儲存
+const emit = defineEmits<{ 'update:modelValue': [MealFormValue]; restore: []; invalid: [boolean] }>()
 
 type Pick = FoodRefValue & { food?: Food }
 
@@ -30,6 +31,10 @@ const list = ref<InstanceType<typeof FoodSearchList> | null>(null)
 const mention = ref<{ start: number; query: string } | null>(null)
 // 拆解紀錄改為引用時，確認前暫存的選取
 const pending = ref<Pick | null>(null)
+watch(
+  () => pending.value !== null,
+  (v) => emit('invalid', v),
+)
 // 輸入法組字中不觸發也不更新搜尋
 let composing = false
 
@@ -79,6 +84,8 @@ watch(open, (o) => {
   listen(o)
 })
 onBeforeUnmount(() => listen(false))
+// 被保留的表單切到背景（彈窗切換項目）：搜尋清單關閉；待確認的選取保留，切回時仍在
+onDeactivated(() => (mention.value = null))
 
 function detect() {
   const el = input.value

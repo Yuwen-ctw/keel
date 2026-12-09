@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, toRaw, watch } from 'vue'
+import { computed, ref, toRaw, watch } from 'vue'
 import { isPositiveDecimal, MEAL_TAG_LABEL, NUTRIENTS, type MealComponent, type NutrientKey } from '../../lib/diet'
 import { cachedFood, loadFood } from '../../lib/foodCache'
 import { catalogCtx } from '../../lib/items/ctx'
 import { mealEntryDef } from '../../lib/items/diet'
-import { isRefLocked, mealFormView, scaleComponents, withAmount, type MealFormValue, type NewFoodOption } from '../../lib/mealForm'
+import { COMPONENTS_INVALID_MESSAGE, isRefLocked, mealFormView, PENDING_REF_MESSAGE, scaleComponents, withAmount, type MealFormValue, type NewFoodOption } from '../../lib/mealForm'
 import FoodRefField from '../FoodRefField.vue'
 import ItemField from '../ItemField.vue'
 import MealComponentsEditor from '../MealComponentsEditor.vue'
@@ -21,9 +21,29 @@ const props = defineProps<{
   // 原值（比較基準）；品名清空時明細編輯器沿用原品名
   original?: Partial<MealFormValue>
 }>()
-const emit = defineEmits<{ 'update:modelValue': [MealFormValue]; invalid: [boolean] }>()
+// invalid：還不能儲存的原因（空字串為可以儲存）：品名有待確認的引用、或明細有未完成的列
+const emit = defineEmits<{ 'update:modelValue': [MealFormValue]; invalid: [string] }>()
 
 const v = computed(() => props.modelValue)
+
+// 子元件回報的未完成狀態合併成一個原因往上傳；明細區不在時（沒有明細）不算明細的未完成
+const refPending = ref(false)
+const componentsInvalid = ref(false)
+const invalidReason = computed(() =>
+  refPending.value
+    ? PENDING_REF_MESSAGE
+    : componentsInvalid.value && v.value.components !== null
+      ? COMPONENTS_INVALID_MESSAGE
+      : '',
+)
+watch(invalidReason, (r) => emit('invalid', r))
+// 明細區卸載（改為引用、清空明細）時它的未完成狀態一併清除
+watch(
+  () => v.value.components === null,
+  (none) => {
+    if (none) componentsInvalid.value = false
+  },
+)
 const err = (k: string) => props.errors?.[k]
 const locked = computed(() => isRefLocked(v.value))
 
@@ -115,6 +135,10 @@ const { mark, restore, patchOf, patchAt } = useOriginal({
   ctx: () => ctx,
   view: mealFormView,
 })
+// 顯示在欄位下的錯誤鍵（依目前顯示的欄位）：其餘錯誤由彈窗顯示在表單上方
+defineExpose({
+  errorKeys: computed(() => ['eaten_at', 'meal_tag', 'name', 'quantity', 'unit', 'note', ...(v.value.components === null ? NUTRIENTS.map((n) => n.key) : [])]),
+})
 </script>
 
 <template>
@@ -144,6 +168,7 @@ const { mark, restore, patchOf, patchAt } = useOriginal({
       :original="mark('name')"
       @update:model-value="update"
       @restore="restore('name')"
+      @invalid="refPending = $event"
     />
     <div class="pair">
       <ItemField
@@ -199,7 +224,7 @@ const { mark, restore, patchOf, patchAt } = useOriginal({
         :entry-name="v.name.trim() || original?.name || ''"
         :disabled="disabled"
         @update:model-value="onComponents"
-        @invalid="emit('invalid', $event)"
+        @invalid="componentsInvalid = $event"
       />
     </fieldset>
     <fieldset v-else class="nutrients">

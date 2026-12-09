@@ -561,6 +561,22 @@ const settingsAdapter: EventAdapter = {
 }
 
 // 依事件種類的轉接器；批次修改（列上勾選）、快照修正（不能修改）與含無法修改 op 的設定變更沒有
+// 事件種類的名稱：卡片標題與修改彈窗標題共用
+export const EVENT_KIND_NAME: Record<string, string> = {
+  general: '記帳',
+  salary: '薪資',
+  meal: '飲食',
+  amendment: '修改提案',
+  meal_amendment: '飲食修改提案',
+  settings_change: '設定變更',
+}
+
+// 草稿含投資交易（或修改投資交易的提案）：需要標的清單判斷新標的，確認後標的清單可能改變
+export function hasTrades(ev: AnyEvent): boolean {
+  const f = payloadOf(ev).finance
+  return (f?.trades?.length ?? 0) > 0 || ((f?.amendments ?? []) as Amendment[]).some((a) => a.target === 'investment_trade')
+}
+
 export function adapterFor(ev: AnyEvent): EventAdapter | null {
   switch (ev.kind) {
     case 'general':
