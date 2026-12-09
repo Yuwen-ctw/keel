@@ -97,6 +97,10 @@
 | `GET /api/v1/diet/drafts/summary` | 飲食草稿摘要 |
 | `GET /api/v1/nutrition/summary?from=&to=&period=` | 營養彙總；`period` 為 `day`、`week` 或 `month` |
 
+## 對話訊息的食品引用
+
+`POST /api/v1/conversations/{id}/messages` 的 `text` 可含食品引用標記 `[顯示文字](food:<UUID>)`（顯示文字 1 至 100 字、不含方括號與換行，UUID 為食品 ID；UUID 不合法的標記視為一般文字）。送出時檢查所有標記指向的食品：必須是自己的或衛福部的食品，且未封存。任一個不符合回 `invalid`，`field` 為 `text`，訊息為「引用的食品已不存在：顯示文字」（第一個失效的引用），此時訊息不保存、不呼叫模型。標記照原文保存在訊息內容中；對話標題只用顯示文字。標記的格式與共用測試案例在 `backend/internal/chat/testdata/mentions.json`，前端 `lib/mention.ts` 使用同一組案例。
+
 ## 修改提案
 
 修改提案（`kind=amendment`、`kind=meal_amendment`）的 `payload` 每個修改項目有 `target_id`、`set`、`void`，讀回時另附：
