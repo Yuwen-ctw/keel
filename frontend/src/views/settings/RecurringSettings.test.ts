@@ -25,7 +25,12 @@ const tpl = (finance: Record<string, unknown>) => ({
 let w: VueWrapper
 let items: unknown[]
 type PutHandler = (body: unknown) => unknown
-function setup(list: unknown[], put: PutHandler = () => ({})) {
+const ACCOUNTS = [
+  { id: 'c1', name: '錢包', currency: 'TWD', status: 'active', type: 'cash' },
+  { id: 'c2', name: '撲滿', currency: 'TWD', status: 'active', type: 'cash' },
+  { id: 'b1', name: '玉山', currency: 'TWD', status: 'active', type: 'bank' },
+]
+function setup(list: unknown[], put: PutHandler = () => ({}), accounts: () => unknown = () => ({ items: ACCOUNTS })) {
   items = list
   apiMock.mockImplementation(async (m: string, path: string, body?: unknown) => {
     if (m === 'GET' && path === '/v1/recurring') return { items }
@@ -35,14 +40,7 @@ function setup(list: unknown[], put: PutHandler = () => ({})) {
     if (path.startsWith('/v1/categories?kind=income'))
       return { items: [{ id: 'inc1', kind: 'income', name: '薪資', parent_id: null, status: 'active', merged_into: null }] }
     if (path.startsWith('/v1/categories')) return { items: [] }
-    if (path.startsWith('/v1/accounts'))
-      return {
-        items: [
-          { id: 'c1', name: '錢包', currency: 'TWD', status: 'active', type: 'cash' },
-          { id: 'c2', name: '撲滿', currency: 'TWD', status: 'active', type: 'cash' },
-          { id: 'b1', name: '玉山', currency: 'TWD', status: 'active', type: 'bank' },
-        ],
-      }
+    if (path.startsWith('/v1/accounts')) return accounts()
     throw new Error('unexpected ' + m + ' ' + path)
   })
   w = mount(RecurringSettings, { attachTo: document.body })
@@ -215,5 +213,76 @@ describe('RecurringSettings 修改內容（範本模式）', () => {
     await click(remove)
     expect(tabs()).toHaveLength(1)
     expect(saveButton().disabled).toBe(true)
+  })
+
+  it('原本有兩筆扣款餘額，移除其中一筆後：另一筆仍是一般的餘額項目，增減不被改寫', async () => {
+    setup([tpl({ expenses: [exp('20000')], balances: [deduct('-20000'), deduct('-30', 'c2')] })])
+    await openContent()
+    expect(tabs()).toHaveLength(3)
+    await click(tabs()[1])
+    await click(button('移除這一項'))
+    expect(tabs().map((t) => t.getAttribute('aria-label'))).toEqual(['第 1 項 支出 房東', '第 2 項 餘額 撲滿'])
+    expect(sheetInput('deduct_account')).toBeNull()
+    await click(saveButton())
+    expect(putBody().payload.finance.balances).toEqual([deduct('-30', 'c2')])
+  })
+
+  it('新增的增減餘額是一般項目：不被當成扣款隱藏，送出自己的增減', async () => {
+    setup([tpl({ expenses: [exp('20000')] })])
+    await openContent()
+    await click($('button.plus'))
+    await click(button('餘額'))
+    expect(tabs()).toHaveLength(2)
+    await setInput('account_id', 'c2')
+    await click(button('增減'))
+    await setInput('delta', '500')
+    expect(tabs()).toHaveLength(2)
+    await click(tabs()[0])
+    expect(sheetInput('deduct_account')).toBeNull()
+    await click(saveButton())
+    expect(putBody().payload.finance.balances).toEqual([{ account_id: 'c2', amount: '', delta: '500' }])
+  })
+
+  it('帳戶清單載入中：扣款選單顯示「…」，不顯示「不扣款」', async () => {
+    setup([tpl({ expenses: [exp('20000')], balances: [deduct('-20000')] })], () => ({}), () => new Promise(() => {}))
+    await openContent()
+    const sel = sheetInput('deduct_account') as unknown as HTMLSelectElement
+    expect(sel.value).toBe('c1')
+    expect(sel.selectedOptions[0].textContent?.trim()).toBe('…')
+    expect(sel.selectedOptions[0].disabled).toBe(true)
+  })
+
+  it('扣款帳戶不在選項中（非現金帳戶）：顯示帳戶名稱並停用該選項', async () => {
+    setup([tpl({ expenses: [exp('20000')], balances: [deduct('-20000', 'b1')] })])
+    await openContent()
+    const sel = sheetInput('deduct_account') as unknown as HTMLSelectElement
+    expect(sel.value).toBe('b1')
+    expect(sel.selectedOptions[0].textContent?.trim()).toBe('玉山')
+    expect(sel.selectedOptions[0].disabled).toBe(true)
+  })
+
+  it('開啟修改彈窗時收起詳細 Sheet，關閉後回到詳細檢視', async () => {
+    setup([tpl({ expenses: [exp('20000')], balances: [deduct('-20000')] })])
+    await openContent()
+    expect($$('[data-testid="sheet-backdrop"]')).toHaveLength(1)
+    await click(button('取消'))
+    expect($$('[data-testid="sheet-backdrop"]')).toHaveLength(1)
+    expect($('.panel.full')).toBeNull()
+    expect(button('修改內容')).toBeDefined()
+    await click(button('修改內容'))
+    await setInput('amount', '25000')
+    await click(saveButton())
+    expect($('.panel.full')).toBeNull()
+    expect(button('修改內容')).toBeDefined()
+  })
+
+  it('範本的餘額項目以帶正負號的增減顯示，不是 0', async () => {
+    setup([tpl({ expenses: [exp('20000'), exp('500', { merchant: '管理費' })], balances: [deduct('-180')] })])
+    await flushPromises()
+    await w.find('[data-testid="template-row"]').trigger('click')
+    await flushPromises()
+    const amounts = $$('.amount').map((e) => e.textContent?.trim())
+    expect(amounts[2]).toBe('−180')
+    expect(amounts).not.toContain('0')
   })
 })

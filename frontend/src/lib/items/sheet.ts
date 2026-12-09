@@ -149,9 +149,9 @@ export function addEntry(s: SheetState, kind: ItemKind, ctx: ItemCtx): SheetStat
 }
 
 // 剩一項時不動（事件至少要有一項）；新項目直接刪除，既有項目標 removed（儲存時才生效）。
-// 之後切到下一項，沒有下一項時切到前一項
-export function removeCurrent(s: SheetState): SheetState {
-  const visible = visibleEntries(s)
+// 之後切到下一項，沒有下一項時切到前一項。skip：不列在項目列的項目（範本的扣款餘額），不算一項也不會切過去
+export function removeCurrent(s: SheetState, skip?: number | null): SheetState {
+  const visible = visibleEntries(s).filter((e) => e.id !== skip)
   const pos = visible.findIndex((e) => e.id === s.current)
   if (visible.length <= 1 || pos < 0) return s
   const target = visible[pos]

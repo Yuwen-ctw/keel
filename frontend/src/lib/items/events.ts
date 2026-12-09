@@ -292,6 +292,7 @@ export interface SheetEntry {
   void?: boolean
   source: { group: string; index: number } | null // 在原 payload 的位置（新增為 null）
   editable?: string[] // 可修改的欄位（記帳修改提案的白名單）；有時只驗證這些欄位，唯讀欄位不驗證
+  deduct?: boolean // 週期性範本的扣款餘額（開啟時記下，或由扣款帳戶欄位新增）；其他餘額不會成為扣款
 }
 
 export interface EventAdapter {
@@ -359,20 +360,32 @@ const financeAdapter: EventAdapter = {
 
 // ---- 週期性範本 ----
 
-// 範本的扣款：項目只有一筆支出、至多一筆增減的餘額時成立。該餘額（沒有時為 null）是支出的扣款，
-// 不列為項目，由支出表單下方的扣款帳戶欄位編輯，送出時依支出金額產生 delta
+// 範本的扣款：項目只有一筆支出、餘額只有記下的扣款餘額（或沒有餘額）時成立。
+// 扣款餘額（沒有時為 null）不列為項目，由支出表單下方的扣款帳戶欄位編輯，送出時依支出金額產生 delta。
+// 其他餘額（開啟時沒記下、新增的）一律是一般項目，即使形狀相同也不當成扣款
 export interface Deduction {
   expense: SheetEntry
   balance: SheetEntry | null
 }
-export function templateDeduction(entries: SheetEntry[]): Deduction | null {
-  const list = live(entries)
+function deductionShape(list: SheetEntry[]): { expense: SheetEntry; balances: SheetEntry[] } | null {
   const others = list.filter((e) => e.kind !== 'balance')
   const balances = list.filter((e) => e.kind === 'balance')
   if (others.length !== 1 || others[0].kind !== 'expense' || balances.length > 1) return null
-  const balance = balances[0] ?? null
-  if (balance && (balance.value as BalanceLine).delta == null) return null
-  return { expense: others[0], balance }
+  return { expense: others[0], balances }
+}
+export function templateDeduction(entries: SheetEntry[]): Deduction | null {
+  const shape = deductionShape(live(entries))
+  if (!shape) return null
+  const balance = shape.balances[0] ?? null
+  if (balance && (!balance.deduct || (balance.value as BalanceLine).delta == null)) return null
+  return { expense: shape.expense, balance }
+}
+
+// 開啟時條件成立（一筆支出、至多一筆增減餘額）：記下那筆餘額是扣款
+function markDeduction(entries: SheetEntry[]): SheetEntry[] {
+  const b = deductionShape(entries)?.balances[0]
+  if (!b || (b.value as BalanceLine).delta == null) return entries
+  return entries.map((e) => (e.id === b.id ? { ...e, deduct: true } : e))
 }
 
 const FIRST_BALANCE = /(?:^|\.)balances\[0\]/
@@ -384,7 +397,7 @@ export function templateAdapter(deduction: boolean): EventAdapter {
   return {
     sheetKinds: FINANCE_KINDS,
     hasDate: false,
-    entries: financeAdapter.entries,
+    entries: (ev) => (deduction ? markDeduction(financeAdapter.entries(ev)) : financeAdapter.entries(ev)),
     payload(ev, entries) {
       const d = deductionOf(entries)
       const b = d?.balance

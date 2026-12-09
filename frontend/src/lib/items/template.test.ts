@@ -96,6 +96,36 @@ describe('扣款帳戶', () => {
   })
 })
 
+describe('記住扣款餘額', () => {
+  it('開啟時條件成立才記下；之後同樣形狀的其他餘額不是扣款', () => {
+    const [s] = open({ expenses: [exp('100')] })
+    const added = addEntry(s, 'balance', ctx)
+    const id = added.current
+    const withDelta = updateEntry(added, id, { account_id: 'a1', amount: '', delta: '500' })
+    expect(templateDeduction(withDelta.entries)).toBeNull()
+    expect(hiddenDeduction(withDelta)).toBeNull()
+    expect(adapter.payload(tpl({}), withDelta.entries, null).payload).toEqual({
+      finance: { expenses: [exp('100')], balances: [{ account_id: 'a1', amount: '', delta: '500' }] },
+    })
+  })
+  it('開啟時有兩筆餘額：移除一筆後另一筆仍是一般項目', () => {
+    const [s] = open({ expenses: [exp('100')], balances: [bal('-100'), bal('-30', 'a2')] })
+    const removed = removeCurrent({ ...s, current: 1 })
+    expect(templateDeduction(removed.entries)).toBeNull()
+    expect(adapter.locate('balances[0].delta', removed.entries)).toEqual({ id: 2, field: 'delta' })
+  })
+  it('兩筆未記下的餘額都移除後選扣款帳戶：新增扣款，不恢復未記下的餘額；兩筆移除各算一項', () => {
+    const [s] = open({ expenses: [exp('100')], balances: [bal('-100'), bal('-30', 'a2')] })
+    const none = removeCurrent(removeCurrent({ ...s, current: 1 }))
+    expect(templateDeduction(none.entries)?.balance).toBeNull()
+    expect(templateDirtyCount(none, ctx)).toBe(2)
+    const a = setDeductAccount(none, 'a1')
+    expect(a.entries.filter((e) => e.kind === 'balance' && e.removed)).toHaveLength(2)
+    expect(hiddenDeduction(a)).toBe(a.entries.at(-1)!.id)
+    expect(a.entries.at(-1)!.source).toBeNull()
+  })
+})
+
 describe('settleDeduction', () => {
   it('新增收入：扣款餘額成為一般項目，增減依目前支出金額', () => {
     const [s0] = open({ expenses: [exp('100')], balances: [bal('-100')] })

@@ -171,6 +171,14 @@ describe('removeCurrent', () => {
     expect(removeCurrent(s)).toBe(s)
   })
 
+  it('skip 的項目不算一項，也不會切過去', () => {
+    const two = open(event('general', { finance: { expenses: [expense('100'), expense('200')] } }))
+    expect(removeCurrent(two, 1)).toBe(two)
+    const three = open(threeExpenses())
+    const s = removeCurrent(selectEntry(three, 1), 2)
+    expect(s.current).toBe(0)
+  })
+
   it('removing new entry deletes it; removing an existing one marks it and moves to a neighbour', () => {
     let s = open(threeExpenses(), 2)
     s = addEntry(s, 'expense', ctx)

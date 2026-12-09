@@ -216,8 +216,8 @@ onBeforeUnmount(() => listenOutside(false))
 // 項目列只剩一項時不移除（範本的扣款餘額不算項目）；狀態有變才清掉該項回報的狀態
 function remove() {
   const s = state.value
-  if (!s || saving.value || visible.value.length <= 1) return
-  const next = removeCurrent(s)
+  if (!s || saving.value) return
+  const next = removeCurrent(s, hidden.value)
   if (next === s) return
   state.value = next
   sheetForm.forget(s.current)
@@ -227,7 +227,6 @@ function remove() {
 
 const showDeduct = computed(() => !!current.value && current.value.id === deduction.value?.expense.id)
 const deductValue = computed(() => (state.value ? deductAccount(state.value) : null))
-const accountList = computed(() => (Array.isArray(ctx.value.accounts) ? ctx.value.accounts : []))
 function setDeduct(id: string | null) {
   if (!state.value || saving.value) return
   state.value = setDeductAccount(state.value, id)
@@ -426,7 +425,7 @@ watch(
       <DeductAccountField
         v-if="showDeduct"
         :model-value="deductValue"
-        :accounts="accountList"
+        :accounts="ctx.accounts"
         :currency="current.value.currency ?? 'TWD'"
         :amount="current.value.amount ?? ''"
         :balances="null"

@@ -2,7 +2,7 @@ import type { BalanceLine } from '../financeLines'
 import { negateMoney } from '../money'
 import { baseDef } from './defs'
 import { templateDeduction, type SheetEntry } from './events'
-import { isDirty, type SheetState } from './sheet'
+import { dirtyCount, isDirty, type SheetState } from './sheet'
 import type { ItemCtx } from './types'
 
 // 週期性範本的扣款（純函式，搭配 templateAdapter）：條件成立時扣款餘額不列為項目，
@@ -22,7 +22,8 @@ export function deductAccount(s: SheetState): string | null {
   return b ? (b.value as BalanceLine).account_id || null : null
 }
 
-// 選扣款帳戶：已有扣款餘額時換帳戶；沒有時恢復先前移除的原扣款餘額，或新增一筆（delta 送出時依支出金額產生）。
+// 選扣款帳戶：已有扣款餘額時換帳戶；沒有時恢復先前移除的扣款餘額（記下的那一筆），
+// 或新增一筆並記為扣款（delta 送出時依支出金額產生）。
 // 選「不扣款」：新增的扣款餘額直接刪除，原有的標為移除。扣款帳戶欄位的錯誤一併清除
 export function setDeductAccount(s: SheetState, accountId: string | null): SheetState {
   const d = templateDeduction(s.entries)
@@ -31,8 +32,7 @@ export function setDeductAccount(s: SheetState, accountId: string | null): Sheet
   let entries = s.entries
   let nextId = s.nextId
   if (accountId) {
-    const removed = b ? undefined : s.entries.find((e) => e.kind === 'balance' && e.removed && e.source)
-    const target = b ?? removed
+    const target = b ?? s.entries.find((e) => e.deduct && e.removed)
     if (target) {
       entries = s.entries.map((e) =>
         e.id === target.id ? { ...e, removed: false, value: { ...(e.value as BalanceLine), account_id: accountId } } : e,
@@ -45,6 +45,7 @@ export function setDeductAccount(s: SheetState, accountId: string | null): Sheet
         initial: null,
         removed: false,
         source: null,
+        deduct: true,
       }
       entries = [...s.entries, added]
     }
@@ -83,16 +84,16 @@ export function settleDeduction(prev: SheetState, next: SheetState): SheetState 
   return s
 }
 
-// 條件成立時扣款餘額（含已移除的）是否有修改
+// 條件成立時扣款餘額（記下的那一筆，含已移除的）是否有修改
 export function deductionDirty(s: SheetState, ctx: ItemCtx): boolean {
   if (!templateDeduction(s.entries)) return false
-  return s.entries.some((e) => e.kind === 'balance' && dirty(e, ctx))
+  return s.entries.some((e) => e.deduct && dirty(e, ctx))
 }
 
-// 「儲存 n 項變更」的 n：條件成立時扣款餘額的修改併入支出，支出也有修改時只算一項
+// 「儲存 n 項變更」的 n：條件成立時扣款餘額的修改併入支出，支出也有修改時只算一項；不成立時與一般相同
 export function templateDirtyCount(s: SheetState, ctx: ItemCtx): number {
   const d = templateDeduction(s.entries)
-  if (!d) return s.entries.filter((e) => dirty(e, ctx)).length
-  const others = s.entries.filter((e) => e.kind !== 'balance' && dirty(e, ctx)).length
+  if (!d) return dirtyCount(s, ctx)
+  const others = s.entries.filter((e) => !e.deduct && dirty(e, ctx)).length
   return others + (deductionDirty(s, ctx) && !dirty(d.expense, ctx) ? 1 : 0)
 }

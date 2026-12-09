@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { api, ApiError } from '../../lib/api'
 import type { EventDoc } from '../../lib/events'
 import { errorMessage } from '../../lib/notice'
@@ -103,8 +103,15 @@ async function toggle(t: Template) {
 }
 
 // 修改內容：修改彈窗以範本模式開啟（唯一一筆支出可設定扣款帳戶），儲存時 PUT 整份範本；
-// 錯誤由彈窗歸到欄位，成功後重新讀取列表
+// 錯誤由彈窗歸到欄位，成功後重新讀取列表。開啟時先收起詳細 Sheet（不疊兩層遮罩），關閉後回到詳細檢視
 const showContent = ref(false)
+function openContent() {
+  showDetail.value = false
+  showContent.value = true
+}
+watch(showContent, (open) => {
+  if (!open) showDetail.value = true
+})
 const template = {
   deduction: true,
   save: async (payload: Record<string, unknown>) => {
@@ -200,7 +207,7 @@ async function confirmDelete() {
             />
           </ul>
           <div class="st-actions">
-            <Button v-if="canEditContent" variant="secondary" :disabled="toggling" @click="showContent = true">修改內容</Button>
+            <Button v-if="canEditContent" variant="secondary" :disabled="toggling" @click="openContent">修改內容</Button>
             <Button variant="secondary" :disabled="toggling" @click="openSettings">修改設定</Button>
             <Button variant="secondary" :disabled="toggling" @click="toggle(selected)">{{ toggling ? '處理中…' : selected.status === 'active' ? '暫停' : '恢復' }}</Button>
             <Button variant="danger" :disabled="toggling" @click="openDelete">刪除</Button>
