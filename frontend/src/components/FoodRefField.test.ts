@@ -269,6 +269,36 @@ describe('FoodRefField', () => {
     expect(w.find('[role="listbox"]').exists()).toBe(true)
   })
 
+  // Safari／WebKit：compositionend 先發出，確認組字的 Enter 隨後送出，isComposing 為 false、keyCode 為 229
+  it('compositionend 之後的輸入法 Enter（keyCode 229）不選取', async () => {
+    searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
+    const w = mountField({ modelValue: value() })
+    const input = w.find('input[name="name"]')
+    await input.trigger('compositionstart')
+    await input.setValue('@豆漿')
+    await input.trigger('compositionend')
+    await settle()
+    expect(w.find('[role="listbox"]').exists()).toBe(true)
+    const e = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, isComposing: false, bubbles: true, cancelable: true })
+    input.element.dispatchEvent(e)
+    await flushPromises()
+    expect(e.defaultPrevented).toBe(false)
+    expect(current(w).food).toBeFalsy()
+    expect(current(w).name).toBe('@豆漿')
+  })
+
+  it('清單沒有項目時（搜尋中）↑↓ 不攔截', async () => {
+    searchMock.mockReturnValue(new Promise(() => {}))
+    const w = mountField({ modelValue: value() })
+    const input = w.find('input[name="name"]')
+    await input.setValue('@豆漿')
+    await settle()
+    expect(w.text()).toContain('搜尋中…')
+    const e = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+    input.element.dispatchEvent(e)
+    expect(e.defaultPrevented).toBe(false)
+  })
+
   it('來源未知時晶片不顯示來源', () => {
     const ref = { ...value({ name: '牛肉麵' }), food: { id: 'unknown-id', ref: null, name: '牛肉麵', owner: null } }
     const w = mountField({ modelValue: ref })

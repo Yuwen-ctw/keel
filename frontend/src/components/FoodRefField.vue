@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, toRaw, watch, type CSSProperties } from 'vue'
 import type { Food } from '../lib/diet'
 import { cachedFood, rememberFood } from '../lib/foodCache'
+import { isImeKeyEvent } from '../lib/ime'
 import { refFood, unrefFood, type FoodRefValue, type MealFormValue, type NewFoodOption } from '../lib/mealForm'
 import { mentionQuery } from '../lib/mention'
 import Button from './Button.vue'
@@ -104,12 +105,11 @@ function onCompositionEnd() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (!open.value || composing || e.isComposing) return
+  if (!open.value || composing || isImeKeyEvent(e)) return
   switch (e.key) {
     case 'ArrowDown':
     case 'ArrowUp':
-      e.preventDefault()
-      list.value?.move(e.key === 'ArrowDown' ? 1 : -1)
+      if (list.value?.move(e.key === 'ArrowDown' ? 1 : -1)) e.preventDefault()
       break
     case 'Enter':
     case 'Tab':

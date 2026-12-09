@@ -251,6 +251,46 @@ describe('MentionInput', () => {
     expect(listbox(w).exists()).toBe(false)
   })
 
+  it('清單開著但還沒有項目（搜尋中）：↑↓ 不攔截；Enter 與 FoodRefField 相同不選取，照輸入框原本的行為換行', async () => {
+    searchMock.mockReturnValue(new Promise(() => {}))
+    const w = mountInput()
+    const el = box(w)
+    caretEnd(el)
+    typeText(el, '@豆漿')
+    await settle()
+    expect(w.text()).toContain('搜尋中…')
+    expect(key(el, 'ArrowDown').defaultPrevented).toBe(false)
+    expect(key(el, 'ArrowUp').defaultPrevented).toBe(false)
+    key(el, 'Enter')
+    await nextTick()
+    expect(el.querySelector('span.mention')).toBeNull()
+    expect(value(w)).toBe('@豆漿\n')
+    // 游標換到新的一行，離開觸發範圍，清單關閉
+    expect(w.find('.fsl').exists()).toBe(false)
+  })
+
+  it('引用在最前面時 Backspace 刪除引用，游標留在開頭', async () => {
+    const w = mountInput({ modelValue: `[無糖豆漿 · 統一](food:${F12})跟` })
+    const el = box(w)
+    const span = el.querySelector('span.mention')!
+    expect(span.previousSibling).toBeNull()
+    el.focus()
+    const r = document.createRange()
+    r.setStart(span.nextSibling!, 0)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(r)
+    expect(key(el, 'Backspace').defaultPrevented).toBe(true)
+    await nextTick()
+    expect(value(w)).toBe('跟')
+    const c = window.getSelection()!.getRangeAt(0)
+    expect(c.collapsed).toBe(true)
+    expect(c.startContainer).toBe(el)
+    expect(c.startOffset).toBe(0)
+    typeText(el, '早餐')
+    await nextTick()
+    expect(value(w)).toBe('早餐跟')
+  })
+
   it('backspace deletes whole mention', async () => {
     const w = mountInput({ modelValue: `早餐[無糖豆漿 · 統一](food:${F12})跟` })
     const el = box(w)
@@ -379,17 +419,133 @@ describe('MentionInput', () => {
     el.dispatchEvent(new CompositionEvent('compositionstart'))
     const e = key(el, 'Enter', { isComposing: true })
     await nextTick()
-    // 交給輸入法：不選取、不插入換行、不送出
+    // 交給輸入法：不選取、不插入換行
     expect(e.defaultPrevented).toBe(false)
     expect(el.querySelector('span.mention')).toBeNull()
     expect(value(w)).toBe('@豆漿')
-    expect(w.emitted('submit')).toBeUndefined()
     // 組字結束後才恢復選取
     el.dispatchEvent(new CompositionEvent('compositionend'))
     await settle()
     key(el, 'Enter')
     await nextTick()
     expect(el.querySelector('span.mention')).not.toBeNull()
+  })
+
+  // Safari／WebKit：compositionend 先發出，確認組字的 Enter 隨後送出，isComposing 為 false、keyCode 為 229
+  it('compositionend 之後的輸入法 Enter（keyCode 229）不選取', async () => {
+    searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
+    const w = mountInput()
+    const el = box(w)
+    caretEnd(el)
+    el.dispatchEvent(new CompositionEvent('compositionstart'))
+    typeText(el, '@豆漿')
+    el.dispatchEvent(new CompositionEvent('compositionend'))
+    await settle()
+    expect(listbox(w).exists()).toBe(true)
+    const e = key(el, 'Enter', { keyCode: 229, isComposing: false })
+    await nextTick()
+    expect(e.defaultPrevented).toBe(false)
+    expect(el.querySelector('span.mention')).toBeNull()
+    expect(value(w)).toBe('@豆漿')
+  })
+
+  it('compositionend 之後的輸入法 Enter（keyCode 229）不插入換行', async () => {
+    const w = mountInput()
+    const el = box(w)
+    caretEnd(el)
+    el.dispatchEvent(new CompositionEvent('compositionstart'))
+    typeText(el, '豆漿')
+    el.dispatchEvent(new CompositionEvent('compositionend'))
+    await nextTick()
+    const e = key(el, 'Enter', { keyCode: 229, isComposing: false })
+    await nextTick()
+    expect(e.defaultPrevented).toBe(false)
+    expect(value(w)).toBe('豆漿')
+  })
+
+  it('格式指令（粗體、斜體等）不套用', () => {
+    const w = mountInput({ modelValue: '午餐' })
+    const el = box(w)
+    caretEnd(el)
+    for (const inputType of ['formatBold', 'formatItalic', 'formatUnderline', 'formatFontColor']) {
+      const e = new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true })
+      el.dispatchEvent(e)
+      expect(e.defaultPrevented).toBe(true)
+    }
+    for (const k of ['b', 'i', 'u']) {
+      expect(key(el, k, { ctrlKey: true }).defaultPrevented).toBe(true)
+      expect(key(el, k, { metaKey: true }).defaultPrevented).toBe(true)
+    }
+    // 一般輸入不攔截
+    const t = new InputEvent('beforeinput', { inputType: 'insertText', data: 'a', bubbles: true, cancelable: true })
+    el.dispatchEvent(t)
+    expect(t.defaultPrevented).toBe(false)
+    expect(key(el, 'b').defaultPrevented).toBe(false)
+  })
+
+  it('拖放只放入純文字', async () => {
+    const w = mountInput({ modelValue: '午餐' })
+    const el = box(w)
+    caretEnd(el)
+    const e = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(e, 'dataTransfer', {
+      value: { getData: (t: string) => (t === 'text/plain' ? '一碗麵' : '<b>一碗麵</b>') },
+    })
+    el.dispatchEvent(e)
+    expect(e.defaultPrevented).toBe(true)
+    await nextTick()
+    expect(el.querySelector('b')).toBeNull()
+    expect(value(w)).toBe('午餐一碗麵')
+    // 輸入框內的拖曳（搬移文字）不啟動：放下時只能插入純文字，搬移會留下原文而變成複製
+    const d = new Event('dragstart', { bubbles: true, cancelable: true })
+    el.dispatchEvent(d)
+    expect(d.defaultPrevented).toBe(true)
+  })
+
+  it('停用時拖放不放入內容', async () => {
+    const w = mountInput({ modelValue: '午餐', disabled: true })
+    const el = box(w)
+    const e = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(e, 'dataTransfer', { value: { getData: () => '一碗麵' } })
+    el.dispatchEvent(e)
+    expect(e.defaultPrevented).toBe(true)
+    await nextTick()
+    expect(value(w)).toBe('午餐')
+  })
+
+  it('瀏覽器產生的區塊元素：偵測 @ 與序列化同樣視為換行', async () => {
+    searchMock.mockResolvedValue({ foods: [food()], hasMore: false })
+    const w = mountInput()
+    const el = box(w)
+    // 例如「早餐」後瀏覽器另起 <div>@豆漿</div>
+    const div = document.createElement('div')
+    div.textContent = '@豆漿'
+    el.replaceChildren(document.createTextNode('早餐'), div)
+    el.focus()
+    const r = document.createRange()
+    r.setStart(div.firstChild!, 3)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(r)
+    el.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    await settle()
+    expect(value(w)).toBe('早餐\n@豆漿')
+    expect(searchMock).toHaveBeenCalledWith('豆漿', expect.anything())
+    await w.find('[role="option"]').trigger('click')
+    expect(value(w)).toBe(`早餐\n[無糖豆漿 · 統一](food:${F12}) `)
+
+    // 區塊前沒有換行時，@ 不會與上一行的文字連成同一個關鍵字
+    searchMock.mockClear()
+    const div2 = document.createElement('div')
+    div2.textContent = '豆漿'
+    el.replaceChildren(document.createTextNode('早餐@'), div2)
+    const r2 = document.createRange()
+    r2.setStart(div2.firstChild!, 2)
+    window.getSelection()!.removeAllRanges()
+    window.getSelection()!.addRange(r2)
+    el.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    await settle()
+    expect(searchMock).not.toHaveBeenCalled()
+    expect(w.find('.fsl').exists()).toBe(false)
   })
 
   it('v-model serializes to marker string', async () => {
@@ -401,13 +557,12 @@ describe('MentionInput', () => {
     await settle()
     key(el, 'Enter')
     await nextTick()
-    // 清單關閉時 Enter 與原本的 textarea 相同：換行，不送出
+    // 清單關閉時 Enter 與原本的 textarea 相同：換行
     const e = key(el, 'Enter')
     expect(e.defaultPrevented).toBe(true)
     typeText(el, '午餐')
     await nextTick()
     expect(value(w)).toBe(`早餐[無糖豆漿 · 統一](food:${F12}) \n午餐`)
-    expect(w.emitted('submit')).toBeUndefined()
   })
 
   it('focus() 把游標放在最後', async () => {

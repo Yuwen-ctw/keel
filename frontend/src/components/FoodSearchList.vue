@@ -66,11 +66,13 @@ watch(rows, (r) => {
 const uid = `fsl-${useId()}`
 const optionId = (i: number) => `${uid}-${i}`
 
-function move(d: 1 | -1) {
+// 回傳是否移動：沒有項目（例如搜尋中）時為 false，輸入元件就不攔截方向鍵
+function move(d: 1 | -1): boolean {
   const n = rows.value.length
-  if (n === 0) return
+  if (n === 0) return false
   current.value = (current.value + d + n) % n
   document.getElementById(optionId(current.value))?.scrollIntoView?.({ block: 'nearest' })
+  return true
 }
 
 function pick(i: number) {

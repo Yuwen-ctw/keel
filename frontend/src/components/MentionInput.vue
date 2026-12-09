@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Food } from '../lib/diet'
 import type { FoodRefValue } from '../lib/mealForm'
+import { isImeKeyEvent } from '../lib/ime'
 import { mentionDisplay, mentionQuery } from '../lib/mention'
 import {
   caretOffset,
@@ -20,7 +21,7 @@ import FoodSearchList from './FoodSearchList.vue'
 // 其餘屬性（例如 data-persisted）放在可編輯的元素上
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ modelValue: string; disabled?: boolean; placeholder?: string }>()
-const emit = defineEmits<{ 'update:modelValue': [string]; submit: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [string] }>()
 
 const el = ref<HTMLElement | null>(null)
 const list = ref<InstanceType<typeof FoodSearchList> | null>(null)
@@ -68,18 +69,26 @@ function onCompositionEnd() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (composing || e.isComposing) return
+  if (composing || isImeKeyEvent(e)) return
   if (props.disabled) {
     if (e.key === 'Enter') e.preventDefault()
+    return
+  }
+  // 只放純文字：擋掉粗體、斜體、底線的快捷鍵（beforeinput 另外擋其他格式指令）
+  if ((e.ctrlKey || e.metaKey) && ['b', 'i', 'u'].includes(e.key.toLowerCase())) {
+    e.preventDefault()
     return
   }
   if (open.value) {
     switch (e.key) {
       case 'ArrowDown':
       case 'ArrowUp':
-        e.preventDefault()
-        list.value?.move(e.key === 'ArrowDown' ? 1 : -1)
-        return
+        // 沒有項目（例如搜尋中）時不攔截，方向鍵照常移動游標
+        if (list.value?.move(e.key === 'ArrowDown' ? 1 : -1)) {
+          e.preventDefault()
+          return
+        }
+        break
       case 'Enter':
       case 'Tab':
         if (list.value?.pickCurrent()) {
@@ -106,15 +115,14 @@ function onKeydown(e: KeyboardEvent) {
     const m = mentionBeforeCaret(root)
     if (!m) return
     e.preventDefault()
-    const prev = m.previousSibling
+    // 游標留在引用原本的位置（引用在最前面時就是開頭）
+    const parent = m.parentNode!
+    const at = [...parent.childNodes].indexOf(m)
     m.remove()
-    if (prev) {
-      const r = document.createRange()
-      if (prev.nodeType === Node.TEXT_NODE) r.setStart(prev, (prev as Text).length)
-      else r.setStartAfter(prev)
-      window.getSelection()?.removeAllRanges()
-      window.getSelection()?.addRange(r)
-    }
+    const r = document.createRange()
+    r.setStart(parent, at)
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(r)
     onInput()
   }
 }
@@ -124,12 +132,50 @@ function onKeyup(e: KeyboardEvent) {
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) detect()
 }
 
+// 格式指令（粗體、斜體、字色等）一律不套用
+function onBeforeInput(e: InputEvent) {
+  if (e.inputType.startsWith('format')) e.preventDefault()
+}
+
+// 在游標處插入純文字（貼上、拖放）
+function insertTransfer(data: DataTransfer | null | undefined) {
+  if (props.disabled || !el.value) return
+  const text = (data?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n')
+  if (text && insertPlainText(el.value, text)) onInput()
+}
+
 // 貼上只取純文字
 function onPaste(e: ClipboardEvent) {
   e.preventDefault()
-  if (props.disabled || !el.value) return
-  const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n')
-  if (text && insertPlainText(el.value, text)) onInput()
+  insertTransfer(e.clipboardData)
+}
+
+// 拖放只取純文字，放在放開的位置；瀏覽器不支援由座標取位置時放在目前游標處
+function onDrop(e: DragEvent) {
+  e.preventDefault()
+  const root = el.value
+  if (!root || props.disabled) return
+  const at = dropRange(e.clientX, e.clientY)
+  if (at && root.contains(at.startContainer)) {
+    root.focus()
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(at)
+  }
+  insertTransfer(e.dataTransfer)
+}
+
+function dropRange(x: number, y: number): Range | null {
+  const d = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+    caretRangeFromPoint?: (x: number, y: number) => Range | null
+  }
+  const p = d.caretPositionFromPoint?.(x, y)
+  if (p) {
+    const r = document.createRange()
+    r.setStart(p.offsetNode, p.offset)
+    return r
+  }
+  return d.caretRangeFromPoint?.(x, y) ?? null
 }
 
 // 選取：把 @關鍵字 換成引用節點
@@ -176,14 +222,15 @@ defineExpose({ focus })
       aria-autocomplete="list"
       :data-placeholder="placeholder"
       :contenteditable="disabled ? 'false' : 'true'"
-      spellcheck="false"
+      @beforeinput="onBeforeInput"
       @input="onInput"
       @keydown="onKeydown"
       @keyup="onKeyup"
       @click="detect"
       @blur="mention = null"
       @paste="onPaste"
-      @drop.prevent
+      @drop="onDrop"
+      @dragstart.prevent
       @compositionstart="composing = true"
       @compositionend="onCompositionEnd"
     />

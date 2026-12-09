@@ -40,17 +40,27 @@ export function renderMessage(root: HTMLElement, s: string) {
 
 const BLOCKS = new Set(['DIV', 'P', 'LI'])
 
-// 節點序列化為訊息字串：引用換成標記，<br> 為換行；瀏覽器自行產生的區塊元素視為另起一行
-export function serializeMessage(root: Node): string {
-  let out = ''
+// 走訪輸入框，依序列出內容片段；序列化與 @ 偵測共用，兩者對換行的判斷一致。
+// text 為片段在線性文字中的內容：文字節點為其文字、引用為一個空白（@ 不會跨過引用，也看不到引用裡的文字）、
+// <br> 為換行；瀏覽器自行產生的區塊元素（div、p）在前面已有內容且不是換行結尾時，算一個換行（node 為該區塊）
+type Piece = { node: Node; start: number; len: number; text: string }
+function pieces(root: Node): Piece[] {
+  const out: Piece[] = []
+  let pos = 0
+  let last = ''
+  const push = (node: Node, text: string) => {
+    out.push({ node, start: pos, len: text.length, text })
+    pos += text.length
+    if (text) last = text
+  }
   const walk = (n: Node) => {
     for (const c of n.childNodes) {
-      if (c.nodeType === Node.TEXT_NODE) out += (c as Text).data
-      else if (isMentionNode(c)) out += serializeMention(c.dataset.display ?? c.textContent ?? '', c.dataset.foodId!)
+      if (c.nodeType === Node.TEXT_NODE) push(c, (c as Text).data)
+      else if (isMentionNode(c)) push(c, ' ')
       else if (c.nodeName === 'BR') {
-        if (!isEndMarker(c, root)) out += '\n'
+        if (!isEndMarker(c, root)) push(c, '\n')
       } else if (c.nodeType === Node.ELEMENT_NODE) {
-        if (BLOCKS.has(c.nodeName) && out !== '' && !out.endsWith('\n')) out += '\n'
+        if (BLOCKS.has(c.nodeName) && pos > 0 && !last.endsWith('\n')) push(c, '\n')
         walk(c)
       }
     }
@@ -59,30 +69,17 @@ export function serializeMessage(root: Node): string {
   return out
 }
 
-// 偵測 @ 用的線性文字：引用節點算一個空白（@ 不會跨過引用，也看不到引用裡的文字），<br> 為換行。
-// 走訪時記下每個文字節點在線性文字中的起點，供游標與位置互換
-type Piece = { node: Node; start: number; len: number }
-function pieces(root: HTMLElement): Piece[] {
-  const out: Piece[] = []
-  let pos = 0
-  const walk = (n: Node) => {
-    for (const c of n.childNodes) {
-      if (c.nodeType === Node.TEXT_NODE) {
-        out.push({ node: c, start: pos, len: (c as Text).length })
-        pos += (c as Text).length
-      } else if (isMentionNode(c) || (c.nodeName === 'BR' && !isEndMarker(c, root))) {
-        out.push({ node: c, start: pos, len: 1 })
-        pos += 1
-      } else if (c.nodeType === Node.ELEMENT_NODE) walk(c)
-    }
-  }
-  walk(root)
-  return out
+// 節點序列化為訊息字串：引用換成標記，其餘照片段內容
+export function serializeMessage(root: Node): string {
+  return pieces(root)
+    .map((p) => (isMentionNode(p.node) ? serializeMention(p.node.dataset.display ?? p.node.textContent ?? '', p.node.dataset.foodId!) : p.text))
+    .join('')
 }
 
+// 偵測 @ 用的線性文字
 export function linearText(root: HTMLElement): string {
   return pieces(root)
-    .map((p) => (p.node.nodeType === Node.TEXT_NODE ? (p.node as Text).data : isMentionNode(p.node) ? ' ' : '\n'))
+    .map((p) => p.text)
     .join('')
 }
 
