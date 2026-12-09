@@ -1269,3 +1269,26 @@ describe('ChatView', () => {
     })
   })
 })
+
+describe('ChatView 食品引用顯示', () => {
+  it('user message renders mention underlined, ai message not parsed', async () => {
+    const mark = '[無糖豆漿 · 統一](food:0b6c1f3e-1111-4222-8333-444455556666)'
+    apiMock.mockReset()
+    apiMock.mockImplementation(async (_method: string, path: string) => {
+      if (path.startsWith('/v1/conversations/c1/messages'))
+        return { items: [m('m1', 'user', `早餐一杯 ${mark} 跟一杯豆漿`), m('m2', 'assistant', `好的 ${mark}`)], next: '' }
+      if (path === '/v1/conversations/c1') return { id: 'c1', title: '新對話' }
+      if (path.startsWith('/v1/events/summary')) return { count: 0, expense_totals: [] }
+      return {}
+    })
+    const w = await mountView()
+    const user = w.find('.bubble.user')
+    const mentions = user.findAll('.mention')
+    expect(mentions).toHaveLength(1)
+    expect(mentions[0].text()).toBe('無糖豆漿 · 統一')
+    expect(user.text()).toBe('早餐一杯 無糖豆漿 · 統一 跟一杯豆漿')
+    expect(user.text()).not.toContain('food:')
+    // AI 訊息不解析標記
+    expect(w.find('.bubble.ai .mention').exists()).toBe(false)
+  })
+})

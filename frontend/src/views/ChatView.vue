@@ -18,6 +18,7 @@ import { dayLabel, taipeiDay, timeLabel } from '../lib/chatTime'
 import { compressImage } from '../lib/compressImage'
 import { todayTaipei } from '../lib/dates'
 import { lastOccurrence } from '../lib/chatCards'
+import { parseMentions } from '../lib/mention'
 import type { Conversation, ConversationStats, Message, ModelList } from '../lib/chatTypes'
 import { refreshDraftSummary } from '../lib/draftSummary'
 import { showError, showNotice } from '../lib/notice'
@@ -634,7 +635,7 @@ onBeforeUnmount(() => {
                     <AttachmentImg :id="a" :size="96" @loaded="scrollToBottom()" />
                   </button>
                 </div>
-                <span class="plain">{{ m.content }}</span>
+                <span class="plain"><template v-for="(seg, si) in parseMentions(m.content)" :key="si"><span v-if="'foodId' in seg" class="mention">{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template></span>
               </div>
             </div>
           </template>
@@ -876,6 +877,10 @@ onBeforeUnmount(() => {
   background: var(--bg-subtle);
   color: var(--text);
   border-bottom-left-radius: 4px;
+}
+.mention {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .plain {
   white-space: pre-wrap;

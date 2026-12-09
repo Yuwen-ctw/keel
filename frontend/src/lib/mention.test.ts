@@ -1,5 +1,41 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { mentionDisplay, mentionQuery } from './mention'
+import { mentionDisplay, mentionQuery, parseMentions, plainText, serializeMention } from './mention'
+
+// 與後端 internal/chat 共用同一組案例
+type Case = { name: string; input: string; mentions: { text: string; food_id: string }[]; plain: string }
+const shared: { cases: Case[] } = JSON.parse(
+  readFileSync(resolve(process.cwd(), '../backend/internal/chat/testdata/mentions.json'), 'utf-8'),
+)
+
+describe('共用案例', () => {
+  for (const c of shared.cases) {
+    it(`parseMentions：${c.name}`, () => {
+      const segs = parseMentions(c.input)
+      const got = segs
+        .filter((seg) => 'foodId' in seg)
+        .map((seg) => ({ text: seg.text, food_id: (seg as { foodId: string }).foodId }))
+      expect(got).toEqual(c.mentions)
+      // 片段接回去等於把標記換成顯示文字
+      expect(segs.map((seg) => seg.text).join('')).toBe(c.plain)
+    })
+    it(`plainText：${c.name}`, () => {
+      expect(plainText(c.input)).toBe(c.plain)
+    })
+  }
+})
+
+describe('serializeMention', () => {
+  it('serializeMention escapes brackets and newlines', () => {
+    expect(serializeMention('燕麥[原味]', 'id')).toBe('[燕麥［原味］](food:id)')
+    expect(serializeMention('無糖\n豆漿', 'id')).toBe('[無糖 豆漿](food:id)')
+  })
+  it('顯示文字最多 100 字（以字元計）', () => {
+    const out = serializeMention('豆'.repeat(120), 'id')
+    expect(out).toBe(`[${'豆'.repeat(100)}](food:id)`)
+  })
+})
 
 describe('mentionQuery', () => {
   it('游標前同一行最後一個 @ 之後為關鍵字', () => {
