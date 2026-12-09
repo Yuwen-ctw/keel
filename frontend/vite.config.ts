@@ -16,7 +16,8 @@ export default defineConfig({
       // 升級 vite-plugin-pwa 時一併調整（查 node_modules/.pnpm 下的 workbox-build 版本）。
       registerType: 'prompt',
       injectRegister: false,
-      includeAssets: ['favicon.svg', 'icons/*.png'],
+      // boot.js、boot.css 是啟動看門狗，主程式載入失敗時也要能從快取執行
+      includeAssets: ['favicon.svg', 'icons/*.png', 'boot.js', 'boot.css'],
       manifest: {
         name: 'Keel',
         short_name: 'Keel',
