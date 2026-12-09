@@ -21,9 +21,12 @@ export function normalizeTransferTo(accounts: Account[], line: TransferLine, sam
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useCatalog } from '../../lib/catalog'
+import { catalogList, useCatalog } from '../../lib/catalog'
 import { accountCurrencyOf, isLocked, transferCrossCurrency } from '../../lib/financeLines'
-import { useFieldModel } from './useFieldModel'
+import { catalogCtx } from '../../lib/items/ctx'
+import { transferDef } from '../../lib/items/finance'
+import ItemField from '../ItemField.vue'
+import { useFieldModel, useOriginal } from './useFieldModel'
 
 // 受控欄位區：目錄預設取自 useCatalog；外框表單可傳入同名 props 覆寫
 const props = defineProps<{
@@ -42,7 +45,7 @@ const emit = defineEmits<{ 'update:modelValue': [TransferLine] }>()
 const catalog = props.accounts ? null : useCatalog()
 const accounts = computed(() => props.accounts ?? catalog?.accounts.data.value ?? [])
 
-const { bind } = useFieldModel(props, (x) => emit('update:modelValue', x))
+const { set, bind } = useFieldModel(props, (x) => emit('update:modelValue', x))
 const amountFrom = bind('amount_from')
 const amountTo = bind('amount_to')
 const fxRate = bind('fx_rate', (r) => r ?? '')
@@ -50,6 +53,16 @@ const note = bind('note')
 
 const lk = (name: string) => isLocked(props.locked, name) || !!props.disabled
 const err = (name: string) => props.errors?.[name]
+
+// 原值比對：帳戶名稱與金額幣別依帳戶清單（外框傳入的清單視為已載入）
+const ctx = computed(() => catalogCtx({ accounts: props.accounts ?? (catalog ? catalogList(catalog.accounts) : null) }))
+const { mark, restore } = useOriginal({
+  value: () => props.modelValue,
+  original: () => props.original,
+  set,
+  def: () => transferDef,
+  ctx: () => ctx.value,
+})
 
 const currencyOf = (id: string) => accounts.value.find((a) => a.id === id)?.currency
 const isCross = (l: TransferLine) => transferCrossCurrency(l, accountCurrencyOf(accounts.value))
@@ -74,47 +87,48 @@ const toOptions = computed(() => transferToOptions(accounts.value, props.modelVa
 const fromCurrency = computed(() => currencyOf(fromId.value))
 const toCurrency = computed(() => currencyOf(toId.value))
 const crossCurrency = computed(() => isCross(props.modelValue))
-
 </script>
 
 <template>
   <div class="form">
-    <label class="field">
-      <span class="lbl">轉出帳戶</span>
+    <ItemField class="field" label="轉出帳戶" :error="err('from_account_id')" :original="mark('from_account_id')" :disabled="lk('from_account_id')" @restore="restore('from_account_id')">
       <select v-model="fromId" name="from_account_id" :disabled="lk('from_account_id')" :aria-invalid="!!err('from_account_id')">
         <option v-for="a in fromOptions" :key="a.id" :value="a.id">{{ a.name }}</option>
       </select>
-      <span v-if="err('from_account_id')" class="err" role="alert">{{ err('from_account_id') }}</span>
-    </label>
-    <label class="field">
-      <span class="lbl">轉入帳戶</span>
+    </ItemField>
+    <ItemField class="field" label="轉入帳戶" :error="err('to_account_id')" :original="mark('to_account_id')" :disabled="lk('to_account_id')" @restore="restore('to_account_id')">
       <select v-model="toId" name="to_account_id" :disabled="lk('to_account_id')" :aria-invalid="!!err('to_account_id')">
         <option v-for="a in toOptions" :key="a.id" :value="a.id">{{ a.name }}</option>
       </select>
-      <span v-if="err('to_account_id')" class="err" role="alert">{{ err('to_account_id') }}</span>
-    </label>
-    <label class="field">
-      <span class="lbl">轉出金額{{ fromCurrency ? `（${fromCurrency}）` : '' }}</span>
+    </ItemField>
+    <ItemField
+      class="field"
+      :label="`轉出金額${fromCurrency ? `（${fromCurrency}）` : ''}`"
+      :error="err('amount_from')"
+      :original="mark('amount_from')"
+      :disabled="lk('amount_from')"
+      @restore="restore('amount_from')"
+    >
       <input v-model="amountFrom" type="text" inputmode="decimal" name="amount_from" :disabled="lk('amount_from')" :aria-invalid="!!err('amount_from')" />
-      <span v-if="err('amount_from')" class="err" role="alert">{{ err('amount_from') }}</span>
-    </label>
+    </ItemField>
     <template v-if="crossCurrency">
-      <label class="field">
-        <span class="lbl">轉入金額（{{ toCurrency }}）</span>
+      <ItemField
+        class="field"
+        :label="`轉入金額（${toCurrency}）`"
+        :error="err('amount_to')"
+        :original="mark('amount_to')"
+        :disabled="lk('amount_to')"
+        @restore="restore('amount_to')"
+      >
         <input v-model="amountTo" type="text" inputmode="decimal" name="amount_to" :disabled="lk('amount_to')" :aria-invalid="!!err('amount_to')" />
-        <span v-if="err('amount_to')" class="err" role="alert">{{ err('amount_to') }}</span>
-      </label>
-      <label class="field">
-        <span class="lbl">匯率</span>
+      </ItemField>
+      <ItemField class="field" label="匯率" :error="err('fx_rate')" :original="mark('fx_rate')" :disabled="lk('fx_rate')" @restore="restore('fx_rate')">
         <input v-model="fxRate" type="text" inputmode="decimal" name="fx_rate" :disabled="lk('fx_rate')" :aria-invalid="!!err('fx_rate')" />
-        <span v-if="err('fx_rate')" class="err" role="alert">{{ err('fx_rate') }}</span>
-      </label>
+      </ItemField>
     </template>
-    <label class="field">
-      <span class="lbl">備註</span>
+    <ItemField class="field" label="備註" :error="err('note')" :original="mark('note')" :disabled="lk('note')" @restore="restore('note')">
       <input v-model="note" type="text" name="note" :disabled="lk('note')" :aria-invalid="!!err('note')" />
-      <span v-if="err('note')" class="err" role="alert">{{ err('note') }}</span>
-    </label>
+    </ItemField>
   </div>
 </template>
 

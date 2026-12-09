@@ -298,3 +298,21 @@ export function buildMealSet(
   }
   return set
 }
+
+// 表單值以飲食紀錄的形狀呈現：欄位區以飲食紀錄定義的欄位文字比對原值（不送出，營養與引用照表單）
+export function mealFormView(v: MealFormValue): DietEntry {
+  return {
+    eaten_at: v.eaten_at ? fromTaipeiLocal(v.eaten_at) : '',
+    meal_tag: v.meal_tag || null,
+    name: v.name.trim(),
+    quantity: v.quantity.trim() || null,
+    unit: v.unit.trim() || null,
+    nutrients: v.nutrients,
+    source: 'user', // 營養來源不在表單上，不比對
+    note: v.note,
+    food_id: v.food?.id ?? null,
+    food_ref: v.food?.ref ? REF_PREFIX + v.food.ref : null,
+    food_name: v.food?.name || null,
+    ...(v.components ? { components: v.components } : {}),
+  }
+}

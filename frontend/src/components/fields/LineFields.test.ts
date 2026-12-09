@@ -158,3 +158,93 @@ describe('六種明細欄位區', () => {
     expect('delta' in out).toBe(false)
   })
 })
+
+describe('欄位區的原值比對', () => {
+  const cats = [cat('c0', '生活'), cat('c1', '吃', { parent_id: 'c0' }), cat('c2', '交通')]
+  const fieldOf = (w: ReturnType<typeof mount>, selector: string) => w.find(selector).element.closest('.ff')!
+  const markOf = (w: ReturnType<typeof mount>, selector: string) => fieldOf(w, selector).querySelector('.orig')
+
+  it('與原值不同的欄位黃底，原值以定義的欄位文字顯示（分類為「上層／子分類」）', () => {
+    const line = { ...expense, category_id: 'c2' }
+    const w = mount(ExpenseFields, { props: { modelValue: line, categories: cats, tags: [], budgets, original: { category_id: 'c1' } } })
+    expect(fieldOf(w, 'select[name="category_id"]').classList).toContain('changed')
+    expect(markOf(w, 'select[name="category_id"]')!.textContent).toContain('原本：生活／吃')
+    // 沒有原值的欄位不標示
+    expect(markOf(w, 'input[name="merchant"]')).toBeNull()
+  })
+
+  it('值與原值文字相同時不標示', () => {
+    const w = mount(ExpenseFields, { props: { modelValue: expense, categories: cats, tags: [], budgets, original: { amount: '12.0', category_id: 'c1' } } })
+    expect(fieldOf(w, 'input[name="amount"]').classList).not.toContain('changed')
+    expect(fieldOf(w, 'select[name="category_id"]').classList).not.toContain('changed')
+  })
+
+  it('按「還原」把該鍵設回原值', async () => {
+    const line = { ...expense, amount: '99', merchant: '新店' }
+    const w = mount(ExpenseFields, { props: { modelValue: line, categories: cats, tags: [], budgets, original: { amount: '12', merchant: '舊店' } } })
+    expect(markOf(w, 'input[name="amount"]')!.textContent).toContain('原本：12')
+    await w.find('input[name="amount"]').element.closest('.ff')!.querySelector('button.restore')!.dispatchEvent(new Event('click'))
+    const out = lastEmit(w)
+    expect(out.amount).toBe('12')
+    expect(out.merchant).toBe('新店')
+  })
+
+  it('標籤以名稱比對，還原整組標籤', async () => {
+    const tags = [cat('t1', '外食', { kind: 'tag' }), cat('t2', '公司', { kind: 'tag' })]
+    const line = { ...expense, tag_ids: ['t2'] }
+    const w = mount(ExpenseFields, { props: { modelValue: line, categories: cats, tags, budgets, original: { tag_ids: ['t1'] } } })
+    const box = w.find('fieldset.ff, .ff fieldset').element.closest('.ff')!
+    expect(box.classList).toContain('changed')
+    expect(box.querySelector('.orig')!.textContent).toContain('原本：外食')
+    ;(box.querySelector('button.restore') as HTMLButtonElement).click()
+    expect(lastEmit(w).tag_ids).toEqual(['t1'])
+  })
+
+  it('目錄載入中時原值顯示「…」，不出現 UUID', () => {
+    const line = { ...expense, category_id: 'c2' }
+    const w = mount(ExpenseFields, { props: { modelValue: line, categories: [], tags: [], budgets, original: { category_id: 'c1' } } })
+    const text = markOf(w, 'select[name="category_id"]')?.textContent ?? ''
+    expect(text).not.toContain('c1')
+  })
+
+  it('停用時「還原」停用', () => {
+    const line = { ...expense, amount: '99' }
+    const w = mount(ExpenseFields, { props: { modelValue: line, categories: cats, tags: [], budgets, original: { amount: '12' }, disabled: true } })
+    expect(fieldOf(w, 'input[name="amount"]').querySelector('button.restore')!.hasAttribute('disabled')).toBe(true)
+  })
+
+  it('收入：入帳帳戶以名稱顯示原值', () => {
+    const line = { amount: '1', category_id: 'c1', account_id: 'a3', note: '', currency: 'TWD' as const }
+    const w = mount(IncomeFields, { props: { modelValue: line, categories, accounts, original: { account_id: 'a1' } } })
+    expect(markOf(w, 'select[name="account_id"]')!.textContent).toContain('原本：台幣戶')
+  })
+
+  it('預算異動、轉移、餘額、投資：金額依幣別格式化顯示原值', () => {
+    const be = mount(BudgetEntryFields, { props: { modelValue: { budget_id: 'b2', kind: 'allocation', amount: '5', note: '' }, budgets, original: { amount: '3' } } })
+    expect(markOf(be, 'input[name="amount"]')!.textContent).toContain('原本：US$3')
+    const tr = mount(TransferFields, { props: { modelValue: { from_account_id: 'a1', to_account_id: 'a3', amount_from: '5', amount_to: '5', fx_rate: null, note: '' }, accounts, original: { amount_from: '1000' } } })
+    expect(markOf(tr, 'input[name="amount_from"]')!.textContent).toContain('原本：1,000')
+    const ba = mount(BalanceFields, { props: { modelValue: { account_id: 'a2', amount: '5' }, accounts, original: { amount: '7' } } })
+    expect(markOf(ba, 'input[name="amount"]')!.textContent).toContain('原本：US$7')
+    const td = mount(TradeFields, { props: { modelValue: { account_id: 'a4', symbol: '2330', quantity: '2', price: '10', fee: '0', tax: '0', note: '' }, accounts, original: { quantity: '1' } } })
+    expect(markOf(td, 'input[name="quantity"]')!.textContent).toContain('原本：1')
+  })
+
+  it('支出：已封存的原預算依 original 保留在選單，切換項目後跟著更新', async () => {
+    const bs = [...budgets, cat('bx', '舊預算', { kind: 'budget', currency: 'TWD', status: 'archived' }), cat('by', '另一舊預算', { kind: 'budget', currency: 'TWD', status: 'archived' })]
+    const names = (w: ReturnType<typeof mount>) => w.find('select[name="budget_override_id"]').findAll('option').map((o) => o.text())
+    const w = mount(ExpenseFields, { props: { modelValue: { ...expense, budget_override_id: null }, categories, tags: [], budgets: bs, original: { budget_override_id: 'bx' } } })
+    expect(names(w)).toContain('舊預算')
+    await w.setProps({ modelValue: { ...expense, budget_override_id: null }, original: { budget_override_id: 'by' } })
+    expect(names(w)).toContain('另一舊預算')
+    expect(names(w)).not.toContain('舊預算')
+  })
+
+  it('收入：帳戶清單晚到時依帳戶修正幣別', async () => {
+    const line = { amount: '1', category_id: 'c1', account_id: 'a2', note: '', currency: 'TWD' as const }
+    const w = mount(IncomeFields, { props: { modelValue: line, categories, accounts: [] } })
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    await w.setProps({ accounts })
+    expect(lastEmit(w).currency).toBe('USD')
+  })
+})

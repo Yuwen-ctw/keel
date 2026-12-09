@@ -59,7 +59,7 @@ export interface ItemDef<T = any> {
   row(v: T, ctx: ItemCtx): RowView
   fields: FieldSpec<T>[]
   amountKey?: string // 右側數值對應的欄位鍵（差異時改放 was）
-  form?: Component // 受控欄位區（任務 6–8 填入）
+  form?: Component // 受控欄位區（在 registry 接上，定義模組不引用元件）
   validate?(v: T, ctx: ItemCtx): Record<string, string>
   blank?(ctx: ItemCtx, siblings: T[]): T
 }

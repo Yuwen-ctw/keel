@@ -278,4 +278,54 @@ describe('飲食項目定義的表單', () => {
     await w.find('[name="save"]').setValue(false)
     expect((w.emitted('update:modelValue')!.at(-1)![0] as typeof nf).save).toBe(false)
   })
+
+  describe('原值比對', () => {
+    const fieldOf = (w: VueWrapper, selector: string) => w.find(selector).element.closest('.ff')!
+    const markText = (w: VueWrapper, selector: string) => fieldOf(w, selector).querySelector('.orig')?.textContent ?? ''
+    const lastValue = (w: VueWrapper) => w.emitted('update:modelValue')!.at(-1)![0] as MealFormValue
+
+    it('飲食：品名、份量、營養素以紀錄的欄位文字顯示原值', () => {
+      const cur = value({ name: '新名', quantity: '2', unit: '碗', nutrients: { ...nut('100'), protein: '8' } })
+      const w = mount(MealFields, {
+        props: { modelValue: cur, original: { name: '舊名', quantity: '1', unit: '碗', nutrients: { ...nut('100'), protein: '5' } } },
+      })
+      expect(markText(w, 'input[name="name"]')).toContain('原本：舊名')
+      expect(markText(w, 'input[name="quantity"]')).toContain('原本：1 碗')
+      expect(fieldOf(w, 'input[name="unit"]').classList).not.toContain('changed')
+      expect(markText(w, 'input[name="nutrient_protein"]')).toContain('原本：5 g')
+      expect(fieldOf(w, 'input[name="nutrient_energy"]').classList).not.toContain('changed')
+    })
+
+    it('飲食：只改單位時標示單位欄', () => {
+      const w = mount(MealFields, { props: { modelValue: value({ quantity: '1', unit: '份' }), original: { quantity: '1', unit: '碗' } } })
+      expect(fieldOf(w, 'input[name="unit"]').classList).toContain('changed')
+      expect(fieldOf(w, 'input[name="quantity"]').classList).not.toContain('changed')
+    })
+
+    it('飲食：還原營養素只改這一項', async () => {
+      const cur = value({ nutrients: { ...nut('100'), protein: '8', fat: '3' } })
+      const w = mount(MealFields, { props: { modelValue: cur, original: { nutrients: { ...nut('100'), protein: '5', fat: '0' } } } })
+      ;(fieldOf(w, 'input[name="nutrient_protein"]').querySelector('button.restore') as HTMLButtonElement).click()
+      const v = lastValue(w)
+      expect(v.nutrients.protein).toBe('5')
+      expect(v.nutrients.fat).toBe('3')
+    })
+
+    it('飲食：還原品名', async () => {
+      const w = mount(MealFields, { props: { modelValue: value({ name: '新名' }), original: { name: '舊名' } } })
+      ;(fieldOf(w, 'input[name="name"]').querySelector('button.restore') as HTMLButtonElement).click()
+      expect(lastValue(w).name).toBe('舊名')
+    })
+
+    it('新食品：名稱與營養素顯示原值，還原只改該欄', () => {
+      const nf = { ref: 'n', save: true, food: { name: '自製米漿', brand: '', base_amount: '100', base_unit: 'ml', nutrients: nut('50') } }
+      const w = mount(NewFoodFields, { props: { modelValue: nf, original: { food: { ...nf.food, name: '自製豆漿', nutrients: nut('40') } } } })
+      expect(markText(w, 'input[name="name"]')).toContain('原本：自製豆漿')
+      expect(markText(w, 'input[name="nutrient_energy"]')).toContain('原本：40')
+      ;(fieldOf(w, 'input[name="name"]').querySelector('button.restore') as HTMLButtonElement).click()
+      const last = w.emitted('update:modelValue')!.at(-1)![0] as typeof nf
+      expect(last.food.name).toBe('自製豆漿')
+      expect(last.food.nutrients.energy).toBe('50')
+    })
+  })
 })

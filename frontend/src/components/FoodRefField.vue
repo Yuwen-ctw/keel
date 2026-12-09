@@ -6,8 +6,9 @@ import { refFood, unrefFood, type FoodRefValue, type MealFormValue, type NewFood
 import { mentionQuery } from '../lib/mention'
 import Button from './Button.vue'
 import FoodSearchList from './FoodSearchList.vue'
-import FormField from './FormField.vue'
+import type { OriginalMark } from './fields/useFieldModel'
 import Icon from './Icon.vue'
+import ItemField from './ItemField.vue'
 
 // 飲食紀錄的品名欄位：一般輸入為品名文字；輸入 @關鍵字 時搜尋食品，選取後引用該食品。
 // 受控：不保存表單值，每次變更都送出新的 MealFormValue
@@ -17,8 +18,10 @@ const props = defineProps<{
   hasComponents: boolean
   disabled?: boolean
   error?: string
+  // 品名與原值的比對（由欄位區計算）
+  original?: OriginalMark
 }>()
-const emit = defineEmits<{ 'update:modelValue': [MealFormValue] }>()
+const emit = defineEmits<{ 'update:modelValue': [MealFormValue]; restore: [] }>()
 
 type Pick = FoodRefValue & { food?: Food }
 
@@ -131,7 +134,7 @@ const chip = computed(() => {
 <template>
   <div class="frf">
     <div class="anchor">
-      <FormField label="品名" :error="error">
+      <ItemField label="品名" :error="error" :original="original" :disabled="disabled" @restore="emit('restore')">
         <input
           ref="input"
           :value="modelValue.name"
@@ -151,7 +154,7 @@ const chip = computed(() => {
           @compositionstart="composing = true"
           @compositionend="onCompositionEnd"
         />
-      </FormField>
+      </ItemField>
       <FoodSearchList
         v-if="open"
         ref="list"

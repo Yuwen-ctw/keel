@@ -95,10 +95,10 @@ export function initCatalogRefresh(doc: Document = document, signedIn: () => boo
 // 目錄載入失敗且沒有舊資料時，名稱顯示的缺值符號
 export const CATALOG_FAILED = 'failed'
 
-// 給 categoryLabel、tagName 的目錄清單：載入中為 null，載入失敗且沒有舊資料為 CATALOG_FAILED
+// 給 categoryLabel、tagName 的目錄清單（帳戶清單同樣適用）：載入中為 null，載入失敗且沒有舊資料為 CATALOG_FAILED
 export type CatalogList = Category[] | null | undefined | typeof CATALOG_FAILED
 
-export function catalogList(r: { data: { value: Category[] | null }; error: { value: unknown } }): CatalogList {
+export function catalogList<T = Category>(r: { data: { value: T[] | null }; error: { value: unknown } }): T[] | null | typeof CATALOG_FAILED {
   return r.data.value ?? (r.error.value ? CATALOG_FAILED : null)
 }
 

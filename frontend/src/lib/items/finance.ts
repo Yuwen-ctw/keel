@@ -1,10 +1,4 @@
 import type { ExpenseLine } from '../../components/ExpenseForm.vue'
-import BalanceFields from '../../components/fields/BalanceFields.vue'
-import BudgetEntryFields from '../../components/fields/BudgetEntryFields.vue'
-import ExpenseFields from '../../components/fields/ExpenseFields.vue'
-import IncomeFields from '../../components/fields/IncomeFields.vue'
-import TradeFields from '../../components/fields/TradeFields.vue'
-import TransferFields from '../../components/fields/TransferFields.vue'
 import { categoryLabel, tagName, type CatalogList } from '../catalog'
 import {
   balanceDeltaMode,
@@ -115,7 +109,6 @@ const budgetName = (ctx: ItemCtx, id: string) => catText(ctx.budgetCats, id)
 export const expenseDef: ItemDef<ExpenseLine> = {
   kind: 'expense',
   label: '支出',
-  form: ExpenseFields,
   amountKey: 'amount',
   row(x, ctx) {
     const desc = [x.merchant, x.item].filter(Boolean).join(' · ')
@@ -160,7 +153,6 @@ const incomeMoney = (x: IncomeLine, sign = false) => formatMoney(x.amount, { cur
 export const incomeDef: ItemDef<IncomeLine> = {
   kind: 'income',
   label: '收入',
-  form: IncomeFields,
   amountKey: 'amount',
   row(x, ctx) {
     const category = x.category_id ? catText(ctx.incomeCats, x.category_id) : ''
@@ -194,7 +186,6 @@ const budgetEntryMoney = (x: BudgetEntryLine, ctx: ItemCtx) =>
 export const budgetEntryDef: ItemDef<BudgetEntryLine> = {
   kind: 'budget_entry',
   label: '預算異動',
-  form: BudgetEntryFields,
   amountKey: 'amount',
   row(x, ctx) {
     return newRow('預算異動', x.budget_id ? budgetName(ctx, x.budget_id) : '預算異動', {
@@ -230,7 +221,6 @@ const crossCurrency = (x: TransferLine, ctx: ItemCtx) => transferCrossCurrency(x
 export const transferDef: ItemDef<TransferLine> = {
   kind: 'transfer',
   label: '轉移',
-  form: TransferFields,
   amountKey: 'amount_from',
   row(x, ctx) {
     const cross = crossCurrency(x, ctx)
@@ -270,7 +260,6 @@ const balanceMoney = (x: BalanceLine, ctx: ItemCtx) => (m: string) =>
 export const balanceDef: ItemDef<BalanceLine> = {
   kind: 'balance',
   label: '餘額',
-  form: BalanceFields,
   amountKey: 'amount',
   row(x, ctx) {
     const money = balanceMoney(x, ctx)
@@ -315,7 +304,6 @@ const totalText = (x: TradeLine, ctx: ItemCtx): string => {
 export const tradeDef: ItemDef<TradeLine> = {
   kind: 'trade',
   label: '投資交易',
-  form: TradeFields,
   row(x, ctx) {
     const sell = x.quantity.trim().startsWith('-')
     const main = [x.symbol, x.name].filter(Boolean).join(' ') || '投資交易'

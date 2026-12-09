@@ -5,7 +5,7 @@ import TradeFields from './fields/TradeFields.vue'
 import { applyLocked, tradeNeedsNew } from '../lib/financeLines'
 import type { Account } from '../lib/catalog'
 import type { TradeLine } from '../lib/financeLines'
-import { validateLine } from '../lib/items/ctx'
+import { validateLine } from '../lib/items/registry'
 
 const props = defineProps<{
   line: TradeLine

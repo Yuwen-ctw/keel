@@ -282,7 +282,7 @@ describe('ManualFinanceForm', () => {
       await submit(w)
       const input = w.find('input[name="amount"]')
       expect(input.attributes('aria-invalid')).toBe('true')
-      expect(input.element.parentElement!.textContent).toContain('金額必須大於 0')
+      expect(input.element.closest('.field')!.textContent).toContain('金額必須大於 0')
     })
 
     it('budget_entries 合計錯誤顯示在上方', async () => {

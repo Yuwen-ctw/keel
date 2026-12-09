@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Food } from '../diet'
 import type { SettingsOp, SettingsPayload } from '../settingsOps'
 import { itemDef } from './registry'
-import { settingsItem } from './settings'
+import { settingsItem, settingsOriginal } from './settings'
 import { makeTestCtx } from './testCtx'
 
 const settings = (ops: SettingsOp[], over: Partial<SettingsPayload> = {}): SettingsPayload => ({
@@ -141,5 +141,39 @@ describe('settings ops', () => {
     expect(r.label).toBe('封存食品')
     expect(r.main).toBe('無糖豆漿')
     expect(r.amount).toBeUndefined()
+  })
+})
+
+describe('settings op 欄位與原值', () => {
+  const fieldText = (p: SettingsPayload, key: string, ctx = makeTestCtx()) =>
+    itemDef(`op:${p.ops[0].op}`).fields.find((f) => f.key === key)!.text(settingsItem(p, 0), ctx)
+
+  it('營養門檻：原值取自 before，欄位文字為「數值 單位」或「無」', () => {
+    const p = settings([{ op: 'nutrient_target_set', nutrient: 'sodium', max: '2000' }], { before: { '0': { min: null, max: '2400' } } })
+    expect(settingsOriginal(settingsItem(p, 0))).toEqual({ min: null, max: '2400' })
+    expect(fieldText(p, 'max')).toBe('2,000 mg')
+    expect(fieldText(p, 'min')).toBe('無')
+  })
+  it('分類改名：原值為名稱對照中的目前名稱；對照沒有時沒有原值', () => {
+    expect(settingsOriginal(settingsItem(settings([{ op: 'category_rename', id: 'c1', name: '吃' }]), 0))).toEqual({ name: '午餐' })
+    expect(settingsOriginal(settingsItem(settings([{ op: 'category_rename', id: 'zz', name: '吃' }]), 0))).toBeUndefined()
+  })
+  it('預算規則：原本有扣款預算才有原值；名稱優先用目錄的「上層／子分類」', () => {
+    const op = { op: 'budget_rule_create', expense_category_id: 'c1', budget_id: 'b1', effective_from: '2026-12-01' }
+    expect(settingsOriginal(settingsItem(settings([op], { before: { '0': { budget_id: 'b9' } } }), 0))).toEqual({ budget_id: 'b9' })
+    expect(settingsOriginal(settingsItem(settings([op], { before: { '0': { budget_id: null } } }), 0))).toBeUndefined()
+    expect(fieldText(settings([op]), 'expense_category_id')).toBe('生活／吃')
+    expect(fieldText(settings([op]), 'budget_id')).toBe('餐費')
+  })
+  it('分類名稱：目錄與名稱對照都沒有時依目錄狀態顯示，不出現 UUID', () => {
+    const op = { op: 'budget_rule_create', expense_category_id: 'x9', budget_id: 'b1' }
+    expect(fieldText(settings([op]), 'expense_category_id', makeTestCtx({ expenseCats: null }))).toBe('…')
+    expect(fieldText(settings([op]), 'expense_category_id', makeTestCtx({ expenseCats: 'failed' }))).toBe('（無法讀取）')
+    expect(fieldText(settings([op]), 'expense_category_id')).toBe('（未知）')
+  })
+  it('合併分類：沒有合併目標時驗證失敗', () => {
+    const def = itemDef('op:category_merge')
+    expect(def.validate!(settingsItem(settings([{ op: 'category_merge', id: 'c1' }]), 0), makeTestCtx())).toEqual({ into: '請選擇合併目標' })
+    expect(def.validate!(settingsItem(settings([{ op: 'category_merge', id: 'c1', into: 'c2' }]), 0), makeTestCtx())).toEqual({})
   })
 })

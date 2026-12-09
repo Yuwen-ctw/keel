@@ -2,10 +2,13 @@
 import { computed, toRaw, watch } from 'vue'
 import { isPositiveDecimal, MEAL_TAG_LABEL, NUTRIENTS, type MealComponent, type NutrientKey } from '../../lib/diet'
 import { cachedFood, loadFood } from '../../lib/foodCache'
-import { isRefLocked, scaleComponents, withAmount, type MealFormValue, type NewFoodOption } from '../../lib/mealForm'
+import { catalogCtx } from '../../lib/items/ctx'
+import { mealEntryDef } from '../../lib/items/diet'
+import { isRefLocked, mealFormView, scaleComponents, withAmount, type MealFormValue, type NewFoodOption } from '../../lib/mealForm'
 import FoodRefField from '../FoodRefField.vue'
-import FormField from '../FormField.vue'
+import ItemField from '../ItemField.vue'
 import MealComponentsEditor from '../MealComponentsEditor.vue'
+import { useOriginal } from './useFieldModel'
 
 // 飲食紀錄的受控欄位區：不保存表單值，每次輸入都送出新物件。
 // 規則（引用、份量換算、明細換算）在 lib/mealForm；這裡只保存明細換算的基準。
@@ -100,11 +103,26 @@ function onNutrient(key: NutrientKey, val: string) {
 }
 
 const val = (e: Event) => (e.target as HTMLInputElement).value
+
+// 原值比對：以飲食紀錄定義的欄位文字比較。份量的文字含單位，數量與單位各自只換自己的值比較；
+// 還原數量、單位走與輸入相同的換算（明細、引用食品的營養）
+const ctx = catalogCtx({})
+const { mark, restore, patchOf } = useOriginal({
+  value: () => v.value,
+  original: () => props.original,
+  set,
+  def: () => mealEntryDef,
+  ctx: () => ctx,
+  view: mealFormView,
+})
+// 營養素的還原內容：只把這一項設回原值
+const nutrientPatch = (key: NutrientKey): Partial<MealFormValue> | undefined =>
+  props.original?.nutrients ? { nutrients: { ...v.value.nutrients, [key]: props.original.nutrients[key] } } : undefined
 </script>
 
 <template>
   <div class="form">
-    <FormField label="時間" :error="err('eaten_at')">
+    <ItemField label="時間" :error="err('eaten_at')" :original="mark('eaten_at')" :disabled="disabled" @restore="restore('eaten_at')">
       <input
         :value="v.eaten_at"
         type="datetime-local"
@@ -113,23 +131,31 @@ const val = (e: Event) => (e.target as HTMLInputElement).value
         :aria-invalid="!!err('eaten_at')"
         @input="set({ eaten_at: val($event) })"
       />
-    </FormField>
-    <FormField label="餐別" :error="err('meal_tag')">
+    </ItemField>
+    <ItemField label="餐別" :error="err('meal_tag')" :original="mark('meal_tag')" :disabled="disabled" @restore="restore('meal_tag')">
       <select :value="v.meal_tag" name="meal_tag" :disabled="disabled" @change="set({ meal_tag: val($event) })">
         <option value="">未指定</option>
         <option v-for="(label, k) in MEAL_TAG_LABEL" :key="k" :value="k">{{ label }}</option>
       </select>
-    </FormField>
+    </ItemField>
     <FoodRefField
       :model-value="v"
       :new-foods="newFoods"
       :has-components="v.components !== null"
       :disabled="disabled"
       :error="err('name')"
+      :original="mark('name')"
       @update:model-value="update"
+      @restore="restore('name')"
     />
     <div class="pair">
-      <FormField label="數量" :error="err('quantity')">
+      <ItemField
+        label="數量"
+        :error="err('quantity')"
+        :original="mark('quantity')"
+        :disabled="disabled"
+        @restore="onQuantity(original?.quantity ?? '')"
+      >
         <input
           :value="v.quantity"
           type="text"
@@ -139,8 +165,14 @@ const val = (e: Event) => (e.target as HTMLInputElement).value
           :aria-invalid="!!err('quantity')"
           @input="onQuantity(val($event))"
         />
-      </FormField>
-      <FormField label="單位" :error="err('unit')">
+      </ItemField>
+      <ItemField
+        label="單位"
+        :error="err('unit')"
+        :original="mark('quantity', patchOf('unit'))"
+        :disabled="disabled"
+        @restore="onUnit(original?.unit ?? '')"
+      >
         <select
           v-if="locked && unitOptions"
           :value="v.unit"
@@ -160,7 +192,7 @@ const val = (e: Event) => (e.target as HTMLInputElement).value
           :aria-invalid="!!err('unit')"
           @input="onUnit(val($event))"
         />
-      </FormField>
+      </ItemField>
     </div>
 
     <fieldset v-if="v.components !== null" class="nutrients">
@@ -176,7 +208,15 @@ const val = (e: Event) => (e.target as HTMLInputElement).value
     <fieldset v-else class="nutrients">
       <legend>營養素</legend>
       <p v-if="locked" class="lock">依食品資料庫計算</p>
-      <FormField v-for="n in NUTRIENTS" :key="n.key" :label="`${n.label}（${n.unit}）`" :error="err(n.key)">
+      <ItemField
+        v-for="n in NUTRIENTS"
+        :key="n.key"
+        :label="`${n.label}（${n.unit}）`"
+        :error="err(n.key)"
+        :original="mark(n.key, nutrientPatch(n.key))"
+        :disabled="locked || disabled"
+        @restore="restore(n.key, nutrientPatch(n.key))"
+      >
         <input
           :value="v.nutrients[n.key]"
           type="text"
@@ -185,12 +225,12 @@ const val = (e: Event) => (e.target as HTMLInputElement).value
           :disabled="locked || disabled"
           @input="onNutrient(n.key, val($event))"
         />
-      </FormField>
+      </ItemField>
     </fieldset>
 
-    <FormField label="備註" :error="err('note')">
+    <ItemField label="備註" :error="err('note')" :original="mark('note')" :disabled="disabled" @restore="restore('note')">
       <input :value="v.note" type="text" name="note" :disabled="disabled" @input="set({ note: val($event) })" />
-    </FormField>
+    </ItemField>
   </div>
 </template>
 

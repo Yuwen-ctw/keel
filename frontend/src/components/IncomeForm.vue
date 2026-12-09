@@ -6,7 +6,7 @@ import { applyLocked } from '../lib/financeLines'
 import type { Currency } from '../lib/money'
 import type { Account, Category } from '../lib/catalog'
 import type { IncomeLine } from '../lib/financeLines'
-import { validateLine } from '../lib/items/ctx'
+import { validateLine } from '../lib/items/registry'
 
 const props = defineProps<{
   line: IncomeLine
@@ -21,10 +21,10 @@ const emit = defineEmits<{
   cancel: []
 }>()
 
-// 選了帳戶就以帳戶幣別為準：初始化時正規化一次，之後由欄位區在換帳戶時更新
+// 幣別以選定帳戶為準，由欄位區修正（開啟時、換帳戶或帳戶清單晚到）
 const form = ref<IncomeLine>({
   ...props.line,
-  currency: (props.accounts.find((a) => a.id === props.line.account_id)?.currency ?? props.line.currency ?? 'TWD') as Currency,
+  currency: (props.line.currency ?? 'TWD') as Currency,
   account_id: props.line.account_id ?? null,
 })
 const localErrors = ref<Record<string, string>>({})

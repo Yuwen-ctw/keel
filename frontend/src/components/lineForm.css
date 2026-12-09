@@ -11,10 +11,15 @@
   padding: 0;
   margin: 0;
 }
-.lbl {
+.lbl,
+.field :deep(.lbl) {
   font-size: var(--fs-md);
   font-weight: 600;
   color: var(--text-muted);
+}
+/* ItemField 內的標籤與輸入欄間距 */
+.field :deep(.lab) {
+  gap: 6px;
 }
 input[type='text'],
 input[type='date'],
@@ -36,12 +41,10 @@ select[aria-invalid='true'] {
   font-size: var(--fs-md);
 }
 .tags {
+  display: flex;
   flex-direction: row;
   flex-wrap: wrap;
   gap: 8px;
-}
-.tags .lbl {
-  width: 100%;
 }
 .tag {
   display: inline-flex;

@@ -81,7 +81,7 @@ describe('FinanceLineEditor', () => {
     await w.setProps({ error: new ApiError(400, 'invalid', '金額不得為 0', 'transfers[0].amount_from') })
     const input = w.find('input[name="amount_from"]')
     expect(input.attributes('aria-invalid')).toBe('true')
-    expect(input.element.parentElement!.textContent).toContain('金額不得為 0')
+    expect(input.element.closest('.field')!.textContent).toContain('金額不得為 0')
   })
 
   it('日期錯誤顯示在日期欄，其他錯誤顯示在表單上方', async () => {
@@ -192,7 +192,7 @@ describe('FinanceLineEditor', () => {
       await w.setProps({ error: new ApiError(400, 'invalid', '金額不正確', 'balances[0].amount') })
       const input = w.find('input[name="amount"]')
       expect(input.attributes('aria-invalid')).toBe('true')
-      expect(input.element.parentElement!.textContent).toContain('金額不正確')
+      expect(input.element.closest('.field')!.textContent).toContain('金額不正確')
     })
 
     it('送出後 finance.balances[0] 被取代、其他明細不變', async () => {

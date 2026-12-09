@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useCatalog, type Account } from '../../lib/catalog'
+import { catalogList, useCatalog, type Account } from '../../lib/catalog'
 import { isLocked, tradeNeedsNew, type TradeLine } from '../../lib/financeLines'
-import { useFieldModel } from './useFieldModel'
+import { catalogCtx } from '../../lib/items/ctx'
+import { tradeDef } from '../../lib/items/finance'
+import ItemField from '../ItemField.vue'
+import { useFieldModel, useOriginal } from './useFieldModel'
 
 // 受控欄位區：目錄預設取自 useCatalog；外框表單可傳入同名 props 覆寫
 const props = defineProps<{
@@ -21,7 +24,7 @@ const emit = defineEmits<{ 'update:modelValue': [TradeLine] }>()
 const catalog = props.accounts ? null : useCatalog()
 const accounts = computed(() => props.accounts ?? catalog?.accounts.data.value ?? [])
 
-const { bind } = useFieldModel(props, (x) => emit('update:modelValue', x))
+const { set, bind } = useFieldModel(props, (x) => emit('update:modelValue', x))
 const accountId = bind('account_id')
 const symbol = bind('symbol', (s) => s ?? '')
 const name = bind('name', (n) => n ?? '')
@@ -35,6 +38,16 @@ const note = bind('note')
 const lk = (n: string) => isLocked(props.locked, n) || !!props.disabled
 const err = (n: string) => props.errors?.[n]
 
+// 原值比對：帳戶名稱與價格幣別依帳戶清單（外框傳入的清單視為已載入）
+const ctx = computed(() => catalogCtx({ accounts: props.accounts ?? (catalog ? catalogList(catalog.accounts) : null) }))
+const { mark, restore } = useOriginal({
+  value: () => props.modelValue,
+  original: () => props.original,
+  set,
+  def: () => tradeDef,
+  ctx: () => ctx.value,
+})
+
 const accountOptions = computed(() =>
   accounts.value.filter((a) => a.type === 'brokerage' && (a.status !== 'closed' || a.id === accountId.value)),
 )
@@ -45,59 +58,41 @@ const needsNew = computed(() => tradeNeedsNew(props.modelValue, props.isKnown))
 
 <template>
   <div class="form">
-    <label class="field">
-      <span class="lbl">帳戶</span>
+    <ItemField class="field" label="帳戶" :error="err('account_id')" :original="mark('account_id')" :disabled="lk('account_id')" @restore="restore('account_id')">
       <select v-model="accountId" name="account_id" :disabled="lk('account_id')" :aria-invalid="!!err('account_id')">
         <option v-for="a in accountOptions" :key="a.id" :value="a.id">{{ a.name }}</option>
       </select>
-      <span v-if="err('account_id')" class="err" role="alert">{{ err('account_id') }}</span>
-    </label>
-    <label class="field">
-      <span class="lbl">代號</span>
+    </ItemField>
+    <ItemField class="field" label="代號" :error="err('symbol')" :original="mark('symbol')" :disabled="lk('symbol')" @restore="restore('symbol')">
       <input v-model="symbol" type="text" name="symbol" :disabled="lk('symbol')" :aria-invalid="!!err('symbol')" />
-      <span v-if="err('symbol')" class="err" role="alert">{{ err('symbol') }}</span>
-    </label>
+    </ItemField>
     <template v-if="needsNew">
-      <label class="field">
-        <span class="lbl">名稱</span>
+      <ItemField class="field" label="名稱" :error="err('name')" :original="mark('name')" :disabled="lk('name')" @restore="restore('name')">
         <input v-model="name" type="text" name="name" :disabled="lk('name')" :aria-invalid="!!err('name')" />
-        <span v-if="err('name')" class="err" role="alert">{{ err('name') }}</span>
-      </label>
-      <label class="field">
-        <span class="lbl">類別</span>
+      </ItemField>
+      <ItemField class="field" label="類別" :error="err('asset_class')">
         <select v-model="assetClass" name="asset_class" :disabled="lk('asset_class')" :aria-invalid="!!err('asset_class')">
           <option value="" disabled>請選擇</option>
           <option value="equity">股票</option>
           <option value="bond">債券</option>
         </select>
-        <span v-if="err('asset_class')" class="err" role="alert">{{ err('asset_class') }}</span>
-      </label>
+      </ItemField>
     </template>
-    <label class="field">
-      <span class="lbl">數量</span>
+    <ItemField class="field" label="數量" :error="err('quantity')" :original="mark('quantity')" :disabled="lk('quantity')" @restore="restore('quantity')">
       <input v-model="quantity" type="text" inputmode="decimal" name="quantity" :disabled="lk('quantity')" :aria-invalid="!!err('quantity')" />
-      <span v-if="err('quantity')" class="err" role="alert">{{ err('quantity') }}</span>
-    </label>
-    <label class="field">
-      <span class="lbl">價格{{ cur }}</span>
+    </ItemField>
+    <ItemField class="field" :label="`價格${cur}`" :error="err('price')" :original="mark('price')" :disabled="lk('price')" @restore="restore('price')">
       <input v-model="price" type="text" inputmode="decimal" name="price" :disabled="lk('price')" :aria-invalid="!!err('price')" />
-      <span v-if="err('price')" class="err" role="alert">{{ err('price') }}</span>
-    </label>
-    <label class="field">
-      <span class="lbl">手續費{{ cur }}</span>
+    </ItemField>
+    <ItemField class="field" :label="`手續費${cur}`" :error="err('fee')" :original="mark('fee')" :disabled="lk('fee')" @restore="restore('fee')">
       <input v-model="fee" type="text" inputmode="decimal" name="fee" :disabled="lk('fee')" :aria-invalid="!!err('fee')" />
-      <span v-if="err('fee')" class="err" role="alert">{{ err('fee') }}</span>
-    </label>
-    <label class="field">
-      <span class="lbl">稅{{ cur }}</span>
+    </ItemField>
+    <ItemField class="field" :label="`稅${cur}`" :error="err('tax')" :original="mark('tax')" :disabled="lk('tax')" @restore="restore('tax')">
       <input v-model="tax" type="text" inputmode="decimal" name="tax" :disabled="lk('tax')" :aria-invalid="!!err('tax')" />
-      <span v-if="err('tax')" class="err" role="alert">{{ err('tax') }}</span>
-    </label>
-    <label class="field">
-      <span class="lbl">備註</span>
+    </ItemField>
+    <ItemField class="field" label="備註" :error="err('note')" :original="mark('note')" :disabled="lk('note')" @restore="restore('note')">
       <input v-model="note" type="text" name="note" :disabled="lk('note')" :aria-invalid="!!err('note')" />
-      <span v-if="err('note')" class="err" role="alert">{{ err('note') }}</span>
-    </label>
+    </ItemField>
   </div>
 </template>
 

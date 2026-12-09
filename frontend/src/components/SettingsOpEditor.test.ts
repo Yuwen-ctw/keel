@@ -391,4 +391,58 @@ describe('SettingsOpEditor 食品', () => {
     const w3 = await mountEditor(payload, 0, { error: new ApiError(422, 'invalid', '來源不正確', 'ops[0].food.source') })
     expect(w3.find('[role="alert"]').text()).toBe('來源不正確')
   })
+
+  describe('與原值比對', () => {
+    const restoreBtn = (w: W, label: string) => field(w, label)!.find('button.restore')
+
+    it('營養門檻：與原本上下限不同的欄位黃底，還原後送出原值', async () => {
+      const w = await mountEditor({
+        ops: [{ op: 'nutrient_target_set', nutrient: 'sodium', min: '100', max: '2000' }],
+        before: { '0': { min: null, max: '2400' } },
+      })
+      expect(field(w, '上限')!.classes()).toContain('changed')
+      expect(field(w, '上限')!.find('.orig').text()).toContain('原本：2,400 mg')
+      expect(field(w, '下限')!.find('.orig').text()).toContain('原本：無')
+      await restoreBtn(w, '上限').trigger('click')
+      expect(field(w, '上限')!.classes()).not.toContain('changed')
+      expect((field(w, '上限')!.find('input').element as HTMLInputElement).value).toBe('2400')
+      await btn(w, '儲存')!.trigger('click')
+      expect(saved(w)).toEqual({ op: 'nutrient_target_set', nutrient: 'sodium', min: '100', max: '2400' })
+    })
+
+    it('營養門檻：值與原值相同（格式不同）時不標示', async () => {
+      const w = await mountEditor({
+        ops: [{ op: 'nutrient_target_set', nutrient: 'sodium', max: '2400' }],
+        before: { '0': { min: null, max: '2400.0000' } },
+      })
+      expect(field(w, '上限')!.classes()).not.toContain('changed')
+      expect(field(w, '下限')!.classes()).not.toContain('changed')
+    })
+
+    it('分類改名：原值為目前名稱', async () => {
+      const w = await mountEditor({ ops: [{ op: 'category_rename', id: 'cat1', name: '吃飯' }], names: { cat1: '餐飲' } })
+      expect(field(w, '名稱')!.find('.orig').text()).toContain('原本：餐飲')
+      await field(w, '名稱')!.find('input').setValue('餐飲')
+      expect(field(w, '名稱')!.classes()).not.toContain('changed')
+    })
+
+    it('預算規則：原本的扣款預算以名稱顯示，沒有原值時不標示', async () => {
+      const ops = [{ op: 'budget_rule_create', expense_category_id: 'cat1', budget_id: 'bud1', effective_from: '2026-12-01' }]
+      const w = await mountEditor({ ops, before: { '0': { budget_id: 'bud2' } } })
+      expect(field(w, '預算')!.find('.orig').text()).toContain('原本：美股')
+      await restoreBtn(w, '預算').trigger('click')
+      expect((field(w, '預算')!.find('select').element as HTMLSelectElement).value).toBe('bud2')
+      const w2 = await mountEditor({ ops })
+      expect(field(w2, '預算')!.classes()).not.toContain('changed')
+    })
+
+    it('忙碌時「還原」停用', async () => {
+      const w = await mountEditor(
+        { ops: [{ op: 'nutrient_target_set', nutrient: 'sodium', max: '2000' }], before: { '0': { min: null, max: '2400' } } },
+        0,
+        { busy: true },
+      )
+      expect(restoreBtn(w, '上限').attributes('disabled')).toBeDefined()
+    })
+  })
 })

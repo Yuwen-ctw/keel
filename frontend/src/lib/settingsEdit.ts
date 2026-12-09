@@ -147,3 +147,82 @@ export function categoryChoices(
   })
   return out.filter((c) => c.value !== opts.excludeId)
 }
+
+// ---- 非食品 op 的表單欄位（SettingsOpFields 與外框共用）----
+
+// 新增分類依種類與上層顯示的欄位
+export function categoryCreateShows(op: SettingsOp): { parent: boolean; nature: boolean; currency: boolean } {
+  const kind = op.kind ?? 'expense'
+  return { parent: kind !== 'tag', nature: kind === 'expense', currency: kind === 'budget' && !op.parent_id }
+}
+
+// 各操作目前顯示的表單欄位；不在其中的錯誤欄位顯示在表單上方
+const OP_FORM_FIELDS: Record<string, string[]> = {
+  category_rename: ['name'],
+  category_merge: ['id', 'into'],
+  category_archive: ['id'],
+  budget_rule_create: ['expense_category_id', 'budget_id', 'effective_from'],
+  nutrient_target_set: ['min', 'max'],
+  food_archive: ['id'],
+}
+export function settingsOpFieldKeys(op: SettingsOp): string[] {
+  if (op.op !== 'category_create') return OP_FORM_FIELDS[op.op] ?? []
+  const show = categoryCreateShows(op)
+  const out = ['kind', 'name']
+  if (show.parent) out.push('parent_id')
+  if (show.nature) out.push('nature')
+  if (show.currency) out.push('currency')
+  return out
+}
+
+// 送出前整理表單編輯後的 op：去掉前後空白、空值欄位一律不帶；新增分類只帶目前顯示的欄位。
+// orig 為草稿原本的 op（保留 ref、id 等不在表單上的鍵）
+export function cleanSettingsOp(op: SettingsOp, orig: SettingsOp): SettingsOp {
+  const t = (s: string | null | undefined) => (s ?? '').trim()
+  const pick = (base: SettingsOp, fields: Partial<Record<keyof SettingsOp, string | null | undefined>>) => {
+    const out: SettingsOp = { ...base }
+    for (const [k, v] of Object.entries(fields)) if (t(v)) (out as unknown as Record<string, string>)[k] = t(v)
+    return out
+  }
+  const id = orig.id === undefined ? {} : { id: orig.id }
+  switch (orig.op) {
+    case 'category_create': {
+      const show = categoryCreateShows(op)
+      const currency = op.currency ?? 'TWD'
+      // 原本沒帶幣別、目前仍是預設 TWD 時不帶，避免其他修改讓描述多出幣別
+      const keepCurrency = show.currency && (currency !== 'TWD' || !!orig.currency)
+      return pick(orig.ref === undefined ? { op: orig.op } : { op: orig.op, ref: orig.ref }, {
+        kind: op.kind ?? 'expense',
+        name: op.name,
+        parent_id: show.parent ? op.parent_id : '',
+        nature: show.nature ? op.nature : '',
+        currency: keepCurrency ? currency : '',
+      })
+    }
+    case 'category_rename':
+      return pick({ op: orig.op, ...id }, { name: op.name })
+    case 'category_merge':
+      return pick({ op: orig.op }, { id: op.id, into: op.into })
+    case 'category_archive':
+    case 'food_archive':
+      return pick({ op: orig.op }, { id: op.id })
+    case 'budget_rule_create':
+      return pick({ op: orig.op }, { expense_category_id: op.expense_category_id, budget_id: op.budget_id, effective_from: op.effective_from })
+    case 'nutrient_target_set':
+      return pick({ op: orig.op, nutrient: orig.nutrient }, { min: op.min, max: op.max })
+    default:
+      return orig
+  }
+}
+
+// 正規化後比較兩個 op：去掉空值、固定鍵序
+export function sameSettingsOp(a: SettingsOp, b: SettingsOp): boolean {
+  const norm = (op: SettingsOp) => {
+    const o: Record<string, unknown> = { ...op }
+    const keys = Object.keys(o)
+      .filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '')
+      .sort()
+    return JSON.stringify(keys.map((k) => [k, o[k]]))
+  }
+  return norm(a) === norm(b)
+}

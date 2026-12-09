@@ -1,3 +1,4 @@
+import { categoryLabel, type CatalogList } from '../catalog'
 import { NUTRIENTS, formatNutrient } from '../diet'
 import {
   budgetRuleDiff,
@@ -12,8 +13,8 @@ import {
   type SettingsPayload,
 } from '../settingsOps'
 import { foodDetailFields, foodTitle } from './diet'
-import { FAILED_TEXT, LOADING_TEXT } from './format'
-import type { ItemCtx, ItemDef, MetaPart, RowView, SettingsKind } from './types'
+import { FAILED_TEXT, LOADING_TEXT, nameText } from './format'
+import type { FieldSpec, ItemCtx, ItemDef, MetaPart, RowView, SettingsKind } from './types'
 
 // 設定變更的一項：op 本身加上整份草稿（名稱對照、代稱、原本值都在草稿上）與它的位置
 export interface SettingsItem {
@@ -146,6 +147,68 @@ const BUILDERS: Record<string, { label: string; build: Build }> = {
   },
 }
 
+// ---- 欄位（有原值可比對的 op）----
+
+// 分類名稱：目錄有這個分類時為「上層／子分類」；同草稿新增（ref:）或目錄沒有時用草稿的名稱對照；
+// 都沒有時依目錄狀態顯示「…」／「（無法讀取）」，不顯示 UUID。UUID 不分大小寫比對
+function catName(s: SettingsPayload, list: CatalogList, id: string | null | undefined): string {
+  if (!id) return '無'
+  const key = id.startsWith('ref:') ? id : id.toLowerCase()
+  if (Array.isArray(list) && list.some((c) => c.id === key)) return categoryLabel(list, key)
+  const named = makeNameOf(s)(id)
+  if (named !== id) return named
+  return nameText(list, () => '（未知）')
+}
+
+const opField = (key: string, label: string, text: FieldSpec<SettingsItem>['text']): FieldSpec<SettingsItem> => ({
+  key,
+  label,
+  text,
+})
+const unitOf = (op: SettingsOp) => NUTRIENTS.find((n) => n.key === op.nutrient)?.unit ?? ''
+
+const OP_FIELDS: Record<string, FieldSpec<SettingsItem>[]> = {
+  category_rename: [opField('name', '名稱', ({ op }) => op.name?.trim() || '—')],
+  budget_rule_create: [
+    opField('expense_category_id', '支出分類', ({ op, settings }, ctx) => catName(settings, ctx.expenseCats, op.expense_category_id)),
+    opField('budget_id', '扣款預算', ({ op, settings }, ctx) => catName(settings, ctx.budgetCats, op.budget_id)),
+    opField('effective_from', '生效日', ({ op }) => op.effective_from || '—'),
+  ],
+  nutrient_target_set: [
+    opField('min', '下限', ({ op }) => targetSideText(op.min?.trim() || null, unitOf(op))),
+    opField('max', '上限', ({ op }) => targetSideText(op.max?.trim() || null, unitOf(op))),
+  ],
+}
+
+// 設定 op 的原值（目前資料庫的值），供欄位區比對與還原：
+// 分類改名為目前名稱；預算規則為原本的扣款預算；營養門檻為原本的上下限。沒有原值時為 undefined
+export function settingsOriginal({ op, index, settings }: SettingsItem): Partial<SettingsOp> | undefined {
+  if (op.op === 'category_rename' && op.id) {
+    const name = makeNameOf(settings)(op.id)
+    return name !== op.id ? { name } : undefined
+  }
+  const before = settings.before?.[String(index)]
+  if (!before) return undefined
+  if (op.op === 'nutrient_target_set') return { min: before.min ?? null, max: before.max ?? null }
+  if (op.op === 'budget_rule_create' && before.budget_id) return { budget_id: before.budget_id }
+  return undefined
+}
+
+// 以受控欄位區（SettingsOpFields）編輯的 op；食品的新增與修改另用食品表單
+export const SETTINGS_FIELD_OPS = [
+  'category_create',
+  'category_rename',
+  'category_merge',
+  'category_archive',
+  'budget_rule_create',
+  'nutrient_target_set',
+  'food_archive',
+]
+
+const VALIDATORS: Record<string, (i: SettingsItem) => Record<string, string>> = {
+  category_merge: ({ op }): Record<string, string> => (op.into ? {} : { into: '請選擇合併目標' }),
+}
+
 function settingsDef(name: string): ItemDef<SettingsItem> {
   const { label, build } = BUILDERS[name]
   const hasFood = name === 'food_create' || name === 'food_update'
@@ -153,7 +216,8 @@ function settingsDef(name: string): ItemDef<SettingsItem> {
     kind: `op:${name}`,
     label,
     row: build,
-    fields: hasFood ? foodDetailFields<SettingsItem>((i) => i.op.food ?? undefined) : [],
+    fields: hasFood ? foodDetailFields<SettingsItem>((i) => i.op.food ?? undefined) : (OP_FIELDS[name] ?? []),
+    validate: VALIDATORS[name],
   }
 }
 
