@@ -70,6 +70,15 @@ async function mountView(path = '/chat/c1') {
   return w
 }
 
+type View = Awaited<ReturnType<typeof mountView>>
+// 對話輸入框（contenteditable）：以整段文字取代內容後發出 input 事件，相當於原本 textarea 的 setValue
+const box = (w: View) => w.find('[role="textbox"]')
+const boxText = (w: View) => box(w).element.textContent
+async function typeInto(w: View, text: string) {
+  box(w).element.textContent = text
+  await box(w).trigger('input')
+}
+
 describe('ChatView', () => {
   beforeEach(() => {
     resetReplies()
@@ -89,7 +98,7 @@ describe('ChatView', () => {
   })
 
   async function send(w: Awaited<ReturnType<typeof mountView>>, text: string) {
-    await w.find('textarea').setValue(text)
+    await typeInto(w, text)
     await w.find('form').trigger('submit')
     await flushPromises()
   }
@@ -103,7 +112,7 @@ describe('ChatView', () => {
     })
     const w = await mountView()
     await send(w, '午餐 120')
-    expect(w.find('textarea').attributes('disabled')).toBeDefined()
+    expect(box(w).attributes('aria-disabled')).toBe('true')
     emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
     await flushPromises()
     expect(w.text()).toContain('午餐 120')
@@ -116,7 +125,7 @@ describe('ChatView', () => {
     await flushPromises()
     expect(w.find('strong').text()).toBe('午餐')
     expect(w.find('[data-testid="draft-slot"]').exists()).toBe(true)
-    expect(w.find('textarea').attributes('disabled')).toBeUndefined()
+    expect(box(w).attributes('aria-disabled')).toBeUndefined()
   })
 
   it('error 事件：保留使用者訊息、顯示錯誤與草稿卡片、輸入框可再送出', async () => {
@@ -130,10 +139,9 @@ describe('ChatView', () => {
     expect(w.text()).toContain('午餐 120')
     expect(w.find('[role="alert"]').text()).toContain('暫時無法回應')
     expect(w.findAll('[data-testid="draft-slot"]')).toHaveLength(1)
-    const ta = w.find('textarea')
-    expect(ta.attributes('disabled')).toBeUndefined()
-    await ta.setValue('再試一次')
-    expect((ta.element as HTMLTextAreaElement).value).toBe('再試一次')
+    expect(box(w).attributes('aria-disabled')).toBeUndefined()
+    await typeInto(w, '再試一次')
+    expect(boxText(w)).toBe('再試一次')
     await w.find('form').trigger('submit')
     await flushPromises()
     expect(sendMock).toHaveBeenCalledTimes(2)
@@ -221,8 +229,8 @@ describe('ChatView', () => {
     const w = await mountView()
     await send(w, '午餐 120')
     expect(w.find('[role="alert"]').text()).toContain('今日 AI 用量已達上限，明天 00:00 重置')
-    expect((w.find('textarea').element as HTMLTextAreaElement).value).toBe('午餐 120')
-    expect(w.find('textarea').attributes('disabled')).toBeUndefined()
+    expect(box(w).element.textContent).toBe('午餐 120')
+    expect(box(w).attributes('aria-disabled')).toBeUndefined()
   })
 
   it('對話 ID 以 encodeURIComponent 放進 API 網址', async () => {
@@ -703,21 +711,20 @@ describe('ChatView', () => {
       Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })], configurable: true })
       await input.trigger('change')
     }
-    const textarea = (w: Awaited<ReturnType<typeof mountView>>) => w.find('textarea').element as HTMLTextAreaElement
 
     it('換對話再回來，各自的輸入框內容保留', async () => {
       const w = await mountView()
-      await w.find('textarea').setValue('c1 的草稿')
+      await typeInto(w, 'c1 的草稿')
       await testRouter.push('/chat/c2')
       await flushPromises()
-      expect(textarea(w).value).toBe('')
-      await w.find('textarea').setValue('c2 的草稿')
+      expect(boxText(w)).toBe('')
+      await typeInto(w, 'c2 的草稿')
       await testRouter.push('/chat/c1')
       await flushPromises()
-      expect(textarea(w).value).toBe('c1 的草稿')
+      expect(boxText(w)).toBe('c1 的草稿')
       await testRouter.push('/chat/c2')
       await flushPromises()
-      expect(textarea(w).value).toBe('c2 的草稿')
+      expect(boxText(w)).toBe('c2 的草稿')
       w.unmount()
     })
 
@@ -725,15 +732,29 @@ describe('ChatView', () => {
       saveText('u1', 'c1', '晚餐')
       addDraftAttachment('u1', 'c1', 'att1')
       const w = await mountView()
-      expect(textarea(w).value).toBe('晚餐')
+      expect(boxText(w)).toBe('晚餐')
       expect(w.findAll('.preview')).toHaveLength(1)
-      expect(w.find('textarea').attributes('data-persisted')).toBeDefined()
+      expect(box(w).attributes('data-persisted')).toBeDefined()
+      w.unmount()
+    })
+
+    it('草稿中的引用還原為引用節點，送出的 text 為標記字串', async () => {
+      const id = '11111111-2222-3333-4444-555555555555'
+      saveText('u1', 'c1', `早餐[無糖豆漿 · 統一](food:${id}) 一杯`)
+      sendMock.mockImplementation(() => new Promise(() => {}))
+      const w = await mountView()
+      const span = box(w).find('span.mention')
+      expect(span.text()).toBe('無糖豆漿 · 統一')
+      expect(boxText(w)).not.toContain(id)
+      await w.find('form').trigger('submit')
+      await flushPromises()
+      expect(sendMock.mock.calls[0][1]).toMatchObject({ text: `早餐[無糖豆漿 · 統一](food:${id}) 一杯` })
       w.unmount()
     })
 
     it('輸入後卸載立即寫入，不等 debounce', async () => {
       const w = await mountView()
-      await w.find('textarea').setValue('還沒存')
+      await typeInto(w, '還沒存')
       w.unmount()
       expect(loadDraft('u1', 'c1')?.text).toBe('還沒存')
     })
@@ -764,7 +785,7 @@ describe('ChatView', () => {
       const w2 = await mountView()
       streams[0].emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
       await flushPromises()
-      expect(textarea(w2).value).toBe('')
+      expect(boxText(w2)).toBe('')
       expect(loadDraft('u1', 'c1')).toBeNull()
     })
 
@@ -800,7 +821,7 @@ describe('ChatView', () => {
       await flushPromises()
       w.unmount()
       const w2 = await mountView()
-      await w2.find('textarea').setValue('有字')
+      await typeInto(w2, '有字')
       expect(w2.text()).toContain('上傳中')
       expect(w2.find('button.send').attributes('disabled')).toBeDefined()
       finish({ id: 'att1' })
@@ -834,7 +855,7 @@ describe('ChatView', () => {
         return base(method, path, b)
       })
       const w = await mountView()
-      await w.find('textarea').setValue('打到一半')
+      await typeInto(w, '打到一半')
       await w.find('button[aria-label="對話資訊"]').trigger('click')
       await flushPromises()
       await w.find('button.delete').trigger('click')
@@ -878,22 +899,22 @@ describe('ChatView', () => {
 
     it('送出成功清除草稿；串流前失敗保留輸入', async () => {
       const w = await mountView()
-      await w.find('textarea').setValue('午餐 120')
+      await typeInto(w, '午餐 120')
       await w.find('form').trigger('submit')
       await flushPromises()
       streams[0].emit({ type: 'user', message: m('m1', 'user', '午餐 120') })
       await flushPromises()
-      expect(textarea(w).value).toBe('')
+      expect(boxText(w)).toBe('')
       expect(loadDraft('u1', 'c1')).toBeNull()
       streams[0].emit({ type: 'done', message: m('m2', 'assistant', 'ok'), event_ids: [] })
       streams[0].finish()
       await flushPromises()
 
       sendMock.mockRejectedValueOnce(new ApiError(429, 'rate_limited', '今日用量已達上限'))
-      await w.find('textarea').setValue('晚餐 200')
+      await typeInto(w, '晚餐 200')
       await w.find('form').trigger('submit')
       await flushPromises()
-      expect(textarea(w).value).toBe('晚餐 200')
+      expect(boxText(w)).toBe('晚餐 200')
       expect(w.find('[role="alert"]').text()).toContain('今日用量已達上限')
       w.unmount()
       expect(loadDraft('u1', 'c1')?.text).toBe('晚餐 200')
@@ -957,7 +978,7 @@ describe('ChatView', () => {
       await send(w, 'A')
       await testRouter.push('/chat/c2')
       await flushPromises()
-      expect(w.find('textarea').attributes('disabled')).toBeUndefined()
+      expect(box(w).attributes('aria-disabled')).toBeUndefined()
       await send(w, 'B')
       expect(streams.map((s) => s.convId)).toEqual(['c1', 'c2'])
       w.unmount()
@@ -1008,8 +1029,8 @@ describe('ChatView', () => {
       setBusySource(() => anyReplying.value || uploadingAny.value)
       document.body.innerHTML = ''
       const w = await mountView()
-      await w.find('textarea').setValue('還沒送出')
-      ;(w.find('textarea').element as HTMLTextAreaElement).blur()
+      await typeInto(w, '還沒送出')
+      ;(box(w).element as HTMLElement).blur()
       expect(isTyping()).toBe(false)
       await w.find('form').trigger('submit')
       await flushPromises()
@@ -1176,7 +1197,7 @@ describe('ChatView', () => {
       )
       const w = await mountView()
       await addPreview(w)
-      await w.find('textarea').setValue('午餐')
+      await typeInto(w, '午餐')
       await w.find('form').trigger('submit')
       const el = w.find('.messages').element as HTMLElement
       Object.defineProperty(el, 'scrollHeight', { value: 5000, configurable: true })
@@ -1225,7 +1246,7 @@ describe('ChatView', () => {
       await addPreview(w)
       vi.mocked(apiBlob).mockClear()
       vi.mocked(URL.revokeObjectURL).mockClear()
-      await w.find('textarea').setValue('午餐')
+      await typeInto(w, '午餐')
       await w.find('form').trigger('submit')
       await flushPromises()
       expect(w.findAll('.pics .pic-btn')).toHaveLength(4)

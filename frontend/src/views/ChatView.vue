@@ -8,6 +8,7 @@ import DraftCard from '../components/DraftCard.vue'
 import RichText from '../components/RichText.vue'
 import ConfirmDeleteSheet from '../components/ConfirmDeleteSheet.vue'
 import ComposerMenu from '../components/ComposerMenu.vue'
+import MentionInput from '../components/MentionInput.vue'
 import ModelPicker from '../components/ModelPicker.vue'
 import UsagePopover from '../components/UsagePopover.vue'
 import PhotoViewer from '../components/PhotoViewer.vue'
@@ -705,15 +706,7 @@ onBeforeUnmount(() => {
           tabindex="-1"
           @change="onFiles"
         />
-        <textarea
-          v-model="input"
-          class="input"
-          rows="1"
-          placeholder="輸入訊息"
-          aria-label="訊息"
-          data-persisted
-          :disabled="sending"
-        />
+        <MentionInput v-model="input" placeholder="輸入訊息" data-persisted :disabled="sending" />
         <button type="submit" class="send" :disabled="!canSend">送出</button>
       </div>
     </form>
@@ -965,22 +958,6 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-end;
   gap: 6px;
-}
-.input {
-  flex: 1;
-  min-width: 0;
-  min-height: var(--tap);
-  max-height: 140px;
-  padding: 10px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-input);
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  resize: none;
-}
-.input:disabled {
-  background: var(--bg-subtle);
 }
 .send {
   min-height: var(--tap);
