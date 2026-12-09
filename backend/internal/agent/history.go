@@ -251,7 +251,23 @@ func encodeHistory(ctx context.Context, tx pgx.Tx, reg *refs.Registry, history [
 func historyText(m chat.Message, hc historyContext) string {
 	text := baseHistoryText(m)
 	if m.Role != "assistant" {
-		if lines := foodRefLines(chat.ParseMentions(m.Content), hc.foods, uuid.UUID.String); lines != "" {
+		// 資料庫已沒有的食品（不在 hc.foods）配不到代號：標記換成顯示文字，引用食品行寫「（已不存在）｜顯示文字」，模型看不到 UUID。
+		gone := func(id uuid.UUID) bool { _, ok := hc.foods[id]; return !ok }
+		if m.Content != "" {
+			text = chat.ReplaceMentions(text, func(mt chat.Mention) string {
+				if gone(mt.FoodID) {
+					return mt.Text
+				}
+				return "[" + mt.Text + "](food:" + mt.FoodID.String() + ")"
+			})
+		}
+		code := func(id uuid.UUID) string {
+			if gone(id) {
+				return ""
+			}
+			return id.String()
+		}
+		if lines := foodRefLines(chat.ParseMentions(m.Content), hc.foods, code); lines != "" {
 			text += "\n" + lines
 		}
 		var lines []string

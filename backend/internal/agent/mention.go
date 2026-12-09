@@ -47,28 +47,30 @@ func loadFoodBriefs(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) (map[uuid.U
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT id, name, brand, user_id IS NULL, base_amount::text, base_unit, status = 'archived'
+	err := func() error {
+		rows, err := tx.Query(ctx, `SELECT id, name, brand, user_id IS NULL, base_amount::text, base_unit, status = 'archived'
 		FROM diet.foods WHERE id = ANY($1)`, ids)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var b foodBrief
+			var tfda bool
+			if err := rows.Scan(&b.ID, &b.Name, &b.Brand, &tfda, &b.BaseAmount, &b.BaseUnit, &b.Gone); err != nil {
+				return err
+			}
+			b.Owner = "me"
+			if tfda {
+				b.Owner = "tfda"
+			}
+			out[b.ID] = b
+		}
+		return rows.Err()
+	}()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var b foodBrief
-		var tfda bool
-		if err := rows.Scan(&b.ID, &b.Name, &b.Brand, &tfda, &b.BaseAmount, &b.BaseUnit, &b.Gone); err != nil {
-			return nil, err
-		}
-		b.Owner = "me"
-		if tfda {
-			b.Owner = "tfda"
-		}
-		out[b.ID] = b
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows.Close()
 	urows, err := tx.Query(ctx, `SELECT food_id, name, amount::text FROM diet.food_units WHERE food_id = ANY($1) ORDER BY food_id, name`, ids)
 	if err != nil {
 		return nil, err
@@ -114,7 +116,7 @@ func checkMentions(ctx context.Context, tx pgx.Tx, text string) error {
 
 // foodRefLines 是訊息後附上的系統資料「引用食品：」，每個引用的食品一行，同一食品只列一次，依首次出現順序；沒有引用時回空字串。
 // 一行為「代號｜名稱｜品牌｜我的食品或衛福部｜基準 100 ml｜單位 ml、瓶（1 瓶 = 400 ml）」，自己的食品與衛福部食品同一種格式；
-// 食品已不可見時為「代號｜（已不存在）」。code 把食品 id 換成要輸出的字串（對話代號，或歷史用的 UUID 由 encodeHistory 再換成代號）。
+// 食品已封存時為「代號｜（已不存在）」；code 回空字串表示沒有代號可用（食品已從資料庫移除），該行為「（已不存在）｜顯示文字」。code 把食品 id 換成要輸出的字串（對話代號，或歷史用的 UUID 由 encodeHistory 再換成代號）。
 func foodRefLines(ms []chat.Mention, foods map[uuid.UUID]foodBrief, code func(uuid.UUID) string) string {
 	ids := mentionIDs(ms)
 	if len(ids) == 0 {
@@ -122,10 +124,19 @@ func foodRefLines(ms []chat.Mention, foods map[uuid.UUID]foodBrief, code func(uu
 	}
 	lines := make([]string, 0, len(ids)+1)
 	lines = append(lines, "引用食品：")
+	texts := map[uuid.UUID]string{}
+	for _, m := range ms {
+		if _, seen := texts[m.FoodID]; !seen {
+			texts[m.FoodID] = m.Text
+		}
+	}
 	for _, id := range ids {
 		b, ok := foods[id]
-		if !ok || b.Gone {
-			lines = append(lines, code(id)+"｜（已不存在）")
+		if c := code(id); c == "" {
+			lines = append(lines, "（已不存在）｜"+itemText(texts[id]))
+			continue
+		} else if !ok || b.Gone {
+			lines = append(lines, c+"｜（已不存在）")
 			continue
 		}
 		owner := "我的食品"

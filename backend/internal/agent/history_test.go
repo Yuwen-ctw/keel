@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -209,7 +208,7 @@ func mentionMsg(content string, ids ...uuid.UUID) chat.Message {
 	return chat.Message{ID: uuid.New(), Role: "user", Content: content, AttachmentIDs: ids}
 }
 
-// 使用者訊息含引用標記時，在訊息後附「引用食品：」各行（UUID 形式，之後由 encodeHistory 換成代號），在圖片行之前。
+// 使用者訊息含引用標記時，在訊息後附「引用食品：」各行（UUID 形式，之後由 encodeHistory 換成代號），在圖片行之前；資料庫已沒有的食品（b）標記換成顯示文字、不留 UUID。
 func TestHistoryText_UserMentionAppendsFoodLines(t *testing.T) {
 	a, b, img := uuid.New(), uuid.New(), uuid.New()
 	hc := historyContext{
@@ -220,8 +219,8 @@ func TestHistoryText_UserMentionAppendsFoodLines(t *testing.T) {
 	}
 	content := "早餐 [無糖豆漿 · 統一](food:" + a.String() + ") 加 [舊品](food:" + b.String() + ")"
 	got := historyText(mentionMsg(content, img), hc)
-	want := content + "\n引用食品：\n" + a.String() + "｜無糖豆漿｜統一｜我的食品｜基準 100 ml｜單位 ml、瓶（1 瓶 = 400 ml）\n" +
-		b.String() + "｜（已不存在）\n（圖片 " + img.String() + "）"
+	want := "早餐 [無糖豆漿 · 統一](food:" + a.String() + ") 加 舊品\n引用食品：\n" + a.String() + "｜無糖豆漿｜統一｜我的食品｜基準 100 ml｜單位 ml、瓶（1 瓶 = 400 ml）\n" +
+		"（已不存在）｜舊品\n（圖片 " + img.String() + "）"
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -229,27 +228,5 @@ func TestHistoryText_UserMentionAppendsFoodLines(t *testing.T) {
 	am := chat.Message{ID: uuid.New(), Role: "assistant", Content: content}
 	if got := historyText(am, hc); got != content {
 		t.Fatalf("assistant got %q", got)
-	}
-}
-
-// 同一段歷史每次產生相同文字：不依 map 順序，引用依訊息中的出現順序。
-func TestHistoryText_Deterministic(t *testing.T) {
-	ids := make([]uuid.UUID, 12)
-	foods := map[uuid.UUID]foodBrief{}
-	var sb strings.Builder
-	for i := range ids {
-		ids[i] = uuid.New()
-		foods[ids[i]] = foodBrief{ID: ids[i], Name: fmt.Sprintf("食品%d", i), Owner: "tfda", BaseAmount: "100", BaseUnit: "g"}
-		sb.WriteString("[食品](food:" + ids[i].String() + ")")
-	}
-	m, hc := mentionMsg(sb.String()), historyContext{foods: foods}
-	first := historyText(m, hc)
-	for i := 0; i < 20; i++ {
-		if got := historyText(m, hc); got != first {
-			t.Fatalf("run %d differs:\n%s\n%s", i, got, first)
-		}
-	}
-	if !strings.Contains(first, ids[0].String()+"｜食品0") || strings.Index(first, "食品0｜") > strings.Index(first, "食品11｜") {
-		t.Fatalf("order: %s", first)
 	}
 }

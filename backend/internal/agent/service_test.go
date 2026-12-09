@@ -1064,3 +1064,25 @@ func TestTitleUsesPlainText(t *testing.T) {
 	c, _ := f.svc.Chat.GetConversation(f.ctx, f.uid, f.conv.ID)
 	testdb.Require(t, c.Title == "早餐 無糖豆漿 · 統一", "title %q", c.Title)
 }
+
+// 引用的食品在訊息保存後被硬刪除：下一輪歷史中沒有該 UUID（標記換成顯示文字，附「（已不存在）」行），請求仍可送出。
+func TestReply_MentionHardDeletedFoodNoUUIDInHistory(t *testing.T) {
+	f := setup(t, agenttest.Step{Text: "好的"}, agenttest.Step{Text: "再說一次"})
+	f.setTitle(f.conv.ID, "早餐")
+	id := f.food("舊豆漿", "")
+	_, err := f.svc.Reply(f.ctx, f.uid, f.conv.ID, "一杯 [舊豆漿](food:"+id.String()+")", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 1: %v", err)
+	_, err = testdb.Superuser(t, f.pool).Exec(f.ctx, `DELETE FROM diet.foods WHERE id = $1`, id)
+	if err != nil {
+		_, err = testdb.Superuser(t, f.pool).Exec(f.ctx, `DELETE FROM diet.food_units WHERE food_id = $1`, id)
+		testdb.Require(t, err == nil, "delete units: %v", err)
+		_, err = testdb.Superuser(t, f.pool).Exec(f.ctx, `DELETE FROM diet.foods WHERE id = $1`, id)
+	}
+	testdb.Require(t, err == nil, "delete food: %v", err)
+	_, err = f.svc.Reply(f.ctx, f.uid, f.conv.ID, "再來一杯", nil, func(agent.Delta) {})
+	testdb.Require(t, err == nil, "reply 2: %v", err)
+	req := f.model.Requests[1]
+	want := "一杯 舊豆漿\n引用食品：\n（已不存在）｜舊豆漿"
+	testdb.Require(t, textOf(req.Contents[0]) == want, "history:\n%s\nwant:\n%s", textOf(req.Contents[0]), want)
+	testdb.Require(t, !uuidRe.MatchString(requestText(req)), "request has UUID: %q", uuidRe.FindString(requestText(req)))
+}
