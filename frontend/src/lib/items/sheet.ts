@@ -21,15 +21,17 @@ export interface SheetState {
   general: string // 找不到對應欄位的錯誤，顯示在頁尾上方
 }
 
-export function initSheet(adapter: EventAdapter, ev: AnyEvent, startIndex: number): SheetState {
+// 開啟時依目錄正規化一次（見 normalizeUntouched），沒動任何欄位不算未儲存
+export function initSheet(adapter: EventAdapter, ev: AnyEvent, startIndex: number, ctx: ItemCtx): SheetState {
   const entries = adapter.entries(ev)
-  return {
+  const s: SheetState = {
     entries,
     current: (entries[startIndex] ?? entries[0])?.id ?? 0,
     date: adapter.hasDate ? ev.occurred_on : null,
     errors: new Map(),
     general: '',
   }
+  return normalizeUntouched(s, ctx)
 }
 
 const isNew = (e: SheetEntry): boolean => e.source === null
@@ -50,6 +52,24 @@ export function isDirty(e: SheetEntry, def: ItemDef, ctx: ItemCtx): boolean {
 // 「儲存 n 項變更」的 n
 export function dirtyCount(s: SheetState, ctx: ItemCtx): number {
   return s.entries.filter((e) => isDirty(e, baseDef(e.kind), ctx)).length
+}
+
+// 以定義的 normalize 正規化表單值（例如收入幣別跟著帳戶，與欄位區相同的規則）：
+// 還沒修改的項目 value 與 initial 一起正規化，開啟彈窗不會因此出現未儲存；已修改的只正規化 value。
+// 開啟時呼叫一次；目錄較晚載入時由彈窗再呼叫
+export function normalizeUntouched(s: SheetState, ctx: ItemCtx): SheetState {
+  let changed = false
+  const entries = s.entries.map((e) => {
+    const def = baseDef(e.kind)
+    if (!def.normalize || e.value === null) return e
+    const value = def.normalize(e.value, ctx)
+    const touched = isDirty(e, def, ctx)
+    const initial = !touched && e.initial !== null ? def.normalize(e.initial, ctx) : e.initial
+    if (value === e.value && initial === e.initial) return e
+    changed = true
+    return { ...e, value, initial }
+  })
+  return changed ? { ...s, entries } : s
 }
 
 // 不含已移除
@@ -103,14 +123,16 @@ export function removeCurrent(s: SheetState): SheetState {
   return { ...s, entries, current: next.id, errors }
 }
 
-// 儲存前驗證所有未移除的項目（作廢、找不到目標的項目沒有表單，不驗證）。
+// 儲存前驗證所有未移除的項目（作廢、找不到目標的項目沒有表單，不驗證；項目有 editable 時只驗證這些欄位）。
 // extra：欄位區自己回報的錯誤（例如品名欄的食品尚未選定），以項目 id 為鍵，一併納入。
 // 錯誤整份取代先前的錯誤（含後端錯誤）；有錯時 current 切到第一個有錯的項目
 export function validateAll(s: SheetState, ctx: ItemCtx, extra: Errors = new Map()): SheetState {
   const errors: Errors = new Map()
   if (s.date === '') errors.set(DATE_ID, { occurred_on: '請選擇日期' })
   for (const e of visibleEntries(s)) {
-    const own = e.value === null ? {} : (baseDef(e.kind).validate?.(e.value, ctx, e.target) ?? {})
+    const own = e.value === null ? {} : { ...baseDef(e.kind).validate?.(e.value, ctx, e.target) }
+    // 記帳修改提案只驗證可修改的欄位，帳戶等唯讀欄位的錯誤不算
+    if (e.editable) for (const k of Object.keys(own)) if (!e.editable.includes(k)) delete own[k]
     const all = { ...own, ...extra.get(e.id) }
     if (Object.keys(all).length) errors.set(e.id, all)
   }

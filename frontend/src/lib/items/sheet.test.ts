@@ -10,6 +10,7 @@ import {
   dirtyCount,
   initSheet,
   isDirty,
+  normalizeUntouched,
   removeCurrent,
   selectEntry,
   updateEntry,
@@ -46,7 +47,7 @@ const currentExpense = {
   budget_override_id: null, occurred_on: '2026-12-02',
 }
 
-const open = (ev: EventDoc<unknown>, start = 0): SheetState => initSheet(adapterFor(ev)!, ev, start)
+const open = (ev: EventDoc<unknown>, start = 0): SheetState => initSheet(adapterFor(ev)!, ev, start, ctx)
 const entry = (s: SheetState, id: number) => s.entries.find((e) => e.id === id)!
 const edit = (s: SheetState, id: number, patch: Record<string, unknown>) => updateEntry(s, id, { ...entry(s, id).value, ...patch })
 const dirty = (s: SheetState, id: number) => isDirty(entry(s, id), baseDef(entry(s, id).kind), ctx)
@@ -116,15 +117,28 @@ describe('isDirty', () => {
     expect(dirty(s, 0)).toBe(false)
   })
 
-  it('income currency normalised to the account currency changes the amount text, so it is dirty', () => {
-    // IncomeFields 開啟時把幣別改成帳戶幣別（富邦美元為 USD）：金額文字由「500」變成「US$500」，送出內容也不同
-    let s = open(event('general', { finance: { incomes: [income('500', 'a2', 'TWD')] } }))
-    s = edit(s, 0, { currency: 'USD' })
-    expect(dirty(s, 0)).toBe(true)
-    // 金額空白時文字都是「—」，正規化不算修改
-    let blank = open(event('general', { finance: { incomes: [income('', 'a2', 'TWD')] } }))
-    blank = edit(blank, 0, { currency: 'USD' })
-    expect(dirty(blank, 0)).toBe(false)
+  it('a draft income whose currency differs from its account is not dirty on open and saves the account currency', () => {
+    // 富邦美元為 USD：開啟時 value 與 initial 一起正規化，沒動任何欄位不算未儲存
+    const ev = event('general', { finance: { incomes: [income('500', 'a2', 'TWD')] } })
+    const s = open(ev)
+    expect(entry(s, 0).value.currency).toBe('USD')
+    expect(dirtyCount(s, ctx)).toBe(0)
+    // 記帳 payload 一律送表單值：送出的是正規化後的幣別
+    const out = adapterFor(ev)!.payload(ev, s.entries, s.date).payload.finance as { incomes: { currency: string }[] }
+    expect(out.incomes[0].currency).toBe('USD')
+  })
+
+  it('normalizeUntouched rebases untouched entries once accounts load; edited entries only normalise the value', () => {
+    const ev = event('general', { finance: { incomes: [income('500', 'a2', 'TWD'), income('300', 'a2', 'TWD')] } })
+    const loading = makeTestCtx({ accounts: null })
+    let s = initSheet(adapterFor(ev)!, ev, 0, loading)
+    // 帳戶清單未載入：不正規化
+    expect(entry(s, 0).value.currency).toBe('TWD')
+    s = edit(s, 1, { amount: '350' })
+    s = normalizeUntouched(s, ctx)
+    expect([entry(s, 0).value.currency, entry(s, 0).initial.currency]).toEqual(['USD', 'USD'])
+    expect([entry(s, 1).value.currency, entry(s, 1).initial.currency]).toEqual(['USD', 'TWD'])
+    expect(dirtyCount(s, ctx)).toBe(1)
   })
 
   it('name fields compare raw values while the catalog is loading', () => {
@@ -236,6 +250,20 @@ describe('validateAll', () => {
     s = edit(s, 0, { quantity: '' })
     // 已入帳紀錄的修改不能清空份量；作廢項目沒有表單、不驗證
     expect([...validateAll(s, ctx).errors]).toEqual([[0, { quantity: '請輸入數量' }]])
+  })
+})
+
+describe('validateAll amendments', () => {
+  it('finance amendment validates only editable fields', () => {
+    // 轉移的帳戶唯讀：即使目標的轉入帳戶是空的也不擋；可修改的金額空白仍要擋
+    const current = { from_account_id: 'a1', to_account_id: '', amount_from: '100', amount_to: '100', fx_rate: null, note: '', occurred_on: '2026-12-02' }
+    const ev = event('amendment', {
+      finance: { amendments: [{ target: 'transfer', target_id: 't1', action: 'update', set: { note: 'a' }, current }] },
+    })
+    let s = open(ev)
+    expect(validateAll(s, ctx).errors.size).toBe(0)
+    s = edit(s, 0, { amount_from: '' })
+    expect([...validateAll(s, ctx).errors]).toEqual([[0, { amount_from: '請輸入金額' }]])
   })
 })
 

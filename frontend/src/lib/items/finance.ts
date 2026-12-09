@@ -9,6 +9,7 @@ import {
   type BalanceLine,
   type BudgetEntryLine,
   type IncomeLine,
+  withAccountCurrency,
   type TradeLine,
   type TransferLine,
 } from '../financeLines'
@@ -170,6 +171,8 @@ export const incomeDef: ItemDef<IncomeLine> = {
     field('note', '備註', plain('note'), filled('note')),
   ],
   validate: (x) => requireAmount(x.amount),
+  // 帳戶清單載入後幣別以入帳帳戶為準
+  normalize: (x, ctx) => (Array.isArray(ctx.accounts) ? withAccountCurrency(x, ctx.accounts) : x),
   blank: (ctx) => ({
     amount: '',
     currency: 'TWD',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { catalogList, categoryLabel, useCatalog, type Account, type Category } from '../../lib/catalog'
-import { isLocked, type IncomeLine } from '../../lib/financeLines'
+import { isLocked, withAccountCurrency, type IncomeLine } from '../../lib/financeLines'
 import { catalogCtx } from '../../lib/items/ctx'
 import { incomeDef } from '../../lib/items/finance'
 import ItemField from '../ItemField.vue'
@@ -63,8 +63,9 @@ const accountModel = computed({
 // 帳戶的幣別與明細不同時（開啟時或帳戶清單晚到）以帳戶為準
 watch(
   () => selectedAccount.value?.currency,
-  (c) => {
-    if (c && c !== (props.modelValue.currency ?? 'TWD')) set({ currency: c as IncomeLine['currency'] })
+  () => {
+    const next = withAccountCurrency(props.modelValue, accounts.value)
+    if (next !== props.modelValue) set({ currency: next.currency })
   },
   { immediate: true },
 )

@@ -235,6 +235,16 @@ export function tradeNeedsNew(
   return !!isKnown && symbol.trim() !== '' && !isKnown(x.account_id, symbol)
 }
 
+// 收入的幣別以入帳帳戶為準：帳戶在清單中且幣別不同時回傳改過幣別的新物件，否則回傳原物件
+// （收入欄位區與修改彈窗共用）
+export function withAccountCurrency<T extends Pick<IncomeLine, 'account_id' | 'currency'>>(
+  line: T,
+  accounts: { id: string; currency: string }[],
+): T {
+  const c = accounts.find((a) => a.id === line.account_id)?.currency
+  return c && c !== (line.currency ?? 'TWD') ? { ...line, currency: c as Currency } : line
+}
+
 // 帳戶幣別查詢；找不到帳戶時以 TWD 計
 export function accountCurrencyOf(accounts: { id: string; currency: string }[]): (id: string) => Currency {
   return (id) => (accounts.find((a) => a.id === id)?.currency === 'USD' ? 'USD' : 'TWD')

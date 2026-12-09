@@ -291,6 +291,7 @@ export interface SheetEntry {
   target?: Record<string, unknown> // 變更類：目標目前的值（比對、原紀錄列）
   void?: boolean
   source: { group: string; index: number } | null // 在原 payload 的位置（新增為 null）
+  editable?: string[] // 可修改的欄位（記帳修改提案的白名單）；有時只驗證這些欄位，唯讀欄位不驗證
 }
 
 export interface EventAdapter {
@@ -458,6 +459,7 @@ const amendmentAdapter: EventAdapter = {
         removed: false,
         target,
         void: a.action === 'void',
+        editable: AMEND_FIELDS[a.target as AmendTarget],
         source: { group: 'amendments', index: id },
       }
     }),

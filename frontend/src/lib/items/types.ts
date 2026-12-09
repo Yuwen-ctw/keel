@@ -63,6 +63,8 @@ export interface ItemDef<T = any, F = T> {
   amountKey?: string // 右側數值對應的欄位鍵（差異時改放 was）
   form?: Component // 受控欄位區（在 registry 接上，定義模組不引用元件）
   view?(f: F): T // 表單值轉成欄位文字使用的形狀；沒有時表單值即為 T
+  // 依目錄正規化表單值（例如收入幣別跟著帳戶）；不需要改時回傳原物件。欄位區與彈窗開啟時共用
+  normalize?(v: F, ctx: ItemCtx): F
   // target：變更類項目的目標目前值（驗證規則依是否為修改而不同時使用）
   validate?(v: F, ctx: ItemCtx, target?: Record<string, unknown>): Record<string, string>
   blank?(ctx: ItemCtx, siblings: F[]): F
